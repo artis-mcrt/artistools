@@ -18,7 +18,7 @@ from artistools.inputmodel.core import require_no_ye_file_of_earlier_model
 from artistools.inputmodel.core import save_modeldata
 from artistools.inputmodel.core import scan_initelemabundances
 from artistools.inputmodel.core import scan_modeldata
-from artistools.inputmodel.core import with_ye_that_sn3d_reads
+from artistools.inputmodel.core import with_ye_of_column_or_yefile
 from artistools.inputmodel.rprocess_from_trajectory import delete_gridparticlecontributions
 from artistools.inputmodel.rprocess_from_trajectory import get_gridparticlecontributions_or_none
 from artistools.inputmodel.rprocess_from_trajectory import save_gridparticlecontributions
@@ -123,9 +123,9 @@ def make_downscaled_3d_grid(
     Should be same as downscale_3d_grid.pro. args gives the options of the diagnostic plot, e.g. --darkmode.
     formatversion is the format version of the small model.txt, and None keeps the version of the model.
 
-    The small model gets the electron fractions of the Ye.txt of the model in its column Ye, because sn3d takes them
-    for the model and Ye.txt has the cells of the model. For a small model of version 1, the function stops for a
-    Ye.txt in the output folder, because that file is of a different model.
+    The small model keeps the column Ye of the model. A model with no column Ye gives the electron fractions of its
+    Ye.txt to the column Ye of the small model, because Ye.txt has the cells of the model. For a small model of
+    version 1, the function stops for a Ye.txt in the output folder, because that file is of a different model.
 
     The small model gets the gridcontributions.txt of the model with the coarse cells. A model with no
     gridcontributions.txt gives a small model with no such file. Thus the function deletes the file of an earlier
@@ -147,8 +147,9 @@ def make_downscaled_3d_grid(
     outputfolder = get_downscale_outputfolder(modelpath, outputgridsize, outputfolder)
     if formatversion == 1:
         require_no_ye_file_of_earlier_model(outputfolder, modelpath)
-    # Ye.txt has the cells of the source model, thus the small model gets its values in the column Ye of model.txt
-    pldfmodel = with_ye_that_sn3d_reads(pldfmodel, modelpath, modelmeta)
+    # the Ye.txt of a model with no column Ye has the cells of the source model, thus the small model gets its values
+    # in the column Ye of model.txt
+    pldfmodel = with_ye_of_column_or_yefile(pldfmodel, modelpath, modelmeta)
     # save_modeldata also writes Ye, q, and tracercount, thus the downscaled model must keep them
     modelcolnames = pldfmodel.collect_schema().names()
     massweightedcols = [col for col in ("Ye", "q") if col in modelcolnames]

@@ -24,7 +24,7 @@ from artistools.inputmodel.core import add_derived_cols_to_modeldata
 from artistools.inputmodel.core import get_middle_layer_lower_edge
 from artistools.inputmodel.core import get_spherical_image_cell_indices
 from artistools.inputmodel.core import scan_modeldata
-from artistools.inputmodel.core import with_ye_that_sn3d_reads
+from artistools.inputmodel.core import with_ye_of_column_or_yefile
 from artistools.misc import addarg_darkmode
 from artistools.misc import addarg_data_output
 from artistools.misc import addarg_modelpath
@@ -251,8 +251,8 @@ def plot_slice_modelcolumn(
 
 
 def with_plotted_ye(lzdfmodel: pl.LazyFrame, modelpath: Path | str, modelmeta: dict[str, t.Any]) -> pl.LazyFrame:
-    """Return the model with the electron fractions that sn3d takes, or stop for a model that gives none."""
-    lzdfmodel = with_ye_that_sn3d_reads(lzdfmodel, modelpath, modelmeta)
+    """Return the model with its electron fractions in the column Ye, or stop for a model that gives none."""
+    lzdfmodel = with_ye_of_column_or_yefile(lzdfmodel, modelpath, modelmeta)
     if "Ye" not in lzdfmodel.collect_schema().names():
         msg = (
             f"The model in {modelpath} gives no electron fraction: its model.txt holds no column Ye, and artistools"

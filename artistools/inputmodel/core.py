@@ -1067,42 +1067,41 @@ def find_ye_file(inputfolder: Path) -> Path | None:
     return firstexisting_or_none("Ye.txt", folder=inputfolder, tryzipped=True, search_subfolders=False)
 
 
-def with_ye_that_sn3d_reads(
+def with_ye_of_column_or_yefile(
     dfmodel: pl.LazyFrame, modelpath: Path | str, modelmeta: dict[str, t.Any], logprint: Callable[..., None] = print
 ) -> pl.LazyFrame:
-    """Return the cells of a model with the electron fractions that sn3d takes in the column Ye.
+    """Return the cells of a model with its electron fractions in the column Ye, if the model gives them.
 
-    For format version 1, a value of the Ye.txt of the model replaces the value of the column Ye (see find_ye_file
-    and with_ye_of_yefile). The function stops for a Ye.txt of a model of format version 2, because sn3d stops for
-    such a model. Call this function before a selection of cells or a mean over cells. The function reads no Ye.txt
-    for a remote model, and it starts no server for such a model. logprint writes the source of the electron
-    fractions.
+    The column Ye of model.txt gives the electron fractions, and the function then ignores Ye.txt. Ye.txt is
+    obsolete, thus the function reads it only for a model.txt with no column Ye (see find_ye_file and
+    with_ye_of_yefile). For such a model of format version 2, the function stops for a Ye.txt, because sn3d stops for
+    it. Call this function before a selection of cells or a mean over cells. The function reads no Ye.txt for a
+    remote model, and it starts no server for such a model. logprint writes the source of the electron fractions.
     """
+    hasyecolumn = "Ye" in dfmodel.collect_schema().names()
     if is_remote_path(Path(modelpath)):
-        logprint(
-            f"  {modelpath} is a remote model, thus artistools reads no Ye.txt for it. The electron fractions are"
-            " the column Ye of model.txt."
-        )
+        if not hasyecolumn:
+            logprint(
+                f"  The model.txt of {modelpath} holds no column Ye, and artistools reads no Ye.txt for a remote model."
+            )
         return dfmodel
 
     sourcefolder = get_model_input_folder(modelpath)
     yefilepath = find_ye_file(sourcefolder)
+    if hasyecolumn:
+        if yefilepath is not None:
+            logprint(f"  model.txt holds the column Ye, thus artistools ignores {yefilepath}, which is obsolete.")
+        return dfmodel
+
     require_no_ye_file_of_version_2_model(yefilepath, modelmeta, sourcefolder)
     if yefilepath is None:
         return dfmodel
 
     # the merge reads only these columns, thus a model with many nuclide columns stays lazy. Each cell has one row
     dfcellye = with_ye_of_yefile(
-        dfmodel.select(cs.by_name("inputcellid", "Ye", "rho", "logrho", require_all=False)).collect(),
-        yefilepath,
-        logprint,
-    ).select("inputcellid", Ye_sn3d="Ye")
-    return (
-        dfmodel
-        .join(dfcellye.lazy(), on="inputcellid", how="left", maintain_order="left")
-        .with_columns(Ye=pl.col("Ye_sn3d"))
-        .drop("Ye_sn3d")
-    )
+        dfmodel.select(cs.by_name("inputcellid", "rho", "logrho", require_all=False)).collect(), yefilepath, logprint
+    ).select("inputcellid", "Ye")
+    return dfmodel.join(dfcellye.lazy(), on="inputcellid", how="left", maintain_order="left")
 
 
 @on_model_host

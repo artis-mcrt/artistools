@@ -5365,64 +5365,72 @@ def test_abundances_and_old_ye_files_follow_the_search_of_sn3d(tmp_path: Path) -
         require_no_ye_file_of_earlier_model(modelfolder, tmp_path / "source")
 
 
-def write_3d_model_with_ye_file(modelfolder: Path) -> None:
-    """Write a 4^3 model of format version 1 with a column Ye and a Ye.txt.
+def write_3d_model_with_ye_file(modelfolder: Path, columnye: float | None) -> None:
+    """Write a 4^3 model of format version 1 with a Ye.txt, and with the column Ye if columnye is a value.
 
-    The column Ye holds 0.2 for each cell, and Ye.txt holds 0.4 for the cells 43 and 54. Cell 43 is on the positive
-    x axis and in the layer above z = 0. The cone around the positive z axis holds the cells 54, 55, 58, and 59.
-    Cell 54 has three times the mass of each other cell.
+    Ye.txt holds 0.4 for the cells 43 and 54, and 0.2 for each other cell. Cell 43 is on the positive x axis and in
+    the layer above z = 0. The cone around the positive z axis holds the cells 54, 55, 58, and 59. Cell 54 has three
+    times the mass of each other cell.
     """
     lzdfmodel, modelmeta = get_empty_3d_model(ncoordgrid=4, vmax=1.0e9, t_model_init_days=1.0)
     dfmodel = lzdfmodel.collect().with_columns(
         rho=pl.when(pl.col("inputcellid") == 54).then(3.0e-10).otherwise(1.0e-10),
         X_Fegroup=pl.lit(1.0),
         X_Ni56=pl.lit(1.0),
-        Ye=pl.lit(0.2),
     )
+    if columnye is not None:
+        dfmodel = dfmodel.with_columns(Ye=pl.lit(columnye))
     at.inputmodel.save_modeldata(
         dfmodel,
         outpath=modelfolder,
         modelmeta=modelmeta,
         dfelabundances=pl.DataFrame({"inputcellid": dfmodel["inputcellid"], "X_Ni": 1.0}),
     )
-    (modelfolder / "Ye.txt").write_text("2\n43 0.4\n54 0.4\n", encoding="utf-8")
+    yelines = [f"{cellid} {0.4 if cellid in {43, 54} else 0.2}" for cellid in range(1, 65)]
+    (modelfolder / "Ye.txt").write_text("\n".join(["64", *yelines]) + "\n", encoding="utf-8")
 
 
-def test_slices_and_composition_plot_take_the_electron_fractions_of_ye_file(tmp_path: Path) -> None:
-    """The axis slice, the cone, and the composition plot take the electron fraction that sn3d takes for each cell.
+@pytest.mark.parametrize("columnye", [None, 0.3])
+def test_slices_and_composition_plot_take_ye_file_only_for_a_model_with_no_column_ye(
+    tmp_path: Path, columnye: float | None
+) -> None:
+    """The axis slice, the cone, and the composition plot take the column Ye, or Ye.txt for a model with no column.
 
-    sn3d reads Ye.txt after model.txt, thus a value of Ye.txt replaces the value of the column Ye. The two slices read
-    only the column. The plot read Ye.txt only for a model with no column Ye.
+    Ye.txt is obsolete, thus the column Ye of model.txt gives the electron fractions and Ye.txt is then ignored. The
+    two slices read only the column, thus a model with Ye.txt alone gave a slice with no column Ye.
     """
-    from artistools.inputmodel.core import with_ye_that_sn3d_reads
+    from artistools.inputmodel.core import with_ye_of_column_or_yefile
     from artistools.inputmodel.make1dslicefrom3d import slice_3dmodel
 
     modelfolder = tmp_path / "model"
-    write_3d_model_with_ye_file(modelfolder)
+    write_3d_model_with_ye_file(modelfolder, columnye)
+    # Ye.txt gives 0.4 for the cells 43 and 54, and the column gives one value for each cell
+    ye43, ye54, yeother = (0.4, 0.4, 0.2) if columnye is None else (columnye, columnye, columnye)
 
     slice_3dmodel(modelfolder, tmp_path / "axisslice", "x")
     dfaxisslice = at.inputmodel.scan_modeldata(tmp_path / "axisslice", printwarningsonly=True)[0].collect()
-    # the slice holds the cells 43 and 44, and only cell 43 has a value in Ye.txt
-    assert dfaxisslice["Ye"].to_list() == pytest.approx([0.4, 0.2], rel=1e-6)
+    # the slice holds the cells 43 and 44
+    assert dfaxisslice["Ye"].to_list() == pytest.approx([ye43, yeother], rel=1e-6)
 
     at.inputmodel.slice1dfromconein3dmodel.main(
         argsraw=[], modelpath=[modelfolder], outputpath=tmp_path / "cone", axis="+z", nshells=1, coneangle=60
     )
     dfcone = at.inputmodel.scan_modeldata(tmp_path / "cone" / "model_1d.txt", printwarningsonly=True)[0].collect()
-    massweightedye = np.average([0.4, 0.2, 0.2, 0.2], weights=[3.0, 1.0, 1.0, 1.0])
+    massweightedye = np.average([ye54, yeother, yeother, yeother], weights=[3.0, 1.0, 1.0, 1.0])
     assert dfcone["Ye"].to_list() == pytest.approx([massweightedye], rel=1e-6)
     # the log file of the cone gives the source of the electron fractions
-    assert "Ye.txt" in (tmp_path / "cone" / "make1dmodellog.txt").read_text(encoding="utf-8")
+    conelog = (tmp_path / "cone" / "make1dmodellog.txt").read_text(encoding="utf-8")
+    assert ("gets the 64 electron fractions of Ye.txt" if columnye is None else "ignores") in conelog
 
     with mock.patch.object(mplax.Axes, "imshow", side_effect=mplax.Axes.imshow, autospec=True) as mockimshow:
         at.inputmodel.plotinitialcomposition.main(argsraw=["Ye", str(modelfolder), "-o", str(tmp_path)])
     # the default image is the layer above z = 0, which holds the cells 33 to 48
-    expectedlayer = [0.4 if cellid == 43 else 0.2 for cellid in range(33, 49)]
+    expectedlayer = [ye43 if cellid == 43 else yeother for cellid in range(33, 49)]
     assert np.asarray(mockimshow.call_args.args[1]).ravel().tolist() == pytest.approx(expectedlayer, rel=1e-6)
 
     # the search of a model file of a remote model starts a server, thus the function keeps the column of such a model
     lzremotemodel = pl.LazyFrame({"inputcellid": [1], "rho": [1.0e-10], "Ye": [0.2]})
-    dfremotemodel = with_ye_that_sn3d_reads(lzremotemodel, Path("somehost:/model"), {"formatversion": 1}).collect()
+    dfremotemodel = with_ye_of_column_or_yefile(lzremotemodel, Path("somehost:/model"), {"formatversion": 1}).collect()
     assert dfremotemodel["Ye"].to_list() == pytest.approx([0.2], rel=1e-6)
 
 
@@ -5431,15 +5439,15 @@ def test_ye_file_search_takes_an_xz_copy_only_in_a_compressed_model_folder(tmp_p
 
     A user can compress a model folder with xz after the run. The readers take model.txt.xz and abundances.txt.xz of
     such a folder, but the search for Ye.txt took only the plain file and the zstd copy. Thus the slices and the
-    plots ignored Ye.txt.xz with no message.
+    plots ignored the Ye.txt.xz of a model with no column Ye, with no message.
     """
     import lzma
 
     from artistools.inputmodel.core import find_ye_file
-    from artistools.inputmodel.core import with_ye_that_sn3d_reads
+    from artistools.inputmodel.core import with_ye_of_column_or_yefile
 
     archivefolder = tmp_path / "archive"
-    write_3d_model_with_ye_file(archivefolder)
+    write_3d_model_with_ye_file(archivefolder, columnye=None)
     for textfilename in ("model.txt", "abundances.txt", "Ye.txt"):
         textfilepath = at.firstexisting(textfilename, folder=archivefolder, tryzipped=True)
         xzfilepath = archivefolder / f"{textfilename}.xz"
@@ -5448,13 +5456,13 @@ def test_ye_file_search_takes_an_xz_copy_only_in_a_compressed_model_folder(tmp_p
         textfilepath.unlink()
 
     lzdfmodel, modelmeta = at.inputmodel.scan_modeldata(archivefolder, printwarningsonly=True)
-    dfmodel = with_ye_that_sn3d_reads(lzdfmodel, archivefolder, modelmeta).collect()
+    dfmodel = with_ye_of_column_or_yefile(lzdfmodel, archivefolder, modelmeta).collect()
     dfaxiscells = dfmodel.filter(pl.col("inputcellid").is_in([43, 44])).sort("inputcellid")
     assert dfaxiscells["Ye"].to_list() == pytest.approx([0.4, 0.2], rel=1e-6)
 
     # sn3d reads model.txt.zst and no Ye.txt.xz, thus the copy is not a file of that model
     sn3dfolder = tmp_path / "sn3d"
-    write_3d_model_with_ye_file(sn3dfolder)
+    write_3d_model_with_ye_file(sn3dfolder, columnye=None)
     (sn3dfolder / "Ye.txt").unlink()
     shutil.copy(archivefolder / "Ye.txt.xz", sn3dfolder)
     assert find_ye_file(sn3dfolder) is None
@@ -5474,7 +5482,7 @@ def test_axis_slice_stops_for_the_ye_file_of_an_earlier_model_in_the_output_fold
     from artistools.inputmodel.make1dslicefrom3d import slice_3dmodel
 
     modelfolder = tmp_path / "model"
-    write_3d_model_with_ye_file(modelfolder)
+    write_3d_model_with_ye_file(modelfolder, columnye=0.3)
     slicefolder = tmp_path / "axisslice"
     slicefolder.mkdir()
     (slicefolder / "gridcontributions.txt").write_text(
@@ -5492,16 +5500,16 @@ def test_axis_slice_stops_for_the_ye_file_of_an_earlier_model_in_the_output_fold
     assert slicemodelpath.stat().st_mtime_ns == slicemodeltime_ns
 
 
-def test_3d_composition_plot_takes_the_electron_fractions_of_ye_file(tmp_path: Path) -> None:
-    """The 3D plot takes the electron fraction that sn3d takes for each cell, and not only the column Ye.
-
-    The plot read Ye.txt only for a model with no column Ye.
-    """
+@pytest.mark.parametrize("columnye", [None, 0.3])
+def test_3d_composition_plot_takes_ye_file_only_for_a_model_with_no_column_ye(
+    tmp_path: Path, columnye: float | None
+) -> None:
+    """The 3D plot takes the column Ye, or the values of Ye.txt for a model with no column Ye."""
     pytest.importorskip("pyvista")
     from artistools.inputmodel.plotinitialcomposition import get_3d_tables
 
     modelfolder = tmp_path / "model"
-    write_3d_model_with_ye_file(modelfolder)
+    write_3d_model_with_ye_file(modelfolder, columnye)
 
     with (
         mock.patch("pyvista.Plotter"),
@@ -5511,7 +5519,8 @@ def test_3d_composition_plot_takes_the_electron_fractions_of_ye_file(tmp_path: P
     ):
         at.inputmodel.plotinitialcomposition.main(argsraw=["Ye", str(modelfolder), "--plot3d", "--print-data"])
     # the axes of the values are x, y, and z, and the cell ids change x first
-    expectedcells = np.array([0.4 if cellid in {43, 54} else 0.2 for cellid in range(1, 65)])
+    fileye = np.array([0.4 if cellid in {43, 54} else 0.2 for cellid in range(1, 65)])
+    expectedcells = fileye if columnye is None else np.full(64, columnye)
     assert np.allclose(mocktables.call_args.args[1], expectedcells.reshape((4, 4, 4), order="F"), rtol=1e-6, atol=0.0)
 
     # a model with no column Ye and no Ye.txt gave a polars error for the absent column
@@ -5751,16 +5760,20 @@ def test_reduction_and_downscale_write_the_format_version_of_the_prompt(
         assert np.allclose(yevalues, 0.49, rtol=1e-6, atol=0.0)
 
     # sn3d stops for a Ye.txt beside a model.txt of version 2, thus the file is not of the model. The reduction and
-    # the downscale gave its values to the new model
+    # the downscale gave its values to the new model. The model has the column Ye, thus they now ignore the file
     (version2folder / "Ye.txt").write_text("1\n0 0.9\n", encoding="utf-8")
     staleyecommands: list[dict[str, t.Any]] = [
         {"argsraw": [], "dimensionreduce": 1, "outputfile": tmp_path / "reducedfromstale", "force": True},
         {**downscaleargs, "outputfile": tmp_path / "smallfromstale"},
     ]
+    capsys.readouterr()
     for commandargs in staleyecommands:
-        with pytest.raises(SystemExit):
-            at.inputmodel.makeartismodel.main(**commandargs, modelpath=[version2folder], format_version=2)
-        assert "but the model.txt of" in capsys.readouterr().err
+        at.inputmodel.makeartismodel.main(**commandargs, modelpath=[version2folder], format_version=2)
+        assert "ignores" in capsys.readouterr().out
+    for fromstalefolder in (next((tmp_path / "reducedfromstale").iterdir()), tmp_path / "smallfromstale"):
+        yevalues = at.inputmodel.scan_modeldata(fromstalefolder)[0].filter(pl.col("rho") > 0).collect()["Ye"].to_numpy()
+        assert yevalues.size > 0
+        assert np.allclose(yevalues, 0.49, rtol=1e-6, atol=0.0)
     (version2folder / "Ye.txt").unlink()
 
     # a Ye.txt in the output folder of a small model of version 1 is of a different model, thus the command stops

@@ -16,7 +16,7 @@ from artistools.inputmodel.core import save_initelemabundances
 from artistools.inputmodel.core import save_modeldata
 from artistools.inputmodel.core import scan_initelemabundances
 from artistools.inputmodel.core import scan_modeldata
-from artistools.inputmodel.core import with_ye_that_sn3d_reads
+from artistools.inputmodel.core import with_ye_of_column_or_yefile
 from artistools.inputmodel.rprocess_from_trajectory import delete_gridparticlecontributions
 from artistools.misc import addarg_darkmode
 from artistools.misc import addarg_data_output
@@ -81,10 +81,9 @@ def slice_3dmodel(
 ) -> tuple[dict[int, int], list[float], list[list[float]]]:
     """Write a 1D model.txt of the cells along chosenaxis. Return the 3D-to-1D map of cell ids and the plot data.
 
-    The 1D model has format version 1, and its column Ye holds the electron fractions that sn3d takes for the 3D
-    model. Thus the function stops for a Ye.txt in the output folder, because that file is of a different model. The
-    1D model gets no gridcontributions.txt, thus the function deletes the file of an earlier model in the output
-    folder.
+    The 1D model has format version 1, and its column Ye holds the electron fractions of the 3D model. sn3d reads
+    a Ye.txt in the output folder after model.txt, thus the function stops for such a file of an earlier model. The 1D
+    model gets no gridcontributions.txt, thus the function deletes the file of an earlier model in the output folder.
     """
     require_no_ye_file_of_earlier_model(Path(outputfolder), inputfolder)
     dfmodel3d, modelmeta3d = scan_modeldata(inputfolder)
@@ -94,7 +93,7 @@ def slice_3dmodel(
             " model with 3D Cartesian coordinates"
         )
         raise ValueError(msg)
-    dfmodel3d = with_ye_that_sn3d_reads(dfmodel3d, inputfolder, modelmeta3d)
+    dfmodel3d = with_ye_of_column_or_yefile(dfmodel3d, inputfolder, modelmeta3d)
     t_model_s = modelmeta3d["t_model_init_days"] * day_to_s
     wid_init = modelmeta3d["wid_init"]
 

@@ -28,8 +28,8 @@ from artistools.inputmodel.core import scan_abundance_file
 from artistools.inputmodel.core import scan_initelemabundances
 from artistools.inputmodel.core import scan_modeldata
 from artistools.inputmodel.core import with_cell_ids_from_zero
+from artistools.inputmodel.core import with_ye_of_column_or_yefile
 from artistools.inputmodel.core import with_ye_of_yefile
-from artistools.inputmodel.core import with_ye_that_sn3d_reads
 from artistools.inputmodel.downscale3dgrid import get_downscale_outputfolder
 from artistools.inputmodel.downscale3dgrid import make_downscaled_3d_grid
 from artistools.inputmodel.energyinputfiles import ENERGY_FILE_NAMES
@@ -461,9 +461,9 @@ def reduce_model_dimensions(
 
     dfelabundances = scan_initelemabundances(modelpath)
     dfgridcontributions = get_gridparticlecontributions_or_none(get_gridcontributions_folder(modelpath))
-    # Ye.txt has the cells of the source model, thus the reduced model gets its values in its column Ye, also in
-    # version 1
-    dfmodel = with_ye_that_sn3d_reads(dfmodel, modelpath, modelmeta)
+    # the Ye.txt of a model with no column Ye has the cells of the source model, thus the reduced model gets its
+    # values in its column Ye, also in version 1
+    dfmodel = with_ye_of_column_or_yefile(dfmodel, modelpath, modelmeta)
 
     if sliceaxis is not None and radialaxis is not None:
         dfmodel_out, dfelabundances_out, dfgridcontributions_out, modelmeta_out = make_cylindrical_slice(
