@@ -521,20 +521,26 @@ def test_packets_folder_selection_omits_a_link_to_an_absent_file(tmp_path: Path)
     """Select the folder of the text files that exist.
 
     The reader does not read a link to an absent file. The selection counted the names. Thus an earlier run folder of
-    such links came before a later run folder with all the files. The reader then found no text file.
+    such links came before a later run folder with all the files. The reader then found no text file. A subfolder
+    that the user cannot read also stopped the selection.
     """
     from artistools.packets.core import find_packets_textsources
     from artistools.packets.core import select_packets_textfolder
 
     filenames = [f"packets00_{rank:04d}.out" for rank in (0, 1)]
-    for runfolder in ("100.slurm", "200.slurm"):
+    for runfolder in ("100.slurm", "200.slurm", "300.slurm"):
         (tmp_path / runfolder).mkdir()
     for filename in filenames:
         (tmp_path / "100.slurm" / filename).symlink_to(tmp_path / "archive" / filename)
         (tmp_path / "200.slurm" / filename).touch()
 
     folderlistings: dict[Path, dict[str, os.DirEntry[str]]] = {}
-    textfolder, rankcounts = select_packets_textfolder(tmp_path, 2, virtual=False, folderlistings=folderlistings)
+    (tmp_path / "300.slurm").chmod(0)
+    try:
+        textfolder, rankcounts = select_packets_textfolder(tmp_path, 2, virtual=False, folderlistings=folderlistings)
+    finally:
+        # pytest must delete the folder after the test
+        (tmp_path / "300.slurm").chmod(0o700)
 
     assert rankcounts == {tmp_path / "200.slurm": 2}
     assert textfolder == tmp_path / "200.slurm"

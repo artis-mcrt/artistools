@@ -708,10 +708,17 @@ PACKET_READ_THREADS: t.Final = 8
 def get_folder_listing(
     folder: Path, folderlistings: dict[Path, dict[str, os.DirEntry[str]]]
 ) -> dict[str, os.DirEntry[str]]:
-    """Return the entries of a folder by name, with a scan only for a folder that folderlistings does not hold."""
+    """Return the entries of a folder by name, with a scan only for a folder that folderlistings does not hold.
+
+    A folder that the user cannot read gives no entry. The search scans each subfolder of a model, and one such
+    subfolder must not stop the read of the packets in a different folder.
+    """
     if folder not in folderlistings:
-        with os.scandir(folder) as entries:
-            folderlistings[folder] = {entry.name: entry for entry in entries}
+        try:
+            with os.scandir(folder) as entries:
+                folderlistings[folder] = {entry.name: entry for entry in entries}
+        except PermissionError:
+            folderlistings[folder] = {}
     return folderlistings[folder]
 
 

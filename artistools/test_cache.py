@@ -190,6 +190,11 @@ def test_cache_delete_keeps_a_cache_with_older_text_or_with_a_link_to_an_absent_
         (tmp_path / "job1" / f"nlte_{rank:04d}.out").symlink_to(tmp_path / "absent")
     (tmp_path / "job1" / "estimators_0001.out.zst").unlink()
     (tmp_path / "job1" / "estimators_0001.out.zst").symlink_to(tmp_path / "absent")
+    # an older file of all ranks cannot make a cache of a batch again, which an earlier artistools version wrote
+    (tmp_path / "job1" / "estimators_allranks.out").touch()
+    os.utime(tmp_path / "job1" / "estimators_allranks.out", (1e9, 1e9))
+    batchcache = tmp_path / "job1" / "estimbatch00_0000_0001.out.parquet"
+    pl.DataFrame({"timestep": [0]}).write_parquet(batchcache)
     for nltecache in nltecaches:
         at.misc.write_parquet_atomic(
             pl.DataFrame({"timestep": [0]}),
@@ -205,7 +210,7 @@ def test_cache_delete_keeps_a_cache_with_older_text_or_with_a_link_to_an_absent_
 
     cachemain(argsraw=["delete", "-f", str(tmp_path)])
 
-    assert all(cachepath.is_file() for cachepath in (*estimatorcaches, *nltecaches))
+    assert all(cachepath.is_file() for cachepath in (*estimatorcaches, *nltecaches, batchcache))
     stderr = capsys.readouterr().err
     assert stderr.count("its text files are older than the text of the cache") == 2
     assert "the text files of rank 1 are absent from job1" in stderr

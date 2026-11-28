@@ -520,39 +520,32 @@ def get_estimator_cache_only_copy_state(modelpath: Path, parquetfilepath: Path) 
     run can have more ranks than input.txt gives now, thus the ranks of the model are only for a cache with no such
     metadata.
 
-    get_rank_outputfiles takes the names of the files, thus a link to an absent file needs a separate test. For the
-    cache of all the estimators, get_estimator_textsource gives the text that the reader takes. A file of all ranks
-    that is older than a file of a rank is not that text, thus an absent file of a rank then counts. The reader also
-    keeps this cache when the text is older than the text of the cache. Older text cannot hold newer data.
+    get_rank_outputfiles takes the names of the files, thus a link to an absent file needs a separate test.
+    get_estimator_textsource gives the text that the reader takes. A file of all ranks that is older than a file of a
+    rank is not that text, thus an absent file of a rank then counts. The reader also keeps the cache of all the
+    estimators when the text is older than the text of the cache. Older text cannot hold newer data.
     """
     runfolder = parquetfilepath.parent
-    rankfiles = {
-        rank: rankfile
-        for rank, rankfile in get_rank_outputfiles(runfolder, RANK_TEXTFILENAME_FORMAT).items()
-        if rankfile.is_file()
-    }
-    if parquetfilepath.name.startswith("estimbatch"):
-        if get_allranks_textfile(runfolder) is not None:
-            return [], False
-        nameparts = parquetfilepath.name.split("_")
-        batchranks = range(int(nameparts[1]), int(nameparts[2].split(".")[0]) + 1)
-        return [rank for rank in batchranks if rank not in rankfiles], False
-
-    pqmetadata = read_parquet_metadata_or_none(parquetfilepath)
+    allranks = not parquetfilepath.name.startswith("estimbatch")
+    pqmetadata = read_parquet_metadata_or_none(parquetfilepath) if allranks else None
     rankmin, rankmax = (pqmetadata or {}).get("rank_min"), (pqmetadata or {}).get("rank_max")
-    mpiranks: Sequence[int] = (
-        range(int(rankmin), int(rankmax) + 1)
-        if rankmin is not None and rankmax is not None
-        else get_mpiranklist(modelpath, only_ranks_withgridcells=True)
-    )
+    if not allranks:
+        nameparts = parquetfilepath.name.split("_")
+        mpiranks: Sequence[int] = range(int(nameparts[1]), int(nameparts[2].split(".")[0]) + 1)
+    elif rankmin is not None and rankmax is not None:
+        mpiranks = range(int(rankmin), int(rankmax) + 1)
+    else:
+        mpiranks = get_mpiranklist(modelpath, only_ranks_withgridcells=True)
+
     rankfile_stats: dict[int, RankFileStat] = {}
-    for rank, rankfile in rankfiles.items():
-        filestat = rankfile.stat()
-        rankfile_stats[rank] = RankFileStat(rankfile, filestat.st_mtime, filestat.st_size)
+    for rank, rankfile in get_rank_outputfiles(runfolder, RANK_TEXTFILENAME_FORMAT).items():
+        if rankfile.is_file():
+            filestat = rankfile.stat()
+            rankfile_stats[rank] = RankFileStat(rankfile, filestat.st_mtime, filestat.st_size)
     textfile, textsource_mtime, complete = get_estimator_textsource(runfolder, mpiranks, rankfile_stats)
     if textfile is None and not complete:
-        return [rank for rank in mpiranks if rank not in rankfiles], False
-    return [], text_is_older_than_cache(pqmetadata, textsource_mtime)
+        return [rank for rank in mpiranks if rank not in rankfile_stats], False
+    return [], allranks and text_is_older_than_cache(pqmetadata, textsource_mtime)
 
 
 def folder_has_estimator_cache(folderpath: Path | str) -> bool:
