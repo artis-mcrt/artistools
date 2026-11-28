@@ -1500,6 +1500,22 @@ def check_packets_batch_parquet_paths(
             f" holds a cache of them. artistools reads the caches in {cachefolder_without_text.name}, which it read"
             f" before, and it does not read the caches in {cachefolderpath.parent.name}."
         )
+    if textfolder is None:
+        # with text files, the check of each batch compares the folder of the record with the folder of the text files
+        recordfolders = sorted(
+            {
+                str(recordfolder.relative_to(modelpath)) if recordfolder != modelpath else "the model folder"
+                for parquetfile in parquetpacketsfiles
+                if (recordfolder := get_packets_record_folder(modelpath, parquetfile)) is not None
+            },
+            key=natural_sort_key,
+        )
+        if len(recordfolders) > 1:
+            print_warning(
+                f"{modelpath} holds no {'virtual packets' if virtual else 'packets'} text files, and the caches of"
+                f" this read are from the text files of more than one folder: {', '.join(recordfolders)}. The read"
+                " can thus hold the packets of two runs."
+            )
     nprocs_read = sum(len(batch_mpiranks) for _, batch_mpiranks in mpirank_groups)
     return nprocs_read, parquetpacketsfiles
 

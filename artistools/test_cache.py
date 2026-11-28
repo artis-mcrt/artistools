@@ -115,10 +115,15 @@ def test_cache_delete_keeps_the_only_copy_of_the_estimators_and_the_nlte_populat
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Keep a cache of a run folder whose text files are absent. The readers then take the cache as the only copy."""
+    import os
+
     from artistools.cache import main as cachemain
 
     estimatorcaches = copy_model_with_estimator_caches(tmp_path)
     (tmp_path / "job0" / "estimators_0001.out.zst").unlink()
+    # a file of all ranks that is older than the file of rank 0 is not the text that the reader takes
+    (tmp_path / "job0" / "estimators_allranks.out").touch()
+    os.utime(tmp_path / "job0" / "estimators_allranks.out", (1e9, 1e9))
     nltecache = tmp_path / "job1" / "nltepops_allranks.out.parquet"
     pl.DataFrame({"timestep": [0]}).write_parquet(nltecache)
 
