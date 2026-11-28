@@ -194,7 +194,7 @@ def make_1d_profile(args: argparse.Namespace, logprint: Callable[..., None]) -> 
     require_cartesian3d_model(
         modelmeta, "A 1D model from a cone or an axis needs", "Give --dimensionreduce 1 to makeartismodel"
     )
-    pldfmodel = with_ye_that_sn3d_reads(pldfmodel, modelpath, modelmeta)
+    pldfmodel = with_ye_that_sn3d_reads(pldfmodel, modelpath, modelmeta, logprint)
     args.t_model = modelmeta["t_model_init_days"]
     if args.makefromcone:
         logprint("From a cone")

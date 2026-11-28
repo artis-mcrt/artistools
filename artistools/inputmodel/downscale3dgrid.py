@@ -85,6 +85,26 @@ def get_downscale_cell_map(
     ).with_columns(out_mass_g=pl.col("mass_g").sum().over("out_inputcellid"))
 
 
+def require_contribution_cells_in_model(
+    dfgridcontributions: pl.DataFrame, dfmodel: pl.DataFrame, modelpath: Path
+) -> None:
+    """Stop for a gridcontributions.txt with a cellindex that is not a cell id of the model.
+
+    Such a file is of a different model, or its cell ids start at a different number. The remap gives no coarse cell
+    to such a row, thus the small model does not get the row.
+    """
+    dfunknowncells = dfgridcontributions.select(pl.col("cellindex").cast(pl.Int32)).join(
+        dfmodel.select(cellindex=pl.col("inputcellid").cast(pl.Int32)), on="cellindex", how="anti"
+    )
+    if not dfunknowncells.is_empty():
+        msg = (
+            f"The gridcontributions.txt of {modelpath}: the cellindex of {dfunknowncells.height} of its rows is not a"
+            f" cell id of model.txt, e.g. {dfunknowncells['cellindex'].min()}. The cellindex values must be the cell"
+            " ids of model.txt"
+        )
+        raise ValueError(msg)
+
+
 def get_downscale_outputfolder(modelpath: Path | str, outputgridsize: int, outputfolder: Path | str | None) -> Path:
     """Return the output folder of a downscaled model, which is a subfolder of the model if the caller gives none."""
     return Path(modelpath, f"downscale_{outputgridsize}^3") if outputfolder is None else Path(outputfolder)
@@ -115,6 +135,13 @@ def make_downscaled_3d_grid(
 
     pldfmodel, modelmeta = scan_modeldata(modelpath)
     require_cartesian3d_model(modelmeta, "The merge of cells to a smaller grid needs", "Give a 3D Cartesian model")
+    grid = int(modelmeta["ncoordgridx"])
+    if outputgridsize <= 0 or grid % outputgridsize != 0:
+        msg = (
+            f"The output grid has {outputgridsize} cells on each axis, but this count must divide the {grid} cells on"
+            f" each axis of the model in {modelpath}"
+        )
+        raise ValueError(msg)
     if formatversion is None:
         formatversion = int(modelmeta.get("formatversion", 1))
     outputfolder = get_downscale_outputfolder(modelpath, outputgridsize, outputfolder)
@@ -129,11 +156,10 @@ def make_downscaled_3d_grid(
     dfmodel = pldfmodel.select("inputcellid", "rho", cs.starts_with("X_"), *massweightedcols, *summedcols).collect()
     dfelemabund = scan_initelemabundances(modelpath=modelpath).collect()
     dfgridcontributions = get_gridparticlecontributions_or_none(get_gridcontributions_folder(modelpath))
+    if dfgridcontributions is not None:
+        require_contribution_cells_in_model(dfgridcontributions, dfmodel, modelpath)
 
-    grid = int(modelmeta["ncoordgridx"])
     smallgrid = outputgridsize
-
-    assert grid % smallgrid == 0
     merge = grid // smallgrid
 
     outputfolder.mkdir(exist_ok=True)

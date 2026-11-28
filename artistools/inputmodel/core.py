@@ -715,8 +715,9 @@ def scan_parquet_cache(
     textsource_mtime: float,
     metadatakeys: Sequence[str] = (),
     printwarningsonly: bool = False,
-    textsource_size: int | None = None,
-    textsource_compression: str | None = None,
+    *,
+    textsource_size: int,
+    textsource_compression: str,
 ) -> tuple[pl.LazyFrame, dict[str, str]] | None:
     """Return the cached table and its metadata, or None if the cache is absent, stale, or unreadable.
 
@@ -734,11 +735,7 @@ def scan_parquet_cache(
         return None
 
     pqmetadata, stalereason = read_parquet_cache_metadata(parquetfilepath, CACHEVERSION, textsource_mtime)
-    if (
-        pqmetadata is not None
-        and textsource_size is not None
-        and pqmetadata.get("textsource_compression") == textsource_compression
-    ):
+    if pqmetadata is not None and pqmetadata.get("textsource_compression") == textsource_compression:
         pqmetadata, stalereason = read_parquet_cache_metadata(
             parquetfilepath, CACHEVERSION, textsource_mtime, textsource_size=textsource_size
         )
@@ -921,7 +918,7 @@ def get_model_file_path(modelpath: Path | str) -> Path | None:
     return firstexisting_or_none(inputpath.name, folder=inputpath.parent, search_subfolders=False)
 
 
-def with_ye_of_yefile(dfmodel: pl.DataFrame, yefilepath: Path) -> pl.DataFrame:
+def with_ye_of_yefile(dfmodel: pl.DataFrame, yefilepath: Path, logprint: Callable[..., None] = print) -> pl.DataFrame:
     """Return the cells of a version 1 model with the electron fractions of its Ye.txt in the column Ye.
 
     sn3d reads Ye.txt after model.txt, thus a value of Ye.txt replaces the value of the column Ye. Ye.txt can hold
@@ -929,8 +926,9 @@ def with_ye_of_yefile(dfmodel: pl.DataFrame, yefilepath: Path) -> pl.DataFrame:
     sources gets 0. sn3d with TANAKA2020_ELECTRONFRAC stops for such a cell, as it does in format version 1.
 
     The first value of Ye.txt is the count of the cell lines. sn3d reads that count of pairs of a cell id and an
-    electron fraction, and it stops for a file with fewer pairs. Thus the function also stops for such a file, and it
-    gives a warning for a value after the last pair, which sn3d does not read.
+    electron fraction, and it stops for a file with fewer pairs. Thus the function also stops for such a file. sn3d
+    does not read a value after the last pair, thus the function gives a warning for it. logprint writes the source
+    of the electron fractions, e.g. to the log file of a command.
     """
     with zopen(yefilepath) as yefile:
         tokens = yefile.read().split()
@@ -985,9 +983,9 @@ def with_ye_of_yefile(dfmodel: pl.DataFrame, yefilepath: Path) -> pl.DataFrame:
         .with_columns(Ye=pl.coalesce(pl.col("Ye_file"), columnvalue))
         .drop("Ye_file")
     )
-    print(
-        f"  The column Ye of model.txt gets the {dfye.height} electron fractions of Ye.txt, and each other cell keeps"
-        " the value of that column."
+    logprint(
+        f"  The column Ye of model.txt gets the {dfye.height} electron fractions of {yefilepath.name}, and each other"
+        " cell keeps the value of that column."
     )
     novaluecount = dfmodel.filter(pl.col("Ye").is_null() & get_has_density_expr(dfmodel.columns)).height
     if novaluecount > 0:
@@ -1001,14 +999,14 @@ def with_ye_of_yefile(dfmodel: pl.DataFrame, yefilepath: Path) -> pl.DataFrame:
 def require_no_ye_file_of_version_2_model(
     yefilepath: Path | None, modelmeta: dict[str, t.Any], sourcefolder: Path
 ) -> None:
-    """Stop for a Ye.txt that sn3d reads for a source model.txt of format version 2.
+    """Stop for the Ye.txt that find_ye_file gives for a source model.txt of format version 2.
 
     sn3d stops for such a model, thus the file is not of the model. Its values can be of an earlier model, and a
     command must not give them to a new model.
     """
     if yefilepath is not None and modelmeta.get("formatversion", 1) == 2:
         exit_with_error(
-            f"sn3d reads {yefilepath}, but the model.txt of {sourcefolder} has format version 2",
+            f"{yefilepath} is a Ye.txt, but the model.txt of {sourcefolder} has format version 2",
             "sn3d stops for such a model. The column Ye of model.txt gives the electron fraction. Delete Ye.txt",
         )
 
@@ -1056,19 +1054,35 @@ def get_sn3d_file_copies(modelfolder: Path, filename: str) -> list[Path]:
 
 
 def find_ye_file(inputfolder: Path) -> Path | None:
-    """Return the Ye.txt that sn3d reads for the model.txt in a folder, or None."""
-    return find_sn3d_input_file("Ye.txt", get_sn3d_model_folder(inputfolder))
+    """Return the Ye.txt of the model.txt in a folder, or None.
+
+    This is the Ye.txt that sn3d reads. A user can compress a model folder with gzip or xz, and sn3d then reads no
+    model.txt in it. The Ye.txt copy beside that model.txt is then the file of the model, as for abundances.txt (see
+    find_abundance_file). A folder with a model.txt that sn3d reads gets no such copy, because sn3d ignores the copy.
+    """
+    sn3dfolder = get_sn3d_model_folder(inputfolder)
+    sn3dfile = find_sn3d_input_file("Ye.txt", sn3dfolder)
+    if sn3dfile is not None or find_sn3d_input_file("model.txt", sn3dfolder) is not None:
+        return sn3dfile
+    return firstexisting_or_none("Ye.txt", folder=inputfolder, tryzipped=True, search_subfolders=False)
 
 
-def with_ye_that_sn3d_reads(dfmodel: pl.LazyFrame, modelpath: Path | str, modelmeta: dict[str, t.Any]) -> pl.LazyFrame:
-    """Return the cells of a local model with the electron fractions that sn3d takes for the model in the column Ye.
+def with_ye_that_sn3d_reads(
+    dfmodel: pl.LazyFrame, modelpath: Path | str, modelmeta: dict[str, t.Any], logprint: Callable[..., None] = print
+) -> pl.LazyFrame:
+    """Return the cells of a model with the electron fractions that sn3d takes in the column Ye.
 
-    For format version 1, a value of the Ye.txt beside model.txt replaces the value of the column Ye (see
-    with_ye_of_yefile). The function stops for a Ye.txt of a model of format version 2, because sn3d stops for such a
-    model. Call this function before a selection of cells or a mean over cells. The function reads no Ye.txt for a
-    remote model, and it starts no server for such a model.
+    For format version 1, a value of the Ye.txt of the model replaces the value of the column Ye (see find_ye_file
+    and with_ye_of_yefile). The function stops for a Ye.txt of a model of format version 2, because sn3d stops for
+    such a model. Call this function before a selection of cells or a mean over cells. The function reads no Ye.txt
+    for a remote model, and it starts no server for such a model. logprint writes the source of the electron
+    fractions.
     """
     if is_remote_path(Path(modelpath)):
+        logprint(
+            f"  {modelpath} is a remote model, thus artistools reads no Ye.txt for it. The electron fractions are"
+            " the column Ye of model.txt."
+        )
         return dfmodel
 
     sourcefolder = get_model_input_folder(modelpath)
@@ -1079,7 +1093,9 @@ def with_ye_that_sn3d_reads(dfmodel: pl.LazyFrame, modelpath: Path | str, modelm
 
     # the merge reads only these columns, thus a model with many nuclide columns stays lazy. Each cell has one row
     dfcellye = with_ye_of_yefile(
-        dfmodel.select(cs.by_name("inputcellid", "Ye", "rho", "logrho", require_all=False)).collect(), yefilepath
+        dfmodel.select(cs.by_name("inputcellid", "Ye", "rho", "logrho", require_all=False)).collect(),
+        yefilepath,
+        logprint,
     ).select("inputcellid", Ye_sn3d="Ye")
     return (
         dfmodel

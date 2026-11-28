@@ -250,6 +250,18 @@ def plot_slice_modelcolumn(
     return im
 
 
+def with_plotted_ye(lzdfmodel: pl.LazyFrame, modelpath: Path | str, modelmeta: dict[str, t.Any]) -> pl.LazyFrame:
+    """Return the model with the electron fractions that sn3d takes, or stop for a model that gives none."""
+    lzdfmodel = with_ye_that_sn3d_reads(lzdfmodel, modelpath, modelmeta)
+    if "Ye" not in lzdfmodel.collect_schema().names():
+        msg = (
+            f"The model in {modelpath} gives no electron fraction: its model.txt holds no column Ye, and artistools"
+            " found no Ye.txt for it"
+        )
+        raise ValueError(msg)
+    return lzdfmodel
+
+
 def get_colorbar_label(colname: str, logcolorscale: bool) -> str:
     """Return the label of the colour bar of one panel, which names the quantity of that panel."""
     if colname == "rho":
@@ -317,7 +329,7 @@ def plot_2d_initial_abundances(modelpath: Path | str, args: argparse.Namespace) 
         raise ValueError(msg)
 
     if "Ye" in args.plotvars:
-        lzdfmodel = with_ye_that_sn3d_reads(lzdfmodel, modelpath, modelmeta)
+        lzdfmodel = with_plotted_ye(lzdfmodel, modelpath, modelmeta)
 
     modelcolumns = lzdfmodel.collect_schema().names()
     colnames = [plotvar if plotvar in modelcolumns else f"X_{plotvar.title()}" for plotvar in args.plotvars]
@@ -483,7 +495,7 @@ def make_3d_plot(modelpath: Path, args: argparse.Namespace) -> None:
     print(f"Colours set by {coloursurfaceby}")
     vmax = modelmeta["vmax_cmps"]
     if coloursurfaceby == "Ye":
-        plmodel = with_ye_that_sn3d_reads(plmodel, modelpath, modelmeta)
+        plmodel = with_plotted_ye(plmodel, modelpath, modelmeta)
     model = plmodel.select(cs.by_name({"rho", coloursurfaceby}, require_all=False)).collect()
 
     # generate grid from data
