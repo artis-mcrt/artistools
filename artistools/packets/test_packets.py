@@ -634,8 +634,33 @@ def test_packets_reader_takes_the_caches_of_one_folder_for_a_model_with_no_text_
         assert latercache.parent == tmp_path / "200.slurm"
         for textfile in (tmp_path / "200.slurm").glob("packets00_*.out*"):
             textfile.unlink()
+        # a link to an absent file is not a cache
+        (tmp_path / "200.slurm" / earliercaches[1].name).symlink_to(tmp_path / "absent")
 
         assert at.packets.get_packets_batch_parquet_paths(tmp_path)[1] == earliercaches
+
+
+def test_packets_reader_takes_no_cache_of_a_different_folder_for_an_incomplete_batch(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], write_packets_runfolder: Callable[[Path, str, float], None]
+) -> None:
+    """Stop the read when the folder of the text files lacks a rank and only a cache of a different folder holds it.
+
+    The reader took that cache for the batch, because the text files could not make a cache. One read then gave the
+    packets of two runs.
+    """
+    with mock.patch("artistools.packets.core.RANKS_PER_BATCH", 1):
+        write_packets_runfolder(tmp_path, "200.slurm", 2e40)
+        assert len(at.packets.get_packets_batch_parquet_paths(tmp_path)[1]) == 2
+        (tmp_path / "200.slurm" / "packets00_0000.out").unlink()
+        write_packets_runfolder(tmp_path, "100.slurm", 1e40)
+        (tmp_path / "100.slurm" / "packets00_0001.out").unlink()
+
+        with pytest.raises(FileNotFoundError, match="packets00_0001"):
+            at.packets.get_packets_batch_parquet_paths(tmp_path)
+        assert "holds the packets of the text files in" in capsys.readouterr().err
+
+        _, dfpackets = at.packets.scan_packets(tmp_path, maxpacketfiles=1)
+        assert dfpackets.select(pl.col("e_rf").unique()).collect()["e_rf"].to_list() == pytest.approx([1e40], rel=1e-6)
 
 
 def test_add_derived_columns_gives_the_timestep_of_the_thermal_emission() -> None:

@@ -843,6 +843,15 @@ def read_packets_text_record(parquetfilepath: Path) -> list[PacketsTextState] | 
         raise ValueError(msg) from exc
 
 
+def get_packets_record_folder(modelpath: Path, parquetfilepath: Path) -> Path | None:
+    """Return the folder of the text files in the record of a packets cache, or None for a cache with no record."""
+    try:
+        recordstates = read_packets_text_record(parquetfilepath)
+    except (pl.exceptions.PolarsError, OSError, ValueError):
+        return None
+    return (modelpath / recordstates[0].path).parent if recordstates else None
+
+
 def get_packets_text_change(parquetfilepath: Path, textstates: Sequence[PacketsTextState]) -> str | None:
     """Return the reason why the text files of a complete batch are not the text files of its cache, or None.
 
@@ -988,7 +997,8 @@ def select_packets_cachefolder_without_text(
         for batchindex, batch_mpiranks in mpirank_groups
     ]
     for firstcache in reversed(find_packets_runfolder_caches(modelpath, cachenames[0], folderlistings)):
-        if all(cachename in get_folder_listing(firstcache.parent, folderlistings) for cachename in cachenames):
+        entries = get_folder_listing(firstcache.parent, folderlistings)
+        if all((entry := entries.get(cachename)) is not None and entry.is_file() for cachename in cachenames):
             return firstcache.parent
     return None
 
@@ -1010,7 +1020,8 @@ def select_packets_rankbatch_parquetpath(
     files, e.g. 200.slurm/packetsbatch00_0000_0099.out.parquet.
 
     The reader, the fingerprint of the caches, and filterpackets use this path. A cache with no record keeps the path
-    in the cache folder. A batch with an absent text file in textfolder also keeps that path.
+    in the cache folder. A batch with an absent text file in textfolder takes the same path as a complete batch,
+    thus it does not take the packets of a different folder.
 
     For a model with no text files, the caller gives the result of select_packets_cachefolder_without_text for all
     the batches of the read. The cache is then in that folder.
@@ -1031,10 +1042,13 @@ def select_packets_rankbatch_parquetpath(
     except (pl.exceptions.PolarsError, OSError, ValueError):
         # the check of the cache gives the reason, and a conversion then replaces the cache
         return cachefolderpath
-    filenames = [get_packets_textfilename(rank, virtual) for rank in batch_mpiranks]
-    if not missingranks or len(find_packets_textsources(textfolder, filenames, folderlistings)) < len(filenames):
+    if not missingranks:
         return cachefolderpath
     if textfolder == cachefolderpath.parent:
+        filenames = [get_packets_textfilename(rank, virtual) for rank in batch_mpiranks]
+        if len(find_packets_textsources(textfolder, filenames, folderlistings)) < len(filenames):
+            # no conversion can write a cache, and the reader gives the error of the absent text files
+            return cachefolderpath
         msg = (
             f"{cachefolderpath} is the only copy of the packets of {recordfolder}, because the text files there are"
             f" absent. The cache of the text files in {textfolder} has the same path. Move {cachefolderpath.name}"
@@ -1186,7 +1200,17 @@ def get_packets_rankbatch_parquetfile(
         if stalereason is None and allranksfound:
             stalereason = get_packets_text_change(parquetfilepath, textstates)
 
-        if stalereason is None:
+        recordfolder = (
+            None if allranksfound or textfolder is None else get_packets_record_folder(modelpath, parquetfilepath)
+        )
+        if recordfolder is not None and recordfolder != textfolder:
+            # the read takes the packets of one folder. The conversion below gives the error of the absent text files
+            print_warning(
+                f"{parquetfilepath.relative_to(modelpath)} holds the packets of the text files in {recordfolder}, but"
+                f" artistools reads the text files in {textfolder}. Thus artistools does not read this cache for"
+                f" ranks {batch_mpiranks[0]} to {batch_mpiranks[-1]}."
+            )
+        elif stalereason is None:
             conversion_needed = False
         elif allranksfound:
             # the identity comes from the stat that showed the file is outdated, so only that exact
