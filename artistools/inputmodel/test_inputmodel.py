@@ -399,6 +399,55 @@ def test_scan_modeldata_refreshes_stale_cache(tmp_path: Path) -> None:
     assert pl.read_parquet_metadata(cachefilepath)["textsource_mtime"] == str(textfilepath.stat().st_mtime)
 
 
+def read_hydrogen_and_density(modelfolder: Path) -> tuple[float, float]:
+    """Return the hydrogen mass fraction and the density of the first cell of a model."""
+    dfmodel = get_derived_modeldata(modelfolder, get_elemabundances=True)[0].collect()
+    return float(dfmodel["X_H"].item(0)), float(dfmodel["rho"].item(0))
+
+
+def test_model_and_abundance_caches_find_an_edit_within_the_time_tolerance(tmp_path: Path) -> None:
+    """A new process reads the new values of model.txt and abundances.txt after an edit that adds 5 s to their times.
+
+    The check of a cache compared only the time of the text source, with a tolerance of MTIME_TOLERANCE_S. Thus the
+    cache gave the old density and the old mass fractions. A compression keeps the time and changes the size, thus
+    the cache of model.txt stays in use for model.txt.zst.
+    """
+    from artistools.inputmodel.core import get_parquet_cache_path
+
+    modelfolder = tmp_path / "model"
+    modelfolder.mkdir()
+    shutil.copy(modelpath / "model.txt", modelfolder)
+    (modelfolder / "abundances.txt").write_text("1 0.2 0.8\n", encoding="utf-8")
+    # a text file below 2 MiB gets a cache only if a cache file exists, thus the first read replaces these files
+    for textfilename in ("model.txt", "abundances.txt"):
+        get_parquet_cache_path(modelfolder / textfilename).write_bytes(b"")
+    assert read_hydrogen_and_density(modelfolder) == pytest.approx((0.2, 10**-0.18), rel=1e-6)
+
+    # each edit changes a physical value and the size of the file
+    edits = {"model.txt": ("-0.18", "-0.5"), "abundances.txt": ("0.2 0.8", "0.775 0.225")}
+    for textfilename, (oldtext, newtext) in edits.items():
+        textfilepath = modelfolder / textfilename
+        cachedmtime = textfilepath.stat().st_mtime
+        textfilepath.write_text(textfilepath.read_text(encoding="utf-8").replace(oldtext, newtext), encoding="utf-8")
+        os.utime(textfilepath, (cachedmtime + 5.0, cachedmtime + 5.0))
+
+    with ProcessPoolExecutor(max_workers=1, mp_context=multiprocessing.get_context("spawn")) as executor:
+        newvalues = executor.submit(read_hydrogen_and_density, modelfolder).result()
+    assert newvalues == pytest.approx((0.775, 10**-0.5), rel=1e-6)
+
+    # zstd keeps the time of the file, thus the copy of the same text uses the cache of model.txt
+    modeltextpath = modelfolder / "model.txt"
+    modelzstpath = modelfolder / "model.txt.zst"
+    with modelzstpath.open("wb") as fzst:
+        at.misc.write_zstd_lines(fzst, modeltextpath.read_text(encoding="utf-8").splitlines())
+    os.utime(modelzstpath, ns=(modeltextpath.stat().st_atime_ns, modeltextpath.stat().st_mtime_ns))
+    modeltextpath.unlink()
+    modelcachepath = get_parquet_cache_path(modelzstpath)
+    cacheidentity = at.misc.get_file_identity(modelcachepath)
+    assert read_hydrogen_and_density(modelfolder) == pytest.approx((0.775, 10**-0.5), rel=1e-6)
+    assert at.misc.get_file_identity(modelcachepath) == cacheidentity
+
+
 def test_downscale_3dmodel(tmp_path: Path) -> None:
     lzdfmodel, modelmeta = get_derived_modeldata(modelpath_3d, get_elemabundances=True)
     modelpath_3d_small = at.inputmodel.downscale3dgrid.make_downscaled_3d_grid(
@@ -2168,6 +2217,40 @@ def test_maketardismodel_maxatomicnumber_from_command_line(tmp_path: Path) -> No
     assert "Ni" not in csvytext
 
 
+def test_tardis_model_holds_the_inner_edge_and_each_artis_shell(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The TARDIS model starts at the inner edge of the innermost ARTIS shell, and it holds each shell.
+
+    TARDIS reads the velocity of the first row of the CSV part as the inner edge of the innermost shell. It discards
+    the cell values of that row. The file had one row for each shell, thus TARDIS lost the innermost shell. The model
+    of one shell gave no shell.
+
+    TARDIS also takes the first velocity as its inner boundary, and a boundary at 0 km/s has the radius 0. The command
+    gave no message about the key v_inner_boundary, which TARDIS then needs.
+    """
+    import yaml
+
+    at.inputmodel.to_tardis.main(argsraw=[str(modelpath), "-o", str(tmp_path)])
+    assert "v_inner_boundary" in capsys.readouterr().out
+
+    csvytext = (tmp_path / f"{at.get_model_name(modelpath)}.csvy").read_text(encoding="utf-8")
+    _, yamltext, csvtext = csvytext.split("---\n")
+    dfcsv = pl.read_csv(csvtext.encode())
+    assert [field["name"] for field in yaml.safe_load(yamltext)["datatype"]["fields"]] == dfcsv.columns
+    assert dfcsv["velocity"].to_list() == pytest.approx([0.0, 8000.0], rel=1e-6)
+
+    dfartis = get_derived_modeldata(modelpath, get_elemabundances=True)[0].collect()
+    elementcols = dfcsv.columns[4:]
+    assert "Ni" in elementcols
+    # the second row gives the density and the composition of the shell from 0 to 8000 km/s
+    assert dfcsv["density"][1] == pytest.approx(dfartis["rho"][0], rel=1e-4)
+    for element in elementcols:
+        assert dfcsv[element][1] == pytest.approx(dfartis[f"X_{element}"][0], rel=1e-4, abs=1e-12), element
+    # TARDIS discards the cell values of the first row, and the file gives them the values of the innermost shell
+    pltest.assert_frame_equal(dfcsv.drop("velocity").head(1), dfcsv.drop("velocity").slice(1, 1))
+
+
 def test_an_unreadable_model_cache_is_not_deleted(tmp_path: Path) -> None:
     """A rejected cache must stay in place, because a rival process possibly replaced it.
 
@@ -2179,7 +2262,7 @@ def test_an_unreadable_model_cache_is_not_deleted(tmp_path: Path) -> None:
     parquetfilepath = tmp_path / "model.txt.parquet.tmp"
     parquetfilepath.write_bytes(b"not parquet")
 
-    assert scan_parquet_cache(parquetfilepath, textsource_mtime=1.0) is None
+    assert scan_parquet_cache(parquetfilepath, 1.0, textsource_size=11, textsource_compression="") is None
     assert parquetfilepath.is_file(), "the unreadable cache must stay for the identity-checked rewrite"
 
 
@@ -3977,6 +4060,10 @@ def test_plotinitialcomposition_rejects_a_column_or_a_model_that_it_cannot_plot(
     with pytest.raises(ValueError, match="2D or a 3D model"):
         at.inputmodel.plotinitialcomposition.main(argsraw=["rho", str(modelpath), "-o", str(tmp_path)])
 
+    # the model has no column Ye and no Ye.txt, and the message must name the two sources and not a column X_Ye
+    with pytest.raises(ValueError, match=r"no column Ye.*no Ye\.txt"):
+        at.inputmodel.plotinitialcomposition.main(argsraw=["Ye", str(modelpath_3d), "-o", str(tmp_path)])
+
     for vmax in ("0", "-1", "nan", "inf"):
         with pytest.raises(SystemExit):
             at.inputmodel.plotinitialcomposition.main(argsraw=["-vmax", vmax])
@@ -5495,6 +5582,169 @@ def test_abundances_and_old_ye_files_follow_the_search_of_sn3d(tmp_path: Path) -
         require_no_ye_file_of_earlier_model(modelfolder, tmp_path / "source")
 
 
+def write_3d_model_with_ye_file(modelfolder: Path, columnye: float | None) -> None:
+    """Write a 4^3 model of format version 1 with a Ye.txt, and with the column Ye if columnye is a value.
+
+    Ye.txt holds 0.4 for the cells 43 and 54, and 0.2 for each other cell. Cell 43 is on the positive x axis and in
+    the layer above z = 0. The cone around the positive z axis holds the cells 54, 55, 58, and 59. Cell 54 has three
+    times the mass of each other cell.
+    """
+    lzdfmodel, modelmeta = get_empty_3d_model(ncoordgrid=4, vmax=1.0e9, t_model_init_days=1.0)
+    dfmodel = lzdfmodel.collect().with_columns(
+        rho=pl.when(pl.col("inputcellid") == 54).then(3.0e-10).otherwise(1.0e-10),
+        X_Fegroup=pl.lit(1.0),
+        X_Ni56=pl.lit(1.0),
+    )
+    if columnye is not None:
+        dfmodel = dfmodel.with_columns(Ye=pl.lit(columnye))
+    at.inputmodel.save_modeldata(
+        dfmodel,
+        outpath=modelfolder,
+        modelmeta=modelmeta,
+        dfelabundances=pl.DataFrame({"inputcellid": dfmodel["inputcellid"], "X_Ni": 1.0}),
+    )
+    yelines = [f"{cellid} {0.4 if cellid in {43, 54} else 0.2}" for cellid in range(1, 65)]
+    (modelfolder / "Ye.txt").write_text("\n".join(["64", *yelines]) + "\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize("columnye", [None, 0.3])
+def test_slices_and_composition_plot_take_ye_file_only_for_a_model_with_no_column_ye(
+    tmp_path: Path, columnye: float | None
+) -> None:
+    """The axis slice, the cone, and the composition plot take the column Ye, or Ye.txt for a model with no column.
+
+    Ye.txt is obsolete, thus the column Ye of model.txt gives the electron fractions and Ye.txt is then ignored. The
+    two slices read only the column, thus a model with Ye.txt alone gave a slice with no column Ye.
+    """
+    from artistools.inputmodel.core import with_ye_of_column_or_yefile
+    from artistools.inputmodel.make1dslicefrom3d import slice_3dmodel
+
+    modelfolder = tmp_path / "model"
+    write_3d_model_with_ye_file(modelfolder, columnye)
+    # Ye.txt gives 0.4 for the cells 43 and 54, and the column gives one value for each cell
+    ye43, ye54, yeother = (0.4, 0.4, 0.2) if columnye is None else (columnye, columnye, columnye)
+
+    slice_3dmodel(modelfolder, tmp_path / "axisslice", "x")
+    dfaxisslice = at.inputmodel.scan_modeldata(tmp_path / "axisslice", printwarningsonly=True)[0].collect()
+    # the slice holds the cells 43 and 44
+    assert dfaxisslice["Ye"].to_list() == pytest.approx([ye43, yeother], rel=1e-6)
+
+    at.inputmodel.slice1dfromconein3dmodel.main(
+        argsraw=[], modelpath=[modelfolder], outputpath=tmp_path / "cone", axis="+z", nshells=1, coneangle=60
+    )
+    dfcone = at.inputmodel.scan_modeldata(tmp_path / "cone" / "model_1d.txt", printwarningsonly=True)[0].collect()
+    massweightedye = np.average([ye54, yeother, yeother, yeother], weights=[3.0, 1.0, 1.0, 1.0])
+    assert dfcone["Ye"].to_list() == pytest.approx([massweightedye], rel=1e-6)
+    # the log file of the cone gives the source of the electron fractions
+    conelog = (tmp_path / "cone" / "make1dmodellog.txt").read_text(encoding="utf-8")
+    assert ("gets the 64 electron fractions of Ye.txt" if columnye is None else "ignores") in conelog
+
+    with mock.patch.object(mplax.Axes, "imshow", side_effect=mplax.Axes.imshow, autospec=True) as mockimshow:
+        at.inputmodel.plotinitialcomposition.main(argsraw=["Ye", str(modelfolder), "-o", str(tmp_path)])
+    # the default image is the layer above z = 0, which holds the cells 33 to 48
+    expectedlayer = [ye43 if cellid == 43 else yeother for cellid in range(33, 49)]
+    assert np.asarray(mockimshow.call_args.args[1]).ravel().tolist() == pytest.approx(expectedlayer, rel=1e-6)
+
+    # the search of a model file of a remote model starts a server, thus the function keeps the column of such a model
+    lzremotemodel = pl.LazyFrame({"inputcellid": [1], "rho": [1.0e-10], "Ye": [0.2]})
+    dfremotemodel = with_ye_of_column_or_yefile(lzremotemodel, Path("somehost:/model"), {"formatversion": 1}).collect()
+    assert dfremotemodel["Ye"].to_list() == pytest.approx([0.2], rel=1e-6)
+
+
+def test_ye_file_search_takes_an_xz_copy_only_in_a_compressed_model_folder(tmp_path: Path) -> None:
+    """The search takes Ye.txt.xz only where sn3d reads no model.txt, and a file that sn3d reads comes first.
+
+    A user can compress a model folder with xz after the run. The readers take model.txt.xz and abundances.txt.xz of
+    such a folder, but the search for Ye.txt took only the plain file and the zstd copy. Thus the slices and the
+    plots ignored the Ye.txt.xz of a model with no column Ye, with no message.
+    """
+    import lzma
+
+    from artistools.inputmodel.core import find_ye_file
+    from artistools.inputmodel.core import with_ye_of_column_or_yefile
+
+    archivefolder = tmp_path / "archive"
+    write_3d_model_with_ye_file(archivefolder, columnye=None)
+    for textfilename in ("model.txt", "abundances.txt", "Ye.txt"):
+        textfilepath = at.firstexisting(textfilename, folder=archivefolder, tryzipped=True)
+        xzfilepath = archivefolder / f"{textfilename}.xz"
+        with at.zopen(textfilepath) as ftext, lzma.open(xzfilepath, "wt", encoding="utf-8") as fxz:
+            fxz.write(ftext.read())
+        textfilepath.unlink()
+
+    lzdfmodel, modelmeta = at.inputmodel.scan_modeldata(archivefolder, printwarningsonly=True)
+    dfmodel = with_ye_of_column_or_yefile(lzdfmodel, archivefolder, modelmeta).collect()
+    dfaxiscells = dfmodel.filter(pl.col("inputcellid").is_in([43, 44])).sort("inputcellid")
+    assert dfaxiscells["Ye"].to_list() == pytest.approx([0.4, 0.2], rel=1e-6)
+
+    # sn3d reads model.txt.zst and no Ye.txt.xz, thus the copy is not a file of that model
+    sn3dfolder = tmp_path / "sn3d"
+    write_3d_model_with_ye_file(sn3dfolder, columnye=None)
+    (sn3dfolder / "Ye.txt").unlink()
+    shutil.copy(archivefolder / "Ye.txt.xz", sn3dfolder)
+    assert find_ye_file(sn3dfolder) is None
+
+    (archivefolder / "Ye.txt").write_text("1\n43 0.9\n", encoding="utf-8")
+    yefilepath = find_ye_file(archivefolder)
+    assert yefilepath is not None
+    assert yefilepath.name == "Ye.txt"
+
+
+def test_axis_slice_stops_for_the_ye_file_of_an_earlier_model_in_the_output_folder(tmp_path: Path) -> None:
+    """The axis slice stops for the Ye.txt of an earlier model, and it deletes such a gridcontributions.txt.
+
+    sn3d reads Ye.txt after model.txt. Thus the Ye.txt of an earlier model replaced the electron fractions of the new
+    slice. The cell ids of such a gridcontributions.txt are of the earlier model.
+    """
+    from artistools.inputmodel.make1dslicefrom3d import slice_3dmodel
+
+    modelfolder = tmp_path / "model"
+    write_3d_model_with_ye_file(modelfolder, columnye=0.3)
+    slicefolder = tmp_path / "axisslice"
+    slicefolder.mkdir()
+    (slicefolder / "gridcontributions.txt").write_text(
+        "particleid cellindex frac_of_cellmass\n7 60 1.0\n", encoding="utf-8"
+    )
+
+    slice_3dmodel(modelfolder, slicefolder, "x")
+    assert not list(slicefolder.glob("gridcontributions.txt*"))
+
+    (slicefolder / "Ye.txt").write_text("2\n1 0.9\n2 0.9\n", encoding="utf-8")
+    slicemodelpath = at.firstexisting("model.txt", folder=slicefolder, tryzipped=True)
+    slicemodeltime_ns = slicemodelpath.stat().st_mtime_ns
+    with pytest.raises(SystemExit):
+        slice_3dmodel(modelfolder, slicefolder, "x")
+    assert slicemodelpath.stat().st_mtime_ns == slicemodeltime_ns
+
+
+@pytest.mark.parametrize("columnye", [None, 0.3])
+def test_3d_composition_plot_takes_ye_file_only_for_a_model_with_no_column_ye(
+    tmp_path: Path, columnye: float | None
+) -> None:
+    """The 3D plot takes the column Ye, or the values of Ye.txt for a model with no column Ye."""
+    pytest.importorskip("pyvista")
+    from artistools.inputmodel.plotinitialcomposition import get_3d_tables
+
+    modelfolder = tmp_path / "model"
+    write_3d_model_with_ye_file(modelfolder, columnye)
+
+    with (
+        mock.patch("pyvista.Plotter"),
+        mock.patch.object(
+            at.inputmodel.plotinitialcomposition, "get_3d_tables", side_effect=get_3d_tables, autospec=True
+        ) as mocktables,
+    ):
+        at.inputmodel.plotinitialcomposition.main(argsraw=["Ye", str(modelfolder), "--plot3d", "--print-data"])
+    # the axes of the values are x, y, and z, and the cell ids change x first
+    fileye = np.array([0.4 if cellid in {43, 54} else 0.2 for cellid in range(1, 65)])
+    expectedcells = fileye if columnye is None else np.full(64, columnye)
+    assert np.allclose(mocktables.call_args.args[1], expectedcells.reshape((4, 4, 4), order="F"), rtol=1e-6, atol=0.0)
+
+    # a model with no column Ye and no Ye.txt gave a polars error for the absent column
+    with pytest.raises(ValueError, match=r"no column Ye.*no Ye\.txt"):
+        at.inputmodel.plotinitialcomposition.main(argsraw=["Ye", str(modelpath_3d), "--plot3d"])
+
+
 @pytest.mark.parametrize(
     ("change", "match"),
     [
@@ -5727,16 +5977,20 @@ def test_reduction_and_downscale_write_the_format_version_of_the_prompt(
         assert np.allclose(yevalues, 0.49, rtol=1e-6, atol=0.0)
 
     # sn3d stops for a Ye.txt beside a model.txt of version 2, thus the file is not of the model. The reduction and
-    # the downscale gave its values to the new model
+    # the downscale gave its values to the new model. The model has the column Ye, thus they now ignore the file
     (version2folder / "Ye.txt").write_text("1\n0 0.9\n", encoding="utf-8")
     staleyecommands: list[dict[str, t.Any]] = [
         {"argsraw": [], "dimensionreduce": 1, "outputfile": tmp_path / "reducedfromstale", "force": True},
         {**downscaleargs, "outputfile": tmp_path / "smallfromstale"},
     ]
+    capsys.readouterr()
     for commandargs in staleyecommands:
-        with pytest.raises(SystemExit):
-            at.inputmodel.makeartismodel.main(**commandargs, modelpath=[version2folder], format_version=2)
-        assert "but the model.txt of" in capsys.readouterr().err
+        at.inputmodel.makeartismodel.main(**commandargs, modelpath=[version2folder], format_version=2)
+        assert "ignores" in capsys.readouterr().out
+    for fromstalefolder in (next((tmp_path / "reducedfromstale").iterdir()), tmp_path / "smallfromstale"):
+        yevalues = at.inputmodel.scan_modeldata(fromstalefolder)[0].filter(pl.col("rho") > 0).collect()["Ye"].to_numpy()
+        assert yevalues.size > 0
+        assert np.allclose(yevalues, 0.49, rtol=1e-6, atol=0.0)
     (version2folder / "Ye.txt").unlink()
 
     # a Ye.txt in the output folder of a small model of version 1 is of a different model, thus the command stops
@@ -5745,6 +5999,62 @@ def test_reduction_and_downscale_write_the_format_version_of_the_prompt(
         at.inputmodel.makeartismodel.main(
             **downscaleargs, modelpath=[version2folder], format_version=1, outputfile=tmp_path / "small1"
         )
+
+
+def test_downscale_remaps_the_particle_contributions_with_the_cell_masses(tmp_path: Path) -> None:
+    """The downscale gives each coarse cell the particle contributions of its fine cells.
+
+    The weight of each fine cell is its mass. The downscale wrote no gridcontributions.txt. A new output folder thus
+    had no gridcontributions.txt, and an output folder of an earlier model kept the file of that model.
+    """
+    lzdfmodel, modelmeta = get_empty_3d_model(ncoordgrid=4, vmax=1.0e9, t_model_init_days=1.0)
+    # the fine cells 1 and 2 are the only cells with mass in the coarse cell of the corner. Cell 2 has three times the
+    # mass of cell 1. Cell 9 is two cells along y from cell 1, and cell 33 is two cells along z
+    finecelldensities = {1: 1.0e-10, 2: 3.0e-10, 9: 1.0e-10, 33: 1.0e-10}
+    dfmodel = lzdfmodel.collect().with_columns(
+        rho=pl.col("inputcellid").replace_strict(finecelldensities, default=0.0, return_dtype=pl.Float64),
+        X_Fegroup=pl.lit(1.0),
+        X_Ni56=pl.lit(1.0),
+    )
+    sourcefolder = tmp_path / "source"
+    at.inputmodel.save_modeldata(
+        dfmodel,
+        outpath=sourcefolder,
+        modelmeta=modelmeta,
+        dfelabundances=pl.DataFrame({"inputcellid": dfmodel["inputcellid"], "X_Ni": 1.0}),
+    )
+    contributionspath = sourcefolder / "gridcontributions.txt"
+    contributionstext = "particleid cellindex frac_of_cellmass\n7 1 1.0\n8 2 1.0\n9 9 1.0\n10 33 1.0\n"
+    contributionspath.write_text(contributionstext, encoding="utf-8")
+
+    downscaleargs: dict[str, t.Any] = {"argsraw": [], "downscale3dgrid": True, "outputgridsize": 2, "force": True}
+    # the coarse cells along x, y, and z from the corner have the indices 1, 2, and 4 after the first cell id
+    for formatversion, firstcellid in ((1, 1), (2, 0)):
+        smallfolder = tmp_path / f"small{formatversion}"
+        at.inputmodel.makeartismodel.main(
+            **downscaleargs, modelpath=[sourcefolder], format_version=formatversion, outputfile=smallfolder
+        )
+        dfcontribs = at.inputmodel.rprocess_from_trajectory.get_gridparticlecontributions(smallfolder)
+        assert dfcontribs["particleid"].to_list() == [7, 8, 9, 10]
+        assert dfcontribs["cellindex"].to_list() == [firstcellid, firstcellid, firstcellid + 2, firstcellid + 4]
+        assert dfcontribs["frac_of_cellmass"].to_list() == pytest.approx([0.25, 0.75, 1.0, 1.0], rel=1e-6)
+
+    # a cellindex that model.txt does not hold shows a file of a different model, and the remap dropped its row
+    contributionspath.write_text(f"{contributionstext}11 65 1.0\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"the cellindex of 1 of its rows is not a cell id of model\.txt, e\.g\. 65"):
+        at.inputmodel.makeartismodel.main(**downscaleargs, modelpath=[sourcefolder], outputfile=tmp_path / "small3")
+    assert not list((tmp_path / "small3").iterdir())
+
+    # a count of 3 cells does not divide the 4 cells of the model, and -2 passed the earlier check
+    for outputgridsize in (3, -2):
+        gridsizeargs: dict[str, t.Any] = downscaleargs | {"outputgridsize": outputgridsize}
+        with pytest.raises(ValueError, match="must divide the 4 cells"):
+            at.inputmodel.makeartismodel.main(**gridsizeargs, modelpath=[sourcefolder], outputfile=tmp_path / "small3")
+
+    # the gridcontributions.txt of the earlier model does not agree with the cells of a model from a source with none
+    contributionspath.unlink()
+    at.inputmodel.makeartismodel.main(**downscaleargs, modelpath=[sourcefolder], outputfile=tmp_path / "small1")
+    assert not list((tmp_path / "small1").glob("gridcontributions.txt*"))
 
 
 def test_version_2_edges_of_a_cartesian_grid_must_have_equal_steps() -> None:
