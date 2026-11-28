@@ -10,10 +10,14 @@ import polars as pl
 from artistools.constants import day_to_s
 from artistools.constants import km_to_cm
 from artistools.inputmodel.core import LOGRHO_FROM_RHO
+from artistools.inputmodel.core import MODEL_FILE_NAMES
+from artistools.inputmodel.core import require_no_ye_file_of_earlier_model
 from artistools.inputmodel.core import save_initelemabundances
 from artistools.inputmodel.core import save_modeldata
 from artistools.inputmodel.core import scan_initelemabundances
 from artistools.inputmodel.core import scan_modeldata
+from artistools.inputmodel.core import with_ye_of_column_or_yefile
+from artistools.inputmodel.rprocess_from_trajectory import delete_gridparticlecontributions
 from artistools.misc import addarg_darkmode
 from artistools.misc import addarg_data_output
 from artistools.misc import addarg_force
@@ -57,7 +61,8 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
     """Convert abundances.txt and model.txt from a 3D model to a one-dimensional slice."""
     args = parse_cli_args(addargs, main.__doc__, args, argsraw, kwargs)
 
-    confirm_overwrite([args.outputfile], ("model.txt", "abundances.txt"), force=args.force)
+    # the slice deletes the gridcontributions.txt of an earlier model, thus the prompt also names that file
+    confirm_overwrite([args.outputfile], MODEL_FILE_NAMES, force=args.force)
     Path(args.outputfile).mkdir(parents=True, exist_ok=True)
 
     dict3dcellidto1dcellid, xlist, ylists = slice_3dmodel(args.modelpath, args.outputfile, args.axis)
@@ -74,7 +79,13 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
 def slice_3dmodel(
     inputfolder: Path | str, outputfolder: Path | str, chosenaxis: str
 ) -> tuple[dict[int, int], list[float], list[list[float]]]:
-    """Write a 1D model.txt from the cells along chosenaxis, and return the 3D-to-1D cell id map and plot data."""
+    """Write a 1D model.txt of the cells along chosenaxis. Return the 3D-to-1D map of cell ids and the plot data.
+
+    The 1D model has format version 1, and its column Ye holds the electron fractions of the 3D model. sn3d reads
+    a Ye.txt in the output folder after model.txt, thus the function stops for such a file of an earlier model. The 1D
+    model gets no gridcontributions.txt, thus the function deletes the file of an earlier model in the output folder.
+    """
+    require_no_ye_file_of_earlier_model(Path(outputfolder), inputfolder)
     dfmodel3d, modelmeta3d = scan_modeldata(inputfolder)
     if get_model_coordinates(modelmeta3d) != "cartesian3d":
         msg = (
@@ -82,6 +93,7 @@ def slice_3dmodel(
             " model with 3D Cartesian coordinates"
         )
         raise ValueError(msg)
+    dfmodel3d = with_ye_of_column_or_yefile(dfmodel3d, inputfolder, modelmeta3d)
     t_model_s = modelmeta3d["t_model_init_days"] * day_to_s
     wid_init = modelmeta3d["wid_init"]
 
@@ -121,6 +133,7 @@ def slice_3dmodel(
             f"slice of a 3D model along the positive {chosenaxis} axis",
         ],
     )
+    delete_gridparticlecontributions(Path(outputfolder))
 
     ylists = [dfslice[col].to_list() for col in ("rho", "X_Ni56", "X_Co56")]
     return dict3dcellidto1dcellid, dfslice["vel_r_max_kmps"].to_list(), ylists

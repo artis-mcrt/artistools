@@ -12,14 +12,16 @@ import polars as pl
 import polars.selectors as cs
 
 from artistools.constants import day_to_s
-from artistools.inputmodel.core import find_ye_file
-from artistools.inputmodel.core import get_model_input_folder
+from artistools.inputmodel.core import get_gridcontributions_folder
+from artistools.inputmodel.core import remap_gridcontributions
 from artistools.inputmodel.core import require_no_ye_file_of_earlier_model
-from artistools.inputmodel.core import require_no_ye_file_of_version_2_model
 from artistools.inputmodel.core import save_modeldata
 from artistools.inputmodel.core import scan_initelemabundances
 from artistools.inputmodel.core import scan_modeldata
-from artistools.inputmodel.core import with_ye_of_yefile
+from artistools.inputmodel.core import with_ye_of_column_or_yefile
+from artistools.inputmodel.rprocess_from_trajectory import delete_gridparticlecontributions
+from artistools.inputmodel.rprocess_from_trajectory import get_gridparticlecontributions_or_none
+from artistools.inputmodel.rprocess_from_trajectory import save_gridparticlecontributions
 from artistools.misc import require_cartesian3d_model
 from artistools.plottools import save_figure
 from artistools.plottools import set_mpl_style
@@ -61,6 +63,48 @@ def downscaled_columns(
     ]
 
 
+def get_downscale_cell_map(
+    dfmodel: pl.DataFrame, grid: int, merge: int, finecellvolume: float, firstinputcellid: int
+) -> pl.DataFrame:
+    """Return the inputcellid and mass_g of each fine cell, and the out_inputcellid and out_mass_g of its coarse cell.
+
+    remap_gridcontributions reads this table. The rows of dfmodel are the fine cells, and x varies fastest. Each fine
+    cell has one row, thus a join on inputcellid keeps the row count of the particle contributions.
+    """
+    smallgrid = grid // merge
+    finecellindex = pl.int_range(pl.len(), dtype=pl.Int64)
+    coarsecellindex = (
+        (finecellindex % grid) // merge
+        + smallgrid * ((finecellindex // grid) % grid // merge)
+        + smallgrid**2 * (finecellindex // grid**2 // merge)
+    )
+    return dfmodel.select(
+        pl.col("inputcellid").cast(pl.Int32),
+        mass_g=pl.col("rho").cast(pl.Float64) * finecellvolume,
+        out_inputcellid=(coarsecellindex + firstinputcellid).cast(pl.Int32),
+    ).with_columns(out_mass_g=pl.col("mass_g").sum().over("out_inputcellid"))
+
+
+def require_contribution_cells_in_model(
+    dfgridcontributions: pl.DataFrame, dfmodel: pl.DataFrame, modelpath: Path
+) -> None:
+    """Stop for a gridcontributions.txt with a cellindex that is not a cell id of the model.
+
+    Such a file is of a different model, or its cell ids start at a different number. The remap gives no coarse cell
+    to such a row, thus the small model does not get the row.
+    """
+    dfunknowncells = dfgridcontributions.select(pl.col("cellindex").cast(pl.Int32)).join(
+        dfmodel.select(cellindex=pl.col("inputcellid").cast(pl.Int32)), on="cellindex", how="anti"
+    )
+    if not dfunknowncells.is_empty():
+        msg = (
+            f"The gridcontributions.txt of {modelpath}: the cellindex of {dfunknowncells.height} of its rows is not a"
+            f" cell id of model.txt, e.g. {dfunknowncells['cellindex'].min()}. The cellindex values must be the cell"
+            " ids of model.txt"
+        )
+        raise ValueError(msg)
+
+
 def get_downscale_outputfolder(modelpath: Path | str, outputgridsize: int, outputfolder: Path | str | None) -> Path:
     """Return the output folder of a downscaled model, which is a subfolder of the model if the caller gives none."""
     return Path(modelpath, f"downscale_{outputgridsize}^3") if outputfolder is None else Path(outputfolder)
@@ -79,36 +123,44 @@ def make_downscaled_3d_grid(
     Should be same as downscale_3d_grid.pro. args gives the options of the diagnostic plot, e.g. --darkmode.
     formatversion is the format version of the small model.txt, and None keeps the version of the model.
 
-    The small model gets the electron fractions of the Ye.txt of the model in its column Ye, because sn3d takes them
-    for the model and Ye.txt has the cells of the model. For a small model of version 1, the function stops for a
-    Ye.txt in the output folder, because that file is of a different model.
+    The small model keeps the column Ye of the model. A model with no column Ye gives the electron fractions of its
+    Ye.txt to the column Ye of the small model, because Ye.txt has the cells of the model. For a small model of
+    version 1, the function stops for a Ye.txt in the output folder, because that file is of a different model.
+
+    The small model gets the gridcontributions.txt of the model with the coarse cells. A model with no
+    gridcontributions.txt gives a small model with no such file. Thus the function deletes the file of an earlier
+    model in the output folder.
     """
     modelpath = Path(modelpath)
 
     pldfmodel, modelmeta = scan_modeldata(modelpath)
     require_cartesian3d_model(modelmeta, "The merge of cells to a smaller grid needs", "Give a 3D Cartesian model")
+    grid = int(modelmeta["ncoordgridx"])
+    if outputgridsize <= 0 or grid % outputgridsize != 0:
+        msg = (
+            f"The output grid has {outputgridsize} cells on each axis, but this count must divide the {grid} cells on"
+            f" each axis of the model in {modelpath}"
+        )
+        raise ValueError(msg)
     if formatversion is None:
         formatversion = int(modelmeta.get("formatversion", 1))
     outputfolder = get_downscale_outputfolder(modelpath, outputgridsize, outputfolder)
     if formatversion == 1:
         require_no_ye_file_of_earlier_model(outputfolder, modelpath)
-    sourcefolder = get_model_input_folder(modelpath)
-    yefilepath = find_ye_file(sourcefolder)
-    require_no_ye_file_of_version_2_model(yefilepath, modelmeta, sourcefolder)
-    if yefilepath is not None:
-        # Ye.txt has the cells of the source model, thus the small model gets its values in the column Ye of model.txt
-        pldfmodel = with_ye_of_yefile(pldfmodel.collect(), yefilepath).lazy()
+    # the Ye.txt of a model with no column Ye has the cells of the source model, thus the small model gets its values
+    # in the column Ye of model.txt
+    pldfmodel = with_ye_of_column_or_yefile(pldfmodel, modelpath, modelmeta)
     # save_modeldata also writes Ye, q, and tracercount, thus the downscaled model must keep them
     modelcolnames = pldfmodel.collect_schema().names()
     massweightedcols = [col for col in ("Ye", "q") if col in modelcolnames]
     summedcols = [col for col in ("tracercount",) if col in modelcolnames]
-    dfmodel = pldfmodel.select("rho", cs.starts_with("X_"), *massweightedcols, *summedcols).collect()
+    dfmodel = pldfmodel.select("inputcellid", "rho", cs.starts_with("X_"), *massweightedcols, *summedcols).collect()
     dfelemabund = scan_initelemabundances(modelpath=modelpath).collect()
+    dfgridcontributions = get_gridparticlecontributions_or_none(get_gridcontributions_folder(modelpath))
+    if dfgridcontributions is not None:
+        require_contribution_cells_in_model(dfgridcontributions, dfmodel, modelpath)
 
-    grid = int(modelmeta["ncoordgridx"])
     smallgrid = outputgridsize
-
-    assert grid % smallgrid == 0
     merge = grid // smallgrid
 
     outputfolder.mkdir(exist_ok=True)
@@ -155,6 +207,15 @@ def make_downscaled_3d_grid(
         downscaled_columns(dfelemabund, elemcolnames, grid, massweightedmean)
     )
 
+    dfgridcontributions_small = None
+    if dfgridcontributions is not None:
+        print(
+            "  gridcontributions.txt: the mass fraction of a particle in a coarse cell is the mean of its mass"
+            " fractions in the fine cells. The weight of each fine cell is its mass."
+        )
+        dfcellmap = get_downscale_cell_map(dfmodel, grid, merge, (2 * xmax / grid) ** 3, firstinputcellid)
+        dfgridcontributions_small = remap_gridcontributions(dfgridcontributions, dfcellmap).collect()
+
     modelmeta_small = modelmeta | {
         "formatversion": formatversion,
         "npts_model": smallgrid**3,
@@ -174,6 +235,10 @@ def make_downscaled_3d_grid(
         dfelabundances=dfelemabund_small,
         deletecellidfiles=True,
     )
+    if dfgridcontributions_small is not None:
+        save_gridparticlecontributions(dfgridcontributions_small, outputfolder / "gridcontributions.txt")
+    else:
+        delete_gridparticlecontributions(outputfolder)
 
     if plot:
         print("Making diagnostic plot")
