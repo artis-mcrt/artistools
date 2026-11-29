@@ -165,6 +165,7 @@ def test_transitions_distribute_the_superlevel_population(temperature: float) ->
         vardict={"Te": 5000.0, "T_exc": temperature},
         figure_title="",
         dfnltepops=nltepops,
+        modelgridindex=2,
     )
     transitions = pl.DataFrame({"upper": [1, 2, 3], "flux_factor": [2.0, 3.0, 4.0], "upper_pop_Te": [1.0, 1.0, 1.0]})
     result = at.plottransitions.add_nlte_pop(transitions, levels, conditions, (26, 2))
@@ -203,6 +204,7 @@ def test_transition_superlevel_uses_only_the_kept_levels(tmp_path: Path) -> None
         vardict={"Te": 5000.0, "T_exc": 5000.0},
         figure_title="",
         dfnltepops=nltepops,
+        modelgridindex=0,
     )
     assert keptlevels.height == 2
     transitions = pl.DataFrame({"upper": [1], "flux_factor": [1.0], "upper_pop_Te": [1.0]})
@@ -263,3 +265,36 @@ def test_transitions_of_an_ion_with_no_nlte_row_take_the_ion_density_estimator(t
 
     nickel = at.plottransitions.add_nlte_pop(transitions.head(1), levels, conditions, (28, 2))
     assert nickel["upper_pop_nlte"].to_list() == [1.0]
+
+
+def test_transitions_of_an_lte_timestep_take_the_ion_density_estimators(tmp_path: Path) -> None:
+    """Each ion of a cell at an LTE timestep takes the LTE populations of its nnion_ estimator at T_exc.
+
+    ARTIS writes no NLTE row in an LTE timestep, and the command stopped with "No NLTE populations". A later timestep
+    with no NLTE row still stops, because the NLTE output then lacks data.
+    """
+    # the NLTE file of a run with only LTE timesteps holds only its header line, thus each column is text
+    headeronly = pl.DataFrame(schema=dict.fromkeys(["modelgridindex", "Z", "ion_stage", "level", "n_NLTE"], pl.String))
+    estimators = {"Te": 5000.0, "TR": 6000.0, "TJ": 8000.0, "nnion_Fe_II": 100.0}
+    ltecell = at.plottransitions.CellConditions(
+        modelgridindex=3, timestep=1, time_days=1.0, velocity=1000.0, estimators=estimators
+    )
+    nltecell = at.plottransitions.CellConditions(
+        modelgridindex=3, timestep=10, time_days=5.0, velocity=1000.0, estimators=estimators
+    )
+    with (
+        mock.patch.object(at.plottransitions, "read_nltepops", return_value=headeronly),
+        mock.patch.object(at.plottransitions, "get_num_lte_timesteps", return_value=10),
+    ):
+        conditions = at.plottransitions.get_model_conditions(tmp_path, ltecell, [(26, 2)], [])
+        with pytest.raises(SystemExit):
+            at.plottransitions.get_model_conditions(tmp_path, nltecell, [(26, 2)], [])
+    assert conditions.ionpopdict == pytest.approx({(26, 2): 100.0})
+
+    levels = pl.DataFrame({"levelindex": [0, 1, 2], "g": [10.0, 8.0, 6.0], "energy_ev": [0.0, 0.1, 1.0]})
+    transitions = pl.DataFrame({"upper": [1, 2], "flux_factor": [0.1, 1.0], "upper_pop_Te": [1.0, 1.0]})
+    result = at.plottransitions.add_nlte_pop(transitions, levels, conditions, (26, 2))
+    # the model has no artisoptions.h, thus T_exc is Te
+    boltzmann = levels["g"].to_numpy() * np.exp(-levels["energy_ev"].to_numpy() / K_B_ev_per_K / 5000.0)
+    ltepops = 100.0 * boltzmann / boltzmann.sum()
+    assert result["upper_pop_nlte"].to_numpy() == pytest.approx(ltepops[1:], rel=1e-12, abs=0.0)

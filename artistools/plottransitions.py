@@ -31,6 +31,8 @@ from artistools.lines import addarg_excitationtemperature
 from artistools.lines import get_excitation_temperature_column
 from artistools.lines import get_opacity_atomic_data
 from artistools.lines.linecontributions import get_ion_populations
+from artistools.lines.linecontributions import get_num_lte_timesteps
+from artistools.lines.linecontributions import NLTEPOPS_SCHEMA
 from artistools.lines.linecontributions import warn_about_autoionising_levels
 from artistools.misc import addarg_axislimits
 from artistools.misc import addarg_darkmode
@@ -412,7 +414,8 @@ class PlotConditions:
     """The populations, the temperatures, and the title that one plot of transitions needs.
 
     A temperature name of "NOTEMPNLTE" selects the level populations of ARTIS in place of an LTE calculation. An ion
-    with no NLTE row then takes the LTE populations of its nnion_ estimator at T_exc.
+    with no NLTE row then takes the LTE populations of its nnion_ estimator at T_exc. dfnltepops holds the NLTE rows
+    of the cell modelgridindex, and it can be empty.
     """
 
     ionpopdict: Mapping[tuple[int, int], float]
@@ -420,6 +423,7 @@ class PlotConditions:
     vardict: Mapping[str, float]
     figure_title: str
     dfnltepops: pl.DataFrame | None = None
+    modelgridindex: int | None = None
 
 
 # the ions that the plot shows, in order. The commented lines are other ions that a user can select in place of these
@@ -477,12 +481,20 @@ def get_model_conditions(
     The population of an ion is the sum of its NLTE rows, or its nnion_ estimator for an ion with no NLTE row. Each
     temperature of ltetemperatures gives an LTE series with the ion populations of the cell.
     """
-    # get_ion_populations needs one row for each level, as get_cell_line_inputs of linecontributions gives it
-    dfnltepops = read_nltepops(modelpath, modelgridindex=cell.modelgridindex, timestep=cell.timestep).unique(
-        subset=["modelgridindex", "Z", "ion_stage", "level"], keep="first", maintain_order=True
-    )
-
-    if dfnltepops.is_empty():
+    dfnltepops = read_nltepops(modelpath, modelgridindex=cell.modelgridindex, timestep=cell.timestep)
+    if not dfnltepops.is_empty():
+        # get_ion_populations needs one row for each level, as get_cell_line_inputs of linecontributions gives it
+        dfnltepops = dfnltepops.unique(
+            subset=["modelgridindex", "Z", "ion_stage", "level"], keep="first", maintain_order=True
+        )
+    elif cell.timestep < (numltetimesteps := get_num_lte_timesteps(modelpath)):
+        print_detail(
+            f"Timestep {cell.timestep} is an LTE timestep (input.txt gives {numltetimesteps} LTE timesteps). ARTIS"
+            " writes no NLTE populations for such a timestep (nltepop.cc), thus each ion takes its LTE populations"
+        )
+        # a file with only a header line gives a column of text for each column, thus the frame takes the schema
+        dfnltepops = pl.DataFrame(schema=NLTEPOPS_SCHEMA)
+    else:
         exit_with_error(f"No NLTE populations for cell {cell.modelgridindex} at timestep {cell.timestep}")
 
     T_e = float(cell.estimators["Te"])
@@ -537,6 +549,7 @@ def get_model_conditions(
         },
         figure_title=figure_title,
         dfnltepops=dfnltepops,
+        modelgridindex=cell.modelgridindex,
     )
 
 
@@ -721,11 +734,12 @@ def add_nlte_pop(
 ) -> pl.DataFrame:
     """Add the NLTE population of the upper level, its flux factor, and its departure coefficient."""
     assert conditions.dfnltepops is not None
+    assert conditions.modelgridindex is not None
     dfnltepops_thision = conditions.dfnltepops.filter((pl.col("Z") == ionid[0]) & (pl.col("ion_stage") == ionid[1]))
     levels = pldflevels.select(level=pl.col("levelindex").cast(pl.Int64), g="g", energy_ev="energy_ev")
     neededlevels = levels.filter(pl.col("level").is_in(pldftransitions["upper"].implode()))
     dfcells = pl.DataFrame({
-        "modelgridindex": [conditions.dfnltepops["modelgridindex"][0]],
+        "modelgridindex": [conditions.modelgridindex],
         "T_exc": [conditions.vardict["T_exc"]],
         "nnion": [conditions.ionpopdict[ionid]],
     })
