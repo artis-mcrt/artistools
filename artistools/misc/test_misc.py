@@ -910,6 +910,43 @@ def test_firstexisting_sends_a_str_remote_folder_to_the_host(tmp_path: Path) -> 
     assert hosts == ["testhost"] * 3
 
 
+def test_readers_send_a_str_remote_modelpath_to_the_host() -> None:
+    """A reader must send a str model path of the form host:path to the host, as it sends a Path.
+
+    on_model_host found a remote path only in a Path argument. Thus the reader ran on the client with the str, and it
+    stopped with an error, e.g. the ValueError of check_local_path.
+    """
+    from artistools.lightcurve.core import scan_lightcurve_from_packets
+    from artistools.spectra.core import get_default_radialvelocity_shells
+    from artistools.spectra.core import make_virtual_spectra_summed_file
+    from artistools.spectra.core import scan_spectra_from_packets
+
+    # the model does not exist, thus a reader that runs on the client cannot write a file
+    remotemodel = "testhost:/nonexistent_model"
+    # a str of a different parameter can be a label of the form name:text, thus it must stay a str
+    readers: list[tuple[t.Any, dict[str, t.Any]]] = [
+        (scan_lightcurve_from_packets, {"escape_type": "name:text"}),
+        (scan_spectra_from_packets, {"timelowdays": 1.0, "timehighdays": 2.0}),
+        (make_virtual_spectra_summed_file, {}),
+        (get_default_radialvelocity_shells, {}),
+    ]
+    reply = object()
+    for reader, otherkwargs in readers:
+        with mock.patch.object(remote, "call_on_host", return_value=reply) as mockcall:
+            for modelpath in (remotemodel, Path(remotemodel)):
+                assert reader(modelpath, **otherkwargs) is reply
+                assert reader(modelpath=modelpath, **otherkwargs) is reply
+
+        strpositional, strkeyword, pathpositional, pathkeyword = (call.args for call in mockcall.call_args_list)
+        assert strpositional == pathpositional
+        assert strkeyword == pathkeyword
+        host, _, qualname, serverargs, serverkwargs = strpositional
+        assert (host, qualname) == ("testhost", reader.__qualname__)
+        assert serverargs == (Path("/nonexistent_model"),)
+        assert serverkwargs == otherkwargs
+        assert strkeyword[4] == {"modelpath": Path("/nonexistent_model"), **otherkwargs}
+
+
 def test_get_file_metadata(tmp_path: Path) -> None:
     # r_v is derived from a_v and e_bminusv
     (tmp_path / "rv.txt").write_text("data")
