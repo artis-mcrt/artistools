@@ -227,3 +227,33 @@ def test_comparison_export_stops_when_two_models_have_the_same_identifier(
     assert "Model_high" in errortext
     assert "other_low" not in errortext
     assert not list(outputfolder.iterdir())
+
+
+def test_removal_of_old_comparison_files_follows_the_letter_case_of_the_file_system(tmp_path: Path) -> None:
+    """If the file system ignores the letter case, the export removes an old file of its identifier in any letter case.
+
+    A file system that ignores the letter case keeps the name of an earlier export, e.g. ionfrac_o_Model for the
+    identifier model. The case-sensitive pattern did not match that name, thus the old file stayed. On a case-sensitive
+    file system, Model is a different identifier, and its files must stay.
+    """
+    oldnames = ("phys_Model_artisnebular.txt", "ionfrac_o_Model_artisnebular.txt")
+    for oldname in oldnames:
+        (tmp_path / oldname).write_text("earlier export\n", encoding="utf-8")
+    writtenpath = tmp_path / "phys_model_artisnebular.txt"
+    writtenpath.write_text("this export\n", encoding="utf-8")
+    ignorescase = (tmp_path / "PHYS_MODEL_ARTISNEBULAR.TXT").exists()
+    initialfiles = set(tmp_path.iterdir())
+    # the overwrite question lists these files, thus it must list each file that the export removes
+    questionfiles = set(at.writecomparisondata.get_comparison_files(tmp_path, "model"))
+
+    at.writecomparisondata.remove_obsolete_comparison_files(tmp_path, "model", [writtenpath])
+
+    remainingfiles = list(tmp_path.iterdir())
+    if ignorescase:
+        assert questionfiles == initialfiles
+        # the file system decides which name of the written file stays, thus the test reads it by its export name
+        assert len(remainingfiles) == 1
+        assert writtenpath.read_text(encoding="utf-8") == "this export\n"
+    else:
+        assert questionfiles == {writtenpath}
+        assert {path.name for path in remainingfiles} == {*oldnames, writtenpath.name}

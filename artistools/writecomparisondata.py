@@ -1,7 +1,7 @@
 """Tools to get artis output in the required format for the code comparison workshop."""
 
 import argparse
-import glob
+import contextlib
 import math
 import re
 import typing as t
@@ -31,7 +31,7 @@ from artistools.lightcurve import scan_lightcurve
 from artistools.misc import addarg_force
 from artistools.misc import addarg_modelpath
 from artistools.misc import addarg_output
-from artistools.misc import confirm_overwrite_matches
+from artistools.misc import confirm_overwrite_of_files
 from artistools.misc import exit_with_error
 from artistools.misc import get_timestep_times
 from artistools.misc import normalize_path_list
@@ -370,19 +370,39 @@ def write_comparison_files(
     return writtenpaths
 
 
+def get_comparison_files(outputfolder: Path, model_id: str) -> dict[Path, str]:
+    """Return each code comparison file of the model identifier in the folder, with the name that the export gives it.
+
+    The pattern accepts only the names that the export writes. The identifier holds no underscore, thus a file of a
+    different identifier does not match, e.g. phys_testmodelb_artisnebular.txt for testmodel. A file system that ignores
+    the letter case keeps the name of an earlier export, e.g. phys_Model for the identifier model. Thus the pattern
+    ignores the letter case, and the file system decides if the export name opens the same file.
+    """
+    comparisonfilename = re.compile(
+        rf"(edep|lbol_edep|phys|spectra|ionfrac_[a-z]+)_{re.escape(model_id)}_artisnebular\.txt", re.IGNORECASE
+    )
+    comparisonfiles: dict[Path, str] = {}
+    for path in sorted(outputfolder.iterdir()):
+        if (match := comparisonfilename.fullmatch(path.name)) is None or not path.is_file():
+            continue
+        exportname = f"{match[1].lower()}_{model_id}_artisnebular.txt"
+        # on a case-sensitive file system, a name in a different letter case is the file of a different identifier
+        with contextlib.suppress(FileNotFoundError):
+            if path.with_name(exportname).samefile(path):
+                comparisonfiles[path] = exportname
+
+    return comparisonfiles
+
+
 def remove_obsolete_comparison_files(outputfolder: Path, model_id: str, writtenpaths: Sequence[Path]) -> None:
     """Remove each code comparison file of the model identifier that the export did not write.
 
     An earlier export can give an element or a quantity that this export does not give. A reader then takes that file
-    as a result of this export. The pattern accepts only the names that the export writes. The identifier holds no
-    underscore, thus a file of a different identifier stays, e.g. phys_testmodelb_artisnebular.txt for testmodel.
+    as a result of this export.
     """
-    comparisonfilename = re.compile(
-        rf"(?:edep|lbol_edep|phys|spectra|ionfrac_[a-z]+)_{re.escape(model_id)}_artisnebular\.txt"
-    )
     writtennames = {path.name for path in writtenpaths}
-    for path in sorted(outputfolder.iterdir()):
-        if path.name not in writtennames and comparisonfilename.fullmatch(path.name) and path.is_file():
+    for path, exportname in get_comparison_files(outputfolder, model_id).items():
+        if exportname not in writtennames:
             path.unlink()
             print(f"Removed {path}, which an earlier export wrote and this export did not write")
 
@@ -428,11 +448,9 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
         )
 
     args.outputfile.mkdir(parents=True, exist_ok=True)
-    # each file name holds the model and a quantity, e.g. phys_<model>_artisnebular.txt
-    # a folder name can hold a character of a glob pattern, e.g. "[", thus the pattern takes the name as text.
-    # The export also removes the old files of each identifier that it does not write, and this question covers them
-    confirm_overwrite_matches(
-        args.outputfile, [f"*_{glob.escape(model_id)}_artisnebular.txt" for model_id in modelids], force=args.force
+    # the export overwrites or removes each code comparison file of its identifiers, thus the question lists these files
+    confirm_overwrite_of_files(
+        [path for model_id in modelids for path in get_comparison_files(args.outputfile, model_id)], force=args.force
     )
 
     for modelpath, model_id in zip(modelpathlist, modelids, strict=True):
