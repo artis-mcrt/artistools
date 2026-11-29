@@ -152,9 +152,10 @@ These options and commands describe a run:
   `FIRST_NLTE_RADFIELD_TIMESTEP`. For an older model, also try each older name.
 - `at.logs.read_time_taken(at.logs.get_logfiles(Path(modelpath), None))` gives the time of each part of
   each time step, from the logs `output_*.txt`.
-- `artistools logsummary <modelpath>` counts the warnings and the errors of the logs by kind, with their time steps and
-  the number of cells. Each rank logs the cells that it updates, thus `--ranks all` or `--modelgridindex <cell>` reads
-  more logs. Use it to explain an odd value, e.g. a cell at `MAXTEMP`.
+- `artistools logsummary <modelpath>` counts the warnings and the errors in the logs of all the ranks, by kind of
+  message. For each kind, it gives the time steps, the number of ranks, and the number of cells. It also reads the logs
+  in `logfiles.tar.zst`. Each rank logs the cells that it updates, thus `--modelgridindex <cell>` reads only the logs of
+  the ranks of that cell. Use it to explain an odd value, e.g. a cell at `MAXTEMP`.
 - `artistools corehours <modelpath> --output-format json` gives the core hours of each run and their sum, from the rank-0 logs. A run
   that stopped early gets an estimate from the timestamps of its log.
 - The log `output_0-0.txt` holds the messages of ARTIS for each time step. Search it for a message, e.g. a warning.

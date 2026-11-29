@@ -184,9 +184,9 @@ def get_log_summary_html(modelfolder: Path) -> str:
         else:
             lognamestext = ", ".join(html.escape(logname) for logname in lognames)
             methodtext = (
-                f"<p>The output of <code>artistools logsummary</code>. The table counts the warnings and the errors"
-                f" in {len(lognames)} logs of rank 0, one log for each run folder: {lognamestext}. A kind of message is"
-                " its text with each number replaced by N.</p>\n"
+                f"<p>The output of <code>artistools logsummary --ranks 0</code>. The table counts the warnings and the"
+                f" errors in {len(lognames)} logs of rank 0, one log for each job folder: {lognamestext}. A kind of"
+                " message is its text with each number replaced by N.</p>\n"
             )
             parts.extend((
                 methodtext,

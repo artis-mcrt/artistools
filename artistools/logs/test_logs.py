@@ -192,6 +192,49 @@ def test_logsummary_all_ranks_reads_the_ranks_of_each_run(
     assert sorted(dfsummary["level"].to_list()) == ["error", "warning"]
 
 
+def test_logsummary_reads_the_logs_in_the_archive(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], read_data_file: Callable[[Path | io.StringIO], pl.DataFrame]
+) -> None:
+    """A finished model keeps most of its logs only in logfiles.tar.zst, and the command read only the rank-0 logs.
+
+    tar_rm_logs.sh of ARTIS archives each log of a job folder, and then it removes each log except the rank-0 log. Thus
+    the rank-0 log is also in the archive, and it must count one time.
+    """
+    import tarfile
+
+    import artistools.__main__
+    from artistools.misc import get_decompress_open
+
+    stagingfolder = tmp_path / "staging" / "job_from_ts0000"
+    stagingfolder.mkdir(parents=True)
+    logtext = "timestep 0: time before update grid 0.1 (tstart + tdelta/2) 2.0 days\n[warning] cell 5 is cold\n"
+    (stagingfolder / "output_0-0.txt").write_text(logtext, encoding="utf-8")
+    (stagingfolder / "output_2-0.txt").write_text(logtext, encoding="utf-8")
+    # exspec-after.sh compresses a large log before tar_rm_logs.sh archives it, and a small log stays plain
+    with get_decompress_open(".zst")(stagingfolder / "output_1-0.txt.zst", "wt") as flog:
+        flog.write(logtext)
+    tarbytes = io.BytesIO()
+    with tarfile.open(fileobj=tarbytes, mode="w") as archive:
+        archive.add(stagingfolder, arcname="./job_from_ts0000")
+
+    modelfolder = tmp_path / "model"
+    (modelfolder / "job_from_ts0000").mkdir(parents=True)
+    shutil.copy(modelpath / "input.txt", modelfolder / "input.txt")
+    shutil.copy(stagingfolder / "output_0-0.txt", modelfolder / "job_from_ts0000" / "output_0-0.txt")
+    with get_decompress_open(".zst")(modelfolder / "logfiles.tar.zst", "wb") as farchive:
+        farchive.write(tarbytes.getvalue())
+
+    artistools.__main__.main(argsraw=["logsummary", str(modelfolder), "--quiet"])
+    dfsummary = read_data_file(io.StringIO(capsys.readouterr().out))
+    assert dfsummary.select("count", "ranks", "cells").rows() == [(3, 3, 1)]
+
+    artistools.__main__.main(argsraw=["logsummary", str(modelfolder), "-ranks", "1-3", "--quiet"])
+    captured = capsys.readouterr()
+    assert read_data_file(io.StringIO(captured.out)).select("count", "ranks").rows() == [(2, 2)]
+    # the archive holds the logs of the ranks 1 and 2, thus the warning names rank 3 alone
+    assert "job_from_ts0000 has no log of the ranks 3," in captured.err
+
+
 def test_logsummary_cell_reads_the_rank_of_the_cell_in_each_run(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], read_data_file: Callable[[Path | io.StringIO], pl.DataFrame]
 ) -> None:

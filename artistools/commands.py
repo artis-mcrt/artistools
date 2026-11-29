@@ -477,8 +477,11 @@ subcommandtree: CommandTree = {
     "logsummary": CommandSpec(
         "logs.logsummary",
         helptext="Count the warnings and the errors in the logs of an ARTIS model, by kind of message.",
-        note="Each rank logs the cells that it updates, thus --ranks and --modelgridindex select the logs to read.",
-        examples=((". --ranks all", "the warnings and the errors in the logs of all the ranks"),),
+        note=(
+            "The command reads the log of each rank in each job folder or in logfiles.tar.zst. Each rank logs the cells"
+            " that it updates, thus --ranks and --modelgridindex select the logs to read."
+        ),
+        examples=((". --ranks 0", "the warnings and the errors in the logs of rank 0 alone"),),
         exampletestfolder="test-classicmode_3d",
     ),
     "makevpktinput": CommandSpec(
