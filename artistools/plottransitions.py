@@ -2,6 +2,7 @@
 
 import argparse
 import dataclasses as dc
+import itertools
 import typing as t
 from collections.abc import Mapping
 from collections.abc import Sequence
@@ -410,7 +411,8 @@ class CellConditions:
 class PlotConditions:
     """The populations, the temperatures, and the title that one plot of transitions needs.
 
-    A temperature name of "NOTEMPNLTE" selects the NLTE populations in place of an LTE calculation.
+    A temperature name of "NOTEMPNLTE" selects the level populations of ARTIS in place of an LTE calculation. An ion
+    with no NLTE row then takes the LTE populations of its nnion_ estimator at T_exc.
     """
 
     ionpopdict: Mapping[tuple[int, int], float]
@@ -513,6 +515,12 @@ def get_model_conditions(
         (Z, ion_stage): float(n_NLTE)
         for Z, ion_stage, n_NLTE in dfnltepops.group_by("Z", "ion_stage").agg(pl.col("n_NLTE").sum()).iter_rows()
     }
+    if ionswithoutnlterows := [ion for ion in ionlist if ion not in nltepopsumofion]:
+        strions = ", ".join(itertools.starmap(get_ionstring, ionswithoutnlterows))
+        print_detail(
+            "In the NLTE series, each ion with no NLTE row in the cell takes the LTE populations of its nnion_"
+            f" estimator: {strions}"
+        )
     return PlotConditions(
         ionpopdict={
             (Z, ion_stage): nltepopsumofion.get(

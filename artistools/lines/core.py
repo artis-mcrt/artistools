@@ -314,9 +314,9 @@ def get_excitation_temperature_column(
     hasexctemperatureoption=False, thus the warning does not tell the user to give that option.
     """
     if selection != "auto":
-        column, reason = selection, f"--exctemperature {selection}"
+        column, reason = selection, f"The option --exctemperature {selection} selects this temperature"
     elif (usestj := get_artis_excitation_uses_tj(modelpath)) is None:
-        column, reason = "Te", "the default"
+        column, reason = "Te", "Te is the default"
         print_warning(
             "The artisoptions.h of the model gives no LTEPOP_EXCITATION_USE_TJ, thus the level populations take Te."
             + (
@@ -327,9 +327,12 @@ def get_excitation_temperature_column(
         )
     else:
         column = "TJ" if usestj else "Te"
-        reason = f"ARTIS used it, because artisoptions.h sets LTEPOP_EXCITATION_USE_TJ = {str(usestj).lower()}"
+        reason = (
+            f"ARTIS used this temperature, because artisoptions.h sets LTEPOP_EXCITATION_USE_TJ = {str(usestj).lower()}"
+        )
 
-    print_detail(f"{usetext} T_exc = {column}, {EXCITATIONTEMPERATURE_NAMES[column]} of each cell ({reason})")
+    # the reason is a sentence of its own, thus each sentence of the log line has a maximum of 25 words
+    print_detail(f"{usetext} T_exc = {column}, {EXCITATIONTEMPERATURE_NAMES[column]} of each cell. {reason}")
     return column
 
 

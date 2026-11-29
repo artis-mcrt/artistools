@@ -5822,11 +5822,16 @@ def test_averageexcitation_takes_the_excitation_temperature_of_artis(
     })
 
     capsys.readouterr()
+    temperaturecolumn = plotestimators.get_averageexcitation_temperature_column(
+        tmp_path, [["Te"], [["averageexcitation", ["Fe II"]]]]
+    )
+    assert temperaturecolumn == ("TJ" if excitationusestj == "true" else "Te")
     settings: plotestimators.SubplotSettings = {}
-    (plan,) = plotestimators.get_average_excitation_plans(settings, ["Fe II"], [0], [0], estimators, tmp_path)
+    (plan,) = plotestimators.get_average_excitation_plans(
+        settings, ["Fe II"], [0], [0], estimators, tmp_path, temperaturecolumn
+    )
     avgexc = plan.dfseries.collect()["yvalue"].item()
 
-    temperaturecolumn = "TJ" if excitationusestj == "true" else "Te"
     superlevelfactors = np.array(g[1:]) * np.exp(
         -(np.array(energies_ev[1:]) - energies_ev[1]) / at.constants.K_B_ev_per_K / temperatures[temperaturecolumn]
     )

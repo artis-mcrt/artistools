@@ -1908,9 +1908,11 @@ def get_averageexcitation(
 def superlevel_energy(dfsuperlevel: pl.DataFrame, dflevels: pl.DataFrame, groupcols: list[str]) -> pl.DataFrame:
     """Return the energy the superlevel population contributes, Boltzmann-distributed at T_exc.
 
-    The Boltzmann factors take the energy above the lowest level of the superlevel, as superlevel_boltzmann() of
-    ARTIS does. Thus a high superlevel at a low T_exc does not give zero for each factor. The mean takes the absolute
-    energies.
+    The Boltzmann factors take the energy above the lowest energy of the superlevel. Thus the sum of the factors stays
+    above zero for a high superlevel at a low T_exc. superlevel_boltzmann() of ARTIS takes the first level of the
+    superlevel as the reference, and the reference cancels in the mean. The mean takes the absolute energies. ARTIS
+    leaves the autoionising levels out of the Boltzmann sum of the superlevel, but this function includes them.
+    warn_about_autoionising_levels gives a warning for such a model.
     """
     schema: dict[str, pl.DataType] = {
         **{col: dfsuperlevel.schema[col] for col in groupcols},

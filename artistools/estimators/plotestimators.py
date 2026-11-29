@@ -789,22 +789,16 @@ def get_average_excitation_plans(
     mgilist: Sequence[int],
     estimators: pl.LazyFrame,
     modelpath: str | Path,
+    temperaturecolumn: str,
     **plotkwargs: t.Any,
 ) -> list[SeriesPlan]:
-    """Return the series of the population-weighted mean level excitation energy of each requested ion."""
-    # artistools.lines.core imports from this package, thus an import at the top of the module makes an import cycle
-    from artistools.lines import get_excitation_temperature_column
+    """Return the series of the mean excitation energy of each requested ion, weighted by the level populations.
 
+    temperaturecolumn is the column of T_exc that get_averageexcitation_temperature_column gives.
+    """
     settings["ylabel"] = "Average excitation energy [eV]"
 
     estimatorcolumns = estimators.collect_schema().names()
-    temperaturecolumn = get_excitation_temperature_column(
-        modelpath,
-        "auto",
-        usetext="averageexcitation spreads the population of each superlevel over its levels with the Boltzmann"
-        " factors at",
-        hasexctemperatureoption=False,
-    )
     dftexc = estimators.select("timestep", "modelgridindex", T_exc=pl.col(temperaturecolumn))
 
     # one read serves every series of the subplot
@@ -853,6 +847,32 @@ def get_average_excitation_plans(
         )
 
     return plans
+
+
+def get_averageexcitation_temperature_column(modelpath: Path | str, plotlist: Sequence[Sequence[t.Any]]) -> str | None:
+    """Return the column of T_exc of the averageexcitation series, or None for a plot with no such series.
+
+    get_figures_data calls this function one time for each plot, before get_xlist. Thus the log gives the column one
+    time. The window shows only the last warning, and a warning of get_xlist or of a subplot comes after this warning.
+    """
+    if not any(
+        not isinstance(plotitem, str | pl.Expr) and plotitem[0] == "averageexcitation"
+        for plotitems in plotlist
+        for plotitem in plotitems
+    ):
+        return None
+
+    # artistools.lines.core imports from this package, thus an import at the top of the module makes an import cycle
+    from artistools.lines import get_excitation_temperature_column
+    from artistools.lines.linecontributions import warn_about_autoionising_levels
+
+    warn_about_autoionising_levels(modelpath)
+    return get_excitation_temperature_column(
+        modelpath,
+        "auto",
+        usetext="averageexcitation spreads each superlevel population with the Boltzmann factors at",
+        hasexctemperatureoption=False,
+    )
 
 
 def get_levelpop_plans(
@@ -1708,11 +1728,13 @@ def get_subplot_plans(
     estimators: pl.LazyFrame,
     fullrangeestimators: pl.LazyFrame,
     args: argparse.Namespace,
+    exctemperaturecolumn: str | None,
     **plotkwargs: t.Any,
 ) -> tuple[list[SeriesPlan], SubplotSettings]:
     """Return the series of a subplot of the ARTIS estimators before the collection, and the settings of its axes.
 
-    The caller collects the series of all the subplots in one call.
+    The caller collects the series of all the subplots in one call. exctemperaturecolumn is the column of T_exc that
+    get_averageexcitation_temperature_column gives for the plot list.
     """
     settings: SubplotSettings = {"showlegend": False, "legendncols": 1}
     # the text of an expression item names its series, and get_series_variables gives the variable of its units
@@ -1793,8 +1815,9 @@ def get_subplot_plans(
                 plans += get_average_ionisation_plans(settings, params, estimators, **plotkwargs)
 
             elif seriestype == "averageexcitation":
+                assert exctemperaturecolumn is not None, "a plot list with averageexcitation has a column of T_exc"
                 plans += get_average_excitation_plans(
-                    settings, params, timestepslist, mgilist, estimators, modelpath, **plotkwargs
+                    settings, params, timestepslist, mgilist, estimators, modelpath, exctemperaturecolumn, **plotkwargs
                 )
 
             else:
@@ -2018,17 +2041,21 @@ def get_line_figure_data(
     xvariable: str,
     plotlist: list[list[t.Any]],
     args: argparse.Namespace,
+    exctemperaturecolumn: str | None,
 ) -> LineFigureData:
     """Return the data of a figure with one subplot per entry in plotlist.
 
     A plot of one cell against time gives the field cell, and a snapshot gives the fields timestep and timedays.
+    exctemperaturecolumn is the column of T_exc of the averageexcitation series.
     """
     _, mgilist, timestepslist, estimators, fullrangeestimators, (xmin, xmax) = get_xlist(
         xvariable=xvariable, estimators=estimators, timestepslist=timestepslist, args=args
     )
 
     subplotplans = [
-        get_subplot_plans(timestepslist, plotitems, mgilist, modelpath, estimators, fullrangeestimators, args)
+        get_subplot_plans(
+            timestepslist, plotitems, mgilist, modelpath, estimators, fullrangeestimators, args, exctemperaturecolumn
+        )
         for plotitems in plotlist
     ]
     temperaturelimits = get_temperature_limits(modelpath)
@@ -3805,9 +3832,14 @@ def get_figures_data(
     plotlist = resolve_plotlist(args, estimatorcolumns, modelpath)
 
     assert args.x is not None
+    # a colour image leaves out averageexcitation with a warning of its own
+    isimage = args.x not in TIME_XVARIABLES and args.dimensionreduce == 2
+    exctemperaturecolumn = None if isimage else get_averageexcitation_temperature_column(modelpath, plotlist)
     if args.x in TIME_XVARIABLES:
         try:
-            figuredata = get_line_figure_data(modelpath, timesteps_included, estimators, args.x, plotlist, args)
+            figuredata = get_line_figure_data(
+                modelpath, timesteps_included, estimators, args.x, plotlist, args, exctemperaturecolumn
+            )
         except pl.exceptions.PolarsError as exc:
             stop_with_expression_error(exc, plotlist)
         return [figuredata], get_changed_args()
@@ -3833,8 +3865,8 @@ def get_figures_data(
         try:
             figures.append(
                 get_image_figure_data(modelpath, frame, estimators, panels, modelmeta, args)
-                if args.dimensionreduce == 2
-                else get_line_figure_data(modelpath, frame, estimators, args.x, plotlist, args)
+                if isimage
+                else get_line_figure_data(modelpath, frame, estimators, args.x, plotlist, args, exctemperaturecolumn)
             )
         except NoEstimatorRowsError:
             # a run that stopped early has no estimators for its last timesteps. The frames of the other timesteps
