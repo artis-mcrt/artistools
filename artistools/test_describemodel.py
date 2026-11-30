@@ -127,6 +127,20 @@ def test_describe_counts_the_direction_bins_of_the_file(tmp_path: Path) -> None:
     assert "selects bin N of 0 to 1," in selectionline
 
 
+def test_describe_names_an_element_with_no_ions(tmp_path: Path) -> None:
+    """ARTIS accepts an element with nions 0 and the ion stages 0, and the summary stopped with an IndexError."""
+    from artistools.describemodel import get_ion_lines
+
+    (tmp_path / "compositiondata.txt").write_text(
+        "2\n0\n0\n2  0  0  0  -1 0.0 4.\n6  4  1  4  -1 0.0 12.0107\n", encoding="utf-8"
+    )
+    assert get_ion_lines(tmp_path) == [
+        "ions (ARTIS cannot ionise an element above its top ion):",
+        "  He: no ions",
+        "  C I to C IV",
+    ]
+
+
 def test_describe_finds_the_light_curve_in_a_run_folder(tmp_path: Path) -> None:
     """A run on a cluster writes light_curve.out into its run folder, and the summary searched only the model folder.
 

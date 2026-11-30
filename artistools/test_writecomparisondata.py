@@ -20,20 +20,39 @@ def test_writecomparisondata(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     The default model path "." gave an empty model name, e.g. spectra__artisnebular.txt.
     The format labels the neutral stage 0, thus the stages below the lowest ion of an element hold zero.
     The header gave each column its ARTIS ion stage, which is 1 for the neutral stage, thus Co II took the label co2.
+    An export kept the files of an earlier export that it did not write again, e.g. the ion fractions of oxygen.
     """
     monkeypatch.chdir(modelpath)
+    # this export writes no edep file, no lbol_edep file, and no file for oxygen
+    for oldname in (
+        "edep_testmodel_artisnebular.txt",
+        "lbol_edep_testmodel_artisnebular.txt",
+        "ionfrac_o_testmodel_artisnebular.txt",
+    ):
+        (tmp_path / oldname).write_text("earlier export\n", encoding="utf-8")
+    # a file of a different model identifier, and a file that the export does not write, must stay
+    keptfiles = {
+        "phys_testmodelb_artisnebular.txt": "a different model\n",
+        "notes_testmodel_artisnebular.txt": "notes\n",
+    }
+    for keptname, text in keptfiles.items():
+        (tmp_path / keptname).write_text(text, encoding="utf-8")
+
     # CodSpeed runs a benchmark more than one time in one folder, thus the later runs find the files of the first
     at.writecomparisondata.main(
         argsraw=[], modelpath=Path(), outputpath=tmp_path, selected_timesteps=list(range(99)), force=True
     )
 
     # the test model holds no deposition_ column, thus the export writes no edep file
-    assert sorted(path.name for path in tmp_path.iterdir()) == [
+    assert sorted(path.name for path in tmp_path.iterdir()) == sorted([
         "ionfrac_co_testmodel_artisnebular.txt",
         "ionfrac_fe_testmodel_artisnebular.txt",
         "phys_testmodel_artisnebular.txt",
         "spectra_testmodel_artisnebular.txt",
-    ]
+        *keptfiles,
+    ])
+    for keptname, text in keptfiles.items():
+        assert (tmp_path / keptname).read_text(encoding="utf-8") == text
 
     from artistools.spectra.core import scan_spec
 
@@ -125,6 +144,35 @@ def test_writecomparisondata_keeps_a_tiny_ion_fraction(tmp_path: Path) -> None:
     assert float(datalines[0].split()[2]) == pytest.approx(expected, rel=1e-4, abs=0.0)
 
 
+def test_writecomparisondata_skips_an_element_with_no_ions(tmp_path: Path) -> None:
+    """ARTIS accepts an element with nions 0 and the ion stages 0, e.g. helium in a kilonova model.
+
+    The export wrote a file with #NSTAGES: -1, then stopped with a ComputeError. It wrote no file for the next elements.
+    """
+    from artistools.writecomparisondata import write_ionfracts
+
+    modelfolder = tmp_path / "model"
+    modelfolder.mkdir()
+    (modelfolder / "input.txt").write_bytes((modelpath / "input.txt").read_bytes())
+    (modelfolder / "compositiondata.txt").write_text(
+        "2\n0\n0\n2  0  0  0  -1 0.0 4.\n26  5  1  5  -1 0.0 55.845\n", encoding="utf-8"
+    )
+    dfestimators = pl.DataFrame({
+        "timestep": [0],
+        "vel_r_mid": [1e9],
+        "nnelement_He": [1e8],
+        "nnelement_Fe": [1e8],
+        "nnion_Fe_II": [1e8],
+    })
+    outputfolder = tmp_path / "output"
+    outputfolder.mkdir()
+
+    keptpaths = write_ionfracts(modelfolder, "noions", [0], dfestimators, outputfolder)
+
+    assert keptpaths == [outputfolder / "ionfrac_fe_noions_artisnebular.txt"]
+    assert sorted(path.name for path in outputfolder.iterdir()) == ["ionfrac_fe_noions_artisnebular.txt"]
+
+
 def write_edep_of_model_with_deposition(
     tmp_path: Path, copy_model_inputs: Callable[[Path, Path, Sequence[str]], None], timestep: int
 ) -> list[float]:
@@ -208,3 +256,33 @@ def test_comparison_export_stops_when_two_models_have_the_same_identifier(
     assert "Model_high" in errortext
     assert "other_low" not in errortext
     assert not list(outputfolder.iterdir())
+
+
+def test_removal_of_old_comparison_files_follows_the_letter_case_of_the_file_system(tmp_path: Path) -> None:
+    """If the file system ignores the letter case, the export removes an old file of its identifier in any letter case.
+
+    A file system that ignores the letter case keeps the name of an earlier export, e.g. ionfrac_o_Model for the
+    identifier model. The case-sensitive pattern did not match that name, thus the old file stayed. On a case-sensitive
+    file system, Model is a different identifier, and its files must stay.
+    """
+    oldnames = ("phys_Model_artisnebular.txt", "ionfrac_o_Model_artisnebular.txt")
+    for oldname in oldnames:
+        (tmp_path / oldname).write_text("earlier export\n", encoding="utf-8")
+    writtenpath = tmp_path / "phys_model_artisnebular.txt"
+    writtenpath.write_text("this export\n", encoding="utf-8")
+    ignorescase = (tmp_path / "PHYS_MODEL_ARTISNEBULAR.TXT").exists()
+    initialfiles = set(tmp_path.iterdir())
+    # the overwrite question lists these files, thus it must list each file that the export removes
+    questionfiles = set(at.writecomparisondata.get_comparison_files(tmp_path, "model"))
+
+    at.writecomparisondata.remove_obsolete_comparison_files(tmp_path, "model", [writtenpath])
+
+    remainingfiles = list(tmp_path.iterdir())
+    if ignorescase:
+        assert questionfiles == initialfiles
+        # the file system decides which name of the written file stays, thus the test reads it by its export name
+        assert len(remainingfiles) == 1
+        assert writtenpath.read_text(encoding="utf-8") == "this export\n"
+    else:
+        assert questionfiles == {writtenpath}
+        assert {path.name for path in remainingfiles} == {*oldnames, writtenpath.name}
