@@ -3273,6 +3273,17 @@ def test_from_e2e_model_replacedyn_gives_the_cells_the_particles_of_the_donor(
     assert dfwithnodonormap is None
     assert "has no gridcontributions.txt" in capsys.readouterr().err
 
+    # a threshold at the highest bin state replaces no cell, thus the particle map of the grid stays valid
+    _, _, dfnocellreplaced = map_grid_with_donor(
+        tmp_path / "nocellreplaced",
+        donorformatversion,
+        interpolate=False,
+        bs_thr=max(DONOR_TEST_BIN_STATES),
+        dfgridcontributions=dfgridcontributions,
+    )
+    assert dfnocellreplaced is not None
+    pltest.assert_frame_equal(dfnocellreplaced, dfgridcontributions)
+
 
 def test_from_e2e_model_mixed_particle_map_excludes_the_missing_particles() -> None:
     """The mixed particle map of --replacedyn gives frac_of_cellmass the sum 1 over the particles with data.

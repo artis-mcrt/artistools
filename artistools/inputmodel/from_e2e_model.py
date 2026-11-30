@@ -921,8 +921,8 @@ def map_to_artis(
     The function returns the model, the abundances, the metadata, and the particle contributions. If the tracers have
     equatorial symmetry, the function reflects the upper half space to fill the lower half. The interpolation with the
     dynamical ejecta writes its files for a consistency check to outputfolder. The material of the dynamical ejecta
-    also gives the particles of its gridcontributions.txt to a cell. The result has no particle contributions if the
-    dynamical ejecta have no gridcontributions.txt.
+    also gives the particles of its gridcontributions.txt to a cell. If the dynamical ejecta have no
+    gridcontributions.txt and a cell gets their material, the result has no particle contributions.
     """
     dfmodel: pl.DataFrame
     if model_dim == 2:
@@ -1056,12 +1056,6 @@ def map_to_artis(
         )
         if dyn_gridcontributions is not None:
             dyn_gridcontributions = dyn_gridcontributions.with_columns(pl.col("cellindex") - firstdynid + 1)
-        elif dfgridcontributions is not None:
-            print_warning(
-                f"The model of --replacedyn in {replacedyn} has no gridcontributions.txt, thus no file gives the"
-                " particles of its material. The output has no gridcontributions.txt"
-            )
-            dfgridcontributions = None
         # scan_modeldata adds tracercount only for a model.txt that holds it
         dyn_model = dyn_model.drop(["tracercount", "modelgridindex"], strict=False)
 
@@ -1224,17 +1218,28 @@ def map_to_artis(
                 print(f"  New ejecta mass after replacing and rescaling: {M_rescaled} Msun")
                 dfmodel = dfmodel.drop("vel_r_mid_on_c")
 
-        if dfgridcontributions is not None and dyn_gridcontributions is not None:
+        if dfgridcontributions is not None:
             cellmass_g = pl.col("rho").cast(pl.Float64) * pl.col("volume")
-            dfgridcontributions = mix_gridcontributions(
-                dfgridcontributions,
-                dyn_gridcontributions,
-                dfmodel.select(
-                    "inputcellid",
-                    mass_g=(1.0 - dyn_share_of_cellmass) * cellmass_g,
-                    dyn_mass_g=dyn_share_of_cellmass * cellmass_g,
-                ),
+            dfcellmasses = dfmodel.select(
+                "inputcellid",
+                mass_g=(1.0 - dyn_share_of_cellmass) * cellmass_g,
+                dyn_mass_g=dyn_share_of_cellmass * cellmass_g,
             )
+            ncellswithdynmass = dfcellmasses.select((pl.col("dyn_mass_g") > 0.0).sum()).item()
+            if dyn_gridcontributions is not None:
+                dfgridcontributions = mix_gridcontributions(dfgridcontributions, dyn_gridcontributions, dfcellmasses)
+            elif ncellswithdynmass > 0:
+                print_warning(
+                    f"{ncellswithdynmass} cells get material of the model of --replacedyn in {replacedyn}. That model"
+                    " has no gridcontributions.txt, thus no file gives the particles of its material. The output has"
+                    " no gridcontributions.txt"
+                )
+                dfgridcontributions = None
+            else:
+                print(
+                    "  No cell gets material of the model of --replacedyn, thus gridcontributions.txt keeps the"
+                    " particles of this model"
+                )
 
         superfluous_cols = ["bin_state", "vel_r_mid_on_c", "volume", "beta_3D", "beta_2D", "modelgridindex"]
         dfmodel = dfmodel.drop(superfluous_cols, strict=False).drop(cs.contains("_dyn"))
