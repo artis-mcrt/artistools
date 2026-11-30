@@ -144,7 +144,7 @@ def test_check_restarts_counts_a_run_that_stopped_before_its_estimators(tmp_path
     with mock.patch("artistools.check.get_runfolders", return_value=[tmp_path / "100.slurm"]):
         status, detail = check_restarts(tmp_path)
     assert status == "warning"
-    assert "2 run folders with estimators or logs (100.slurm, 200.slurm)" in detail
+    assert "2 job folders with estimators or logs (100.slurm, 200.slurm)" in detail
     assert "the ARTIS version changes from v1" in detail
 
 
@@ -195,10 +195,10 @@ def test_check_reads_each_log_once_and_finds_the_restarts() -> None:
     detailofcheck = dict(zip(dfresults["check"], dfresults["detail"], strict=True))
     assert statusofcheck["log messages"] == "ok"
     assert (
-        "the rank-0 logs of 2 run folders (job0, job1) hold 0 errors and 7419 warnings" in detailofcheck["log messages"]
+        "the rank-0 logs of 2 job folders (job0, job1) hold 0 errors and 7419 warnings" in detailofcheck["log messages"]
     )
     assert statusofcheck["restarts"] == "ok"
-    assert "2 run folders with estimators or logs (job0, job1)" in detailofcheck["restarts"]
+    assert "2 job folders with estimators or logs (job0, job1)" in detailofcheck["restarts"]
     assert "v2023.10-106-gfcb7e2c" in detailofcheck["restarts"]
     assert statusofcheck["complete time steps"] == "ok"
     assert "30 of 30 time steps as complete" in detailofcheck["complete time steps"]
@@ -364,7 +364,7 @@ def test_check_log_messages_reads_the_archived_rank0_logs(
 
     status, detail = check_log_messages(modelfolder)
     assert status == "error"
-    assert "the rank-0 logs of 2 run folders (job_from_ts0000, job_from_ts0010) hold 1 errors and 1 warnings" in detail
+    assert "the rank-0 logs of 2 job folders (job_from_ts0000, job_from_ts0010) hold 1 errors and 1 warnings" in detail
 
 
 def test_check_log_messages_gives_an_error_for_an_unreadable_rank0_log(tmp_path: Path) -> None:

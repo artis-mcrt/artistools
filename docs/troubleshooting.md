@@ -5,7 +5,7 @@
 A reader converts a large text file to a parquet cache at the first read, because a later read of the cache is much
 faster. The cache is beside the text file, e.g. `model.txt.parquet` in the model folder and
 `packetsbatch<n>_<first>_<last>.out.parquet` in the folder of the packets files. A cache of the estimators is in each
-run folder.
+job folder.
 
 - `artistools cache make mymodel` writes these caches at one time, e.g. in the job script after a run of ARTIS:
   - the input model;
@@ -16,9 +16,9 @@ run folder.
 - `artistools cache list mymodel` gives the caches and their sizes.
 - `artistools cache delete mymodel` deletes them.
 
-`cache make` does not convert the NLTE populations. A read of all the cells converts the text of each run folder that
+`cache make` does not convert the NLTE populations. A read of all the cells converts the text of each job folder that
 holds a timestep of the read to `nltepops_allranks.out.parquet` in that folder. A restarted model has more than one run
-folder, thus the read takes the first timestep of each run folder. This includes a run folder that holds only the last
+folder, thus the read takes the first timestep of each job folder. This includes a job folder that holds only the last
 timestep of the run before it, which a restart repeats:
 
 ```sh
@@ -32,7 +32,7 @@ at.nltepops.read_nltepops(modelpath, timestep=timesteps)
 EOF
 ```
 
-The conversion takes all the timesteps of the text of a run folder. Thus a timestep with no NLTE populations, e.g. an
+The conversion takes all the timesteps of the text of a job folder. Thus a timestep with no NLTE populations, e.g. an
 LTE timestep, also writes the cache. A read of some cells, e.g. by `artistools plotnltepops`, reads only the ranks of
 these cells. Thus it writes no cache.
 

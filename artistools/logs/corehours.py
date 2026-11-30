@@ -178,7 +178,7 @@ def read_run_core_hours(logfile: Path) -> RunCoreHours | None:
 
 @on_model_host
 def read_model_core_hours(modelfolder: Path) -> list[RunOfLog]:
-    """Return the rank-0 log of each run folder of a model, with True for a copy, and the core hours of its run.
+    """Return the rank-0 log of each job folder of a model, with True for a copy, and the core hours of its run.
 
     The model folder holds a link or a copy of the rank-0 log of its last run. get_unique_logfiles finds that copy, and
     the table shows it as a duplicate, thus a user sees that the sum counts that run one time. A folder with the logs

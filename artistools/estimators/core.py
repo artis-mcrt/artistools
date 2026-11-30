@@ -445,12 +445,12 @@ RANK_TEXTFILENAME_FORMAT = "estimators_{mpirank:04d}.out"
 
 
 def get_allranks_textfile(folderpath: Path | str) -> Path | None:
-    """Return the estimator file of all ranks in a run folder, e.g. estimators_allranks.out.zst, or None."""
+    """Return the estimator file of all ranks in a job folder, e.g. estimators_allranks.out.zst, or None."""
     return firstexisting_or_none(ALLRANKS_TEXTFILENAME, folder=folderpath, tryzipped=True, search_subfolders=False)
 
 
 def get_allranks_parquetpath(folderpath: Path | str) -> Path:
-    """Return the path of the parquet cache of all the estimators of a run folder.
+    """Return the path of the parquet cache of all the estimators of a job folder.
 
     A conversion writes this one cache from either form of text: the file of all ranks or the files of the ranks.
     """
@@ -482,7 +482,7 @@ def get_rankfile_stats(folderpath: Path | str) -> dict[int, RankFileStat]:
 def get_estimator_textsource(
     folderpath: Path | str, mpiranks: Sequence[int], rankfile_stats: Mapping[int, RankFileStat]
 ) -> tuple[Path | None, float | None, bool]:
-    """Return the estimator text of a run folder, the newest time of its change, and whether the text is complete.
+    """Return the estimator text of a job folder, the newest time of its change, and whether the text is complete.
 
     The first value is the estimator file of all ranks, or None for the files of the ranks. The files of the ranks win
     over an older file of all ranks. The script of ARTIS can combine the files of a job that still runs. sn3d then adds
@@ -512,7 +512,7 @@ def get_estimator_textsource(
 
 
 def folder_has_estimator_cache(folderpath: Path | str) -> bool:
-    """Return True when a run folder holds a readable cache of all the estimators, or a batch cache."""
+    """Return True when a job folder holds a readable cache of all the estimators, or a batch cache."""
     return parquet_is_readable(get_allranks_parquetpath(folderpath)) or any(
         Path(folderpath).glob("estimbatch*.out.parquet*")
     )
@@ -541,7 +541,7 @@ def get_batch_textsource_state(
     """Return the newest change time of the text files of a batch, and whether the batch holds them all.
 
     Every file of the batch counts. One rank file that a restart rewrote makes the whole batch cache
-    stale, thus no single file can decide for the others. A user keeps the cache of a run folder and drops
+    stale, thus no single file can decide for the others. A user keeps the cache of a job folder and drops
     the text files, sometimes every file except the one of rank 0. Such a batch is incomplete: the
     files that remain say nothing about the files that are gone, and no conversion can take place.
     """
@@ -661,7 +661,7 @@ def text_is_older_than_cache(pqmetadata: Mapping[str, str] | None, textsource_mt
 
 
 def allranks_parquet_is_current(folderpath: Path | str) -> bool:
-    """Return True when the reader takes the data of a run folder from its cache of all the estimators.
+    """Return True when the reader takes the data of a job folder from its cache of all the estimators.
 
     The metadata of the cache names its ranks, thus a caller such as get_runfolder_timesteps() needs no rank list.
     """
@@ -915,7 +915,7 @@ def convert_unchanged_text_to_parts(
         for part in partsfolder.iterdir():
             part.unlink()
         # the text source comes just before each read. A change before the read, e.g. while the conversion of an
-        # earlier run folder took minutes, thus needs no second read
+        # earlier job folder took minutes, thus needs no second read
         textfile, textsource_mtime, textsource_complete = get_estimator_textsource(
             state.runfolder, state.mpiranks, get_rankfile_stats(state.runfolder)
         )
@@ -1036,7 +1036,7 @@ def get_estimators_parquetfile(
         parquetfilepath, textsource_complete=state.textsource_complete
     ):
         # the text files are incomplete or absent, thus no conversion can correct the fault. Keep the cache.
-        # Without it, the run folder shows no data.
+        # Without it, the job folder shows no data.
         print_warning(
             f"{parquetfilepath.relative_to(modelpath.parent)} is not a current cache of the estimator text"
             f" files, because {stalereason}. The text files are incomplete or absent, thus artistools"
@@ -1353,7 +1353,7 @@ def drop_restart_duplicates(
     """Return the rows of the estimator caches, with one row for each timestep and cell of a restarted run.
 
     The first timestep of a restarted run repeats the last timestep of the run before it, and the row of the
-    earlier file stays. Only a timestep that more than one run folder holds can repeat, thus the search reads
+    earlier file stays. Only a timestep that more than one job folder holds can repeat, thus the search reads
     those timesteps alone. Each file then drops its own repeats with a filter that needs no row index. A
     filter of the row index of every file took 0.4 to 2.9 s for each collect of 25 million rows.
     """
@@ -1424,7 +1424,7 @@ def scan_estimators(
     classicartis: bool = False,
     batchcaches: "Sequence[EstimatorBatchCache] | None" = None,
 ) -> pl.LazyFrame:
-    """Return the estimators of all the run folders of a model as a LazyFrame, with one row for each timestep and cell.
+    """Return the estimators of all the job folders of a model as a LazyFrame, with one row for each timestep and cell.
 
     The main columns are:
 
@@ -1445,7 +1445,7 @@ def scan_estimators(
     modelgridindex and timestep take one value or a sequence. A selection reads fewer files, thus the scan is faster.
 
     Before it returns, the scan converts each text file of the selection that has no current cache to a parquet cache
-    in its run folder.
+    in its job folder.
     batchcaches gives the current caches, as convert_estimator_batch_caches gives them. The scan then checks and
     converts no file. classicartis reads the estimators of the classic version of ARTIS. docs/data.md gives each column.
     """
@@ -1468,7 +1468,7 @@ def scan_estimators(
             batchcaches=batchcaches,
         )
 
-    # a codecomparison path has no ARTIS run folders to scan, so build the frame from the reference file and
+    # a codecomparison path has no ARTIS job folders to scan, so build the frame from the reference file and
     # fall through to the shared filter/derive/join tail rather than returning early and skipping it
     is_codecomparison = path_is_codecomparison(modelpath)
 
@@ -1478,7 +1478,7 @@ def scan_estimators(
         estimatorsdict = read_classic_estimators(modelpath)
         if estimatorsdict is None:
             msg = (
-                f"{modelpath} and its run folders hold no estimators_????.out file, thus --classicartis has no data"
+                f"{modelpath} and its job folders hold no estimators_????.out file, thus --classicartis has no data"
                 " to read"
             )
             raise FileNotFoundError(msg)
@@ -1523,7 +1523,7 @@ def select_timesteps_and_cells(
 
 
 class EstimatorBatchCache(t.NamedTuple):
-    """The parquet cache of the estimators of one batch of MPI ranks in one run folder, or of all its ranks.
+    """The parquet cache of the estimators of one batch of MPI ranks in one job folder, or of all its ranks.
 
     For a remote model, the paths are the paths on the host. on_model_host maps no path inside a NamedTuple, thus a
     window gives these caches back to the host as they are, and only the host reads them.
@@ -1535,7 +1535,7 @@ class EstimatorBatchCache(t.NamedTuple):
 
 
 class EstimatorBatchState(t.NamedTuple):
-    """The state of a parquet cache of the estimators in one run folder: current or stale.
+    """The state of a parquet cache of the estimators in one job folder: current or stale.
 
     A cache holds one batch of MPI ranks, or all the ranks of the folder. A conversion always makes the cache of all
     the ranks. The reader takes the caches of the batches only when an earlier artistools version made them and all of
@@ -1563,7 +1563,7 @@ def get_estimator_batch_states(
 ) -> list[EstimatorBatchState]:
     """Return the state of the cache of each batch of MPI ranks that holds the timesteps and the cells.
 
-    The state says whether a conversion of the text files must replace the cache. A model with no run folders has no
+    The state says whether a conversion of the text files must replace the cache. A model with no job folders has no
     batches. The check reads the metadata of each cache and the modification times of the text files, thus it takes
     less than one second. A caller can then run the conversion elsewhere, e.g. in a child process.
     """
@@ -1681,7 +1681,7 @@ def convert_estimator_batch_caches(
 ) -> list[EstimatorBatchCache]:
     """Return the parquet cache of each batch in states, and convert the text files of each stale batch.
 
-    A conversion of one run folder can take minutes. The log line of each conversion thus gives its number and the
+    A conversion of one job folder can take minutes. The log line of each conversion thus gives its number and the
     count of the conversions.
     """
     conversioncount = sum(state.rebuild for state in states)
@@ -1711,9 +1711,9 @@ def convert_selected_estimator_batches(
 ) -> list[EstimatorBatchCache]:
     """Return the caches of a selection of cells and timesteps, after the conversion of the stale batches.
 
-    get_estimator_batch_states selects the run folders from the timesteps of the text. A conversion can drop an
-    incomplete last timestep, and a later run folder then holds that timestep. Thus the selection runs again after a
-    conversion until it finds no new run folder.
+    get_estimator_batch_states selects the job folders from the timesteps of the text. A conversion can drop an
+    incomplete last timestep, and a later job folder then holds that timestep. Thus the selection runs again after a
+    conversion until it finds no new job folder.
     """
     batchcaches: list[EstimatorBatchCache] = []
     seenrunfolders: set[Path] = set()
@@ -1735,7 +1735,7 @@ def select_estimator_batch_caches(
     match_modelgridindex: Sequence[int] | None,
     match_timestep: Sequence[int] | None,
 ) -> list[EstimatorBatchCache]:
-    """Return the caches of the run folders of the timesteps and of the batches of the cells.
+    """Return the caches of the job folders of the timesteps and of the batches of the cells.
 
     get_estimator_batch_states gives the same caches for a selection, thus a scan of these caches reads the same rows.
     """
@@ -1800,13 +1800,13 @@ def scan_artis_estimators(
         # A run that stopped early gives a plot of a timestep that the run never reached
         if match_timestep is not None and get_runfolders(modelpath):
             msg = (
-                f"The run folders of {modelpath} hold none of the timesteps"
+                f"The job folders of {modelpath} hold none of the timesteps"
                 f" {min(match_timestep)} to {max(match_timestep)}."
             )
             raise ValueError(msg)
 
         print_warning(
-            f"No run folders found in {modelpath}. Enabling fallback to cross join of all model data and timesteps."
+            f"No job folders found in {modelpath}. Enabling fallback to cross join of all model data and timesteps."
         )
         pldflazy = (
             scan_timesteps(modelpath)
@@ -2176,11 +2176,11 @@ def get_cell_selection_description(args: argparse.Namespace, modelmeta: Mapping[
 def get_estimator_timesteps(modelpath: Path, estimators: pl.LazyFrame | None = None) -> list[int]:
     """Return the timesteps that the estimators of the model hold.
 
-    The first parquet cache of each run folder gives its timesteps, thus a large model needs no scan of all its rows. A
+    The first parquet cache of each job folder gives its timesteps, thus a large model needs no scan of all its rows. A
     model with no such cache, e.g. a model of classic ARTIS, reads the timestep column of estimators. With no
     estimators, the function scans the estimators of the model.
     """
-    # a codecomparison path names a reference file and not a folder, thus it has no run folders
+    # a codecomparison path names a reference file and not a folder, thus it has no job folders
     runfolders: Sequence[Path] = () if path_is_codecomparison(modelpath) else get_runfolders(modelpath)
     timesteps = {timestep for runfolder in runfolders for timestep in get_runfolder_timesteps(runfolder)}
     if not timesteps:

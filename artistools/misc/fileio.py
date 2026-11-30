@@ -664,7 +664,7 @@ def firstexisting_or_none(
 def natural_sort_key(path: Path | str) -> tuple[tuple[int, int, str], ...]:
     """Return a sort key that orders a path by the value of each number that it holds.
 
-    A run folder carries the number of the job, e.g. "9876543.slurm". A lexical order puts
+    A job folder carries the number of the job, e.g. "9876543.slurm". A lexical order puts
     "10000001.slurm" in front of that folder, thus the later run would come first. The key of a
     number holds the text as well, because "job01" and "job1" give the same number.
     """

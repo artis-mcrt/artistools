@@ -167,7 +167,7 @@ A test on a small model can pass with an incorrect unit or physical factor. Thus
 - Make the method of each number in the console output clear, e.g. the range, the weights, and the integration rule.
   A reader must know how the command got the number, because the number is not useful for science without this.
 
-## Model paths, model folders, and run folders
+## Model paths, model folders, and job folders
 
 Use each of these terms with one meaning only:
 
@@ -178,10 +178,11 @@ Use each of these terms with one meaning only:
 - A **model folder** holds the input of one model, e.g. `input.txt`, and its output, e.g. `light_curve.out`.
   `folder_is_artis_model` tests for `input.txt`, and `get_artis_model_folders` returns the model folder of each model
   path.
-- A **run folder** is a folder where one run writes its rank files. A run on a cluster writes them into a subfolder of
-  the model folder, e.g. `12411848.slurm/estimators_0000.out`. A local run writes them into the model folder, which is
-  then also a run folder. `get_runfolders` and `get_run_subfolders` in `artistools/misc/modelinfo.py` return the run
-  folders.
+- A **job folder** is a folder where one run writes its rank files. ARTIS gives this name to the folder, and a run on
+  a cluster writes into a subfolder of the model folder, e.g. `job_from_ts0010/estimators_0000.out` or the older
+  `12411848.slurm/estimators_0000.out`. A local run writes its rank files into the model folder, which is then also a
+  job folder. `get_runfolders` and `get_run_subfolders` in `artistools/misc/modelinfo.py` return the job folders.
+  These names of functions are older than the term, and they keep "run".
 
 Do not call a model or a model folder a run. For example, give a variable that holds a model folder the name
 `modelfolder`, and not `runfolder`.

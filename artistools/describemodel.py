@@ -141,10 +141,10 @@ def get_timestep_lines(modelpath: Path) -> list[str]:
 
 
 def get_output_lines(modelpath: Path) -> list[str]:
-    """Return the lines that name the output files of the model and of its run folders."""
+    """Return the lines that name the output files of the model and of its job folders."""
     runfolders = get_runfolders(modelpath)
     runfoldernames = [str(folder.relative_to(modelpath)) if folder != modelpath else "." for folder in runfolders]
-    lines = [f"run folders with estimators: {', '.join(runfoldernames) or 'none'}"]
+    lines = [f"job folders with estimators: {', '.join(runfoldernames) or 'none'}"]
     for kind, filenameformat in (("estimators", "estimators_{mpirank:04d}.out"), ("nlte", "nlte_{mpirank:04d}.out")):
         rankcount = sum(len(get_rank_outputfiles(folder, filenameformat)) for folder in runfolders)
         # a run can join the files of its ranks into one file, which the readers of the rank files also read
@@ -168,7 +168,7 @@ def get_output_lines(modelpath: Path) -> list[str]:
         )
 
     for filename in SINGLEOUTPUTFILES:
-        # the readers of the light curves and the spectra also search the run folders, and scan_deposition does not
+        # the readers of the light curves and the spectra also search the job folders, and scan_deposition does not
         filepath = firstexisting_or_none(filename, folder=modelpath, search_subfolders=filename != "deposition.out")
         lines.append(
             f"{filename}: {filepath.relative_to(modelpath)}{get_reader_text(filename)}"
@@ -368,10 +368,10 @@ def get_option_effects(topic: str, options: Mapping[str, str]) -> list[str]:
 
 
 def get_run_versions(modelpath: Path) -> dict[str, dict[str, str]]:
-    """Return the git version and the git branch of ARTIS of each run folder with a log, in the order of the runs.
+    """Return the git version and the git branch of ARTIS of each job folder with a log, in the order of the runs.
 
-    A restarted run can use a different build of ARTIS, thus each run folder gives its own version. The key is the
-    name of the run folder, or "." for the model folder. A log can give one of the two fields, or none. A copy of a log,
+    A restarted run can use a different build of ARTIS, thus each job folder gives its own version. The key is the
+    name of the job folder, or "." for the model folder. A log can give one of the two fields, or none. A copy of a log,
     e.g. output_0-0.txt of the last run in the model folder, is not a run, thus it gives no version. A restart starts
     at a later timestep, thus the first timestep of each log gives the order. A log with no timestep keeps its place
     after the log before it in the order of the folders.
@@ -399,7 +399,7 @@ def get_run_versions(modelpath: Path) -> dict[str, dict[str, str]]:
 def get_version_lines(modelpath: Path) -> list[str]:
     """Return the ARTIS version and the git branch of each run, from the start of its first log."""
     return [
-        f"ARTIS of run folder {foldername}: {fields.get('git version', 'unknown version')}"
+        f"ARTIS of job folder {foldername}: {fields.get('git version', 'unknown version')}"
         f" (branch {fields.get('git branch', 'unknown')})"
         for foldername, fields in get_run_versions(modelpath).items()
     ]

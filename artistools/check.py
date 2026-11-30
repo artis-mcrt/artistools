@@ -95,7 +95,7 @@ DEPOSITIONCOLUMN = "total_dep_Lsun"
 
 
 def get_runname(modelpath: Path, folder: Path) -> str:
-    """Return the name of a run folder relative to the model folder, or "." for the model folder."""
+    """Return the name of a job folder relative to the model folder, or "." for the model folder."""
     return "." if folder == modelpath else str(folder.relative_to(modelpath))
 
 
@@ -105,7 +105,7 @@ def get_names_text(names: Sequence[str]) -> str:
 
 
 def check_log_messages(modelpath: Path) -> tuple[str, str]:
-    """Count the errors and the warnings in the rank-0 log of each run folder, and return the status and the detail.
+    """Count the errors and the warnings in the rank-0 log of each job folder, and return the status and the detail.
 
     The logs are the logs of `artistools logsummary --ranks 0`, also in logfiles.tar.zst. A damaged log gives the
     status "error", because the check could not read its messages. A damaged archive gives a warning if the check
@@ -126,7 +126,7 @@ def check_log_messages(modelpath: Path) -> tuple[str, str]:
     ]
     runnames = get_names_text([get_runname(modelpath, folder) for folder in logfolders])
     detail = (
-        f"the rank-0 logs of {len(logfolders)} run folders ({runnames}) hold {errorcount} errors and {warningcount}"
+        f"the rank-0 logs of {len(logfolders)} job folders ({runnames}) hold {errorcount} errors and {warningcount}"
         f" warnings of {dfkinds.height} kinds"
     )
     if dfkinds.height > 0:
@@ -290,7 +290,7 @@ def check_restarts(modelpath: Path) -> tuple[str, str]:
         if folder.resolve() in estimatorfolders or folder.resolve() in logfolders
     ]
     if not runfolders:
-        return "not checked", "the model has no run folder with estimator files or logs"
+        return "not checked", "the model has no job folder with estimator files or logs"
 
     versionofrun = {
         foldername: f"{fields.get('git version', 'unknown version')} (branch {fields.get('git branch', 'unknown')})"
@@ -299,7 +299,7 @@ def check_restarts(modelpath: Path) -> tuple[str, str]:
         if "git version" in fields
     }
     runnames = [get_runname(modelpath, folder) for folder in runfolders]
-    # a run folder with no rank-0 log gives no version, and a run folder with no log gives no count
+    # a job folder with no rank-0 log gives no version, and a job folder with no log gives no count
     versions = [
         (name, version)
         for name, folder in zip(runnames, runfolders, strict=True)
@@ -349,15 +349,15 @@ def check_restarts(modelpath: Path) -> tuple[str, str]:
         else "no rank-0 log gives the number of ranks"
     )
     runcounttext = (
-        f"{len(runfolders)} run folders with estimators or logs ({get_names_text(runnames)})"
+        f"{len(runfolders)} job folders with estimators or logs ({get_names_text(runnames)})"
         if len(runfolders) > 1
-        else f"1 run folder with estimators or logs ({runnames[0]}), thus no restart"
+        else f"1 job folder with estimators or logs ({runnames[0]}), thus no restart"
     )
 
     # a run with no data for a comparison is not checked, thus the agreement of the other runs is not enough
     def get_some_names_text(names: Sequence[str]) -> str:
         # the names can skip runs, thus a range such as "job0 to job14" would name runs that have the data
-        return ", ".join(names) if len(names) <= 3 else f"{len(names)} run folders, e.g. {', '.join(names[:3])},"
+        return ", ".join(names) if len(names) <= 3 else f"{len(names)} job folders, e.g. {', '.join(names[:3])},"
 
     gaps: list[str] = []
     if len(runfolders) > 1:

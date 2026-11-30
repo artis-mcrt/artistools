@@ -121,10 +121,10 @@ def test_corehours_counts_the_link_to_a_log_one_time(tmp_path: Path, capsys: pyt
     assert "CPU time:             12.000  core-h" in table
 
     # a damaged log gives no core hours and no task count, thus the sum is not complete and the tasks are not known.
-    # The run folder comes before the target of the link, thus the search for the copy also reads the damaged log
+    # The job folder comes before the target of the link, thus the search for the copy also reads the damaged log
     (modelfolder / "job_from_ts0005").mkdir()
     (modelfolder / "job_from_ts0005" / "output_0-0.txt.gz").write_bytes(b"not gzip data")
-    # a run folder with no rank-0 log and a last line with no number also give a run with no core hours
+    # a job folder with no rank-0 log and a last line with no number also give a run with no core hours
     (modelfolder / "job_from_ts0030").mkdir()
     (modelfolder / "job_from_ts0030" / "output_1-0.txt").write_text(
         logtext_of_runfolder["job_from_ts0000"], encoding="utf-8"
