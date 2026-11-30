@@ -399,26 +399,38 @@ def get_artis_excitation_uses_tj(modelpath: Path | str) -> bool | None:
 
 
 def get_excitation_temperature_column(
-    modelpath: Path | str, selection: str, usetext: str = "The level populations are LTE populations at"
+    modelpath: Path | str,
+    selection: str,
+    usetext: str = "The level populations are LTE populations at",
+    *,
+    hasexctemperatureoption: bool = True,
 ) -> str:
     """Return the estimator column that gives T_exc, and log the column and the reason for it.
 
     A selection of "auto" takes the temperature that ARTIS used for the LTE level populations of the model. usetext
-    starts the log line, and it names what takes T_exc.
+    starts the log line, and it names what takes T_exc. A command with no --exctemperature option gives
+    hasexctemperatureoption=False, thus the warning does not tell the user to give that option.
     """
     if selection != "auto":
-        column, reason = selection, f"--exctemperature {selection}"
+        column, reason = selection, f"The option --exctemperature {selection} selects this temperature"
     elif (usestj := get_artis_excitation_uses_tj(modelpath)) is None:
-        column, reason = "Te", "the default"
+        column, reason = "Te", "Te is the default"
         print_warning(
             "The artisoptions.h of the model gives no LTEPOP_EXCITATION_USE_TJ, thus the level populations take Te."
-            " Give --exctemperature TJ or --exctemperature Te to select the temperature"
+            + (
+                " Give --exctemperature TJ or --exctemperature Te to select the temperature"
+                if hasexctemperatureoption
+                else ""
+            )
         )
     else:
         column = "TJ" if usestj else "Te"
-        reason = f"ARTIS used it, because artisoptions.h sets LTEPOP_EXCITATION_USE_TJ = {str(usestj).lower()}"
+        reason = (
+            f"ARTIS used this temperature, because artisoptions.h sets LTEPOP_EXCITATION_USE_TJ = {str(usestj).lower()}"
+        )
 
-    print_detail(f"{usetext} T_exc = {column}, {EXCITATIONTEMPERATURE_NAMES[column]} of each cell ({reason})")
+    # the reason is a sentence of its own, thus each sentence of the log line has a maximum of 25 words
+    print_detail(f"{usetext} T_exc = {column}, {EXCITATIONTEMPERATURE_NAMES[column]} of each cell. {reason}")
     return column
 
 
