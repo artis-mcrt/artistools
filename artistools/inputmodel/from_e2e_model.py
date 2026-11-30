@@ -693,8 +693,12 @@ def mix_gridcontributions(
     """Return the particle contributions of the cells that hold the material of this model and of the dynamical ejecta.
 
     dfcellmasses gives the mass_g of this model and the dyn_mass_g of the dynamical ejecta in each cell. The
-    contribution of a particle to a cell is the mean of its contributions in the two maps, with these masses as the
+    frac_of_cellmass_includemissing of a particle is the mean of its values in the two maps, with these masses as the
     weights. These are the weights of the material, and a replaced cell has a mass_g of 0.
+
+    frac_of_cellmass excludes the particles with no abundance data, and its sum in a cell is 1. The sum of the
+    available particles can be different in the two maps. Thus frac_of_cellmass is the frac_of_cellmass_includemissing
+    of an available particle, normalised over the available particles of the output cell.
     """
     nsharedids = (
         dfgridcontributions
@@ -705,29 +709,31 @@ def mix_gridcontributions(
     )
     print(
         "  gridcontributions.txt: the fraction of a particle in a cell is the mean of its fractions in the two maps."
-        " The weight of each map is the mass of its model in the cell. The maps name the particles by id, thus an id"
-        f" of both maps is one particle. {nsharedids} ids are in both maps"
+        " The weight of each map is the mass of its model in the cell. frac_of_cellmass then gets a normalisation over"
+        " the particles with abundance data in the cell. The maps name the particles by id, thus an id of both maps is"
+        f" one particle. {nsharedids} ids are in both maps"
     )
     # remap_gridcontributions takes each pair of a model and a cell as one source cell. The source cells of the
     # dynamical ejecta get the ids after the cell ids
     dynidoffset = dfcellmasses["inputcellid"].max()
     assert isinstance(dynidoffset, int)
+    # a map with no frac_of_cellmass_includemissing column has no missing particles
+    maps = [
+        dfcontribs
+        if "frac_of_cellmass_includemissing" in dfcontribs.columns
+        else dfcontribs.with_columns(frac_of_cellmass_includemissing=pl.col("frac_of_cellmass"))
+        for dfcontribs in (dfgridcontributions, dyn_gridcontributions)
+    ]
+    fracincludemissing = pl.col("frac_of_cellmass_includemissing").cast(pl.Float64)
     dfsourcecontributions = pl.concat([
         dfcontribs.lazy().select(
             pl.col("particleid").cast(pl.Int32),
             (pl.col("cellindex") + idoffset).cast(pl.Int32),
-            pl.col("frac_of_cellmass").cast(pl.Float64),
-            # a map with no frac_of_cellmass_includemissing column has no missing particles
-            pl
-            .col(
-                "frac_of_cellmass_includemissing"
-                if "frac_of_cellmass_includemissing" in dfcontribs.columns
-                else "frac_of_cellmass"
-            )
-            .cast(pl.Float64)
-            .alias("frac_of_cellmass_includemissing"),
+            # a particle with no abundance data has a frac_of_cellmass of 0
+            frac_of_cellmass=pl.when(pl.col("frac_of_cellmass") > 0.0).then(fracincludemissing).otherwise(0.0),
+            frac_of_cellmass_includemissing=fracincludemissing,
         )
-        for dfcontribs, idoffset in ((dfgridcontributions, 0), (dyn_gridcontributions, dynidoffset))
+        for dfcontribs, idoffset in zip(maps, (0, dynidoffset), strict=True)
     ])
     # a source cell with no mass gives no contribution, thus the remap drops each particle of a replaced cell
     dfsourcecells = (
@@ -743,7 +749,17 @@ def mix_gridcontributions(
         .with_columns(out_mass_g=pl.col("mass_g").sum().over("out_inputcellid"))
         .filter(pl.col("mass_g") > 0.0)
     )
-    return remap_gridcontributions(dfsourcecontributions, dfsourcecells).collect()
+    availablefrac = pl.col("frac_of_cellmass").sum().over("cellindex")
+    return (
+        remap_gridcontributions(dfsourcecontributions, dfsourcecells)
+        .with_columns(
+            frac_of_cellmass=pl
+            .when(availablefrac > 0.0)
+            .then(pl.col("frac_of_cellmass") / availablefrac)
+            .otherwise(0.0)
+        )
+        .collect()
+    )
 
 
 def z_reflect(arr: npt.NDArray[np.floating], sign: int = 1) -> npt.NDArray[np.floating]:

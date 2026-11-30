@@ -3274,6 +3274,35 @@ def test_from_e2e_model_replacedyn_gives_the_cells_the_particles_of_the_donor(
     assert "has no gridcontributions.txt" in capsys.readouterr().err
 
 
+def test_from_e2e_model_mixed_particle_map_excludes_the_missing_particles() -> None:
+    """The mixed particle map of --replacedyn gives frac_of_cellmass the sum 1 over the particles with data.
+
+    The mix took the mean of frac_of_cellmass in the two maps. A donor cell with no particle data then gave a sum of
+    0.5 in a cell with equal masses. A donor cell with a missing particle gave its other particle too much weight.
+    """
+    from artistools.inputmodel.from_e2e_model import mix_gridcontributions
+
+    dfgridcontributions = pl.DataFrame({"particleid": [2, 2], "cellindex": [1, 2], "frac_of_cellmass": [1.0, 1.0]})
+    # particle 5002 has no abundance data. It holds half of cell 1 of the donor and all of cell 2
+    dyn_gridcontributions = pl.DataFrame({
+        "particleid": [5002, 5003, 5002],
+        "cellindex": [1, 1, 2],
+        "frac_of_cellmass": [0.0, 1.0, 0.0],
+        "frac_of_cellmass_includemissing": [0.5, 0.5, 1.0],
+    })
+    dfcellmasses = pl.DataFrame({"inputcellid": [1, 2], "mass_g": [1.0, 1.0], "dyn_mass_g": [1.0, 3.0]})
+
+    dfmixed = mix_gridcontributions(dfgridcontributions, dyn_gridcontributions, dfcellmasses)
+
+    dfexpected = pl.DataFrame({
+        "particleid": [2, 5002, 5003, 2, 5002],
+        "cellindex": [1, 1, 1, 2, 2],
+        "frac_of_cellmass": [2.0 / 3.0, 0.0, 1.0 / 3.0, 1.0, 0.0],
+        "frac_of_cellmass_includemissing": [0.5, 0.25, 0.25, 0.25, 0.75],
+    })
+    pltest.assert_frame_equal(dfmixed, dfexpected, check_dtypes=False, rel_tol=1e-10)
+
+
 @pytest.mark.parametrize(("prefix", "suffix"), [(" ", ""), ("", " "), ("\t", "")])
 def test_scan_modeldata_1d_reads_a_line_with_one_leading_space(tmp_path: Path, prefix: str, suffix: str) -> None:
     """A model.txt whose lines start or end with a space must give the cell ids and the velocities.
