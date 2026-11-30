@@ -247,11 +247,16 @@ def get_only_copies(modelfolder: Path, caches: Sequence[Path]) -> dict[Path, str
 
     The text files of such a cache are absent, or they are older than the text of the cache. A cache that polars
     cannot read holds no data. If artistools cannot identify the text files of a cache, e.g. because input.txt is
-    absent, the cache is also an only copy. The deletion must not lose data.
+    absent, the cache is also an only copy. A user can have the permission to delete a cache that the user cannot
+    read, e.g. in a shared model folder. Such a cache is also an only copy, because artistools cannot examine it. The
+    deletion must not lose data.
     """
     folderlistings: dict[Path, dict[str, os.DirEntry[str]]] = {}
     onlycopies: dict[Path, str] = {}
     for cachepath in caches:
+        if not os.access(cachepath, os.R_OK):
+            onlycopies[cachepath] = "the user cannot read it, thus artistools cannot examine it"
+            continue
         if not parquet_is_readable(cachepath):
             continue
         try:

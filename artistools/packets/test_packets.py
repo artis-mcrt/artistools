@@ -646,27 +646,38 @@ def test_packets_reader_takes_the_caches_of_one_folder_for_a_model_with_no_text_
         assert at.packets.get_packets_batch_parquet_paths(tmp_path)[1] == earliercaches
 
 
-def test_packets_reader_names_the_folders_of_the_caches_of_two_runs_with_no_text_files(
+def test_packets_reader_takes_the_caches_of_one_recorded_run_for_a_model_with_no_text_files(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], write_packets_runfolder: Callable[[Path, str, float], None]
 ) -> None:
-    """Give a warning when the caches of a read with no text files are from the text files of two folders.
+    """Read the caches of the text files of one folder when the caches of that run are in two places.
 
-    The reader keeps the only copy of one batch of an earlier run and replaces the cache of the other batch. After a
-    user deletes all the text files, no run folder holds each batch. The read then took the two caches in packets/
-    with no message.
+    The reader keeps the only copy of one batch of an earlier run, puts the cache of the later run for that batch
+    beside the text files, and replaces the cache of the other batch. After a user deletes all the text files, no
+    folder holds a cache of each batch. The read then took the two caches in packets/, which hold two runs.
     """
+
+    def get_energies(cachepaths: list[Path]) -> list[float]:
+        return pl.scan_parquet(cachepaths).select(pl.col("e_rf").unique()).collect()["e_rf"].to_list()
+
     with mock.patch("artistools.packets.core.RANKS_PER_BATCH", 1):
         write_packets_runfolder(tmp_path, "100.slurm", 1e40)
         at.packets.get_packets_batch_parquet_paths(tmp_path)
         (tmp_path / "100.slurm" / "packets00_0000.out").unlink()
         write_packets_runfolder(tmp_path, "200.slurm", 2e40)
-        at.packets.get_packets_batch_parquet_paths(tmp_path)
+        _, latercaches = at.packets.get_packets_batch_parquet_paths(tmp_path)
+        assert [cachepath.parent.name for cachepath in latercaches] == ["200.slurm", "packets"]
         for textfile in tmp_path.glob("*.slurm/packets00_*.out"):
             textfile.unlink()
         capsys.readouterr()
 
         _, cachepaths = at.packets.get_packets_batch_parquet_paths(tmp_path)
+        assert cachepaths == latercaches
+        assert get_energies(cachepaths) == pytest.approx([2e40], rel=1e-6)
+        assert "does not read the caches in packets of a different run" in capsys.readouterr().err
 
+        # with no complete set of one run, the read gives a warning that names the folders of the records
+        latercaches[0].unlink()
+        _, cachepaths = at.packets.get_packets_batch_parquet_paths(tmp_path)
         assert {cachepath.parent for cachepath in cachepaths} == {tmp_path / "packets"}
         assert "are from the text files of more than one folder: 100.slurm, 200.slurm" in capsys.readouterr().err
 

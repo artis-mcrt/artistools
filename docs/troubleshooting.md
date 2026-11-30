@@ -27,6 +27,10 @@ each run folder.
   cache that is the only copy of its data. The cache of the text files in the different run folder is then in that
   folder, beside the text files.
 
+  A packets cache of an earlier artistools version has no record. Its text files must then have the time of the
+  stamp of the cache, else `cache delete` keeps it. `cache delete` also keeps a cache that the user cannot read,
+  because artistools cannot examine it.
+
 `cache make` does not convert the NLTE populations. A read of all the cells converts the text of each run folder that
 holds a timestep of the read to `nltepops_allranks.out.parquet` in that folder. A restarted model has more than one run
 folder, thus the read takes the first timestep of each run folder. This includes a run folder that holds only the last

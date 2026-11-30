@@ -905,19 +905,35 @@ def get_packets_cache_missing_ranks(
     folder can hold the files of the same ranks. These files do not hold the packets of the cache.
 
     The check examines only whether each file exists. A file that changed at the same path is the usual cause of a
-    stale cache. Thus such a cache is not an only copy. For a cache with no record, the check uses the folder that
-    select_packets_textfolder gives for the ranks of input.txt. This folder is None for a model with no text file.
+    stale cache. Thus such a cache is not an only copy.
+
+    A cache of an earlier artistools version has no record. The check then uses the folder that
+    select_packets_textfolder gives for the ranks of input.txt, which is None for a model with no text file. The text
+    files of the same ranks there can be from a different run. Thus the newest time of these files must agree with
+    the stamp of the cache, as the reader requires for such a cache. Otherwise the function gives a ValueError.
     """
     virtual = parquetfilepath.name.startswith("vpackets")
     firstrank, lastrank = (int(part) for part in parquetfilepath.name.split(".")[0].split("_")[1:3])
     ranks = range(firstrank, lastrank + 1)
     recordstates = read_packets_text_record(parquetfilepath)
-    if recordstates is None:
-        filenames = {get_packets_textfilename(rank, virtual): rank for rank in ranks}
-        textfolder, _ = select_packets_textfolder(modelpath, get_nprocs(modelpath), virtual, folderlistings)
-        textsources = find_packets_textsources(textfolder, list(filenames), folderlistings)
-        return [rank for filename, rank in filenames.items() if filename not in textsources], textfolder
-    return get_packets_record_missing_ranks(modelpath, ranks, recordstates, folderlistings)
+    if recordstates is not None:
+        return get_packets_record_missing_ranks(modelpath, ranks, recordstates, folderlistings)
+
+    filenames = {get_packets_textfilename(rank, virtual): rank for rank in ranks}
+    textfolder, _ = select_packets_textfolder(modelpath, get_nprocs(modelpath), virtual, folderlistings)
+    textsources = find_packets_textsources(textfolder, list(filenames), folderlistings)
+    missingranks = [rank for filename, rank in filenames.items() if filename not in textsources]
+    if textfolder is None or missingranks:
+        return missingranks, textfolder
+    newestmtime = max(entry.stat().st_mtime for entry in textsources.values())
+    if not mtime_matches_stamp(pl.read_parquet_metadata(parquetfilepath).get("textsource_mtime"), newestmtime):
+        foldername = "the model folder" if textfolder == modelpath else str(textfolder.relative_to(modelpath))
+        msg = (
+            "the cache has no record of its text files, and the text files in"
+            f" {foldername} do not have the time of the stamp of the cache"
+        )
+        raise ValueError(msg)
+    return [], textfolder
 
 
 def get_packets_record_missing_ranks(
@@ -986,28 +1002,37 @@ def find_packets_runfolder_caches(
     ]
 
 
-def select_packets_cachefolder_without_text(
+def select_packets_caches_without_text(
     modelpath: Path,
     mpirank_groups: Sequence[tuple[int, Sequence[int]]],
     virtual: bool,
     folderlistings: dict[Path, dict[str, os.DirEntry[str]]],
-) -> Path | None:
-    """Return the run folder of the caches that the reader reads for a model with no text files, or None.
+) -> list[Path] | None:
+    """Return the cache of each batch of a read for a model with no text files, or None for the cache folder.
 
-    None gives the cache folder, e.g. packets/. A model with no text files can hold caches beside the text files that
-    it had. The reader wrote these caches only when it did not read the caches in the cache folder. Thus the last run
-    folder that holds the cache of each batch of the read comes before the cache folder, and the reader reads the same
-    packets as before. All the batches of one read come from one folder, thus a read never mixes two runs.
+    A model with no text files can hold caches in the cache folder, e.g. packets/, and beside the text files that it
+    had. The record of each cache gives the folder of its text files. The function takes the caches of one such folder
+    for all the batches, thus a read never mixes two runs. The caches of one run can be in two places, e.g. after the
+    reader kept the only copy of one batch of an earlier run.
+
+    The reader writes a cache beside its text files only for a later run. Thus the last folder in the natural order
+    that has a cache of each batch comes first, and the reader reads the same packets as before. A cache with no
+    record gives no folder. If no folder has a cache of each batch, the function returns None.
     """
-    cachenames = [
-        get_packets_rankbatch_parquetname(batch_mpiranks, batchindex, virtual)
-        for batchindex, batch_mpiranks in mpirank_groups
-    ]
-    for firstcache in reversed(find_packets_runfolder_caches(modelpath, cachenames[0], folderlistings)):
-        entries = get_folder_listing(firstcache.parent, folderlistings)
-        if all((entry := entries.get(cachename)) is not None and entry.is_file() for cachename in cachenames):
-            return firstcache.parent
-    return None
+    caches_of_folder: dict[Path, dict[int, Path]] = {}
+    for batchnumber, (batchindex, batch_mpiranks) in enumerate(mpirank_groups):
+        cachefolderpath = get_packets_rankbatch_parquetpath(modelpath, batch_mpiranks, batchindex, virtual)
+        runfoldercaches = find_packets_runfolder_caches(
+            modelpath, get_packets_rankbatch_parquetname(batch_mpiranks, batchindex, virtual), folderlistings
+        )
+        for cachepath in (*([cachefolderpath] if cachefolderpath.is_file() else []), *runfoldercaches):
+            if (recordfolder := get_packets_record_folder(modelpath, cachepath)) is not None:
+                caches_of_folder.setdefault(recordfolder, {})[batchnumber] = cachepath
+    completefolders = [folder for folder, caches in caches_of_folder.items() if len(caches) == len(mpirank_groups)]
+    if not completefolders:
+        return None
+    caches = caches_of_folder[max(completefolders, key=natural_sort_key)]
+    return [caches[batchnumber] for batchnumber in range(len(mpirank_groups))]
 
 
 def select_packets_rankbatch_parquetpath(
@@ -1017,7 +1042,7 @@ def select_packets_rankbatch_parquetpath(
     virtual: bool,
     textfolder: Path | None,
     folderlistings: dict[Path, dict[str, os.DirEntry[str]]],
-    cachefolder_without_text: Path | None = None,
+    cachepath_without_text: Path | None = None,
 ) -> Path:
     """Return the path of the parquet cache of a batch of ranks for the text files in textfolder.
 
@@ -1030,12 +1055,12 @@ def select_packets_rankbatch_parquetpath(
     in the cache folder. A batch with an absent text file in textfolder takes the same path as a complete batch,
     thus it does not take the packets of a different folder.
 
-    For a model with no text files, the caller gives the result of select_packets_cachefolder_without_text for all
-    the batches of the read. The cache is then in that folder.
+    For a model with no text files, the caller gives the cache of the batch that select_packets_caches_without_text
+    gives for all the batches of the read.
     """
     cachefolderpath = get_packets_rankbatch_parquetpath(modelpath, batch_mpiranks, batchindex, virtual)
-    if textfolder is None and cachefolder_without_text is not None:
-        return cachefolder_without_text / get_packets_rankbatch_parquetname(batch_mpiranks, batchindex, virtual)
+    if textfolder is None and cachepath_without_text is not None:
+        return cachepath_without_text
     if textfolder is None or not cachefolderpath.is_file():
         return cachefolderpath
     try:
@@ -1099,7 +1124,7 @@ def get_first_packets_file(modelpath: Path) -> Path | None:
 
     The name of a cache holds the ranks of its batch. A cache of an earlier run with a different number of ranks is
     not the cache that scan_packets reads. If only such a cache exists, the function returns None. For a model with
-    no text files, the cache is in the folder that select_packets_cachefolder_without_text gives.
+    no text files, the cache is the cache that select_packets_caches_without_text gives.
     """
     textfile = firstexisting_or_none(get_packets_textfilename(0, virtual=False), folder=modelpath)
     if textfile is not None:
@@ -1125,8 +1150,14 @@ def get_first_packets_file(modelpath: Path) -> Path | None:
         virtual=False,
         textfolder=None,
         folderlistings=folderlistings,
-        cachefolder_without_text=select_packets_cachefolder_without_text(
-            modelpath, mpirank_groups, virtual=False, folderlistings=folderlistings
+        cachepath_without_text=next(
+            iter(
+                select_packets_caches_without_text(
+                    modelpath, mpirank_groups, virtual=False, folderlistings=folderlistings
+                )
+                or []
+            ),
+            None,
         ),
     )
     return parquetfile if parquetfile.is_file() else None
@@ -1163,7 +1194,7 @@ def get_packets_rankbatch_parquetfile(
     virtual: bool,
     textfolder: Path | None,
     folderlistings: dict[Path, dict[str, os.DirEntry[str]]] | None = None,
-    cachefolder_without_text: Path | None = None,
+    cachepath_without_text: Path | None = None,
 ) -> Path:
     """Return the path of the parquet file of the packets of a batch of MPI ranks.
 
@@ -1180,7 +1211,7 @@ def get_packets_rankbatch_parquetfile(
         folderlistings = {}
 
     parquetfilepath = select_packets_rankbatch_parquetpath(
-        modelpath, batch_mpiranks, batchindex, virtual, textfolder, folderlistings, cachefolder_without_text
+        modelpath, batch_mpiranks, batchindex, virtual, textfolder, folderlistings, cachepath_without_text
     )
 
     conversion_needed = True
@@ -1386,7 +1417,8 @@ def get_packets_cache_fingerprint(
     path, because the files of a different run can have the same times.
 
     The cache of a batch can be in the cache folder or beside the text files. Thus the fingerprint holds the state of
-    each path.
+    each path. A model with no text files can read a cache in each scanned folder. Thus its fingerprint holds the
+    state of the cache of each batch in each of these folders.
     """
     firsttextfiles, foldermtimes = find_first_rank_textfiles(
         modelpath, tuple(batch_mpiranks[0] for _, batch_mpiranks in mpirank_groups), virtual
@@ -1401,8 +1433,11 @@ def get_packets_cache_fingerprint(
     cachestates: list[tuple[int, int, int, int] | None] = []
     for batchindex, batch_mpiranks in mpirank_groups:
         cachepaths = [get_packets_rankbatch_parquetpath(modelpath, batch_mpiranks, batchindex, virtual)]
-        if textfolder is not None and textfolder != cachepaths[0].parent:
-            cachepaths.append(textfolder / get_packets_rankbatch_parquetname(batch_mpiranks, batchindex, virtual))
+        cachename = get_packets_rankbatch_parquetname(batch_mpiranks, batchindex, virtual)
+        if textfolder is None:
+            cachepaths.extend(folder / cachename for folder, _ in foldermtimes if folder != cachepaths[0].parent)
+        elif textfolder != cachepaths[0].parent:
+            cachepaths.append(textfolder / cachename)
         for cachepath in cachepaths:
             try:
                 cachestates.append(get_file_state(cachepath))
@@ -1468,8 +1503,8 @@ def check_packets_batch_parquet_paths(
     folderlistings: dict[Path, dict[str, os.DirEntry[str]]] = {}
     textfolder, rankcounts = select_packets_textfolder(modelpath, nprocs, virtual, folderlistings)
     warn_of_other_packets_textfolders(modelpath, textfolder, rankcounts, nprocs, virtual)
-    cachefolder_without_text = (
-        select_packets_cachefolder_without_text(modelpath, mpirank_groups, virtual, folderlistings)
+    caches_without_text = (
+        select_packets_caches_without_text(modelpath, mpirank_groups, virtual, folderlistings)
         if textfolder is None
         else None
     )
@@ -1481,9 +1516,9 @@ def check_packets_batch_parquet_paths(
             virtual=virtual,
             textfolder=textfolder,
             folderlistings=folderlistings,
-            cachefolder_without_text=cachefolder_without_text,
+            cachepath_without_text=caches_without_text[batchnumber] if caches_without_text is not None else None,
         )
-        for batchindex, batch_mpiranks in mpirank_groups
+        for batchnumber, (batchindex, batch_mpiranks) in enumerate(mpirank_groups)
     )
     assert bool(parquetpacketsfiles)
     keptcaches = [
@@ -1500,13 +1535,22 @@ def check_packets_batch_parquet_paths(
             " batches. artistools keeps each of these caches and does not read it. The caches of the text files in"
             f" {foldername} are in that folder. `artistools cache delete` names the folder of the absent text files."
         )
-    cachefolderpath = get_packets_rankbatch_parquetpath(modelpath, mpirank_groups[0][1], mpirank_groups[0][0], virtual)
-    if cachefolder_without_text is not None and cachefolderpath.is_file():
-        print_warning(
-            f"{modelpath} holds no {'virtual packets' if virtual else 'packets'} text files, and more than one folder"
-            f" holds a cache of them. artistools reads the caches in {cachefolder_without_text.name}, which it read"
-            f" before, and it does not read the caches in {cachefolderpath.parent.name}."
-        )
+    if caches_without_text is not None:
+        unreadcaches = [
+            cachefolderpath
+            for batchindex, batch_mpiranks in mpirank_groups
+            if (cachefolderpath := get_packets_rankbatch_parquetpath(modelpath, batch_mpiranks, batchindex, virtual))
+            not in caches_without_text
+            and cachefolderpath.is_file()
+        ]
+        recordfolder = get_packets_record_folder(modelpath, caches_without_text[0])
+        if unreadcaches and recordfolder is not None:
+            foldername = "the model folder" if recordfolder == modelpath else str(recordfolder.relative_to(modelpath))
+            print_warning(
+                f"{modelpath} holds no {'virtual packets' if virtual else 'packets'} text files, and it holds the"
+                f" caches of more than one run. artistools reads the caches of the text files in {foldername}, which"
+                f" it read before, and it does not read the caches in {unreadcaches[0].parent.name} of a different run."
+            )
     if textfolder is None:
         # with text files, the check of each batch compares the folder of the record with the folder of the text files
         recordfolders = sorted(

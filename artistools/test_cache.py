@@ -167,6 +167,56 @@ def test_cache_delete_takes_the_ranks_of_an_estimator_cache_from_its_metadata(
     assert "the text files of rank 2 are absent from job0" in capsys.readouterr().err
 
 
+def test_cache_delete_keeps_a_packets_cache_whose_text_files_it_cannot_identify(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], write_packets_runfolder: Callable[[Path, str, float], None]
+) -> None:
+    """Keep a packets cache with no record when a later run holds text files of the same ranks.
+
+    A cache of an earlier artistools version has no record of its text files. The command took the text files of a
+    different run as a copy of such a cache. It also deleted a cache that the user cannot read. A cache with no record
+    whose text files have the time of its stamp is a copy of these files, thus the command deletes it.
+    """
+    import os
+
+    from artistools.cache import main as cachemain
+
+    def remove_record(cachepath: Path) -> None:
+        dfpackets = pl.read_parquet(cachepath)
+        metadata = {
+            key: value
+            for key, value in pl.read_parquet_metadata(cachepath).items()
+            if not key.startswith("ARROW") and key != "textsource_states"
+        }
+        # write_parquet_atomic keeps a file that exists
+        cachepath.unlink()
+        at.misc.write_parquet_atomic(dfpackets, cachepath, metadata=metadata)
+
+    currentmodel, othermodel, unreadablemodel = (tmp_path / name for name in ("current", "other", "unreadable"))
+    cachepaths: list[Path] = []
+    for modelfolder in (currentmodel, othermodel, unreadablemodel):
+        modelfolder.mkdir()
+        write_packets_runfolder(modelfolder, "100.slurm", 1e40)
+        cachepaths.append(at.packets.get_packets_batch_parquet_paths(modelfolder)[1][0])
+    for cachepath in cachepaths[:2]:
+        remove_record(cachepath)
+    shutil.rmtree(othermodel / "100.slurm")
+    write_packets_runfolder(othermodel, "200.slurm", 2e40)
+    for textfile in (othermodel / "200.slurm").iterdir():
+        latertime = textfile.stat().st_mtime + 3600
+        os.utime(textfile, (latertime, latertime))
+    shutil.rmtree(unreadablemodel / "100.slurm")
+    cachepaths[2].chmod(0)
+    capsys.readouterr()
+
+    for modelfolder in (currentmodel, othermodel, unreadablemodel):
+        cachemain(argsraw=["delete", "-f", str(modelfolder)])
+
+    assert [cachepath.exists() for cachepath in cachepaths] == [False, True, True]
+    stderr = capsys.readouterr().err
+    assert "the text files in 200.slurm do not have the time of the stamp of the cache" in stderr
+    assert "the user cannot read it" in stderr
+
+
 def test_cache_delete_keeps_a_cache_with_older_text_or_with_a_link_to_an_absent_file(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
