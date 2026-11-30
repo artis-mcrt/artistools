@@ -210,9 +210,10 @@ def get_archived_log_names(modelpath: Path) -> tuple[dict[Path, dict[int, str]],
     if not archivepath.is_file():
         return {}, {}, ""
     try:
-        return *list_archived_logs(archivepath, modelpath), ""
+        lognames, rankcounts = list_archived_logs(archivepath, modelpath)
     except (OSError, EOFError, tarfile.TarError, *get_decompress_errors()) as exc:
         return {}, {}, f"{archivepath} is unreadable ({exc}), thus the summary leaves out the logs in the archive"
+    return lognames, rankcounts, ""
 
 
 def get_archived_log_folder(modelpath: Path, logname: str) -> Path:
