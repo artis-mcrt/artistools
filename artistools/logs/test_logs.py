@@ -265,13 +265,19 @@ def test_logsummary_reads_the_logs_in_the_archive(
     dfsummary = read_data_file(io.StringIO(capsys.readouterr().out))
     assert dfsummary.select("level", "count", "ranks", "cells").rows() == [("warning", 5, 3, 2)]
 
+    # job_from_ts0000 holds its rank-0 log as a file, and --ranks 0 then left out the archive and job_from_ts0010
+    (modelfolder / "output_0-0.txt").unlink()
+    artistools.__main__.main(argsraw=["logsummary", str(modelfolder), "-ranks", "0", "--quiet"])
+    dfsummary = read_data_file(io.StringIO(capsys.readouterr().out))
+    assert dfsummary.select("count", "ranks", "cells").rows() == [(2, 1, 2)]
+
 
 def test_logsummary_gives_a_warning_for_a_damaged_log_or_archive(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], read_data_file: Callable[[Path | io.StringIO], pl.DataFrame]
 ) -> None:
     """A cut log or a cut logfiles.tar.zst stopped the summary of all the other logs, and the error named no file.
 
-    A partial copy can cut a file. The rank-0 log of each job folder stays on disk, thus --ranks 0 needs no archive.
+    A partial copy can cut a file.
     """
     import artistools.__main__
 
@@ -292,8 +298,7 @@ def test_logsummary_gives_a_warning_for_a_damaged_log_or_archive(
         artistools.__main__.main(argsraw=["logsummary", str(modelfolder), *selection, "--quiet"])
         captured = capsys.readouterr()
         assert read_data_file(io.StringIO(captured.out))["count"].to_list() == [1]
-        # each job folder holds its rank-0 log as a file, thus --ranks 0 reads no archive and no other log
-        assert (f"{archivepath} is unreadable" in captured.err) == (not selection)
+        assert f"{archivepath} is unreadable" in captured.err
         assert ("output_1-0.txt.gz is unreadable" in captured.err) == (not selection)
         assert "job_from_ts0010/output_0-0.txt.gz is unreadable" in captured.err
 
@@ -327,6 +332,19 @@ def test_logsummary_leaves_out_the_logs_of_an_earlier_job_with_more_ranks(
     captured = capsys.readouterr()
     assert read_data_file(io.StringIO(captured.out)).select("level", "count", "ranks").rows() == [("warning", 2, 2)]
     assert "job_from_ts0000 has logs of the ranks 2-3, but its rank-0 log gives 2 ranks" in captured.err
+
+    # a copy of the model left out job_from_ts0010, and its stale logs in the archive then counted
+    write_log_archive(
+        modelfolder / "logfiles.tar.zst",
+        {
+            f"job_from_ts0010/{logfile.name}": logfile.read_text(encoding="utf-8")
+            for logfile in sorted((modelfolder / "job_from_ts0000").iterdir())
+        },
+    )
+    artistools.__main__.main(argsraw=["logsummary", str(modelfolder), "--quiet"])
+    captured = capsys.readouterr()
+    assert read_data_file(io.StringIO(captured.out)).select("level", "count", "ranks").rows() == [("warning", 4, 2)]
+    assert "job_from_ts0010 has logs of the ranks 2-3, but its rank-0 log gives 2 ranks" in captured.err
 
 
 def test_logsummary_of_the_home_folder_of_a_remote_host(
@@ -414,6 +432,18 @@ def test_logsummary_cell_reads_the_rank_of_the_cell_in_each_run(
     captured = capsys.readouterr()
     assert "300.slurm has no modelgridrankassignments.out" in captured.err
     assert read_data_file(io.StringIO(captured.out))["count"].item() == 1
+
+    # a copy of the model left out 400.slurm, and the cells then had no layout and no logs in that folder
+    write_log_archive(
+        modelfolder / "logfiles.tar.zst",
+        {
+            f"400.slurm/output_{rank}-0.txt": f"  rank {rank} of [0..3] in MPI_COMM_WORLD\n{header}"
+            + ("[error] cell 999 has no matter\n" if rank == 3 else "[warning] cell 5 is cold\n")
+            for rank in range(4)
+        },
+    )
+    artistools.__main__.main(argsraw=["logsummary", str(modelfolder), "-modelgridindex", "999", "--quiet"])
+    assert read_data_file(io.StringIO(capsys.readouterr().out))["count"].item() == 2
 
 
 def test_logsummary_log_that_cannot_be_read_is_not_a_copy(tmp_path: Path) -> None:

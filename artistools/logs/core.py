@@ -110,7 +110,7 @@ def parse_log_messages(lines: Iterable[str], rank: int | None) -> pl.DataFrame:
 @on_model_host
 def get_logfiles(modelpath: Path, ranks: Sequence[int] | None, cells: Sequence[int] | None = None) -> list[Path]:
     """Return the log files that find_logs finds in the job folders, and not the logs in the archive."""
-    return find_logs(modelpath, ranks, cells, archivedlognames={})[0]
+    return find_logs(modelpath, ranks, cells, archivedlognames={}, archivedrankcounts={})[0]
 
 
 @on_model_host
@@ -121,22 +121,10 @@ def get_logs_with_archive(
 
     After the last timestep, tar_rm_logs.sh of ARTIS puts the logs of the job folders into logfiles.tar.zst. It then
     removes each log except the log of rank 0. Thus a job of 1920 ranks keeps 1919 of its logs only in the archive.
-    The read of a large archive is slow, thus a selection of ranks with a log file in each job folder does not read
-    the archive, e.g. --ranks 0.
+    Each selection reads the list of the archive, because only that list names a job folder that a copy of the model
+    left out.
     """
-    if ranks is not None and cells is None and ranks_have_log_files(modelpath, ranks):
-        return find_logs(modelpath, ranks, cells, {})
-    return find_logs(modelpath, ranks, cells, get_archived_log_names(modelpath))
-
-
-def ranks_have_log_files(modelpath: Path, ranks: Sequence[int]) -> bool:
-    """Return True if each folder with a log file also has a log file of each of the ranks."""
-    return all(
-        firstexisting_or_none(f"output_{rank}-0.txt", folder=folder, search_subfolders=False) is not None
-        for folder in get_run_subfolders(modelpath)
-        if get_folder_log_ranks(folder)
-        for rank in ranks
-    )
+    return find_logs(modelpath, ranks, cells, *get_archived_log_names(modelpath))
 
 
 def find_logs(
@@ -144,6 +132,7 @@ def find_logs(
     ranks: Sequence[int] | None,
     cells: Sequence[int] | None,
     archivedlognames: Mapping[Path, Mapping[int, str]],
+    archivedrankcounts: Mapping[Path, int],
 ) -> tuple[list[Path], list[str]]:
     """Return the log of each selected rank in each job folder, or of each rank if ranks is None.
 
@@ -169,7 +158,7 @@ def find_logs(
         folderarchivedlogs = archivedlognames.get(folder, {})
         folderlogranks = sorted({*get_folder_log_ranks(folder), *folderarchivedlogs})
         missingranks: list[int] = []
-        for rank in get_folder_ranks(modelpath, folder, ranks, cells, folderlogranks):
+        for rank in get_folder_ranks(modelpath, folder, ranks, cells, folderlogranks, archivedrankcounts.get(folder)):
             # the archive also holds the rank-0 log that stays in the job folder, thus the log file has priority
             logpath = firstexisting_or_none(f"output_{rank}-0.txt", folder=folder, search_subfolders=False)
             if logpath is not None:
@@ -187,26 +176,28 @@ def find_logs(
     return get_unique_logfiles(modelpath, logfiles), archivedlogs
 
 
-def get_archived_log_names(modelpath: Path) -> dict[Path, dict[int, str]]:
-    """Return the name of each log in logfiles.tar.zst of the model folder, by job folder and by rank.
+def get_archived_log_names(modelpath: Path) -> tuple[dict[Path, dict[int, str]], dict[Path, int]]:
+    """Return the name of each log in logfiles.tar.zst, by job folder and by rank, and the rank count of each folder.
 
     A .zst file has no index of its members, thus the function reads the full archive. For a model of two jobs with
-    1920 ranks, the archive holds 300 MB of compressed logs. A damaged or unreadable archive gives a warning and no
-    names, because the logs on disk must still give their summary.
+    1920 ranks, the archive holds 300 MB of compressed logs. The archived rank-0 log of a folder gives its number of
+    ranks, because a copy of the model can leave out the folder. A damaged or unreadable archive gives a warning and
+    no names, because the logs on disk must still give their summary.
     """
     archivepath = modelpath / LOG_ARCHIVE_NAME
     if not archivepath.is_file():
-        return {}
+        return {}, {}
     try:
         return list_archived_logs(archivepath, modelpath)
     except (OSError, EOFError, tarfile.TarError, *get_decompress_errors()) as exc:
         print_warning(f"{archivepath} is unreadable ({exc}), thus the summary leaves out the logs in the archive")
-        return {}
+        return {}, {}
 
 
-def list_archived_logs(archivepath: Path, modelpath: Path) -> dict[Path, dict[int, str]]:
-    """Return the name of each log in a log archive, by job folder and by rank, as get_archived_log_names does."""
+def list_archived_logs(archivepath: Path, modelpath: Path) -> tuple[dict[Path, dict[int, str]], dict[Path, int]]:
+    """Return the names and the rank counts of the logs in a log archive, as get_archived_log_names does."""
     lognames: dict[Path, dict[int, str]] = {}
+    rankcounts: dict[Path, int] = {}
     with zopen(archivepath, mode="rb") as archivestream, tarfile.open(fileobj=archivestream, mode="r|") as archive:
         for member in archive:
             # tar_rm_logs.sh gives names such as ./job_from_ts0010/output_12-0.txt.zst
@@ -215,8 +206,24 @@ def list_archived_logs(archivepath: Path, modelpath: Path) -> dict[Path, dict[in
             if posixpath.isabs(membername) or membername.split("/", maxsplit=1)[0] == "..":
                 continue
             if member.isfile() and (rank := get_log_rank(member.name)) is not None:
-                lognames.setdefault(modelpath / posixpath.dirname(membername), {})[rank] = member.name
-    return lognames
+                folder = modelpath / posixpath.dirname(membername)
+                lognames.setdefault(folder, {})[rank] = member.name
+                if rank == 0 and (rankcount := get_archived_rank_count(archive, member)) is not None:
+                    rankcounts[folder] = rankcount
+    return lognames, rankcounts
+
+
+def get_archived_rank_count(archive: tarfile.TarFile, member: tarfile.TarInfo) -> int | None:
+    """Return the number of MPI ranks that an archived rank-0 log gives, as get_logged_rank_count does for a file."""
+    if (memberfile := archive.extractfile(member)) is None:
+        return None
+    logbytes = memberfile.read()
+    try:
+        with open_archived_log(member.name, logbytes) as flog:
+            return find_logged_rank_count(flog)
+    except (OSError, EOFError, UnicodeDecodeError, *get_decompress_errors()):
+        # a damaged log gives no rank count, and read_log_summary then reports the log
+        return None
 
 
 def model_folder_is_run_folder(modelpath: Path) -> bool:
@@ -277,20 +284,26 @@ def get_folder_ranks(
     ranks: Sequence[int] | None,
     cells: Sequence[int] | None,
     folderlogranks: Sequence[int],
+    archivedrankcount: int | None,
 ) -> Sequence[int]:
     """Return the ranks to read in a job folder.
 
     The ranks are the given ranks, the ranks of the cells, or each rank with a log. A folder with no log gives no
-    ranks, e.g. the folder of the packets. The cells take the modelgridrankassignments.out of the folder. A folder with
-    no such file takes the blocks of ARTIS for the number of ranks in its rank-0 log. It does not use the file of the
-    model folder, because that file can come from a later job.
+    ranks, e.g. the folder of the packets. The rank-0 log gives the number of ranks, and archivedrankcount gives it
+    for a folder that only the archive holds. The cells take the modelgridrankassignments.out of the folder. A folder
+    with no such file takes the blocks of ARTIS for the number of ranks. It does not use the file of the model folder,
+    because that file can come from a later job.
     """
     if not folderlogranks:
         return []
-    if cells is None:
-        return get_ranks_of_current_job(folder, folderlogranks) if ranks is None else ranks
-    lzrankassignments = scan_rankassignments(folder)
+    if ranks is not None and cells is None:
+        return ranks
     nprocs = get_logged_rank_count(folder)
+    if nprocs is None:
+        nprocs = archivedrankcount
+    if cells is None:
+        return get_ranks_of_current_job(folder, folderlogranks, nprocs)
+    lzrankassignments = scan_rankassignments(folder)
     if lzrankassignments is None and nprocs is None:
         # the logs of the highest ranks can be missing, thus the names of the logs do not give the number of ranks
         print_warning(
@@ -312,13 +325,12 @@ def get_folder_ranks(
     return sorted({int(rank) for rank in cellranks})
 
 
-def get_ranks_of_current_job(folder: Path, folderlogranks: Sequence[int]) -> list[int]:
-    """Return the ranks of the logs of a folder that are below the number of ranks of its rank-0 log.
+def get_ranks_of_current_job(folder: Path, folderlogranks: Sequence[int], nprocs: int | None) -> list[int]:
+    """Return the ranks of the logs of a folder that are below nprocs, the number of ranks of its rank-0 log.
 
     Before 2026-09, sn3d removed only the log of each rank that ran. Thus a folder can keep the logs of an earlier job
     with more ranks. Each job writes the rank-0 log again, thus that log gives the number of ranks of the job.
     """
-    nprocs = get_logged_rank_count(folder)
     if nprocs is None:
         return list(folderlogranks)
     if staleranks := [rank for rank in folderlogranks if rank >= nprocs]:
@@ -339,12 +351,17 @@ def get_logged_rank_count(folder: Path) -> int | None:
         return None
     try:
         with zopen(logpath) as flog:
-            # ARTIS writes the MPI layout near the start of the log, thus the search reads only the first lines
-            for _, line in zip(range(200), flog, strict=False):
-                if (rankmatch := RE_MPIRANKS.search(line)) is not None:
-                    return int(rankmatch.group(1)) + 1
+            return find_logged_rank_count(flog)
     except (OSError, EOFError, UnicodeDecodeError, *get_decompress_errors()):
         return None
+
+
+def find_logged_rank_count(lines: Iterable[str]) -> int | None:
+    """Return the number of MPI ranks that the lines of a rank-0 log give, e.g. "rank 0 of [0..3]", or None."""
+    # ARTIS writes the MPI layout near the start of the log, thus the search reads only the first lines
+    for _, line in zip(range(200), lines, strict=False):
+        if (rankmatch := RE_MPIRANKS.search(line)) is not None:
+            return int(rankmatch.group(1)) + 1
     return None
 
 
