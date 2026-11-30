@@ -29,6 +29,11 @@ SPECTRUM_YVARIABLES: t.Final = (
 COLUMN_FAMILIES: t.Final[tuple[tuple[str, str, str | None], ...]] = (
     # the spectra of plotspectra and the other spectra
     ("lambda_angstroms", "the wavelength, in the rest frame of the source for an emergent spectrum", "Å"),
+    (
+        "delta_lambda_angstroms",
+        "the width of the wavelength bin of the packets, thus f_lambda times this width is the flux of the bin",
+        "Å",
+    ),
     ("x_plotted_(\\w+)", "the plotted horizontal value: the rest-frame wavelength, frequency, or photon energy", "{0}"),
     ("x_(lower|upper)_(\\w+)", "the {0} edge of the bin of the plotted horizontal value", "{1}"),
     ("f_lambda(\\..+)?", "the flux per unit wavelength at 1 Mpc", "erg/s/cm^2/Å"),
@@ -216,16 +221,16 @@ COLUMN_FAMILIES: t.Final[tuple[tuple[str, str, str | None], ...]] = (
     (
         "exopac_cm2_per_g",
         (
-            "the expansion opacity of the lines in the wavelength bin, as the mass-weighted mean or median of the"
-            " cells (--cellaverage)"
+            "the expansion opacity of the lines in the wavelength bin, of one cell or as the mass-weighted mean or"
+            " median of the cells (--cellaverage)"
         ),
         "cm^2/g",
     ),
     (
         "linebinned_cm2_per_g",
         (
-            "the line-binned opacity, from the sum of the Sobolev optical depths, as the mass-weighted mean or median"
-            " of the cells (--cellaverage)"
+            "the line-binned opacity, from the sum of the Sobolev optical depths, of one cell or as the mass-weighted"
+            " mean or median of the cells (--cellaverage)"
         ),
         "cm^2/g",
     ),
@@ -234,15 +239,26 @@ COLUMN_FAMILIES: t.Final[tuple[tuple[str, str, str | None], ...]] = (
     (
         "linebinned_cap(.+)_cm2_per_g",
         (
-            "the line-binned opacity with each Sobolev optical depth capped at {0}, as the mass-weighted mean or median"
-            " of the cells (--cellaverage)"
+            "the line-binned opacity with each Sobolev optical depth capped at {0}, of one cell or as the"
+            " mass-weighted mean or median of the cells (--cellaverage)"
         ),
         "cm^2/g",
     ),
     (
         "planckmean_exopac_cm2_per_g",
-        "the mass-weighted mean of the Planck mean of the expansion opacity at the excitation temperature of each cell",
+        (
+            "the Planck mean of the expansion opacity at the excitation temperature of the cell, or the mass-weighted"
+            " mean of these values over the cells"
+        ),
         "cm^2/g",
+    ),
+    (
+        "planck_fraction_in_range",
+        (
+            "the fraction of the Planck function B_lambda at the excitation temperature that the wavelength bins hold,"
+            " of the cell or as the mass-weighted mean of the cells"
+        ),
+        "",
     ),
     ("ratio_(\\w+)_to_exopac", "the opacity {0} divided by the expansion opacity", ""),
     ("linecount", "the number of lines in the wavelength bin", ""),
@@ -426,6 +442,7 @@ COLUMN_FAMILIES: t.Final[tuple[tuple[str, str, str | None], ...]] = (
     ("W", "the dilution factor of the radiation field of the cell", None),
     ("nne", "the number density of the free electrons in the cell", None),
     ("rho", "the density of the cell", None),
+    ("mass_g", "the mass of the cell, or the sum of the masses of the cells of the row", "g"),
     ("volume", "the volume of the cell at the mid time of the timestep", None),
     ("beta", "the radial velocity of the centre of the cell", None),
     ("velocity_kmps", "the radial velocity of the centre of the cell", "km/s"),
