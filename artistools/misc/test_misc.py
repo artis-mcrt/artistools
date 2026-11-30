@@ -1689,7 +1689,7 @@ def test_server_protocol_changes_with_the_readers(package_modules: list[Path]) -
     digest = hashlib.sha256("\n".join(hashedlines).encode()).hexdigest()[:16]
 
     # each release keeps its server protocol, thus give each new digest a new number
-    assert (remote.SERVER_PROTOCOL, digest) == (32, "2f90ff8610321935"), (
+    assert (remote.SERVER_PROTOCOL, digest) == (33, "a48b2c85c0260a0a"), (
         f"The readers on the server have the digest {digest}. Increase SERVER_PROTOCOL in remote.py. Then write the"
         " new number and the digest in this test"
     )
@@ -4260,7 +4260,7 @@ def test_column_description_lines_give_the_meaning_and_the_unit_of_each_known_co
         ),
         (
             "column linebinned_cap1_cm2_per_g: the line-binned opacity with each Sobolev optical depth capped at 1,"
-            " as the mass-weighted mean or median of the cells (--cellaverage) [cm^2/g]"
+            " of one cell or as the mass-weighted mean or median of the cells (--cellaverage) [cm^2/g]"
         ),
     ]
 
