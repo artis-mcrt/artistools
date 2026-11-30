@@ -3,6 +3,7 @@ import math
 import re
 import typing as t
 from collections.abc import Callable
+from collections.abc import Sequence
 from pathlib import Path
 from unittest import mock
 
@@ -32,6 +33,365 @@ def test_ejectaopacity(capsys: pytest.CaptureFixture[str]) -> None:
         line for line in capsys.readouterr().out.splitlines() if line.startswith("Global Planck mean opacity:")
     ]
     assert np.isclose(float(planckmeanline.split(":")[1].split()[0]), 13.21, rtol=1e-3)
+
+
+def test_ejectaopacity_writes_the_tables_of_each_timestep(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """With -o, the command writes the Planck means of the cells and the binned opacities of each timestep.
+
+    The Planck mean of the one cell at timestep 40 agrees with the reference value of test_ejectaopacity. The binned
+    file holds one row for each cell and bin, with the edges of each bin. With -o, the command prints only the mean
+    of the cells, because the file holds the table of the cells.
+    """
+    at.lines.ejectaopacity.main(
+        argsraw=[str(modelpath), "--timestep", "39,40", "-xmin", "3000", "-xmax", "4000", "-deltalambda", "10"],
+        show_binned_opacities=True,
+        outputfile=tmp_path,
+    )
+    printed = capsys.readouterr().out
+    assert printed.count("Global Planck mean opacity:") == 2
+    assert "planckmean_exopac_cm2_per_g" not in printed
+
+    def read_table(filename: str) -> pl.DataFrame:
+        return pl.read_csv(tmp_path / filename, separator=" ", comment_prefix="#")
+
+    dfmassweighted = read_table("ejectaopacity_planckmean.txt")
+    dfcells = read_table("ejectaopacity_planckmean_cells.txt")
+    assert dfmassweighted["timestep"].to_list() == [39, 40]
+    assert dfcells["timestep"].to_list() == [39, 40]
+    planckmean_ts40 = dfmassweighted.filter(pl.col("timestep") == 40)["planckmean_exopac_cm2_per_g"].item()
+    assert np.isclose(planckmean_ts40, 13.21, rtol=1e-3)
+    # the model has one cell, thus the mean over the cells is the value of that cell
+    assert np.allclose(dfcells["planckmean_exopac_cm2_per_g"], dfmassweighted["planckmean_exopac_cm2_per_g"])
+    assert dfcells["planck_fraction_in_range"].is_between(0.0, 1.0).all()
+    assert np.allclose(dfcells["planck_fraction_in_range"], dfmassweighted["planck_fraction_in_range"])
+
+    time_days = at.get_timestep_times(modelpath)[40]
+    dfbinned = read_table(f"ejectaopacity_binned_ts40_{time_days:.3f}d.txt")
+    assert dfbinned.height == 100
+    assert dfbinned["lambda_angstroms_lower"].to_list() == pytest.approx([3000.0 + 10.0 * i for i in range(100)])
+    assert dfbinned["lambda_angstroms_upper"][-1] == pytest.approx(4000.0)
+    assert (dfbinned["linebinned_cm2_per_g"] >= dfbinned["linebinned_cap1_cm2_per_g"]).all()
+    commentlines = (tmp_path / "ejectaopacity_planckmean.txt").read_text(encoding="utf-8").splitlines()
+    assert any(line.startswith("# column planckmean_exopac_cm2_per_g:") for line in commentlines)
+    assert f"# {at.lines.ejectaopacity.PLANCK_FRACTION_METHOD}" in commentlines
+    # the command writes the cells of each timestep when the timestep ends, under one header row
+    cellstext = (tmp_path / "ejectaopacity_planckmean_cells.txt").read_text(encoding="utf-8")
+    assert cellstext.count("timestep time_days modelgridindex") == 1
+    assert cellstext.count("# The Planck mean of the expansion opacity of each cell.") == 1
+
+
+def test_ejectaopacity_writes_each_batch_of_cells_under_one_header(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The binned file of a timestep holds the rows of each batch of cells, with the header row one time.
+
+    The command writes each batch when its calculation ends, thus a large model does not keep all its cells in the
+    memory. The test model has one cell, thus a copy of the cell gives a second batch.
+    """
+    get_one_cell = at.lines.ejectaopacity.get_cell_estimators
+
+    def get_two_cells(
+        modelpath: Path | str,
+        timestep: int | Sequence[int],
+        modelgridindex: int | Sequence[int] | None,
+        temperaturecolumn: str,
+    ) -> pl.DataFrame:
+        dfcell = get_one_cell(modelpath, timestep, modelgridindex, temperaturecolumn)
+        return pl.concat([dfcell, dfcell.with_columns(pl.col("modelgridindex") + 1)])
+
+    def get_batches_of_one_cell(dfestimators: pl.DataFrame, numbins: int) -> list[pl.DataFrame]:
+        assert numbins == 100
+        return [dfestimators.slice(row, 1) for row in range(dfestimators.height)]
+
+    monkeypatch.setattr(at.lines.ejectaopacity, "get_cell_estimators", get_two_cells)
+    monkeypatch.setattr(at.lines.ejectaopacity, "get_cell_batches", get_batches_of_one_cell)
+    at.lines.ejectaopacity.main(
+        argsraw=[str(modelpath), "--timestep", "40", "-xmin", "3000", "-xmax", "4000", "-deltalambda", "10"],
+        show_binned_opacities=True,
+        outputfile=tmp_path,
+    )
+
+    time_days = at.get_timestep_times(modelpath)[40]
+    binnedfile = tmp_path / f"ejectaopacity_binned_ts40_{time_days:.3f}d.txt"
+    dfbinned = pl.read_csv(binnedfile, separator=" ", comment_prefix="#")
+    assert dfbinned.columns == at.lines.ejectaopacity.get_binned_columns()
+    assert dfbinned["modelgridindex"].to_list() == [0] * 100 + [1] * 100
+    pltest.assert_series_equal(
+        dfbinned["exopac_cm2_per_g"][:100], dfbinned["exopac_cm2_per_g"][100:], check_names=False
+    )
+    assert binnedfile.read_text(encoding="utf-8").count("modelgridindex lambda_angstroms_lower") == 1
+
+
+def test_ejectaopacity_stops_before_the_calculation_for_a_timestep_with_no_estimators(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A selected timestep with no estimators stops the command before it reads the atomic data.
+
+    An error after the calculation of the earlier timesteps lost all the Planck means of the run.
+    """
+    scan_all_timesteps = at.lines.core.scan_estimators
+
+    def scan_without_timestep_40(
+        modelpath: Path | str,
+        timestep: int | Sequence[int] | None = None,
+        modelgridindex: int | Sequence[int] | None = None,
+        join_modeldata: bool = False,
+    ) -> pl.LazyFrame:
+        return scan_all_timesteps(
+            modelpath, timestep=timestep, modelgridindex=modelgridindex, join_modeldata=join_modeldata
+        ).filter(pl.col("timestep") != 40)
+
+    def fail_atomic_data(modelpath: Path | str) -> pl.DataFrame:
+        pytest.fail(f"The command read the atomic data of {modelpath} before it checked the estimators")
+
+    monkeypatch.setattr(at.lines.core, "scan_estimators", scan_without_timestep_40)
+    monkeypatch.setattr(at.lines.ejectaopacity, "get_opacity_atomic_data", fail_atomic_data)
+    with pytest.raises(ValueError, match="no values for any cell at timestep 40"):
+        at.lines.ejectaopacity.main(
+            argsraw=[str(modelpath), "--timestep", "39-41", "-xmin", "3000", "-xmax", "4000"],
+            show_binned_opacities=True,
+            outputfile=tmp_path,
+        )
+    assert not list(tmp_path.glob("ejectaopacity_*.txt"))
+
+
+def test_estimator_rows_name_each_selected_timestep_and_cell_with_no_values() -> None:
+    """A selected timestep, or a selected cell at a timestep, with no row gives an error and not a smaller table.
+
+    A cell of the model has no estimators if it is empty, or if the output of ARTIS is not complete. scan_estimators
+    already stops for a cell that the model does not have.
+    """
+    schema = {"timestep": pl.Int32, "modelgridindex": pl.Int32}
+    dfrows = pl.DataFrame({"timestep": [39, 40, 39], "modelgridindex": [0, 0, 1]}, schema=schema)
+    assert at.lines.core.get_missing_cell_timesteps(dfrows, [39, 40], [0, 1]) == [(40, 1)]
+    assert at.lines.core.get_missing_cell_timesteps(dfrows, [39], [0, 1]) == []
+    at.lines.core.check_estimator_rows(modelpath, dfrows, [39, 40], None)
+    with pytest.raises(ValueError, match="no values for any cell at timestep 41"):
+        at.lines.core.check_estimator_rows(modelpath, dfrows, [39, 40, 41], None)
+
+    dfonerow = pl.DataFrame({"timestep": [39], "modelgridindex": [0]}, schema=schema)
+    with pytest.raises(ValueError, match=r"cell 1 at timestep 39, .* and 3 more\. An empty cell has no estimators$"):
+        at.lines.core.check_estimator_rows(modelpath, dfonerow, [39], list(range(14)))
+
+    dfcells = at.lines.core.get_cell_estimators(modelpath, [39, 40], [0], "Te")
+    assert dfcells.select("timestep", "modelgridindex").rows() == [(39, 0), (40, 0)]
+    with pytest.raises(ValueError, match="Cell 5 is not in this model"):
+        at.lines.core.get_cell_estimators(modelpath, [40], [0, 5], "Te")
+
+
+def test_massweighted_planck_means_weight_each_cell_by_its_mass() -> None:
+    """The mean of the cells at a timestep takes the mass of each cell as its weight."""
+    dfcells = pl.DataFrame({
+        "timestep": [40, 40, 41],
+        "time_days": [300.0, 300.0, 301.0],
+        "mass_g": [1.0, 3.0, 2.0],
+        "planckmean_exopac_cm2_per_g": [1.0, 5.0, 2.0],
+        "planck_fraction_in_range": [0.2, 0.6, 0.5],
+    })
+    pltest.assert_frame_equal(
+        at.lines.ejectaopacity.get_massweighted_planck_means(dfcells),
+        pl.DataFrame({
+            "timestep": [40, 41],
+            "time_days": [300.0, 301.0],
+            "cellcount": [2, 1],
+            "mass_g": [4.0, 2.0],
+            "planckmean_exopac_cm2_per_g": [4.0, 2.0],
+            "planck_fraction_in_range": [0.5, 0.5],
+        }),
+        check_dtypes=False,
+    )
+
+
+def test_plotopacity_custom_width_keeps_the_bin_at_the_end_of_the_grid(tmp_path: Path) -> None:
+    """A custom width that does not divide the ARTIS grid keeps the bin that covers the end of the grid.
+
+    ARTIS truncates its own grid to whole bins. The same truncation of a custom grid of 300 Angstroms lost the
+    range from 3900 to 4000 Angstroms of the grid from 3000 to 4000 Angstroms.
+    """
+    (tmp_path / "artis").mkdir()
+    (tmp_path / "artis" / "rpkt.h").write_text(
+        "constexpr double expopac_lambdamin = 3000.;\n"
+        "constexpr double expopac_lambdamax = 4000.;\n"
+        "constexpr double expopac_deltalambda = 10.;\n",
+        encoding="utf-8",
+    )
+    edges, deltalambda = at.lines.plotopacity.get_computed_bin_edges(tmp_path, 3900.0, 3950.0, 300.0, 0.0)
+    assert deltalambda == pytest.approx(300.0)
+    assert edges == pytest.approx([3900.0, 4200.0])
+
+
+def test_plotopacity_takes_the_end_of_the_last_artis_bin(tmp_path: Path) -> None:
+    """With the ARTIS width, the last bin of plotopacity is the last ARTIS bin, which ends before expopac_lambdamax.
+
+    A range after the end of the last ARTIS bin gives an error. The error names that end, thus it agrees with the range.
+    """
+    (tmp_path / "artis").mkdir()
+    (tmp_path / "artis" / "rpkt.cc").write_text(
+        "constexpr float expopac_lambdamin = 534.5;\n"
+        "constexpr float expopac_lambdamax = 35000.;\n"
+        "constexpr float expopac_deltalambda = 35.5;\n",
+        encoding="utf-8",
+    )
+    edges, deltalambda = at.lines.plotopacity.get_computed_bin_edges(tmp_path, 34000.0, 35000.0, None, 0.0)
+    assert deltalambda == pytest.approx(35.5)
+    assert edges[-1] == pytest.approx(34969.5)
+    with pytest.raises(ValueError, match=r"534\.5 to 34969\.5 Angstroms, holds no bin from 34980 to 35000"):
+        at.lines.plotopacity.get_computed_bin_edges(tmp_path, 34980.0, 35000.0, None, 0.0)
+
+
+def test_expopac_grid_of_a_remote_model_comes_from_its_host(tmp_path: Path) -> None:
+    """The grid of a model path host:path comes from the copy of the ARTIS source on the host.
+
+    A read on the client finds no file at the remote path. The substitute of the transport runs the reader of the
+    server in this process.
+    """
+    (tmp_path / "artis").mkdir()
+    (tmp_path / "artis" / "rpkt.cc").write_text(
+        "constexpr float expopac_lambdamin = 534.5;\n"
+        "constexpr float expopac_lambdamax = 35000.;\n"
+        "constexpr float expopac_deltalambda = 35.5;\n",
+        encoding="utf-8",
+    )
+    hosts: list[str] = []
+
+    def call_in_this_process(
+        host: str, modulename: str, qualname: str, args: tuple[t.Any, ...], kwargs: dict[str, t.Any]
+    ) -> t.Any:
+        hosts.append(host)
+        return at.misc.remote.get_server_function(modulename, qualname)(*args, **kwargs)
+
+    with mock.patch.object(at.misc.remote, "call_on_host", side_effect=call_in_this_process):
+        grid = at.lines.core.get_expopac_grid(f"testhost:{tmp_path}")
+
+    assert grid == pytest.approx((534.5, 34969.5, 35.5))
+    assert hosts == ["testhost"]
+
+
+def test_expopac_grid_comes_from_rpkt_cc_with_the_bins_of_artis(tmp_path: Path) -> None:
+    """A model with the expopac constants in rpkt.cc and not in rpkt.h takes the grid of rpkt.cc.
+
+    ARTIS truncates the number of bins of 35.5 Angstroms from 534.5 to 35000 Angstroms to 970. Thus the last bin ends
+    at 34969.5 Angstroms. An argument with the ARTIS value gives the same bins, and other bins stay on the ARTIS edges.
+    """
+    (tmp_path / "artis").mkdir()
+    (tmp_path / "artis" / "rpkt.h").write_text("#pragma once\n", encoding="utf-8")
+    (tmp_path / "artis" / "rpkt.cc").write_text(
+        "constexpr float expopac_lambdamin = 534.5;\n"
+        "constexpr float expopac_lambdamax = 35000.;\n"
+        "constexpr float expopac_deltalambda = 35.5;\n",
+        encoding="utf-8",
+    )
+    assert at.lines.core.get_expopac_grid(tmp_path) == pytest.approx((534.5, 34969.5, 35.5))
+    get_bin_edges = at.lines.ejectaopacity.get_bin_edges
+    edges = get_bin_edges(tmp_path, None, None, None)
+    assert len(edges) - 1 == 970
+    assert edges[-1] == pytest.approx(34969.5)
+    for arguments in ((534.5, None, None), (None, 35000.0, None), (None, None, 35.5), (534.5, 35000.0, 35.5)):
+        assert get_bin_edges(tmp_path, *arguments) == pytest.approx(edges)
+    assert get_bin_edges(tmp_path, 3000.0, 4000.0, None) == pytest.approx([2984.0 + 35.5 * i for i in range(30)])
+    widerange = get_bin_edges(tmp_path, None, 100000.0, None)
+    assert widerange[:971] == pytest.approx(edges)
+    assert widerange[-1] == pytest.approx(100005.5)
+
+
+def test_expopac_grid_takes_the_declarations_that_artis_compiles(tmp_path: Path) -> None:
+    """The reader of the grid takes no value from a comment, a longer name, or an expression.
+
+    It reads the brace form and the ' separators. It counts the bins in the C++ type of the constants, as ARTIS does.
+    A compiled C++ program gave the bin counts of ARTIS.
+    """
+    (tmp_path / "artis").mkdir()
+    rpkt_h = tmp_path / "artis" / "rpkt.h"
+    rpkt_h.write_text(
+        "constexpr double expopac_lambdamin = 60.;\n"
+        "inline constexpr double expopac_lambdamax{40'000.};\n"
+        "constexpr double expopac_deltalambda = 20.;\n"
+        "// constexpr double expopac_deltalambda = 10.;\n"
+        "/* the old value: expopac_lambdamax = 50000. */\n"
+        "constexpr double old_expopac_lambdamin = 10.;\n"
+        "constexpr double halfwidth = expopac_deltalambda / 2;\n",
+        encoding="utf-8",
+    )
+    assert at.lines.core.get_expopac_grid(tmp_path) == pytest.approx((60.0, 40000.0, 20.0))
+
+    for typename, lambdamin, lambdamax, deltalambda, artisbincount in (
+        ("float", 10.0, 10000.0, 5.55, 1799),
+        ("double", 10.0, 35000.0, 34.99, 999),
+    ):
+        rpkt_h.write_text(
+            "".join(
+                f"constexpr {typename} expopac_{name} = {value!r};\n"
+                for name, value in (("lambdamin", lambdamin), ("lambdamax", lambdamax), ("deltalambda", deltalambda))
+            ),
+            encoding="utf-8",
+        )
+        grid = at.lines.core.get_expopac_grid(tmp_path)
+        assert grid == pytest.approx((lambdamin, lambdamin + artisbincount * deltalambda, deltalambda))
+
+    rpkt_h.write_text(
+        "constexpr double expopac_lambdamin = 60.;\n"
+        "constexpr double expopac_lambdamin = 70.;\n"
+        "constexpr double expopac_lambdamax = 40000.;\n"
+        "constexpr double expopac_deltalambda = 20.;\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="more than one time, with different values"):
+        at.lines.core.get_expopac_grid(tmp_path)
+
+
+def test_planck_fraction_in_range_is_the_integral_over_the_bins() -> None:
+    """The fraction is the integral of B_lambda over the bins, divided by the integral over all wavelengths.
+
+    The bins from 100 to 10^6 Angstroms hold all of the Planck function at 5000 K. One bin from 20 to 50000 Angstroms
+    holds 73.8 % of it at 1200 K. A sum of the values at the middle of the bins gave 135.7 % for that bin.
+    """
+    deltalambda = 10.0
+    lambda_mids = np.arange(100.0 + deltalambda / 2, 1.0e6, deltalambda)
+    dfbinned = pl.DataFrame({
+        "modelgridindex": 0,
+        "mass_g": 1.0,
+        "T_exc": 5000.0,
+        "lambda_angstroms_bin_mid": lambda_mids,
+        "exopac": 1.0,
+    })
+    dfplanck = at.lines.core.get_planck_mean_opacities(dfbinned, deltalambda)
+    assert dfplanck["planck_fraction_in_range"].item() == pytest.approx(1.0, rel=1e-4)
+    assert dfplanck["planckmean_opacity"].item() == pytest.approx(1.0, rel=1e-12)
+
+    dfpart = at.lines.core.get_planck_mean_opacities(
+        dfbinned.filter(pl.col("lambda_angstroms_bin_mid").is_between(1000.0, 2000.0)), deltalambda
+    )
+    assert 0.0 < dfpart["planck_fraction_in_range"].item() < 0.1
+
+    temperature = 1200.0
+    dfonebin = pl.DataFrame({
+        "modelgridindex": 0,
+        "mass_g": 1.0,
+        "T_exc": temperature,
+        "lambda_angstroms_bin_mid": [25010.0],
+        "exopac": 1.0,
+    })
+    fraction = at.lines.core.get_planck_mean_opacities(dfonebin, 49980.0)["planck_fraction_in_range"].item()
+    hcoverk = at.constants.h_erg_s * at.constants.C_cm_per_s / at.constants.K_B_erg_per_K
+    lambda_cm = np.geomspace(20.0, 50000.0, 200001) / at.constants.angstroms_per_cm
+    # at the short wavelengths, expm1 overflows to infinity, thus B_lambda is zero there
+    with np.errstate(over="ignore"):
+        planck_lambda = lambda_cm**-5 / np.expm1(hcoverk / (lambda_cm * temperature))
+    planckintegral = (temperature / hcoverk) ** 4 * math.pi**4 / 15
+    assert fraction == pytest.approx(np.trapezoid(planck_lambda, lambda_cm) / planckintegral, rel=1e-6)
+    assert fraction == pytest.approx(0.7378, abs=1e-4)
+
+
+def test_planck_mean_takes_no_cell_with_a_nan_temperature() -> None:
+    """A cell with a NaN T_exc has no Planck function, thus it has no row and gives no NaN to the mean of the cells."""
+    dfbinned = pl.DataFrame({
+        "modelgridindex": [0, 1],
+        "mass_g": 1.0,
+        "T_exc": [5000.0, float("nan")],
+        "lambda_angstroms_bin_mid": 5005.0,
+        "exopac": 1.0,
+    })
+    assert at.lines.core.get_planck_mean_opacities(dfbinned, 10.0)["modelgridindex"].to_list() == [0]
 
 
 def test_line_contributions_follow_the_level_populations_of_artis() -> None:
@@ -1126,8 +1486,8 @@ def test_plotopacity_calculates_only_the_bins_of_the_plot(tmp_path: Path, capsys
     assert deltalambda == pytest.approx(10.0, rel=1e-12, abs=0.0)
     assert len(edges) - 1 < 50 < dffull.height
     assert (
-        f"{len(edges) - 1} wavelength bins of 10 Angstroms from {edges[0]:g} to {edges[-1]:g} Angstroms of the 100 bins"
-        " of rpkt.h from 3000 to 4000 Angstroms"
+        f"{len(edges) - 1} wavelength bins of 10 Angstroms from {edges[0]:g} to {edges[-1]:g} Angstroms of the 100"
+        " ARTIS bins from 3000 to 4000 Angstroms"
     ) in capsys.readouterr().out
     dfpart, _ = at.lines.plotopacity.get_massweighted_opacities(adata, time_days, dfcell, edges)
 
@@ -1302,8 +1662,9 @@ def test_cell_estimators_of_an_empty_cell_give_an_error() -> None:
     )
     estimatorcells = at.scan_estimators(modelpath_classic_3d, timestep=5).select("modelgridindex").collect()
     nextcell = estimatorcells.filter(pl.col("modelgridindex") > emptycell)["modelgridindex"].min()
-    with pytest.raises(ValueError, match=rf"hold no values for cell {emptycell} .* is cell {nextcell}$"):
-        at.lines.core.get_cell_estimators(modelpath_classic_3d, 5, emptycell, "Te")
+    for selectedcells in (emptycell, [emptycell]):
+        with pytest.raises(ValueError, match=rf"hold no values for cell {emptycell} .* is cell {nextcell}$"):
+            at.lines.core.get_cell_estimators(modelpath_classic_3d, 5, selectedcells, "Te")
 
 
 @mock.patch.object(mplax.Axes, "axhline", side_effect=mplax.Axes.axhline, autospec=True)

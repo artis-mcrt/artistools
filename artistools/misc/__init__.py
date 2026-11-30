@@ -81,6 +81,7 @@ from artistools.misc.commandoutput import resolve_table_outputfile as resolve_ta
 from artistools.misc.commandoutput import write_gif as write_gif
 from artistools.misc.console import add_help_note as add_help_note
 from artistools.misc.console import confirm_deletion as confirm_deletion
+from artistools.misc.console import confirm_overwrite_of_files as confirm_overwrite_of_files
 from artistools.misc.console import exit_with_error as exit_with_error
 from artistools.misc.console import get_help_notes as get_help_notes
 from artistools.misc.console import HELP_NOTE_PREFIX as HELP_NOTE_PREFIX
@@ -200,6 +201,7 @@ from artistools.misc.modelinfo import parse_vpkt_input as parse_vpkt_input
 from artistools.misc.modelinfo import print_modelpath as print_modelpath
 from artistools.misc.modelinfo import read_keyword_model_header as read_keyword_model_header
 from artistools.misc.modelinfo import read_rank_outputfiles as read_rank_outputfiles
+from artistools.misc.modelinfo import remove_cpp_comments as remove_cpp_comments
 from artistools.misc.modelinfo import require_cartesian3d_model as require_cartesian3d_model
 from artistools.misc.modelinfo import scan_rankassignments as scan_rankassignments
 from artistools.misc.modelinfo import SPHERICAL_EDGE_COORDINATES as SPHERICAL_EDGE_COORDINATES

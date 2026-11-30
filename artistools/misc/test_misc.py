@@ -884,6 +884,32 @@ def test_firstexisting_with_an_absolute_path(tmp_path: Path) -> None:
     assert at.misc.firstexisting_or_none(missingpath) is None
 
 
+def test_firstexisting_sends_a_str_remote_folder_to_the_host(tmp_path: Path) -> None:
+    """A str folder of the form host:path must go to the host, as a Path folder does.
+
+    on_model_host finds a remote path only in a Path argument. Thus a str folder stayed local, and the search did
+    not find the file on the host. The substitute of the transport runs the reader of the server in this process.
+    """
+    (tmp_path / "spec.out").write_text("0\n", encoding="utf-8")
+    remotefolder = f"testhost:{tmp_path}"
+    hosts: list[str] = []
+
+    def call_in_this_process(
+        host: str, modulename: str, qualname: str, args: tuple[t.Any, ...], kwargs: dict[str, t.Any]
+    ) -> Path:
+        hosts.append(host)
+        return Path(f"{host}:{remote.get_server_function(modulename, qualname)(*args, **kwargs)}")
+
+    with mock.patch.object(remote, "call_on_host", side_effect=call_in_this_process):
+        foundpaths = [
+            at.misc.firstexisting_or_none("spec.out", folder=folder) for folder in (remotefolder, Path(remotefolder))
+        ]
+        foundpaths.append(at.firstexisting("spec.out", folder=remotefolder))
+
+    assert foundpaths == [Path(remotefolder, "spec.out")] * 3
+    assert hosts == ["testhost"] * 3
+
+
 def test_get_file_metadata(tmp_path: Path) -> None:
     # r_v is derived from a_v and e_bminusv
     (tmp_path / "rv.txt").write_text("data")
@@ -1663,7 +1689,7 @@ def test_server_protocol_changes_with_the_readers(package_modules: list[Path]) -
     digest = hashlib.sha256("\n".join(hashedlines).encode()).hexdigest()[:16]
 
     # each release keeps its server protocol, thus give each new digest a new number
-    assert (remote.SERVER_PROTOCOL, digest) == (32, "2f90ff8610321935"), (
+    assert (remote.SERVER_PROTOCOL, digest) == (34, "a48b2c85c0260a0a"), (
         f"The readers on the server have the digest {digest}. Increase SERVER_PROTOCOL in remote.py. Then write the"
         " new number and the digest in this test"
     )
@@ -4234,7 +4260,7 @@ def test_column_description_lines_give_the_meaning_and_the_unit_of_each_known_co
         ),
         (
             "column linebinned_cap1_cm2_per_g: the line-binned opacity with each Sobolev optical depth capped at 1,"
-            " as the mass-weighted mean or median of the cells (--cellaverage) [cm^2/g]"
+            " of one cell or as the mass-weighted mean or median of the cells (--cellaverage) [cm^2/g]"
         ),
     ]
 
