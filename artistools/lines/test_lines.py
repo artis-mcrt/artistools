@@ -74,6 +74,10 @@ def test_ejectaopacity_writes_the_tables_of_each_timestep(tmp_path: Path, capsys
     commentlines = (tmp_path / "ejectaopacity_planckmean.txt").read_text(encoding="utf-8").splitlines()
     assert any(line.startswith("# column planckmean_exopac_cm2_per_g:") for line in commentlines)
     assert f"# {at.lines.ejectaopacity.PLANCK_FRACTION_METHOD}" in commentlines
+    # the command writes the cells of each timestep when the timestep ends, under one header row
+    cellstext = (tmp_path / "ejectaopacity_planckmean_cells.txt").read_text(encoding="utf-8")
+    assert cellstext.count("timestep time_days modelgridindex") == 1
+    assert cellstext.count("# The Planck mean of the expansion opacity of each cell.") == 1
 
 
 def test_ejectaopacity_writes_each_batch_of_cells_under_one_header(

@@ -344,47 +344,67 @@ def calculate_planck_means(
     lambda_bin_edges: Sequence[float],
     temperaturecolumn: str,
     methodlines: Sequence[str],
+    cellsfile: Path | None,
 ) -> pl.DataFrame:
-    """Return the Planck mean of each cell at each timestep, and print the mean of the cells at each timestep.
+    """Return the mass-weighted mean of the Planck means of the cells at each timestep, and print it.
 
-    Without -o, the function also prints the Planck mean of each cell. With -o and --show-binned-opacities, it writes
-    one file of the binned opacities for each timestep.
+    With cellsfile, the Planck means of the cells of each timestep go to that file when the timestep ends. Thus the
+    memory does not grow with the number of timesteps. Without cellsfile, the function prints them. With -o and
+    --show-binned-opacities, it also writes one file of the binned opacities for each timestep.
     """
     adata = get_opacity_atomic_data(args.modelpath)
     binnedfolder: Path | None = args.outputfile if args.show_binned_opacities else None
     pl.Config.set_tbl_cols(20)
     pl.Config.set_tbl_rows(5000)
-    planckframes: list[pl.DataFrame] = []
-    time_start = time.perf_counter()
-    for timestepindex, timestep in enumerate(timesteps):
-        time_days = get_timestep_time(args.modelpath, timestep)
-        print(f"\nTimestep {timestep} at {time_days:.3f}d")
-        binnedfile = None if binnedfolder is None else binnedfolder / get_binned_filename(timestep, time_days)
-        dfplanckmean = get_timestep_planck_means(
-            args, adata, timestep, modelgridindices, lambda_bin_edges, temperaturecolumn, methodlines, binnedfile
-        )
-        # with -o, the file of the cells holds this table
-        if args.outputfile is None:
-            print_product(args, dfplanckmean)
-        dfglobalplanckmean = get_massweighted_planck_means(dfplanckmean)
-        if dfglobalplanckmean.is_empty():
-            print_warning(
-                f"No selected cell has a finite T_exc above zero at timestep {timestep}, thus the timestep has no"
-                " Planck mean"
+    massweightedframes: list[pl.DataFrame] = []
+
+    def calculate_timesteps(cellsstream: t.TextIO | None) -> None:
+        time_start = time.perf_counter()
+        for timestepindex, timestep in enumerate(timesteps):
+            time_days = get_timestep_time(args.modelpath, timestep)
+            print(f"\nTimestep {timestep} at {time_days:.3f}d")
+            binnedfile = None if binnedfolder is None else binnedfolder / get_binned_filename(timestep, time_days)
+            dfplanckmean = get_timestep_planck_means(
+                args, adata, timestep, modelgridindices, lambda_bin_edges, temperaturecolumn, methodlines, binnedfile
             )
-        else:
-            globalplanckmean = dfglobalplanckmean["planckmean_exopac_cm2_per_g"].item()
-            print_product(args, f"Global Planck mean opacity: {globalplanckmean:.2f} cm^2/g")
-        planckframes.append(dfplanckmean)
+            if cellsstream is None:
+                print_product(args, dfplanckmean)
+            else:
+                if timestepindex == 0:
+                    cellsstream.writelines(
+                        f"# {line}\n"
+                        for line in (
+                            *get_provenance_lines(args),
+                            "The Planck mean of the expansion opacity of each cell.",
+                            *methodlines,
+                            *get_column_description_lines(dfplanckmean.columns),
+                        )
+                    )
+                dfplanckmean.write_csv(cellsstream, separator=" ", null_value="nan", include_header=timestepindex == 0)
+            dfglobalplanckmean = get_massweighted_planck_means(dfplanckmean)
+            if dfglobalplanckmean.is_empty():
+                print_warning(
+                    f"No selected cell has a finite T_exc above zero at timestep {timestep}, thus the timestep has no"
+                    " Planck mean"
+                )
+            else:
+                globalplanckmean = dfglobalplanckmean["planckmean_exopac_cm2_per_g"].item()
+                print_product(args, f"Global Planck mean opacity: {globalplanckmean:.2f} cm^2/g")
+            massweightedframes.append(dfglobalplanckmean)
 
-        secondspertimestep = (time.perf_counter() - time_start) / (timestepindex + 1)
-        timesteps_remaining = len(timesteps) - timestepindex - 1
-        print_detail(
-            f"Average seconds per timestep: {secondspertimestep:.1f}. timesteps remaining: {timesteps_remaining}."
-            f" time remaining: {secondspertimestep * timesteps_remaining:.1f}s"
-        )
+            secondspertimestep = (time.perf_counter() - time_start) / (timestepindex + 1)
+            timesteps_remaining = len(timesteps) - timestepindex - 1
+            print_detail(
+                f"Average seconds per timestep: {secondspertimestep:.1f}. timesteps remaining: {timesteps_remaining}."
+                f" time remaining: {secondspertimestep * timesteps_remaining:.1f}s"
+            )
 
-    return pl.concat(planckframes)
+    if cellsfile is None:
+        calculate_timesteps(None)
+    else:
+        write_text_file_atomic(cellsfile, calculate_timesteps)
+        print_saved(cellsfile)
+    return pl.concat(massweightedframes)
 
 
 def confirm_output_overwrite(args: argparse.Namespace, outputfolder: Path, timesteps: Sequence[int]) -> None:
@@ -401,24 +421,20 @@ def confirm_output_overwrite(args: argparse.Namespace, outputfolder: Path, times
     )
 
 
-def write_planck_tables(
-    args: argparse.Namespace, outputfolder: Path, dfplanckcells: pl.DataFrame, methodlines: Sequence[str]
+def write_massweighted_planck_table(
+    args: argparse.Namespace, outputfolder: Path, dfmassweighted: pl.DataFrame, methodlines: Sequence[str]
 ) -> None:
-    """Write the Planck means of the cells and their mass-weighted means to the output folder."""
-    for filename, dftable, description in (
-        (PLANCKMEAN_CELLS_FILENAME, dfplanckcells, "The Planck mean of the expansion opacity of each cell."),
-        (
-            PLANCKMEAN_MASSWEIGHTED_FILENAME,
-            get_massweighted_planck_means(dfplanckcells),
+    """Write the mass-weighted means of the Planck means of the cells to the output folder."""
+    print_or_write_table(
+        args,
+        dfmassweighted,
+        outputfolder / PLANCKMEAN_MASSWEIGHTED_FILENAME,
+        commentlines=[
             "The mass-weighted mean of the Planck means of the expansion opacity of the cells.",
-        ),
-    ):
-        print_or_write_table(
-            args,
-            dftable,
-            outputfolder / filename,
-            commentlines=[description, *methodlines, *get_column_description_lines(dftable.columns)],
-        )
+            *methodlines,
+            *get_column_description_lines(dfmassweighted.columns),
+        ],
+    )
 
 
 def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None = None, **kwargs: t.Any) -> None:
@@ -441,8 +457,14 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
         confirm_output_overwrite(args, outputfolder, timesteps)
 
     methodlines = get_method_lines(temperaturecolumn, lambda_bin_edges)
-    dfplanckcells = calculate_planck_means(
-        args, timesteps, modelgridindices, lambda_bin_edges, temperaturecolumn, methodlines
+    dfmassweighted = calculate_planck_means(
+        args,
+        timesteps,
+        modelgridindices,
+        lambda_bin_edges,
+        temperaturecolumn,
+        methodlines,
+        cellsfile=None if outputfolder is None else outputfolder / PLANCKMEAN_CELLS_FILENAME,
     )
     if outputfolder is not None:
-        write_planck_tables(args, outputfolder, dfplanckcells, methodlines)
+        write_massweighted_planck_table(args, outputfolder, dfmassweighted, methodlines)
