@@ -251,12 +251,19 @@ def test_logsummary_reads_the_logs_in_the_archive(
     # the archive holds the logs of the ranks 1 and 2, thus the warning names rank 3 alone
     assert "job_from_ts0000 has no log of the ranks 3," in captured.err
 
-    # the folder job_from_ts0010 is not on disk, and the command left out its logs with no warning
-    archivedlogtexts |= {"job_from_ts0010/output_0-0.txt": logtext, "job_from_ts0010/output_1-0.txt.zst": logtext}
+    # the folder job_from_ts0010 is not on disk, and the command left out its logs with no warning. "cp model/*"
+    # leaves out the job folders, and it copies the target of the link to the rank-0 log, which then counted two times
+    logtext10 = logtext.replace("cell 5", "cell 6")
+    archivedlogtexts |= {"job_from_ts0010/output_0-0.txt": logtext10, "job_from_ts0010/output_1-0.txt.zst": logtext10}
+    (modelfolder / "output_0-0.txt").write_text(logtext10, encoding="utf-8")
+    # a name outside the model folder made the command read the logs of a different folder
+    archivedlogtexts["../outside/output_1-0.txt"] = logtext
+    (tmp_path / "outside").mkdir()
+    (tmp_path / "outside" / "output_1-0.txt").write_text("[error] cell 3 has no matter\n", encoding="utf-8")
     write_log_archive(modelfolder / "logfiles.tar.zst", archivedlogtexts)
     artistools.__main__.main(argsraw=["logsummary", str(modelfolder), "--quiet"])
     dfsummary = read_data_file(io.StringIO(capsys.readouterr().out))
-    assert dfsummary.select("count", "ranks").rows() == [(5, 3)]
+    assert dfsummary.select("level", "count", "ranks", "cells").rows() == [("warning", 5, 3, 2)]
 
 
 def test_logsummary_gives_a_warning_for_a_damaged_log_or_archive(
@@ -274,6 +281,9 @@ def test_logsummary_gives_a_warning_for_a_damaged_log_or_archive(
     shutil.copy(modelpath / "input.txt", modelfolder / "input.txt")
     (modelfolder / "job_from_ts0000" / "output_0-0.txt").write_text(logtext, encoding="utf-8")
     (modelfolder / "job_from_ts0000" / "output_1-0.txt.gz").write_bytes(b"not gzip data")
+    # the count of the ranks of the default reads the rank-0 log, and a damaged rank-0 log stopped the command there
+    (modelfolder / "job_from_ts0010").mkdir()
+    (modelfolder / "job_from_ts0010" / "output_0-0.txt.gz").write_bytes(b"not gzip data")
     archivepath = modelfolder / "logfiles.tar.zst"
     write_log_archive(archivepath, {"job_from_ts0000/output_2-0.txt": logtext * 1000})
     archivepath.write_bytes(archivepath.read_bytes()[: archivepath.stat().st_size // 2])
@@ -285,6 +295,7 @@ def test_logsummary_gives_a_warning_for_a_damaged_log_or_archive(
         # each job folder holds its rank-0 log as a file, thus --ranks 0 reads no archive and no other log
         assert (f"{archivepath} is unreadable" in captured.err) == (not selection)
         assert ("output_1-0.txt.gz is unreadable" in captured.err) == (not selection)
+        assert "job_from_ts0010/output_0-0.txt.gz is unreadable" in captured.err
 
 
 def test_logsummary_leaves_out_the_logs_of_an_earlier_job_with_more_ranks(

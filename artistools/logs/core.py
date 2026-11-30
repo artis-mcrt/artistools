@@ -197,17 +197,25 @@ def get_archived_log_names(modelpath: Path) -> dict[Path, dict[int, str]]:
     archivepath = modelpath / LOG_ARCHIVE_NAME
     if not archivepath.is_file():
         return {}
-    lognames: dict[Path, dict[int, str]] = {}
     try:
-        with zopen(archivepath, mode="rb") as archivestream, tarfile.open(fileobj=archivestream, mode="r|") as archive:
-            for member in archive:
-                # tar_rm_logs.sh gives names such as ./job_from_ts0010/output_12-0.txt.zst
-                folder = posixpath.dirname(posixpath.normpath(member.name))
-                if member.isfile() and (rank := get_log_rank(member.name)) is not None:
-                    lognames.setdefault(modelpath / folder, {})[rank] = member.name
+        return list_archived_logs(archivepath, modelpath)
     except (OSError, EOFError, tarfile.TarError, *get_decompress_errors()) as exc:
         print_warning(f"{archivepath} is unreadable ({exc}), thus the summary leaves out the logs in the archive")
         return {}
+
+
+def list_archived_logs(archivepath: Path, modelpath: Path) -> dict[Path, dict[int, str]]:
+    """Return the name of each log in a log archive, by job folder and by rank, as get_archived_log_names does."""
+    lognames: dict[Path, dict[int, str]] = {}
+    with zopen(archivepath, mode="rb") as archivestream, tarfile.open(fileobj=archivestream, mode="r|") as archive:
+        for member in archive:
+            # tar_rm_logs.sh gives names such as ./job_from_ts0010/output_12-0.txt.zst
+            membername = posixpath.normpath(member.name)
+            # a name such as ../model2/output_0-0.txt names a folder of a different model, thus the search skips it
+            if posixpath.isabs(membername) or membername.split("/", maxsplit=1)[0] == "..":
+                continue
+            if member.isfile() and (rank := get_log_rank(member.name)) is not None:
+                lognames.setdefault(modelpath / posixpath.dirname(membername), {})[rank] = member.name
     return lognames
 
 
@@ -322,15 +330,21 @@ def get_ranks_of_current_job(folder: Path, folderlogranks: Sequence[int]) -> lis
 
 
 def get_logged_rank_count(folder: Path) -> int | None:
-    """Return the number of MPI ranks that the rank-0 log of a job folder gives, e.g. "rank 0 of [0..3]", or None."""
+    """Return the number of MPI ranks that the rank-0 log of a job folder gives, e.g. "rank 0 of [0..3]", or None.
+
+    A damaged log gives None, because the rank count must not stop the summary. read_log_summary then reports the log.
+    """
     logpath = firstexisting_or_none("output_0-0.txt", folder=folder, search_subfolders=False)
     if logpath is None:
         return None
-    with zopen(logpath) as flog:
-        # ARTIS writes the MPI layout near the start of the log, thus the search reads only the first lines
-        for _, line in zip(range(200), flog, strict=False):
-            if (rankmatch := RE_MPIRANKS.search(line)) is not None:
-                return int(rankmatch.group(1)) + 1
+    try:
+        with zopen(logpath) as flog:
+            # ARTIS writes the MPI layout near the start of the log, thus the search reads only the first lines
+            for _, line in zip(range(200), flog, strict=False):
+                if (rankmatch := RE_MPIRANKS.search(line)) is not None:
+                    return int(rankmatch.group(1)) + 1
+    except (OSError, EOFError, UnicodeDecodeError, *get_decompress_errors()):
+        return None
     return None
 
 
@@ -393,16 +407,51 @@ def read_archived_logs(archivepath: Path, lognames: Sequence[str]) -> list[tuple
     return [(logname, bytesoflog[logname]) for logname in lognames if logname in bytesoflog]
 
 
-def parse_archived_log(logname: str, logbytes: bytes) -> pl.DataFrame:
-    """Return the messages of an archived log from its name and its bytes, as parse_log_messages does."""
+def open_archived_log(logname: str, logbytes: bytes) -> t.IO[str]:
+    """Return the text stream of an archived log from its name and its bytes, which can be compressed."""
     suffix = posixpath.splitext(logname)[1]
     bytestream = io.BytesIO(logbytes)
-    with (
-        get_decompress_open(suffix)(bytestream, mode="rt", encoding="utf-8")
-        if suffix in COMPRESSED_EXTENSIONS
-        else io.TextIOWrapper(bytestream, encoding="utf-8")
-    ) as flog:
+    if suffix in COMPRESSED_EXTENSIONS:
+        return get_decompress_open(suffix)(bytestream, mode="rt", encoding="utf-8")
+    return io.TextIOWrapper(bytestream, encoding="utf-8")
+
+
+def parse_archived_log(logname: str, logbytes: bytes) -> pl.DataFrame:
+    """Return the messages of an archived log from its name and its bytes, as parse_log_messages does."""
+    with open_archived_log(logname, logbytes) as flog:
         return parse_log_messages(flog, get_log_rank(logname))
+
+
+def is_copy_of_archived_log(logfile: Path, archivedlog: tuple[str, bytes]) -> bool:
+    """Return True if a log file and an archived log have one name and the same text after decompression."""
+    logname, logbytes = archivedlog
+    if without_compressed_extension(Path(logname)).name != without_compressed_extension(logfile).name:
+        return False
+    try:
+        with zopen(logfile) as flog, open_archived_log(logname, logbytes) as farchivedlog:
+            return all(line == otherline for line, otherline in itertools.zip_longest(flog, farchivedlog))
+    except (OSError, EOFError, UnicodeDecodeError, *get_decompress_errors()):
+        # an unreadable log is not a copy, and read_log_summary then reports the problem
+        return False
+
+
+def without_copies_of_archived_logs(
+    logfiles: Sequence[Path], archivedlogs: Sequence[tuple[str, bytes]], modelpath: Path
+) -> list[Path]:
+    """Return the log files, but not a log of the model folder that is a copy of an archived log.
+
+    "cp model/* destination" leaves out the job folders and keeps the archive. It also copies the target of the link
+    to the rank-0 log of the last job, thus the summary counted that log two times. A local run writes its own logs
+    into the model folder, thus these logs are not copies.
+    """
+    if model_folder_is_run_folder(modelpath):
+        return list(logfiles)
+    return [
+        logfile
+        for logfile in logfiles
+        if logfile.parent != modelpath
+        or not any(is_copy_of_archived_log(logfile, archivedlog) for archivedlog in archivedlogs)
+    ]
 
 
 def read_log_summary(log: Path | tuple[str, bytes]) -> tuple[pl.DataFrame, str]:
@@ -436,7 +485,8 @@ def get_log_summary(
     """
     logs: list[Path | tuple[str, bytes]] = list(logfiles)
     if archivepath is not None and archivedlogs:
-        logs.extend(read_archived_logs(archivepath, archivedlogs))
+        archivedlogbytes = read_archived_logs(archivepath, archivedlogs)
+        logs = [*without_copies_of_archived_logs(logfiles, archivedlogbytes, archivepath.parent), *archivedlogbytes]
     partialsummaries: list[pl.DataFrame] = []
     for partialsummary, errortext in parallel_map(read_log_summary, logs, desc="logs", unit="log"):
         if errortext:
