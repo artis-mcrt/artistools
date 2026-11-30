@@ -911,6 +911,10 @@ def get_packets_cache_missing_ranks(
     select_packets_textfolder gives for the ranks of input.txt, which is None for a model with no text file. The text
     files of the same ranks there can be from a different run. Thus the newest time of these files must agree with
     the stamp of the cache, as the reader requires for such a cache. Otherwise the function gives a ValueError.
+
+    A different run writes its files at a later time. Only a copy that keeps the times, e.g. by cp -p, gives the time
+    of the stamp, and such a copy holds the same packets. A stricter rule makes each cache of an earlier version an
+    only copy, because the reader does not convert the text files again for such a cache.
     """
     virtual = parquetfilepath.name.startswith("vpackets")
     firstrank, lastrank = (int(part) for part in parquetfilepath.name.split(".")[0].split("_")[1:3])
