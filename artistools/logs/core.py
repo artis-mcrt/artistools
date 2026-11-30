@@ -121,8 +121,22 @@ def get_logs_with_archive(
 
     After the last timestep, tar_rm_logs.sh of ARTIS puts the logs of the job folders into logfiles.tar.zst. It then
     removes each log except the log of rank 0. Thus a job of 1920 ranks keeps 1919 of its logs only in the archive.
+    The read of a large archive is slow, thus a selection of ranks with a log file in each job folder does not read
+    the archive, e.g. --ranks 0.
     """
+    if ranks is not None and cells is None and ranks_have_log_files(modelpath, ranks):
+        return find_logs(modelpath, ranks, cells, {})
     return find_logs(modelpath, ranks, cells, get_archived_log_names(modelpath))
+
+
+def ranks_have_log_files(modelpath: Path, ranks: Sequence[int]) -> bool:
+    """Return True if each folder with a log file also has a log file of each of the ranks."""
+    return all(
+        firstexisting_or_none(f"output_{rank}-0.txt", folder=folder, search_subfolders=False) is not None
+        for folder in get_run_subfolders(modelpath)
+        if get_folder_log_ranks(folder)
+        for rank in ranks
+    )
 
 
 def find_logs(

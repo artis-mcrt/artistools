@@ -282,7 +282,8 @@ def test_logsummary_gives_a_warning_for_a_damaged_log_or_archive(
         artistools.__main__.main(argsraw=["logsummary", str(modelfolder), *selection, "--quiet"])
         captured = capsys.readouterr()
         assert read_data_file(io.StringIO(captured.out))["count"].to_list() == [1]
-        assert f"{archivepath} is unreadable" in captured.err
+        # each job folder holds its rank-0 log as a file, thus --ranks 0 reads no archive and no other log
+        assert (f"{archivepath} is unreadable" in captured.err) == (not selection)
         assert ("output_1-0.txt.gz is unreadable" in captured.err) == (not selection)
 
 
