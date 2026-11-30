@@ -184,17 +184,20 @@ def test_report_log_summary_reads_the_archived_rank0_logs(
 ) -> None:
     """The report named `logsummary --ranks 0`, but it left out the rank-0 logs that only logfiles.tar.zst holds.
 
-    A copy of a model can leave out a job folder and keep the archive.
+    "cp model/*" leaves out the job folders and keeps the archive. It also copies the target of the link to the rank-0
+    log of the last job, and the list of the logs then named that copy.
     """
     from artistools.report import get_log_summary_table
 
     logtext = "timestep 0: time before update grid 0.1 (tstart + tdelta/2) 2.0 days\n[warning] cell 5 is cold\n"
+    logtext10 = logtext.replace("cell 5", "cell 6")
     modelfolder = tmp_path / "model"
     (modelfolder / "job_from_ts0000").mkdir(parents=True)
     (modelfolder / "job_from_ts0000" / "output_0-0.txt").write_text(logtext, encoding="utf-8")
+    (modelfolder / "output_0-0.txt").write_text(logtext10, encoding="utf-8")
     write_log_archive(
         modelfolder / "logfiles.tar.zst",
-        {"job_from_ts0000/output_0-0.txt": logtext, "job_from_ts0010/output_0-0.txt": logtext},
+        {"job_from_ts0000/output_0-0.txt": logtext, "job_from_ts0010/output_0-0.txt": logtext10},
     )
 
     lognames, dfsummary = get_log_summary_table(modelfolder)

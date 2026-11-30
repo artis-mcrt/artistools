@@ -128,9 +128,11 @@ def get_logs_with_archive(
     After the last timestep, tar_rm_logs.sh of ARTIS puts the logs of the job folders into logfiles.tar.zst. It then
     removes each log except the log of rank 0. Thus a job of 1920 ranks keeps 1919 of its logs only in the archive.
     Each selection reads the list of the archive, because only that list names a job folder that a copy of the model
-    left out.
+    left out. The log files leave out a copy of an archived log, thus each caller counts the logs that the summary
+    reads.
     """
-    return find_logs(modelpath, ranks, cells, *get_archived_log_names(modelpath))
+    logfiles, archivedlogs = find_logs(modelpath, ranks, cells, *get_archived_log_names(modelpath))
+    return without_copies_of_archived_logs(modelpath, logfiles, archivedlogs), archivedlogs
 
 
 def find_logs(
@@ -459,22 +461,27 @@ def is_copy_of_archived_log(logfile: Path, archivedlog: tuple[str, bytes]) -> bo
 
 
 def without_copies_of_archived_logs(
-    logfiles: Sequence[Path], archivedlogs: Sequence[tuple[str, bytes]], modelpath: Path
+    modelpath: Path, logfiles: Sequence[Path], archivedlogs: Sequence[str]
 ) -> list[Path]:
-    """Return the log files, but not a log of the model folder that is a copy of an archived log.
+    """Return the log files, but not a log of the model folder that is a copy of a selected archived log.
 
     "cp model/* destination" leaves out the job folders and keeps the archive. It also copies the target of the link
     to the rank-0 log of the last job, thus the summary counted that log two times. A local run writes its own logs
-    into the model folder, thus these logs are not copies.
+    into the model folder, thus these logs are not copies. The function reads only the archived logs with the name
+    of a log of the model folder, e.g. none for a finished run that keeps its rank-0 logs in the job folders.
     """
-    if model_folder_is_run_folder(modelpath):
+    modelfolderlogs = [logfile for logfile in logfiles if logfile.parent == modelpath]
+    lognames = {without_compressed_extension(logfile).name for logfile in modelfolderlogs}
+    samenamelogs = [name for name in archivedlogs if without_compressed_extension(Path(name)).name in lognames]
+    if model_folder_is_run_folder(modelpath) or not samenamelogs:
         return list(logfiles)
-    return [
+    samenamelogbytes = read_archived_logs(modelpath / LOG_ARCHIVE_NAME, samenamelogs)
+    copies = {
         logfile
-        for logfile in logfiles
-        if logfile.parent != modelpath
-        or not any(is_copy_of_archived_log(logfile, archivedlog) for archivedlog in archivedlogs)
-    ]
+        for logfile in modelfolderlogs
+        if any(is_copy_of_archived_log(logfile, archivedlog) for archivedlog in samenamelogbytes)
+    }
+    return [logfile for logfile in logfiles if logfile not in copies]
 
 
 def read_log_summary(log: Path | tuple[str, bytes]) -> tuple[pl.DataFrame, str]:
@@ -508,8 +515,7 @@ def get_log_summary(
     """
     logs: list[Path | tuple[str, bytes]] = list(logfiles)
     if archivepath is not None and archivedlogs:
-        archivedlogbytes = read_archived_logs(archivepath, archivedlogs)
-        logs = [*without_copies_of_archived_logs(logfiles, archivedlogbytes, archivepath.parent), *archivedlogbytes]
+        logs.extend(read_archived_logs(archivepath, archivedlogs))
     partialsummaries: list[pl.DataFrame] = []
     maxworkers = min(os.process_cpu_count() or 1, MAX_LOG_WORKERS)
     for partialsummary, errortext in parallel_map(
