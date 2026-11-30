@@ -249,7 +249,10 @@ COLUMN_FAMILIES: t.Final[tuple[tuple[str, str, str | None], ...]] = (
     ),
     (
         "planck_fraction_in_range",
-        "the fraction of the Planck function B_lambda at the excitation temperature that the wavelength bins hold",
+        (
+            "the fraction of the Planck function B_lambda at the excitation temperature that the wavelength bins hold,"
+            " of the cell or as the mass-weighted mean of the cells"
+        ),
         "",
     ),
     ("ratio_(\\w+)_to_exopac", "the opacity {0} divided by the expansion opacity", ""),

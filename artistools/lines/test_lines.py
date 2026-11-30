@@ -58,6 +58,7 @@ def test_ejectaopacity_writes_the_tables_of_each_timestep(tmp_path: Path) -> Non
     # the model has one cell, thus the mean over the cells is the value of that cell
     assert np.allclose(dfcells["planckmean_exopac_cm2_per_g"], dfmassweighted["planckmean_exopac_cm2_per_g"])
     assert dfcells["planck_fraction_in_range"].is_between(0.0, 1.0).all()
+    assert np.allclose(dfcells["planck_fraction_in_range"], dfmassweighted["planck_fraction_in_range"])
 
     time_days = at.get_timestep_times(modelpath)[40]
     dfbinned = read_table(f"ejectaopacity_binned_ts40_{time_days:.3f}d.txt")

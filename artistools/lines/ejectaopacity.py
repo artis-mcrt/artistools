@@ -276,6 +276,8 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
             "cellcount": dfplanckmean.height,
             "mass_g": mass_g_sum,
             "planckmean_exopac_cm2_per_g": globalplanckmeanopacity,
+            "planck_fraction_in_range": dfplanckmean.select(pl.col("planck_fraction_in_range").dot("mass_g")).item()
+            / mass_g_sum,
         })
         if binnedfolder is not None:
             dfbinned = pl.concat(binnedframes)
