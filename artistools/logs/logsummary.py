@@ -61,8 +61,8 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
     lognames = [logfile.name for logfile in logfiles] + archivedlogs
     rankcount = len({get_log_rank(logname) for logname in lognames})
     print_detail(
-        f"Reading {len(lognames)} logs of {rankstext}. They come from {rankcount} ranks, which is the upper limit of"
-        " the column ranks"
+        f"Reading {len(lognames)} logs of {rankstext}. The number of different ranks is {rankcount}, which is the upper"
+        " limit of the column ranks"
     )
     if archivedlogs:
         print_detail(f"{LOG_ARCHIVE_NAME} holds {len(archivedlogs)} of the logs")
