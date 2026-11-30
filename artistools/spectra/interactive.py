@@ -323,13 +323,17 @@ def set_packet_type(values: ControlValues, *, gamma: bool) -> ControlValues:
     The two spectra have different units, x ranges, and series, thus the x unit, the x range, the y range, the
     grouping, and the locked series return to the defaults of the new spectrum. The data source stays. For a model
     folder with no gamma_spec.out, plotspectra reads the packets of a gamma-ray spectrum. A --deltax of a different
-    unit does not apply, as for convert_xunit, and --deltalogx has no unit.
+    unit does not apply, as for convert_xunit, and --deltalogx has no unit. ARTIS makes the virtual packets from the
+    r-packets, thus a change to the gamma packets removes an observer of the virtual packets.
     """
     xunit = get_default_xunit(gamma=gamma)
     xmin, xmax = get_default_xlimits(xunit, gamma=gamma)
+    dropsobserver = gamma and values.directionkind == "vpkt"
     newvalues = dc.replace(
         values,
         gamma=gamma,
+        directionkind="" if dropsobserver else values.directionkind,
+        directionbins=() if dropsobserver else values.directionbins,
         emissionevent="last" if gamma else values.emissionevent,
         xunit=xunit,
         deltax=values.deltax if xunit == values.xunit else "",

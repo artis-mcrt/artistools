@@ -414,11 +414,13 @@ def print_spectrum_summary(
     """Log the largest drawn point of a spectrum and the luminosity of the drawn range.
 
     The frame of a spectrum keeps the nearest row outside each end of the x range, and the axis does not show it. Thus
-    the largest point comes from the rows inside the x range, and the integral uses f_lambda and lambda interpolated
-    linearly in x at each axis limit. A packet histogram has the columns delta_lambda and delta_x, and its integral is
-    the sum of f_lambda delta_lambda over the bins, with the part of the wavelength range of each end bin inside the
-    axis limits. The packet count is the count of all the packets of these bins. The part of a bin gives each packet of
-    the bin the weight of that fraction, thus the noise of the part has the relnoise of the bin.
+    the largest point comes from the rows inside the x range. For a spectrum with no bin widths, the integral uses the
+    trapezoidal rule, with f_lambda and lambda interpolated linearly in x at each axis limit.
+
+    A packet histogram has the columns delta_lambda and delta_x. Its integral is the sum of f_lambda delta_lambda over
+    the bins. For each end bin, the sum takes only the part of its wavelength range inside the axis limits. The packet
+    count is the count of all the packets of these bins. A part of a bin with the fraction f gives each packet of the
+    bin the weight f. Thus the noise of the part has the relnoise of the bin.
 
     The luminosity is 4 pi (1 Mpc)^2 times the integral of f_lambda at 1 Mpc, thus it does not depend on --distmpc or
     --normalised. The luminosity of the full spectrum needs all the wavelengths, e.g. all the packets, thus the summary
@@ -455,20 +457,20 @@ def print_spectrum_summary(
         )
         lambdacentres = dfsorted["lambda_angstroms"].to_numpy()
         deltalambdas = dfsorted["delta_lambda"].to_numpy()
-        widthsinside = np.clip(
-            np.minimum(lambdacentres + 0.5 * deltalambdas, lambdahigh)
-            - np.maximum(lambdacentres - 0.5 * deltalambdas, lambdalow),
-            0.0,
-            None,
+        overlaps = np.minimum(lambdacentres + 0.5 * deltalambdas, lambdahigh) - np.maximum(
+            lambdacentres - 0.5 * deltalambdas, lambdalow
         )
+        # an axis limit at a bin edge can leave a part of approximately 1e-12 Å of the next bin after the unit
+        # conversion. That part has almost no flux, but the packet count gets all the packets of its bin
+        widthsinside = np.where(overlaps > 1e-9 * deltalambdas, overlaps, 0.0)
         binflambdas = dfsorted["f_lambda"].to_numpy()
         hasvalue = np.isfinite(binflambdas)
         integral = float((binflambdas[hasvalue] * widthsinside[hasvalue]).sum())
         gapwidth = float(widthsinside[~hasvalue].sum())
         lambdaends = np.array([lambdalow, lambdahigh])
         method = "sum of f_λ Δλ over the packet bins, with the part of each end bin inside the axis limits"
-        # the noise takes the bins of the luminosity. The luminosity of a part of a bin is f sum(e) over all its
-        # packets, thus its noise is f sqrt(sum(e^2)), and the relnoise of the bin does not change
+        # the noise takes the bins of the luminosity. The fraction f of a bin has the luminosity f sum(e) of the bin.
+        # Thus its noise is f sqrt(sum(e^2)), and the part has the relnoise of the bin
         dfnoisebins = dfsorted.with_columns(delta_lambda=pl.Series(widthsinside)).filter(pl.col("delta_lambda") > 0.0)
     else:
         # np.interp gives the end value outside the data, thus a limit outside the data is the end of the data
@@ -1139,13 +1141,15 @@ def get_series_table(dfspectrum: pl.DataFrame, seriesname: str, xunit: str, yvar
     """Return the data of one drawn series, with the name of the series after the quantity in each column name.
 
     f_lambda is per Angstrom at 1 Mpc. The plotted columns give the values of the plot, thus they follow -distmpc,
-    --normalised, -xunit, and -yvariable. A spectrum from packets also gives the relative Monte Carlo noise of each
-    bin, as the table of plotlightcurves does. --shownoise only draws the band y * (1 +- relnoise).
+    --normalised, -xunit, and -yvariable. A packet histogram also gives the relative Monte Carlo noise of each bin, as
+    the table of plotlightcurves does. --shownoise only draws the band y * (1 +- relnoise). A packet histogram also
+    gives the width of each bin, because the summary sums f_lambda times that width.
     """
     hasedges = "x_lower" in dfspectrum.columns
     hasnoise = "yrelnoise" in dfspectrum.columns
     return dfspectrum.select(
         "lambda_angstroms",
+        *([pl.col("delta_lambda").alias("delta_lambda_angstroms")] if "delta_lambda" in dfspectrum.columns else []),
         pl.col("x").alias(f"x_plotted_{xunit}"),
         *(
             [pl.col("x_lower").alias(f"x_lower_{xunit}"), pl.col("x_upper").alias(f"x_upper_{xunit}")]
@@ -1160,7 +1164,7 @@ def get_series_table(dfspectrum: pl.DataFrame, seriesname: str, xunit: str, yvar
 
 def get_grid_columns(xunit: str) -> tuple[str, ...]:
     """Return the columns of a spectrum table that belong to its wavelength grid, and not to one series."""
-    return ("lambda_angstroms", f"x_plotted_{xunit}", f"x_lower_{xunit}", f"x_upper_{xunit}")
+    return ("lambda_angstroms", "delta_lambda_angstroms", f"x_plotted_{xunit}", f"x_lower_{xunit}", f"x_upper_{xunit}")
 
 
 def add_to_grid_tables(gridtables: list[pl.DataFrame], dfseries: pl.DataFrame, gridcolumns: Sequence[str]) -> None:
@@ -1806,7 +1810,10 @@ def make_emissionabsorption_plot(
             summaryrows=summaryrows,
         )
 
-    dfaxisdata = pl.DataFrame({"lambda_angstroms": arraylambda_angstroms})
+    dfaxisdata = pl.DataFrame({
+        "lambda_angstroms": arraylambda_angstroms,
+        **({} if delta_lambda is None else {"delta_lambda_angstroms": delta_lambda}),
+    })
     for contribution in contributions_sorted_reduced:
         dfaxisdata = dfaxisdata.with_columns(
             pl.Series(name=f"emission_flambda.{contribution.linelabel}", values=contribution.array_flambda_emission)

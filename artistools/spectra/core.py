@@ -339,6 +339,13 @@ def get_lambda_bin_edges(
         # is in angstroms, because convert_angstroms_to_unit converts a wavelength and not a wavelength interval
         lambda_min_centre, lambda_max_centre = convert_xlimits_to_lambda_range(xmin_plot, xmax_plot, xunit)
         lambda_min = lambda_min_centre - deltalambda * 0.5
+        if not lambda_min > 0:
+            # an edge at or below zero gives a negative or an infinite frequency, which a frequency axis cannot show
+            msg = (
+                f"deltalambda {deltalambda} Å needs the shortest wavelength to be above half a bin width, got"
+                f" {lambda_min_centre:.4g} Å"
+            )
+            raise ValueError(msg)
         lambda_max = lambda_max_centre + deltalambda * 0.5
         lambda_bin_edges = np.arange(lambda_min, lambda_max + deltalambda, deltalambda)
     else:
@@ -489,6 +496,10 @@ def get_frequency_bin_exprs() -> list[pl.Expr]:
 def get_binned_lambda_frame(lambda_bin_edges: npt.NDArray[np.floating]) -> pl.DataFrame:
     """Return the centre and the width of each bin, in wavelength and in frequency."""
     edges = np.asarray(lambda_bin_edges, dtype=np.float64)
+    if not (edges > 0).all():
+        # a frequency edge of a bin is c / lambda, thus an edge at or below zero gives a negative or an infinite value
+        msg = f"each wavelength bin edge must be above zero, got {edges.min():.4g} Å"
+        raise ValueError(msg)
     return pl.DataFrame({
         "lambda_angstroms": 0.5 * (edges[:-1] + edges[1:]),
         "delta_lambda": edges[1:] - edges[:-1],
@@ -496,10 +507,7 @@ def get_binned_lambda_frame(lambda_bin_edges: npt.NDArray[np.floating]) -> pl.Da
 
 
 def get_flux_of_bins(flambda: npt.NDArray[np.floating], delta_lambda: npt.NDArray[np.floating]) -> float:
-    """Return the flux of a packet histogram, which is the sum of f_lambda times the width of each wavelength bin.
-
-    f_lambda is the flux of the packets of a bin divided by its width, thus the sum gives the flux of all the bins.
-    """
+    """Return the flux of a packet histogram, which is the sum of f_lambda times the width of each wavelength bin."""
     return float(np.sum(flambda * delta_lambda))
 
 
@@ -2282,8 +2290,15 @@ def get_flux_contributions_from_packets(
     energy_column = "e_cmf" if use_time == "escape" else "e_rf"
     cols = {energy_column}
 
-    nu_min = constants.c_ang_per_s / lambda_bin_edges[-1]
-    nu_max = constants.c_ang_per_s / lambda_bin_edges[0]
+    # the frequency window of the packet filter needs the shortest and the longest edge, thus it takes the sorted edges.
+    # get_binned_lambda_frame rejects an edge at or below zero before artistools reads the packets
+    sorted_edges = np.sort(lambda_bin_edges)
+    dfbins = get_binned_lambda_frame(sorted_edges)
+    # These are the bin centres of each group spectrum. An empty selection thus also gives the correct axis.
+    array_lambda = dfbins["lambda_angstroms"].to_numpy()
+    array_delta_lambda = dfbins["delta_lambda"].to_numpy()
+    nu_min = constants.c_ang_per_s / sorted_edges[-1]
+    nu_max = constants.c_ang_per_s / sorted_edges[0]
 
     vpkt_config = None
     opacchoiceindex = None
@@ -2423,11 +2438,6 @@ def get_flux_contributions_from_packets(
         if directionbins_are_vpkt_observers
         else inverse_solidangle_fraction / (delta_time_s * 4 * math.pi * constants.megaparsec_to_cm**2 * nprocs_read)
     )
-    sorted_edges = np.sort(lambda_bin_edges)
-    dfbins = get_binned_lambda_frame(sorted_edges)
-    # These are the bin centres of each group spectrum. An empty selection thus also gives the correct axis.
-    array_lambda = dfbins["lambda_angstroms"].to_numpy()
-    array_delta_lambda = dfbins["delta_lambda"].to_numpy()
 
     def bin_by_type(dfpkts: pl.DataFrame, typecolumn: str, nucolumn: str) -> pl.DataFrame:
         """Return the packet energy of each type and wavelength bin.
@@ -2723,8 +2733,8 @@ def print_integrated_flux(
     """Print and return the flux integrated over the given x range [erg/s/cm2 at 1 Mpc].
 
     arr_delta_x gives the width of each bin of a packet histogram in the unit of arr_x. The flux is then the sum of
-    the flux density times the width of each bin, and the range goes from the first bin edge to the last bin edge.
-    With None, the flux is the trapezoidal integral over the points.
+    the flux density times the width of each bin. The range goes from the first bin edge to the last bin edge. With
+    None, the flux is the trapezoidal integral over the points.
     """
     flux_density = np.nan_to_num(arr_df_on_dx, nan=0.0)
     if arr_delta_x is None:
