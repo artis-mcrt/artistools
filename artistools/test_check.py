@@ -382,3 +382,27 @@ def test_check_log_messages_gives_an_error_for_an_unreadable_rank0_log(tmp_path:
     assert status == "error"
     assert "1 logs are unreadable, e.g. " in detail
     assert "output_0-0.txt.gz is unreadable" in detail
+
+
+def test_check_log_messages_gives_a_status_for_an_unreadable_archive(
+    tmp_path: Path, write_log_archive: Callable[[Path, dict[str, str]], None]
+) -> None:
+    """A cut logfiles.tar.zst gave "ok", or "not checked" if the archive held the only rank-0 log.
+
+    The archive can hold the rank-0 log of a job folder that a copy of the model left out.
+    """
+    from artistools.check import check_log_messages
+
+    logtext = "timestep 0: time before update grid 0.1 (tstart + tdelta/2) 2.0 days\n[warning] cell 5 is cold\n"
+    modelfolder = tmp_path / "model"
+    modelfolder.mkdir()
+    archivepath = modelfolder / "logfiles.tar.zst"
+    write_log_archive(archivepath, {"job_from_ts0000/output_0-0.txt": logtext * 1000})
+    archivepath.write_bytes(archivepath.read_bytes()[: archivepath.stat().st_size // 2])
+    assert check_log_messages(modelfolder)[0] == "error"
+
+    (modelfolder / "job_from_ts0010").mkdir()
+    (modelfolder / "job_from_ts0010" / "output_0-0.txt").write_text(logtext, encoding="utf-8")
+    status, detail = check_log_messages(modelfolder)
+    assert status == "warning"
+    assert f"{archivepath} is unreadable" in detail

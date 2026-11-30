@@ -131,8 +131,22 @@ def get_logs_with_archive(
     left out. The log files leave out a copy of an archived log, thus each caller counts the logs that the summary
     reads.
     """
-    logfiles, archivedlogs = find_logs(modelpath, ranks, cells, *get_archived_log_names(modelpath))
-    return without_copies_of_archived_logs(modelpath, logfiles, archivedlogs), archivedlogs
+    logfiles, archivedlogs, archiveerror = get_logs_and_archive_error(modelpath, ranks, cells)
+    if archiveerror:
+        print_warning(archiveerror)
+    return logfiles, archivedlogs
+
+
+def get_logs_and_archive_error(
+    modelpath: Path, ranks: Sequence[int] | None, cells: Sequence[int] | None
+) -> tuple[list[Path], list[str], str]:
+    """Return the logs of get_logs_with_archive, and the error text of an unreadable archive or "".
+
+    A check of the logs needs the error text, because it must not certify the logs that it could not read.
+    """
+    archivedlognames, archivedrankcounts, archiveerror = get_archived_log_names(modelpath)
+    logfiles, archivedlogs = find_logs(modelpath, ranks, cells, archivedlognames, archivedrankcounts)
+    return without_copies_of_archived_logs(modelpath, logfiles, archivedlogs), archivedlogs, archiveerror
 
 
 def find_logs(
@@ -184,22 +198,21 @@ def find_logs(
     return get_unique_logfiles(modelpath, logfiles), archivedlogs
 
 
-def get_archived_log_names(modelpath: Path) -> tuple[dict[Path, dict[int, str]], dict[Path, int]]:
+def get_archived_log_names(modelpath: Path) -> tuple[dict[Path, dict[int, str]], dict[Path, int], str]:
     """Return the name of each log in logfiles.tar.zst, by job folder and by rank, and the rank count of each folder.
 
     A .zst file has no index of its members, thus the function reads the full archive. For a model of two jobs with
     1920 ranks, the archive holds 300 MB of compressed logs. The archived rank-0 log of a folder gives its number of
-    ranks, because a copy of the model can leave out the folder. A damaged or unreadable archive gives a warning and
-    no names, because the logs on disk must still give their summary.
+    ranks, because a copy of the model can leave out the folder. A damaged or unreadable archive gives no names and
+    an error text, because the logs on disk must still give their summary. The error text is "" for no error.
     """
     archivepath = modelpath / LOG_ARCHIVE_NAME
     if not archivepath.is_file():
-        return {}, {}
+        return {}, {}, ""
     try:
-        return list_archived_logs(archivepath, modelpath)
+        return *list_archived_logs(archivepath, modelpath), ""
     except (OSError, EOFError, tarfile.TarError, *get_decompress_errors()) as exc:
-        print_warning(f"{archivepath} is unreadable ({exc}), thus the summary leaves out the logs in the archive")
-        return {}, {}
+        return {}, {}, f"{archivepath} is unreadable ({exc}), thus the summary leaves out the logs in the archive"
 
 
 def get_archived_log_folder(modelpath: Path, logname: str) -> Path:

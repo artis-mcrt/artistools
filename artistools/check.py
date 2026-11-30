@@ -45,7 +45,7 @@ from artistools.logs import get_folder_log_ranks
 from artistools.logs import get_log_summary_and_errors
 from artistools.logs import get_logfiles
 from artistools.logs import get_logged_rank_count
-from artistools.logs import get_logs_with_archive
+from artistools.logs import get_logs_and_archive_error
 from artistools.logs import LOG_ARCHIVE_NAME
 from artistools.misc import addarg_modelpath
 from artistools.misc import addarg_table_output
@@ -108,10 +108,14 @@ def check_log_messages(modelpath: Path) -> tuple[str, str]:
     """Count the errors and the warnings in the rank-0 log of each run folder, and return the status and the detail.
 
     The logs are the logs of `artistools logsummary --ranks 0`, also in logfiles.tar.zst. A damaged log gives the
-    status "error", because the check could not read its messages.
+    status "error", because the check could not read its messages. A damaged archive gives a warning if the check
+    read the rank-0 logs of the job folders, because the archive can also hold the logs of a job folder that a copy
+    of the model left out.
     """
-    logfiles, archivedlogs = get_logs_with_archive(modelpath, [0])
+    logfiles, archivedlogs, archiveerror = get_logs_and_archive_error(modelpath, [0], None)
     if not logfiles and not archivedlogs:
+        if archiveerror:
+            return "error", archiveerror
         return "not checked", f"the model folder, its subfolders, and {LOG_ARCHIVE_NAME} hold no rank-0 log"
 
     dfkinds, errortexts = get_log_summary_and_errors(logfiles, modelpath / LOG_ARCHIVE_NAME, archivedlogs)
@@ -134,9 +138,11 @@ def check_log_messages(modelpath: Path) -> tuple[str, str]:
         detail += f", and the most frequent {dfworst['level']} is {dfworst['count']} times '{exampletext}'"
     if errortexts:
         detail += f". {len(errortexts)} logs are unreadable, e.g. {errortexts[0]}"
+    if archiveerror:
+        detail += f". {archiveerror}"
     # almost each run of ARTIS logs warnings, e.g. of the solver of Te, thus only an error changes the status. The
     # check of the temperature limits gives the effect of the warnings of the solver of Te
-    status = "error" if errorcount or errortexts else "ok"
+    status = "error" if errorcount or errortexts else "warning" if archiveerror else "ok"
     return status, f"{detail} (`artistools logsummary --ranks 0` gives each kind)"
 
 
