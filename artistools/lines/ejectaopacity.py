@@ -33,6 +33,7 @@ from artistools.misc import exit_with_error
 from artistools.misc import format_range_list
 from artistools.misc import get_column_description_lines
 from artistools.misc import get_model_logname
+from artistools.misc import get_provenance_lines
 from artistools.misc import get_timestep_of_timedays
 from artistools.misc import get_timestep_time
 from artistools.misc import get_timestep_times
@@ -42,8 +43,10 @@ from artistools.misc import print_detail
 from artistools.misc import print_modelpath
 from artistools.misc import print_or_write_table
 from artistools.misc import print_product
+from artistools.misc import print_saved
 from artistools.misc import wavelength_angstroms_arg
 from artistools.misc import WAVELENGTH_UNIT_HELP
+from artistools.misc import write_text_file_atomic
 
 # the bins of a model with no ARTIS grid in rpkt.h or rpkt.cc, in Angstroms
 DEFAULT_LAMBDAMIN: t.Final = 20.0
@@ -172,6 +175,16 @@ def get_binned_filename(timestep: int, time_days: float) -> str:
     return f"ejectaopacity_binned_ts{timestep:02d}_{time_days:.3f}d.txt"
 
 
+def get_binned_columns() -> list[str]:
+    """Return the columns of the table that get_binned_table returns."""
+    return [
+        "modelgridindex",
+        "lambda_angstroms_lower",
+        "lambda_angstroms_upper",
+        *(f"{column}_cm2_per_g" for column in get_opacity_columns(DEFAULT_TAUCAPS)),
+    ]
+
+
 def get_binned_table(dfbinnedopacities: pl.DataFrame, lambda_bin_edges: Sequence[float]) -> pl.DataFrame:
     """Return the binned opacities of each cell with the edges of each bin, for the output."""
     deltalambda = lambda_bin_edges[1] - lambda_bin_edges[0]
@@ -181,7 +194,7 @@ def get_binned_table(dfbinnedopacities: pl.DataFrame, lambda_bin_edges: Sequence
         lower.alias("lambda_angstroms_lower"),
         (lower + deltalambda).alias("lambda_angstroms_upper"),
         *(pl.col(column).alias(f"{column}_cm2_per_g") for column in get_opacity_columns(DEFAULT_TAUCAPS)),
-    )
+    ).select(get_binned_columns())
 
 
 def get_method_lines(temperaturecolumn: str, lambda_bin_edges: Sequence[float]) -> list[str]:
@@ -198,121 +211,172 @@ def get_method_lines(temperaturecolumn: str, lambda_bin_edges: Sequence[float]) 
     ]
 
 
+def get_timestep_planck_means(
+    args: argparse.Namespace,
+    adata: pl.DataFrame,
+    timestep: int,
+    lambda_bin_edges: Sequence[float],
+    temperaturecolumn: str,
+    methodlines: Sequence[str],
+    binnedfile: Path | None,
+) -> pl.DataFrame:
+    """Return the Planck mean of the expansion opacity of each cell at the timestep, and give the binned opacities.
+
+    The function reads the estimators of one timestep, thus the memory does not grow with the number of timesteps.
+    Each batch of cells goes to binnedfile when its calculation ends, thus the memory does not grow with the number of
+    cells. With no binnedfile, --show-binned-opacities prints each batch.
+    """
+    time_days = get_timestep_time(args.modelpath, timestep)
+    dfestimators = get_cell_estimators(args.modelpath, timestep, args.modelgridindex, temperaturecolumn)
+    edges = list(lambda_bin_edges)
+    deltalambda = edges[1] - edges[0]
+    opacitylines = get_opacity_lines(adata, dfestimators.columns, edges, time_days)
+    planckframes: list[pl.DataFrame] = []
+
+    def calculate_batches(binnedstream: t.TextIO | None) -> None:
+        if binnedstream is not None:
+            binnedstream.writelines(
+                f"# {line}\n"
+                for line in (
+                    *get_provenance_lines(args),
+                    f"The binned opacities of each cell at timestep {timestep}, at the mid time {time_days:.6g} days.",
+                    *methodlines,
+                    *get_column_description_lines(get_binned_columns()),
+                )
+            )
+        for batchindex, dfcellbatch in enumerate(get_cell_batches(dfestimators, len(edges) - 1)):
+            dfbinnedopacities = get_expansion_opacities(opacitylines, dfcellbatch, edges, time_days)
+            if binnedstream is not None:
+                get_binned_table(dfbinnedopacities, edges).write_csv(
+                    binnedstream, separator=" ", null_value="nan", include_header=batchindex == 0
+                )
+            elif args.show_binned_opacities:
+                print_product(args, dfbinnedopacities)
+            planckframes.append(get_planck_mean_opacities(dfbinnedopacities, deltalambda))
+
+    if binnedfile is None:
+        calculate_batches(None)
+    else:
+        write_text_file_atomic(binnedfile, calculate_batches)
+        print_saved(binnedfile)
+
+    return (
+        pl
+        .concat(planckframes)
+        .join(dfestimators.select("modelgridindex", "vel_r_mid_on_c", "rho", "T_exc"), on="modelgridindex", how="left")
+        .select(
+            pl.lit(timestep).alias("timestep"),
+            pl.lit(time_days).alias("time_days"),
+            "modelgridindex",
+            "vel_r_mid_on_c",
+            "rho",
+            "T_exc",
+            "mass_g",
+            pl.col("planckmean_opacity").alias("planckmean_exopac_cm2_per_g"),
+            "planck_fraction_in_range",
+        )
+    )
+
+
+def get_massweighted_planck_means(dfplanckcells: pl.DataFrame) -> pl.DataFrame:
+    """Return the mass-weighted mean of the Planck means and of the Planck fractions of the cells at each timestep."""
+    mass = pl.col("mass_g")
+    return dfplanckcells.group_by("timestep", "time_days", maintain_order=True).agg(
+        cellcount=pl.len(),
+        mass_g=mass.sum(),
+        planckmean_exopac_cm2_per_g=(pl.col("planckmean_exopac_cm2_per_g") * mass).sum() / mass.sum(),
+        planck_fraction_in_range=(pl.col("planck_fraction_in_range") * mass).sum() / mass.sum(),
+    )
+
+
+def calculate_planck_means(
+    args: argparse.Namespace,
+    timesteps: Sequence[int],
+    lambda_bin_edges: Sequence[float],
+    temperaturecolumn: str,
+    methodlines: Sequence[str],
+) -> pl.DataFrame:
+    """Return the Planck mean of each cell at each timestep, and print the mean of the cells at each timestep.
+
+    With -o and --show-binned-opacities, the function also writes one file of the binned opacities for each timestep.
+    """
+    adata = get_opacity_atomic_data(args.modelpath)
+    binnedfolder: Path | None = args.outputfile if args.show_binned_opacities else None
+    pl.Config.set_tbl_cols(20)
+    pl.Config.set_tbl_rows(5000)
+    planckframes: list[pl.DataFrame] = []
+    time_start = time.perf_counter()
+    for timestepindex, timestep in enumerate(timesteps):
+        time_days = get_timestep_time(args.modelpath, timestep)
+        print(f"\nTimestep {timestep} at {time_days:.3f}d")
+        binnedfile = None if binnedfolder is None else binnedfolder / get_binned_filename(timestep, time_days)
+        dfplanckmean = get_timestep_planck_means(
+            args, adata, timestep, lambda_bin_edges, temperaturecolumn, methodlines, binnedfile
+        )
+        print_product(args, dfplanckmean)
+        globalplanckmean = get_massweighted_planck_means(dfplanckmean)["planckmean_exopac_cm2_per_g"].item()
+        print_product(args, f"Global Planck mean opacity: {globalplanckmean:.2f} cm^2/g")
+        planckframes.append(dfplanckmean)
+
+        secondspertimestep = (time.perf_counter() - time_start) / (timestepindex + 1)
+        timesteps_remaining = len(timesteps) - timestepindex - 1
+        print_detail(
+            f"Average seconds per timestep: {secondspertimestep:.1f}. timesteps remaining: {timesteps_remaining}."
+            f" time remaining: {secondspertimestep * timesteps_remaining:.1f}s"
+        )
+
+    return pl.concat(planckframes)
+
+
+def confirm_output_overwrite(args: argparse.Namespace, outputfolder: Path, timesteps: Sequence[int]) -> None:
+    """Stop the command before the calculation if the user does not agree to overwrite the output files."""
+    binnedfilenames = (
+        [get_binned_filename(ts, get_timestep_time(args.modelpath, ts)) for ts in timesteps]
+        if args.show_binned_opacities
+        else []
+    )
+    confirm_overwrite(
+        [outputfolder],
+        [PLANCKMEAN_CELLS_FILENAME, PLANCKMEAN_MASSWEIGHTED_FILENAME, *binnedfilenames],
+        force=args.force,
+    )
+
+
+def write_planck_tables(
+    args: argparse.Namespace, outputfolder: Path, dfplanckcells: pl.DataFrame, methodlines: Sequence[str]
+) -> None:
+    """Write the Planck means of the cells and their mass-weighted means to the output folder."""
+    for filename, dftable, description in (
+        (PLANCKMEAN_CELLS_FILENAME, dfplanckcells, "The Planck mean of the expansion opacity of each cell."),
+        (
+            PLANCKMEAN_MASSWEIGHTED_FILENAME,
+            get_massweighted_planck_means(dfplanckcells),
+            "The mass-weighted mean of the Planck means of the expansion opacity of the cells.",
+        ),
+    ):
+        print_or_write_table(
+            args,
+            dftable,
+            outputfolder / filename,
+            commentlines=[description, *methodlines, *get_column_description_lines(dftable.columns)],
+        )
+
+
 def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None = None, **kwargs: t.Any) -> None:
     """Compute binned expansion opacities and Planck-mean opacities in postprocessing."""
     args = parse_cli_args(addargs, __doc__, args, argsraw, kwargs)
 
     timesteps = get_selected_timesteps(args.modelpath, args.timestep, args.timedays)
-    times_days = {timestep: get_timestep_time(args.modelpath, timestep) for timestep in timesteps}
     print(f"Opacities of {get_model_logname(args.modelpath)} at timesteps {format_range_list(timesteps)}")
     print_modelpath(args.modelpath)
     temperaturecolumn = get_excitation_temperature_column(args.modelpath, args.exctemperature)
     lambda_bin_edges = get_bin_edges(args.modelpath, args.xmin, args.xmax, args.deltalambda)
-    deltalambda = lambda_bin_edges[1] - lambda_bin_edges[0]
     print_planck_mean_method(lambda_bin_edges[0], lambda_bin_edges[-1])
     outputfolder: Path | None = args.outputfile
-    # with -o, the binned opacities go to one file for each timestep, and the command prints them without -o
-    binnedfolder = outputfolder if args.show_binned_opacities else None
     if outputfolder is not None:
-        binnedfilenames = [get_binned_filename(ts, times_days[ts]) for ts in timesteps] if binnedfolder else []
-        confirm_overwrite(
-            [outputfolder],
-            [PLANCKMEAN_CELLS_FILENAME, PLANCKMEAN_MASSWEIGHTED_FILENAME, *binnedfilenames],
-            force=args.force,
-        )
+        confirm_output_overwrite(args, outputfolder, timesteps)
 
-    dfestimatorsall = get_cell_estimators(args.modelpath, timesteps, args.modelgridindex, temperaturecolumn)
-    adata = get_opacity_atomic_data(args.modelpath)
     methodlines = get_method_lines(temperaturecolumn, lambda_bin_edges)
-
-    pl.Config.set_tbl_cols(20)
-    pl.Config.set_tbl_rows(5000)
-    planckframes: list[pl.DataFrame] = []
-    massweightedrows: list[dict[str, float | int]] = []
-    time_start = time.perf_counter()
-    for timestepindex, timestep in enumerate(timesteps):
-        time_days = times_days[timestep]
-        print(f"\nTimestep {timestep} at {time_days:.3f}d")
-        dfestimators = dfestimatorsall.filter(pl.col("timestep") == timestep)
-        if dfestimators.is_empty():
-            msg = f"The estimators hold no values for the selected cells at timestep {timestep}"
-            raise ValueError(msg)
-        opacitylines = get_opacity_lines(adata, dfestimators.columns, lambda_bin_edges, time_days)
-
-        binnedframes: list[pl.DataFrame] = []
-        planckframesoftimestep: list[pl.DataFrame] = []
-        for dfcellbatch in get_cell_batches(dfestimators, len(lambda_bin_edges) - 1):
-            dfbinnedopacities = get_expansion_opacities(opacitylines, dfcellbatch, lambda_bin_edges, time_days)
-            if binnedfolder is not None:
-                binnedframes.append(get_binned_table(dfbinnedopacities, lambda_bin_edges))
-            elif args.show_binned_opacities:
-                print_product(args, dfbinnedopacities)
-            planckframesoftimestep.append(get_planck_mean_opacities(dfbinnedopacities, deltalambda))
-
-        dfplanckmean = pl.concat(planckframesoftimestep)
-        print_product(args, dfplanckmean)
-        mass_g_sum: float = dfplanckmean.select(pl.col("mass_g").sum()).item()
-        globalplanckmeanopacity = dfplanckmean.select(pl.col("planckmean_opacity").dot("mass_g")).item() / mass_g_sum
-        print_product(args, f"Global Planck mean opacity: {globalplanckmeanopacity:.2f} cm^2/g")
-
-        planckframes.append(
-            dfplanckmean.join(
-                dfestimators.select("modelgridindex", "vel_r_mid_on_c", "rho", "T_exc"), on="modelgridindex", how="left"
-            ).select(
-                pl.lit(timestep).alias("timestep"),
-                pl.lit(time_days).alias("time_days"),
-                "modelgridindex",
-                "vel_r_mid_on_c",
-                "rho",
-                "T_exc",
-                "mass_g",
-                pl.col("planckmean_opacity").alias("planckmean_exopac_cm2_per_g"),
-                "planck_fraction_in_range",
-            )
-        )
-        massweightedrows.append({
-            "timestep": timestep,
-            "time_days": time_days,
-            "cellcount": dfplanckmean.height,
-            "mass_g": mass_g_sum,
-            "planckmean_exopac_cm2_per_g": globalplanckmeanopacity,
-            "planck_fraction_in_range": dfplanckmean.select(pl.col("planck_fraction_in_range").dot("mass_g")).item()
-            / mass_g_sum,
-        })
-        if binnedfolder is not None:
-            dfbinned = pl.concat(binnedframes)
-            print_or_write_table(
-                args,
-                dfbinned,
-                binnedfolder / get_binned_filename(timestep, time_days),
-                commentlines=[
-                    f"The binned opacities of each cell at timestep {timestep}, at the mid time {time_days:.6g} days.",
-                    *methodlines,
-                    *get_column_description_lines(dfbinned.columns),
-                ],
-            )
-
-        elapsed = time.perf_counter() - time_start
-        timesteps_remaining = len(timesteps) - timestepindex - 1
-        print_detail(
-            f"Average seconds per timestep: {elapsed / (timestepindex + 1):.1f}. timesteps remaining:"
-            f" {timesteps_remaining}. time remaining: {elapsed / (timestepindex + 1) * timesteps_remaining:.1f}s"
-        )
-
+    dfplanckcells = calculate_planck_means(args, timesteps, lambda_bin_edges, temperaturecolumn, methodlines)
     if outputfolder is not None:
-        dfplanckcells = pl.concat(planckframes)
-        dfmassweighted = pl.DataFrame(massweightedrows)
-        for filename, dftable, description in (
-            (PLANCKMEAN_CELLS_FILENAME, dfplanckcells, "The Planck mean of the expansion opacity of each cell."),
-            (
-                PLANCKMEAN_MASSWEIGHTED_FILENAME,
-                dfmassweighted,
-                "The mass-weighted mean of the Planck means of the expansion opacity of the cells.",
-            ),
-        ):
-            print_or_write_table(
-                args,
-                dftable,
-                outputfolder / filename,
-                commentlines=[description, *methodlines, *get_column_description_lines(dftable.columns)],
-            )
+        write_planck_tables(args, outputfolder, dfplanckcells, methodlines)

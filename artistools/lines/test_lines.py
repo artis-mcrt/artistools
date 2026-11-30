@@ -70,6 +70,108 @@ def test_ejectaopacity_writes_the_tables_of_each_timestep(tmp_path: Path) -> Non
     assert any(line.startswith("# column planckmean_exopac_cm2_per_g:") for line in commentlines)
 
 
+def test_ejectaopacity_writes_each_batch_of_cells_under_one_header(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The binned file of a timestep holds the rows of each batch of cells, with the header row one time.
+
+    The command writes each batch when its calculation ends, thus a large model does not keep all its cells in the
+    memory. The test model has one cell, thus a copy of the cell gives a second batch.
+    """
+    get_one_cell = at.lines.ejectaopacity.get_cell_estimators
+
+    def get_two_cells(*args: t.Any, **kwargs: t.Any) -> pl.DataFrame:
+        dfcell = get_one_cell(*args, **kwargs)
+        return pl.concat([dfcell, dfcell.with_columns(pl.col("modelgridindex") + 1)])
+
+    def get_batches_of_one_cell(dfestimators: pl.DataFrame, numbins: int) -> list[pl.DataFrame]:
+        assert numbins == 100
+        return [dfestimators.slice(row, 1) for row in range(dfestimators.height)]
+
+    monkeypatch.setattr(at.lines.ejectaopacity, "get_cell_estimators", get_two_cells)
+    monkeypatch.setattr(at.lines.ejectaopacity, "get_cell_batches", get_batches_of_one_cell)
+    at.lines.ejectaopacity.main(
+        argsraw=[str(modelpath), "--timestep", "40", "-xmin", "3000", "-xmax", "4000", "-deltalambda", "10"],
+        show_binned_opacities=True,
+        outputfile=tmp_path,
+    )
+
+    time_days = at.get_timestep_times(modelpath)[40]
+    binnedfile = tmp_path / f"ejectaopacity_binned_ts40_{time_days:.3f}d.txt"
+    dfbinned = pl.read_csv(binnedfile, separator=" ", comment_prefix="#")
+    assert dfbinned.columns == at.lines.ejectaopacity.get_binned_columns()
+    assert dfbinned["modelgridindex"].to_list() == [0] * 100 + [1] * 100
+    pltest.assert_series_equal(
+        dfbinned["exopac_cm2_per_g"][:100], dfbinned["exopac_cm2_per_g"][100:], check_names=False
+    )
+    assert binnedfile.read_text(encoding="utf-8").count("modelgridindex lambda_angstroms_lower") == 1
+
+
+def test_cell_estimators_name_each_selected_cell_with_no_values() -> None:
+    """A list of cells gives an error for a cell with no estimators, and not a table with fewer cells.
+
+    A cell of the model has no estimators if it is empty, or if the output of ARTIS is not complete. scan_estimators
+    already stops for a cell that the model does not have.
+    """
+    dfestimators = pl.DataFrame(
+        {"timestep": [39, 40, 39], "modelgridindex": [0, 0, 1]},
+        schema={"timestep": pl.Int32, "modelgridindex": pl.Int32},
+    )
+    assert at.lines.core.get_missing_cell_timesteps(dfestimators, [39, 40], [0, 1]) == [(40, 1)]
+    assert at.lines.core.get_missing_cell_timesteps(dfestimators, [39], [0, 1]) == []
+
+    dfcells = at.lines.core.get_cell_estimators(modelpath, [39, 40], [0], "Te")
+    assert dfcells.select("timestep", "modelgridindex").rows() == [(39, 0), (40, 0)]
+    with pytest.raises(ValueError, match="Cell 5 is not in this model"):
+        at.lines.core.get_cell_estimators(modelpath, [40], [0, 5], "Te")
+
+
+def test_plotopacity_custom_width_keeps_the_bin_at_the_end_of_the_grid(tmp_path: Path) -> None:
+    """A custom width that does not divide the ARTIS grid keeps the bin that covers the end of the grid.
+
+    ARTIS truncates its own grid to whole bins. The same truncation of a custom grid of 300 Angstroms lost the
+    range from 3900 to 4000 Angstroms of the grid from 3000 to 4000 Angstroms.
+    """
+    (tmp_path / "artis").mkdir()
+    (tmp_path / "artis" / "rpkt.h").write_text(
+        "constexpr double expopac_lambdamin = 3000.;\n"
+        "constexpr double expopac_lambdamax = 4000.;\n"
+        "constexpr double expopac_deltalambda = 10.;\n",
+        encoding="utf-8",
+    )
+    edges, deltalambda = at.lines.plotopacity.get_computed_bin_edges(tmp_path, 3900.0, 3950.0, 300.0, 0.0)
+    assert deltalambda == pytest.approx(300.0)
+    assert edges == pytest.approx([3900.0, 4200.0])
+
+
+def test_expopac_grid_of_a_remote_model_comes_from_its_host(tmp_path: Path) -> None:
+    """The grid of a model path host:path comes from the copy of the ARTIS source on the host.
+
+    A read on the client found no file at the remote path, thus a remote model took the bins of a model with no grid.
+    The substitute of the transport runs the reader of the server in this process.
+    """
+    (tmp_path / "artis").mkdir()
+    (tmp_path / "artis" / "rpkt.cc").write_text(
+        "constexpr float expopac_lambdamin = 534.5;\n"
+        "constexpr float expopac_lambdamax = 35000.;\n"
+        "constexpr float expopac_deltalambda = 35.5;\n",
+        encoding="utf-8",
+    )
+    hosts: list[str] = []
+
+    def call_in_this_process(
+        host: str, modulename: str, qualname: str, args: tuple[t.Any, ...], kwargs: dict[str, t.Any]
+    ) -> t.Any:
+        hosts.append(host)
+        return at.misc.remote.get_server_function(modulename, qualname)(*args, **kwargs)
+
+    with mock.patch.object(at.misc.remote, "call_on_host", side_effect=call_in_this_process):
+        grid = at.lines.core.get_expopac_grid(f"testhost:{tmp_path}")
+
+    assert grid == (534.5, 35000.0, 35.5)
+    assert hosts == ["testhost"]
+
+
 def test_expopac_grid_comes_from_rpkt_cc_with_the_bins_of_artis(tmp_path: Path) -> None:
     """A model with the expopac constants in rpkt.cc and not in rpkt.h takes the grid of rpkt.cc.
 

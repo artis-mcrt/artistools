@@ -290,10 +290,12 @@ def get_computed_bin_edges(
     marginbins = get_window_bins(movingaveragewidth, deltalambda) // 2 + 1 if movingaveragewidth > 0.0 else 0
     lower, upper = xmin - marginbins * deltalambda, xmax + marginbins * deltalambda
     gridmin, gridmax = (lower, upper) if grid is None else grid[:2]
+    # ARTIS truncates its own grid to whole bins. A custom width keeps the bin that covers the end of the range, thus
+    # it does not lose the last part of the range
     gridlowers = (
-        get_lambda_bin_edges(gridmin, gridmax, deltalambda)
-        if grid is None
-        else get_expopac_bin_edges(gridmin, gridmax, deltalambda)
+        get_expopac_bin_edges(gridmin, gridmax, deltalambda)
+        if grid is not None and deltalambda == grid[2]
+        else get_lambda_bin_edges(gridmin, gridmax, deltalambda)
     )[:-1]
     lowers = (
         df_filter_minmax_bracketed(pl.DataFrame({"lower": gridlowers}), "lower", lower, upper)

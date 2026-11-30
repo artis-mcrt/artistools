@@ -29,8 +29,10 @@ from artistools.misc import get_artis_option
 from artistools.misc import get_artis_source_text
 from artistools.misc import get_bin_index_expr
 from artistools.misc import get_npts_model
+from artistools.misc import on_model_host
 from artistools.misc import print_detail
 from artistools.misc import print_warning
+from artistools.misc import resolve_modelpath
 from artistools.rustext import sum_binned_line_opacities
 
 HCLIGHTOVERFOURPI = h_erg_s * C_cm_per_s / 4 / math.pi
@@ -112,7 +114,15 @@ def get_expopac_grid(modelpath: Path | str) -> tuple[float, float, float] | None
     The values come from rpkt.h in the artis folder of the model. That folder holds a copy of the ARTIS source code
     that the model used. The ARTIS versions of early 2026 define the values in rpkt.cc, thus that file is the second
     choice. A model with no such file, or a file with no expopac constants, gives None.
+
+    on_model_host finds a remote path only in a Path argument, thus a str path becomes a Path first.
     """
+    return read_expopac_grid(resolve_modelpath(modelpath))
+
+
+@on_model_host
+def read_expopac_grid(modelpath: Path) -> tuple[float, float, float] | None:
+    """Return the result of get_expopac_grid for a model path. The read runs on the host of a remote model."""
     for filename in EXPOPAC_SOURCE_FILES:
         sourcetext = get_artis_source_text(modelpath, filename)
         if sourcetext is None:
@@ -399,7 +409,36 @@ def get_cell_estimators(
             msg += f". {get_next_cell_with_estimators_text(modelpath, timestep, modelgridindex)}"
         raise ValueError(msg)
 
+    # the list of a user names each cell on purpose, thus a cell with no estimators gives an error and not a smaller
+    # table. With no list, the table has no row for an empty cell, because ARTIS writes no estimators for it
+    if modelgridindex is not None and not isinstance(modelgridindex, int):
+        missingpairs = get_missing_cell_timesteps(dfestimators, as_int_list(timestep), modelgridindex)
+        if missingpairs:
+            pairstext = ", ".join(f"cell {cell} at timestep {ts}" for ts, cell in missingpairs[:10])
+            moretext = f" and {len(missingpairs) - 10} more" if len(missingpairs) > 10 else ""
+            msg = f"The estimators hold no values for {pairstext}{moretext}. An empty cell has no estimators"
+            raise ValueError(msg)
+
     return dfestimators
+
+
+def get_missing_cell_timesteps(
+    dfestimators: pl.DataFrame, timesteps: Sequence[int], modelgridindices: Sequence[int]
+) -> list[tuple[int, int]]:
+    """Return each pair of a timestep and a cell of the selection that has no row in the estimators."""
+    dfselected = pl.DataFrame({"timestep": timesteps}, schema={"timestep": pl.Int64}).join(
+        pl.DataFrame({"modelgridindex": modelgridindices}, schema={"modelgridindex": pl.Int64}), how="cross"
+    )
+    return (
+        dfselected
+        .join(
+            dfestimators.select(pl.col("timestep", "modelgridindex").cast(pl.Int64)),
+            on=["timestep", "modelgridindex"],
+            how="anti",
+        )
+        .sort("timestep", "modelgridindex")
+        .rows()
+    )
 
 
 def as_int_list(values: int | Sequence[int]) -> list[int]:
