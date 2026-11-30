@@ -23,7 +23,6 @@ from artistools.lines.core import get_cell_batches
 from artistools.lines.core import get_cell_estimators
 from artistools.lines.core import get_excitation_temperature_column
 from artistools.lines.core import get_expansion_opacities
-from artistools.lines.core import get_expopac_bin_edges
 from artistools.lines.core import get_expopac_grid
 from artistools.lines.core import get_lambda_bin_edges
 from artistools.lines.core import get_opacity_atomic_data
@@ -289,14 +288,10 @@ def get_computed_bin_edges(
             )
     marginbins = get_window_bins(movingaveragewidth, deltalambda) // 2 + 1 if movingaveragewidth > 0.0 else 0
     lower, upper = xmin - marginbins * deltalambda, xmax + marginbins * deltalambda
+    # gridmax is the end of the last ARTIS bin, thus the ARTIS width gives the ARTIS bins. A custom width keeps the
+    # bin that covers the end of the grid
     gridmin, gridmax = (lower, upper) if grid is None else grid[:2]
-    # ARTIS truncates its own grid to whole bins. A custom width keeps the bin that covers the end of the range, thus
-    # it does not lose the last part of the range
-    gridlowers = (
-        get_expopac_bin_edges(gridmin, gridmax, deltalambda)
-        if grid is not None and deltalambda == grid[2]
-        else get_lambda_bin_edges(gridmin, gridmax, deltalambda)
-    )[:-1]
+    gridlowers = get_lambda_bin_edges(gridmin, gridmax, deltalambda)[:-1]
     lowers = (
         df_filter_minmax_bracketed(pl.DataFrame({"lower": gridlowers}), "lower", lower, upper)
         .collect()
@@ -307,7 +302,12 @@ def get_computed_bin_edges(
         msg = f"The ARTIS grid, {gridmin:g} to {gridmax:g} Angstroms, holds no bin from {xmin:g} to {xmax:g} Angstroms"
         raise ValueError(msg)
     edges = [*lowers, lowers[-1] + deltalambda]
-    gridtext = "" if grid is None else f" of the {len(gridlowers)} ARTIS bins from {gridmin:g} to {gridmax:g} Angstroms"
+    if grid is None:
+        gridtext = ""
+    elif deltalambda == grid[2]:
+        gridtext = f" of the {len(gridlowers)} ARTIS bins from {gridmin:g} to {gridmax:g} Angstroms"
+    else:
+        gridtext = f" of {len(gridlowers)} bins on the range of the ARTIS bins, {gridmin:g} to {gridmax:g} Angstroms"
     print_detail(
         f"{len(lowers)} wavelength bins of {deltalambda:g} Angstroms from {edges[0]:g} to {edges[-1]:g}"
         f" Angstroms{gridtext}"

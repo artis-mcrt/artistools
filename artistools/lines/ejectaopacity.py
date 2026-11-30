@@ -1,6 +1,7 @@
 """Script for computing binned expansion opacities and Planck-mean opacities in postprocessing."""
 
 import argparse
+import math
 import time
 import typing as t
 from collections.abc import Sequence
@@ -9,12 +10,12 @@ from pathlib import Path
 import polars as pl
 
 from artistools.lines.core import addarg_excitationtemperature
+from artistools.lines.core import check_selected_estimators
 from artistools.lines.core import DEFAULT_TAUCAPS
 from artistools.lines.core import get_cell_batches
 from artistools.lines.core import get_cell_estimators
 from artistools.lines.core import get_excitation_temperature_column
 from artistools.lines.core import get_expansion_opacities
-from artistools.lines.core import get_expopac_bin_edges
 from artistools.lines.core import get_expopac_grid
 from artistools.lines.core import get_lambda_bin_edges
 from artistools.lines.core import get_opacity_atomic_data
@@ -31,8 +32,10 @@ from artistools.misc import addarg_timestep
 from artistools.misc import confirm_overwrite
 from artistools.misc import exit_with_error
 from artistools.misc import format_range_list
+from artistools.misc import get_bad_timestep_message
 from artistools.misc import get_column_description_lines
 from artistools.misc import get_model_logname
+from artistools.misc import get_progress_class
 from artistools.misc import get_provenance_lines
 from artistools.misc import get_timestep_of_timedays
 from artistools.misc import get_timestep_time
@@ -44,17 +47,23 @@ from artistools.misc import print_modelpath
 from artistools.misc import print_or_write_table
 from artistools.misc import print_product
 from artistools.misc import print_saved
+from artistools.misc import print_warning
 from artistools.misc import wavelength_angstroms_arg
 from artistools.misc import WAVELENGTH_UNIT_HELP
 from artistools.misc import write_text_file_atomic
 
-# the bins of a model with no ARTIS grid in rpkt.h or rpkt.cc, in Angstroms
-DEFAULT_LAMBDAMIN: t.Final = 20.0
-DEFAULT_LAMBDAMAX: t.Final = 50000.0
-DEFAULT_DELTALAMBDA: t.Final = 10.0
+# the bins of a model with no ARTIS grid in rpkt.h or rpkt.cc
+DEFAULT_LAMBDAMIN_ANGSTROMS: t.Final = 20.0
+DEFAULT_LAMBDAMAX_ANGSTROMS: t.Final = 50000.0
+DEFAULT_DELTALAMBDA_ANGSTROMS: t.Final = 10.0
 
 PLANCKMEAN_CELLS_FILENAME: t.Final = "ejectaopacity_planckmean_cells.txt"
 PLANCKMEAN_MASSWEIGHTED_FILENAME: t.Final = "ejectaopacity_planckmean.txt"
+
+PLANCK_FRACTION_METHOD: t.Final = (
+    "planck_fraction_in_range is the exact integral of B_lambda at T_exc over the bins, divided by the integral over"
+    " all wavelengths."
+)
 
 
 def addargs(parser: argparse.ArgumentParser) -> None:
@@ -87,7 +96,7 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         default=None,
         help=(
             "Minimum wavelength of the binned opacities. The default is the ARTIS grid of the model, or"
-            f" {DEFAULT_LAMBDAMIN:g} Angstroms. {WAVELENGTH_UNIT_HELP}"
+            f" {DEFAULT_LAMBDAMIN_ANGSTROMS:g} Angstroms. {WAVELENGTH_UNIT_HELP}"
         ),
     )
     parser.add_argument(
@@ -97,7 +106,7 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         default=None,
         help=(
             "Maximum wavelength of the binned opacities. The default is the ARTIS grid of the model, or"
-            f" {DEFAULT_LAMBDAMAX:g} Angstroms. {WAVELENGTH_UNIT_HELP}"
+            f" {DEFAULT_LAMBDAMAX_ANGSTROMS:g} Angstroms. {WAVELENGTH_UNIT_HELP}"
         ),
     )
     parser.set_defaults(xrangeisselection=True)
@@ -107,7 +116,7 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         default=None,
         help=(
             "Wavelength bin width in Angstroms for binned opacities. The default is the ARTIS grid of the model, or"
-            f" {DEFAULT_DELTALAMBDA:g}"
+            f" {DEFAULT_DELTALAMBDA_ANGSTROMS:g}"
         ),
     )
     addarg_excitationtemperature(parser)
@@ -126,7 +135,8 @@ def get_selected_timesteps(
 ) -> list[int]:
     """Return the sorted timesteps that --timestep or --timedays names, or exit with an error.
 
-    --timestep reads a number, a range, a list, or "last". Each time of --timedays selects the timestep that holds it.
+    --timestep reads the text of parse_range_list, in which "last" names the final timestep. Each time of --timedays
+    selects the timestep that holds it.
     """
     if timestep is not None and timedays is not None:
         exit_with_error("Specify only one of --timestep and --timedays")
@@ -138,7 +148,7 @@ def get_selected_timesteps(
     lasttimestep = len(get_timestep_times(modelpath, loc="mid")) - 1
     timesteps = parse_range_list(str(timestep), dictvars={"last": lasttimestep})
     if outsidetimesteps := [ts for ts in timesteps if not 0 <= ts <= lasttimestep]:
-        msg = f"The model has the timesteps 0 to {lasttimestep}, and not {format_range_list(outsidetimesteps)}"
+        msg = get_bad_timestep_message(modelpath, outsidetimesteps[0])
         raise ValueError(msg)
     return timesteps
 
@@ -148,25 +158,55 @@ def get_bin_edges(
 ) -> list[float]:
     """Return the edges of the wavelength bins in Angstroms, and log them.
 
-    With no wavelength argument, the bins are the expansion opacity bins of ARTIS in rpkt.h or rpkt.cc of the model.
-    Each argument replaces its value of the ARTIS grid. A model with no ARTIS grid takes the defaults of this module.
+    A model with an ARTIS grid in rpkt.h or rpkt.cc takes bins on the lattice of that grid. Each edge is the start of
+    the ARTIS grid plus a whole number of bin widths. With the ARTIS width, the bins in the range of the ARTIS bins are
+    the ARTIS bins. The bins touch the range from lambdamin to lambdamax, and each argument replaces its value of the
+    ARTIS grid. A model with no ARTIS grid takes bins from lambdamin, with the defaults of this module.
     """
     grid = get_expopac_grid(modelpath)
-    if grid is not None and lambdamin is None and lambdamax is None and deltalambda is None:
-        edges = get_expopac_bin_edges(*grid)
+    if grid is None:
+        edges = get_lambda_bin_edges(
+            DEFAULT_LAMBDAMIN_ANGSTROMS if lambdamin is None else lambdamin,
+            DEFAULT_LAMBDAMAX_ANGSTROMS if lambdamax is None else lambdamax,
+            DEFAULT_DELTALAMBDA_ANGSTROMS if deltalambda is None else deltalambda,
+        )
         print_detail(
-            f"The {len(edges) - 1} bins of {grid[2]:g} Angstroms from {edges[0]:g} to {edges[-1]:g} Angstroms are the"
-            " expansion opacity bins of ARTIS in the source code of the model"
+            f"The {len(edges) - 1} bins of {edges[1] - edges[0]:g} Angstroms go from {edges[0]:g} to {edges[-1]:g}"
+            " Angstroms. The model has no ARTIS grid in artis/rpkt.h or artis/rpkt.cc"
         )
         return edges
 
-    gridmin, gridmax, griddelta = grid or (DEFAULT_LAMBDAMIN, DEFAULT_LAMBDAMAX, DEFAULT_DELTALAMBDA)
-    edges = get_lambda_bin_edges(
-        gridmin if lambdamin is None else lambdamin,
-        gridmax if lambdamax is None else lambdamax,
-        griddelta if deltalambda is None else deltalambda,
+    gridstart, gridend, gridwidth = grid
+    width = gridwidth if deltalambda is None else deltalambda
+    lower = gridstart if lambdamin is None else lambdamin
+    upper = gridend if lambdamax is None else lambdamax
+    if upper <= lower or width <= 0.0:
+        msg = f"The wavelength range {lower:g} to {upper:g} Angstroms holds no bin of width {width:g} Angstroms"
+        raise ValueError(msg)
+
+    # a division of a whole number of bins can give e.g. 969.9999999999999, thus the tolerance keeps it whole
+    firstbin = math.floor((lower - gridstart) / width + 1e-9)
+    endbin = math.ceil((upper - gridstart) / width - 1e-9)
+    artisbincount = round((gridend - gridstart) / gridwidth)
+    isartiswidth = width == gridwidth
+    if isartiswidth and gridend < upper < gridend + width:
+        # the expopac_lambdamax of ARTIS can be after the end of the last ARTIS bin, and ARTIS has no bin there
+        endbin = artisbincount
+    if endbin <= firstbin:
+        msg = (
+            f"The range {lower:g} to {upper:g} Angstroms holds no ARTIS bin, because the ARTIS bins go from"
+            f" {gridstart:g} to {gridend:g} Angstroms"
+        )
+        raise ValueError(msg)
+
+    edges = [gridstart + binindex * width for binindex in range(firstbin, endbin + 1)]
+    isartisbins = isartiswidth and firstbin >= 0 and endbin <= artisbincount
+    bintext = f"The {len(edges) - 1} bins of {width:g} Angstroms from {edges[0]:g} to {edges[-1]:g} Angstroms"
+    print_detail(
+        f"{bintext} are expansion opacity bins of ARTIS"
+        if isartisbins
+        else f"{bintext} are on the lattice of the ARTIS bins, which go from {gridstart:g} to {gridend:g} Angstroms"
     )
-    print_detail(f"{len(edges) - 1} bins of {edges[1] - edges[0]:g} Angstroms from {edges[0]:g} to {edges[-1]:g}")
     return edges
 
 
@@ -207,6 +247,7 @@ def get_method_lines(temperaturecolumn: str, lambda_bin_edges: Sequence[float]) 
             f" {lambda_bin_edges[0]:g} to {lambda_bin_edges[-1]:g} Angstroms."
         ),
         "The Planck mean of a cell weights the bins with the Planck function B_lambda at T_exc of the cell.",
+        PLANCK_FRACTION_METHOD,
         "The mean over the cells takes the mass of each cell with a T_exc as its weight.",
     ]
 
@@ -215,6 +256,7 @@ def get_timestep_planck_means(
     args: argparse.Namespace,
     adata: pl.DataFrame,
     timestep: int,
+    modelgridindices: Sequence[int] | None,
     lambda_bin_edges: Sequence[float],
     temperaturecolumn: str,
     methodlines: Sequence[str],
@@ -227,7 +269,7 @@ def get_timestep_planck_means(
     cells. With no binnedfile, --show-binned-opacities prints each batch.
     """
     time_days = get_timestep_time(args.modelpath, timestep)
-    dfestimators = get_cell_estimators(args.modelpath, timestep, args.modelgridindex, temperaturecolumn)
+    dfestimators = get_cell_estimators(args.modelpath, timestep, modelgridindices, temperaturecolumn)
     edges = list(lambda_bin_edges)
     deltalambda = edges[1] - edges[0]
     opacitylines = get_opacity_lines(adata, dfestimators.columns, edges, time_days)
@@ -244,7 +286,13 @@ def get_timestep_planck_means(
                     *get_column_description_lines(get_binned_columns()),
                 )
             )
-        for batchindex, dfcellbatch in enumerate(get_cell_batches(dfestimators, len(edges) - 1)):
+        # the bar gives the rate and the time until the end of the timestep, which a model of many cells needs
+        batches = get_progress_class()(
+            get_cell_batches(dfestimators, len(edges) - 1),
+            desc=f"Calculating the opacities of timestep {timestep}",
+            unit="batch",
+        )
+        for batchindex, dfcellbatch in enumerate(batches):
             dfbinnedopacities = get_expansion_opacities(opacitylines, dfcellbatch, edges, time_days)
             if binnedstream is not None:
                 get_binned_table(dfbinnedopacities, edges).write_csv(
@@ -292,13 +340,15 @@ def get_massweighted_planck_means(dfplanckcells: pl.DataFrame) -> pl.DataFrame:
 def calculate_planck_means(
     args: argparse.Namespace,
     timesteps: Sequence[int],
+    modelgridindices: Sequence[int] | None,
     lambda_bin_edges: Sequence[float],
     temperaturecolumn: str,
     methodlines: Sequence[str],
 ) -> pl.DataFrame:
     """Return the Planck mean of each cell at each timestep, and print the mean of the cells at each timestep.
 
-    With -o and --show-binned-opacities, the function also writes one file of the binned opacities for each timestep.
+    Without -o, the function also prints the Planck mean of each cell. With -o and --show-binned-opacities, it writes
+    one file of the binned opacities for each timestep.
     """
     adata = get_opacity_atomic_data(args.modelpath)
     binnedfolder: Path | None = args.outputfile if args.show_binned_opacities else None
@@ -311,11 +361,20 @@ def calculate_planck_means(
         print(f"\nTimestep {timestep} at {time_days:.3f}d")
         binnedfile = None if binnedfolder is None else binnedfolder / get_binned_filename(timestep, time_days)
         dfplanckmean = get_timestep_planck_means(
-            args, adata, timestep, lambda_bin_edges, temperaturecolumn, methodlines, binnedfile
+            args, adata, timestep, modelgridindices, lambda_bin_edges, temperaturecolumn, methodlines, binnedfile
         )
-        print_product(args, dfplanckmean)
-        globalplanckmean = get_massweighted_planck_means(dfplanckmean)["planckmean_exopac_cm2_per_g"].item()
-        print_product(args, f"Global Planck mean opacity: {globalplanckmean:.2f} cm^2/g")
+        # with -o, the file of the cells holds this table
+        if args.outputfile is None:
+            print_product(args, dfplanckmean)
+        dfglobalplanckmean = get_massweighted_planck_means(dfplanckmean)
+        if dfglobalplanckmean.is_empty():
+            print_warning(
+                f"No selected cell has a finite T_exc above zero at timestep {timestep}, thus the timestep has no"
+                " Planck mean"
+            )
+        else:
+            globalplanckmean = dfglobalplanckmean["planckmean_exopac_cm2_per_g"].item()
+            print_product(args, f"Global Planck mean opacity: {globalplanckmean:.2f} cm^2/g")
         planckframes.append(dfplanckmean)
 
         secondspertimestep = (time.perf_counter() - time_start) / (timestepindex + 1)
@@ -367,16 +426,23 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
     args = parse_cli_args(addargs, __doc__, args, argsraw, kwargs)
 
     timesteps = get_selected_timesteps(args.modelpath, args.timestep, args.timedays)
+    # an empty list of cells from a script selects all the cells, as a command line with no --cell does
+    modelgridindices: list[int] | None = args.modelgridindex or None
     print(f"Opacities of {get_model_logname(args.modelpath)} at timesteps {format_range_list(timesteps)}")
     print_modelpath(args.modelpath)
+    # the calculation of all the timesteps can take hours, thus a missing timestep or cell stops the command first
+    check_selected_estimators(args.modelpath, timesteps, modelgridindices)
     temperaturecolumn = get_excitation_temperature_column(args.modelpath, args.exctemperature)
     lambda_bin_edges = get_bin_edges(args.modelpath, args.xmin, args.xmax, args.deltalambda)
     print_planck_mean_method(lambda_bin_edges[0], lambda_bin_edges[-1])
+    print_detail(PLANCK_FRACTION_METHOD)
     outputfolder: Path | None = args.outputfile
     if outputfolder is not None:
         confirm_output_overwrite(args, outputfolder, timesteps)
 
     methodlines = get_method_lines(temperaturecolumn, lambda_bin_edges)
-    dfplanckcells = calculate_planck_means(args, timesteps, lambda_bin_edges, temperaturecolumn, methodlines)
+    dfplanckcells = calculate_planck_means(
+        args, timesteps, modelgridindices, lambda_bin_edges, temperaturecolumn, methodlines
+    )
     if outputfolder is not None:
         write_planck_tables(args, outputfolder, dfplanckcells, methodlines)

@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from types import MappingProxyType
 
+import numpy as np
 import polars as pl
 import polars.selectors as cs
 
@@ -32,8 +33,12 @@ from artistools.misc import get_npts_model
 from artistools.misc import on_model_host
 from artistools.misc import print_detail
 from artistools.misc import print_warning
+from artistools.misc import remove_cpp_comments
 from artistools.misc import resolve_modelpath
 from artistools.rustext import sum_binned_line_opacities
+
+if t.TYPE_CHECKING:
+    import numpy.typing as npt
 
 HCLIGHTOVERFOURPI = h_erg_s * C_cm_per_s / 4 / math.pi
 
@@ -59,6 +64,18 @@ ROWSPERBATCH = CELLSPERBATCH * 1200
 
 # the files of the copy of the ARTIS source code that can define the expansion opacity bins, in the order of the search
 EXPOPAC_SOURCE_FILES: t.Final = ("rpkt.h", "rpkt.cc")
+
+# a declaration of an expansion opacity constant of ARTIS, e.g. "constexpr float expopac_lambdamin = 534.5;" or
+# "inline constexpr double expopac_deltalambda{20.};". The value is a decimal number, which can hold ' separators
+EXPOPAC_CONSTANT_PATTERN: t.Final = re.compile(
+    r"^[ \t]*(?:(?:inline|static)[ \t]+)*constexpr[ \t]+(float|double)[ \t]+expopac_(lambdamin|lambdamax|deltalambda)"
+    r"[ \t]*(?:=[ \t]*\{?|\{)[ \t]*([0-9][0-9'.]*(?:[eE][-+]?[0-9]+)?)[fFlL]?[ \t]*\}?[ \t]*;",
+    re.MULTILINE,
+)
+
+# the number of terms of the series of get_planck_fraction_below. The terms after the first 200 terms add less than
+# 1e-7 to the fraction at each wavelength and temperature
+PLANCK_SERIES_TERMS: t.Final = 200
 
 
 class OpacityLines(t.NamedTuple):
@@ -109,11 +126,14 @@ def get_opacity_columns(taucaps: Sequence[float]) -> list[str]:
 
 
 def get_expopac_grid(modelpath: Path | str) -> tuple[float, float, float] | None:
-    """Return the minimum, the maximum, and the width of the expansion opacity bins of ARTIS in Angstroms.
+    """Return the start of the first bin, the end of the last bin, and the bin width of the ARTIS bins in Angstroms.
 
-    The values come from rpkt.h in the artis folder of the model. That folder holds a copy of the ARTIS source code
-    that the model used. The ARTIS versions of early 2026 define the values in rpkt.cc, thus that file is the second
-    choice. A model with no such file, or a file with no expopac constants, gives None.
+    These are the expansion opacity bins. The values come from rpkt.h in the artis folder of the model, which holds a
+    copy of the ARTIS source code of the model. The ARTIS versions of early 2026 define the values in rpkt.cc, thus that
+    file is the second choice. A model with no such file, or a file with no expopac constants, gives None.
+
+    ARTIS truncates (expopac_lambdamax - expopac_lambdamin) / expopac_deltalambda to the number of bins. Thus the last
+    bin can end below expopac_lambdamax, and get_lambda_bin_edges of the three values gives the ARTIS bins.
 
     on_model_host finds a remote path only in a Path argument, thus a str path becomes a Path first.
     """
@@ -127,26 +147,38 @@ def read_expopac_grid(modelpath: Path) -> tuple[float, float, float] | None:
         sourcetext = get_artis_source_text(modelpath, filename)
         if sourcetext is None:
             continue
-        values = dict(re.findall(r"expopac_(lambdamin|lambdamax|deltalambda)\s*=\s*([-+0-9.eE]+)", sourcetext))
-        if set(values) == {"lambdamin", "lambdamax", "deltalambda"}:
-            return float(values["lambdamin"]), float(values["lambdamax"]), float(values["deltalambda"])
+        declarations: dict[str, set[tuple[str, float]]] = {}
+        for typename, name, valuetext in EXPOPAC_CONSTANT_PATTERN.findall(remove_cpp_comments(sourcetext)):
+            declarations.setdefault(name, set()).add((typename, float(valuetext.replace("'", ""))))
+        if set(declarations) != {"lambdamin", "lambdamax", "deltalambda"}:
+            continue
+        if any(len(values) > 1 for values in declarations.values()):
+            msg = (
+                f"artis/{filename} of {modelpath} declares an expopac constant more than one time, with different"
+                " values"
+            )
+            raise ValueError(msg)
+        (mintype, lambdamin), (maxtype, lambdamax), (widthtype, deltalambda) = (
+            next(iter(declarations[name])) for name in ("lambdamin", "lambdamax", "deltalambda")
+        )
+        isfloat32 = mintype == maxtype == widthtype == "float"
+        numbins = get_artis_bin_count(lambdamin, lambdamax, deltalambda, isfloat32=isfloat32)
+        if numbins < 1:
+            msg = f"The expansion opacity grid of artis/{filename} of {modelpath} holds no bin"
+            raise ValueError(msg)
+        return lambdamin, lambdamin + numbins * deltalambda, deltalambda
     return None
 
 
-def get_expopac_bin_edges(lambdamin: float, lambdamax: float, deltalambda: float) -> list[float]:
-    """Return the edges of the expansion opacity bins of ARTIS in Angstroms.
+def get_artis_bin_count(lambdamin: float, lambdamax: float, deltalambda: float, *, isfloat32: bool) -> int:
+    """Return the number of expansion opacity bins of ARTIS, as ARTIS calculates it.
 
-    ARTIS truncates (lambdamax - lambdamin) / deltalambda to the number of bins. Thus the last bin ends at or below
-    lambdamax, and get_lambda_bin_edges can give one bin more than ARTIS.
+    ARTIS truncates (lambdamax - lambdamin) / deltalambda, and the C++ type of the constants sets the arithmetic. A
+    calculation in double precision can give one bin more than a calculation in float, e.g. for 10, 10000, and 5.55.
     """
-    numbins = int((lambdamax - lambdamin) / deltalambda + 1e-9)
-    if numbins < 1:
-        msg = (
-            f"The wavelength range {lambdamin:g} to {lambdamax:g} Angstroms holds no bin of width {deltalambda:g}"
-            " Angstroms"
-        )
-        raise ValueError(msg)
-    return [lambdamin + i * deltalambda for i in range(numbins + 1)]
+    if isfloat32:
+        return int((np.float32(lambdamax) - np.float32(lambdamin)) / np.float32(deltalambda))
+    return int((lambdamax - lambdamin) / deltalambda)
 
 
 def get_lambda_bin_edges(lambdamin: float, lambdamax: float, deltalambda: float) -> list[float]:
@@ -303,18 +335,18 @@ def get_planck_mean_opacities(dfbinnedopacities: pl.DataFrame, deltalambda_angst
     """Return the Planck mean of the expansion opacity of each cell, with the mass of the cell.
 
     The Planck function at the excitation temperature T_exc of the cell gives the weight of each bin. A cell with no
-    T_exc has no Planck function, thus it has no row.
+    finite T_exc above zero has no Planck function, thus it has no row.
 
-    planck_fraction_in_range is the midpoint sum of the Planck function B_lambda over the bins, divided by the
-    integral of B_lambda over all wavelengths, (k T / h c)^4 pi^4 / 15 without the factor 2 h c^2. A small fraction
-    shows that the bins hold only a part of the Planck function, e.g. at a low T_exc.
+    planck_fraction_in_range is the exact integral of B_lambda from the lower edge of the first bin to the upper edge
+    of the last bin, divided by the integral over all wavelengths. The bins of a cell must be adjacent. A small
+    fraction shows that the bins hold only a part of the Planck function, e.g. at a low T_exc.
     """
-    deltalambda_cm = deltalambda_angstroms / angstroms_per_cm
-    planckintegral = (K_B_erg_per_K * pl.col("T_exc").first() / (h_erg_s * C_cm_per_s)).pow(4) * math.pi**4 / 15
-    return (
+    halfbin_cm = deltalambda_angstroms / angstroms_per_cm / 2
+    dfcells = (
         dfbinnedopacities
         .lazy()
-        .filter(pl.col("T_exc") > 0.0)
+        # in polars, NaN is larger than each number, thus a NaN T_exc passes the test "> 0" alone
+        .filter(pl.col("T_exc").is_finite(), pl.col("T_exc") > 0.0)
         .with_columns(lambda_cm_bin_mid=pl.col("lambda_angstroms_bin_mid") / angstroms_per_cm)
         .with_columns(
             planckfactor=(
@@ -325,11 +357,36 @@ def get_planck_mean_opacities(dfbinnedopacities: pl.DataFrame, deltalambda_angst
         .group_by("modelgridindex", "mass_g")
         .agg(
             planckmean_opacity=((pl.col("planckfactor") * pl.col("exopac")).sum() / pl.col("planckfactor").sum()),
-            planck_fraction_in_range=pl.col("planckfactor").sum() * deltalambda_cm / planckintegral,
+            T_exc=pl.col("T_exc").first().cast(pl.Float64),
+            lambda_cm_lower=pl.col("lambda_cm_bin_mid").min() - halfbin_cm,
+            lambda_cm_upper=pl.col("lambda_cm_bin_mid").max() + halfbin_cm,
         )
         .sort("modelgridindex")
         .collect()
     )
+    temperatures = dfcells["T_exc"].to_numpy()
+    fractions = get_planck_fraction_below(dfcells["lambda_cm_upper"].to_numpy(), temperatures) - (
+        get_planck_fraction_below(dfcells["lambda_cm_lower"].to_numpy(), temperatures)
+    )
+    return dfcells.select("modelgridindex", "mass_g", "planckmean_opacity").with_columns(
+        planck_fraction_in_range=pl.Series(fractions, dtype=pl.Float64)
+    )
+
+
+def get_planck_fraction_below(
+    lambda_cm: "npt.NDArray[np.float64]", temperature_K: "npt.NDArray[np.float64]"
+) -> "npt.NDArray[np.float64]":
+    """Return the fraction of the integral of the Planck function B_lambda that the wavelengths below lambda hold.
+
+    The fraction is the series (15 / pi^4) * sum_n exp(-n x) (x^3 / n + 3 x^2 / n^2 + 6 x / n^3 + 6 / n^4), with
+    x = h c / (lambda k T). A wavelength of zero or below gives zero.
+    """
+    with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
+        x = h_erg_s * C_cm_per_s / (lambda_cm * K_B_erg_per_K * temperature_K)
+        n = np.arange(1, PLANCK_SERIES_TERMS + 1, dtype=np.float64)[:, np.newaxis]
+        terms = np.exp(-n * x) * (x**3 / n + 3 * x**2 / n**2 + 6 * x / n**3 + 6 / n**4)
+        fractions = 15 / math.pi**4 * terms.sum(axis=0)
+    return np.where(lambda_cm > 0.0, fractions, 0.0)
 
 
 def get_artis_excitation_uses_tj(modelpath: Path | str) -> bool | None:
@@ -398,28 +455,58 @@ def get_cell_estimators(
         )
         .collect()
     )
-    # ARTIS writes no estimators for a cell that holds no matter
-    if dfestimators.is_empty():
-        cellstr = "any cell" if modelgridindex is None else f"cell {format_range_list(as_int_list(modelgridindex))}"
-        msg = (
-            f"The estimators hold no values for {cellstr} at timestep {format_range_list(as_int_list(timestep))}."
-            " An empty cell has no estimators"
-        )
-        if isinstance(modelgridindex, int) and isinstance(timestep, int):
-            msg += f". {get_next_cell_with_estimators_text(modelpath, timestep, modelgridindex)}"
-        raise ValueError(msg)
-
-    # the list of a user names each cell on purpose, thus a cell with no estimators gives an error and not a smaller
-    # table. With no list, the table has no row for an empty cell, because ARTIS writes no estimators for it
-    if modelgridindex is not None and not isinstance(modelgridindex, int):
-        missingpairs = get_missing_cell_timesteps(dfestimators, as_int_list(timestep), modelgridindex)
-        if missingpairs:
-            pairstext = ", ".join(f"cell {cell} at timestep {ts}" for ts, cell in missingpairs[:10])
-            moretext = f" and {len(missingpairs) - 10} more" if len(missingpairs) > 10 else ""
-            msg = f"The estimators hold no values for {pairstext}{moretext}. An empty cell has no estimators"
-            raise ValueError(msg)
-
+    check_estimator_rows(
+        modelpath, dfestimators, as_int_list(timestep), None if modelgridindex is None else as_int_list(modelgridindex)
+    )
     return dfestimators
+
+
+def check_selected_estimators(
+    modelpath: Path | str, timesteps: Sequence[int], modelgridindices: Sequence[int] | None
+) -> None:
+    """Raise a ValueError if a selected timestep, or a selected cell at a selected timestep, has no estimators.
+
+    The function reads only the timestep and the cell of each row. A command calls it before a long calculation.
+    """
+    columns = ["timestep"] if modelgridindices is None else ["timestep", "modelgridindex"]
+    dfrows = (
+        scan_estimators(modelpath, timestep=timesteps, modelgridindex=modelgridindices)
+        .select(columns)
+        .unique()
+        .collect()
+    )
+    check_estimator_rows(modelpath, dfrows, timesteps, modelgridindices)
+
+
+def check_estimator_rows(
+    modelpath: Path | str, dfrows: pl.DataFrame, timesteps: Sequence[int], modelgridindices: Sequence[int] | None
+) -> None:
+    """Raise a ValueError if dfrows holds no row for a selected timestep, or for a selected cell at a timestep.
+
+    ARTIS writes no estimators for a cell that holds no matter. Thus with no list of cells, each timestep needs a row
+    of one cell. A list of a user names each cell on purpose, thus each cell needs a row at each timestep. The error
+    for one missing cell names the next cell with estimators.
+    """
+    if modelgridindices is None:
+        missingtimesteps = sorted(set(timesteps).difference(dfrows.get_column("timestep").to_list()))
+        if missingtimesteps:
+            msg = (
+                f"The estimators hold no values for any cell at timestep {format_range_list(missingtimesteps)}."
+                " An empty cell has no estimators"
+            )
+            raise ValueError(msg)
+        return
+
+    missingpairs = get_missing_cell_timesteps(dfrows, timesteps, modelgridindices)
+    if not missingpairs:
+        return
+    pairstext = ", ".join(f"cell {cell} at timestep {ts}" for ts, cell in missingpairs[:10])
+    moretext = f" and {len(missingpairs) - 10} more" if len(missingpairs) > 10 else ""
+    msg = f"The estimators hold no values for {pairstext}{moretext}. An empty cell has no estimators"
+    if len(missingpairs) == 1:
+        missingtimestep, missingcell = missingpairs[0]
+        msg += f". {get_next_cell_with_estimators_text(modelpath, missingtimestep, missingcell)}"
+    raise ValueError(msg)
 
 
 def get_missing_cell_timesteps(

@@ -285,8 +285,8 @@ subcommandtree: CommandTree = {
         "lines.ejectaopacity",
         helptext="Compute the opacities of the ejecta.",
         note=(
-            "This gives the binned expansion opacities and the Planck-mean opacities. With -o, it writes them to"
-            " space-separated text files."
+            "This gives the Planck-mean opacities, and with --show-binned-opacities also the binned expansion"
+            " opacities. With -o, it writes them to space-separated text files."
         ),
         examples=(
             ("--modelpath . -t 300", "the opacities of the ejecta at 300 days"),

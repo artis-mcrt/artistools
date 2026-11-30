@@ -200,6 +200,7 @@ from artistools.misc.modelinfo import parse_vpkt_input as parse_vpkt_input
 from artistools.misc.modelinfo import print_modelpath as print_modelpath
 from artistools.misc.modelinfo import read_keyword_model_header as read_keyword_model_header
 from artistools.misc.modelinfo import read_rank_outputfiles as read_rank_outputfiles
+from artistools.misc.modelinfo import remove_cpp_comments as remove_cpp_comments
 from artistools.misc.modelinfo import require_cartesian3d_model as require_cartesian3d_model
 from artistools.misc.modelinfo import scan_rankassignments as scan_rankassignments
 from artistools.misc.modelinfo import SPHERICAL_EDGE_COORDINATES as SPHERICAL_EDGE_COORDINATES
