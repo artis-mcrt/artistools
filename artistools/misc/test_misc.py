@@ -887,8 +887,8 @@ def test_firstexisting_with_an_absolute_path(tmp_path: Path) -> None:
 def test_firstexisting_sends_a_str_remote_folder_to_the_host(tmp_path: Path) -> None:
     """A str folder of the form host:path must go to the host, as a Path folder does.
 
-    on_model_host finds a remote path only in a Path argument. Thus a str folder stayed local, and the search did
-    not find the file on the host. The substitute of the transport runs the reader of the server in this process.
+    on_model_host did not convert a str folder. Thus a str folder stayed local, and the search did not find the file
+    on the host. The substitute of the transport runs the reader of the server in this process.
     """
     (tmp_path / "spec.out").write_text("0\n", encoding="utf-8")
     remotefolder = f"testhost:{tmp_path}"
@@ -916,10 +916,10 @@ def test_readers_send_a_str_remote_modelpath_to_the_host() -> None:
     on_model_host found a remote path only in a Path argument. Thus the reader ran on the client with the str, and it
     stopped with an error, e.g. the ValueError of check_local_path.
     """
-    from artistools.lightcurve.core import scan_lightcurve_from_packets
+    from artistools.lightcurve import scan_lightcurve_from_packets
+    from artistools.spectra import make_virtual_spectra_summed_file
+    from artistools.spectra import scan_spectra_from_packets
     from artistools.spectra.core import get_default_radialvelocity_shells
-    from artistools.spectra.core import make_virtual_spectra_summed_file
-    from artistools.spectra.core import scan_spectra_from_packets
 
     # the model does not exist, thus a reader that runs on the client cannot write a file
     remotemodel = "testhost:/nonexistent_model"
