@@ -585,7 +585,16 @@ The flux is at a distance of 1 Mpc. Give `gamma=True` for the gamma-ray spectrum
 need. For a bin of 0 or more, artistools reads the large file `spec_res.out`.
 
 `at.spectra.scan_spectra_from_packets(modelpath, timelowdays, timehighdays, directionbins=[-1])` makes the spectrum from the
-packets files for a time range in days. It is slower than `scan_spectra`.
+packets files for a time range in days. It is slower than `scan_spectra`. Each row of a spectrum from packets is a bin.
+It has the columns of `scan_spectra` and these columns:
+
+- `delta_lambda` (Å) and `delta_nu` (Hz), the width of the bin in wavelength and in frequency;
+- `packetcount`, the number of packets in the bin;
+- with `relnoise=True`, `relnoise`, the relative Monte Carlo noise sqrt(sum(e^2)) / sum(e) of the packet energies e in
+  the bin.
+
+`lambda_angstroms` and `nu` are the centres of the bin. Each centre is the mean of the two edges of the bin, thus `nu`
+is not `c / lambda_angstroms`. `f_lambda * delta_lambda` and `f_nu * delta_nu` both give the flux of the bin.
 
 Possible errors:
 
@@ -596,7 +605,8 @@ Possible errors:
 - Multiply the flux by `4 * math.pi * megaparsec_to_cm**2` to get a luminosity density. Integrate it over the
   wavelength or the frequency to get a luminosity. `megaparsec_to_cm` is in `artistools.constants`.
 - Integrate with the trapezoidal rule, e.g. `np.trapezoid`, as artistools does. A sum of the flux times the width of
-  each interval takes only one end of each interval.
+  each interval takes only one end of each interval. Each row of a spectrum from packets is a bin with the width
+  `delta_lambda`. For such a spectrum, sum `f_lambda` times `delta_lambda`, as artistools does.
 
 Example: the mean spectrum from 10 to 12 days, the wavelength of its maximum in the range from 3000 to 10000 Å, and
 its luminosity.

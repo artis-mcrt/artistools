@@ -1078,6 +1078,20 @@ def test_interactive_packet_type_drops_a_bin_width_of_a_different_unit() -> None
     assert interactive.set_packet_type(kevvalues, gamma=True).deltax == "20"
 
 
+def test_interactive_gamma_packets_drop_a_virtual_packet_observer() -> None:
+    """A change to the gamma packets removes an observer of the virtual packets, but it keeps a direction bin.
+
+    ARTIS makes the virtual packets from the r-packets. The window kept the observer and built --gamma --plotvspecpol,
+    which plotspectra refuses.
+    """
+    viewer = interactive.SpectrumViewer([str(modelpath), "-t", "300", "--interactive"], mplfig.Figure())
+    observervalues = dc.replace(viewer.values, directionkind="vpkt", directionbins=(0,))
+    gammavalues = interactive.set_packet_type(observervalues, gamma=True)
+    assert (gammavalues.directionkind, gammavalues.directionbins) == ("", ())
+    binvalues = dc.replace(viewer.values, directionkind="bin", directionbins=(0,))
+    assert interactive.set_packet_type(binvalues, gamma=True).directionbins == (0,)
+
+
 @pytest.mark.parametrize(("firsttimestep", "lasttimestep"), [(54, 55), (40, 41), (40, 42), (40, 44)])
 def test_interactive_continuous_range_keeps_the_days_of_the_snapped_range(
     firsttimestep: int, lasttimestep: int
