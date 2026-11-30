@@ -8,6 +8,7 @@ import contextlib
 import dataclasses as dc
 import datetime as dt
 import math
+import stat
 import string
 import textwrap
 import time
@@ -511,19 +512,23 @@ def get_estimator_textsource(
     return None, mtime, complete
 
 
-def get_estimator_cache_only_copy_state(modelpath: Path, parquetfilepath: Path) -> tuple[list[int], bool]:
-    """Return each rank with no estimator file in a run folder, and whether the text is older than the cache.
+def get_estimator_cache_only_copy_state(
+    modelpath: Path, parquetfilepath: Path, rankfilestats: dict[Path, dict[int, RankFileStat]]
+) -> tuple[list[int], bool]:
+    """Return each rank with no estimator file, and whether the text is older than the text of the cache.
 
     No conversion can make the cache again in each of the two cases. A conversion reads the estimator file of all
     ranks, or the files of the ranks of the cache. The name of a batch cache gives its ranks, e.g.
     estimbatch00_0000_0099.out.parquet. The metadata of the cache of all the estimators names its ranks. An earlier
-    run can have more ranks than input.txt gives now, thus the ranks of the model are only for a cache with no such
+    run can have more ranks than input.txt gives now. Thus the ranks of the model apply only to a cache with no such
     metadata.
 
-    get_rank_outputfiles takes the names of the files, thus a link to an absent file needs a separate test.
     get_estimator_textsource gives the text that the reader takes. A file of all ranks that is older than a file of a
-    rank is not that text, thus an absent file of a rank then counts. The reader also keeps the cache of all the
-    estimators when the text is older than the text of the cache. Older text cannot hold newer data.
+    rank is not that text. An absent file of a rank then counts. The reader also keeps the cache of all the estimators
+    when the text is older than the text of the cache. Older text cannot hold newer data.
+
+    rankfilestats keeps the stat results of the rank files of each run folder. A run folder of an earlier artistools
+    version can hold one batch cache for each 100 ranks. One scan of the folder then serves all of them.
     """
     runfolder = parquetfilepath.parent
     allranks = not parquetfilepath.name.startswith("estimbatch")
@@ -537,11 +542,18 @@ def get_estimator_cache_only_copy_state(modelpath: Path, parquetfilepath: Path) 
     else:
         mpiranks = get_mpiranklist(modelpath, only_ranks_withgridcells=True)
 
-    rankfile_stats: dict[int, RankFileStat] = {}
-    for rank, rankfile in get_rank_outputfiles(runfolder, RANK_TEXTFILENAME_FORMAT).items():
-        if rankfile.is_file():
-            filestat = rankfile.stat()
-            rankfile_stats[rank] = RankFileStat(rankfile, filestat.st_mtime, filestat.st_size)
+    if runfolder not in rankfilestats:
+        rankfile_stats: dict[int, RankFileStat] = {}
+        for rank, rankfile in get_rank_outputfiles(runfolder, RANK_TEXTFILENAME_FORMAT).items():
+            # get_rank_outputfiles takes the names of the files, thus a link to an absent file gives no stat result
+            try:
+                filestat = rankfile.stat()
+            except OSError:
+                continue
+            if stat.S_ISREG(filestat.st_mode):
+                rankfile_stats[rank] = RankFileStat(rankfile, filestat.st_mtime, filestat.st_size)
+        rankfilestats[runfolder] = rankfile_stats
+    rankfile_stats = rankfilestats[runfolder]
     textfile, textsource_mtime, complete = get_estimator_textsource(runfolder, mpiranks, rankfile_stats)
     if textfile is None and not complete:
         return [rank for rank in mpiranks if rank not in rankfile_stats], False

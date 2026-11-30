@@ -15,6 +15,7 @@ from artistools.estimators.core import get_estimator_cache_only_copy_state as ge
 from artistools.estimators.core import get_estimator_timesteps as get_estimator_timesteps
 from artistools.estimators.core import get_temperature_limits as get_temperature_limits
 from artistools.estimators.core import get_units as get_units
+from artistools.estimators.core import RankFileStat as RankFileStat
 from artistools.estimators.core import read_estimators as read_estimators
 from artistools.estimators.core import scan_estimators as scan_estimators
 

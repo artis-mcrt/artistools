@@ -3,9 +3,10 @@
 A reader of artistools converts a text file to a parquet cache when it first reads the file. Later commands read the
 cache. "make" does all the conversions at one time, e.g. in the job script after a run of ARTIS. Each later command
 then reads its data quickly. "list" gives the caches and their sizes. "delete" deletes the caches and the leftover
-files, which are the temporary files and folders of a conversion that stopped. A cache whose text files are absent, or
-older than the text of the cache, is the only copy of its data. "delete" keeps it unless the user gives
---include-only-copies.
+files, which are the temporary files and folders of a conversion that stopped.
+
+A cache whose text files are absent, or older than the text of the cache, is the only copy of its data. "delete"
+keeps it unless the user gives --include-only-copies.
 """
 
 import argparse
@@ -35,7 +36,6 @@ from artistools.misc import firstexisting_or_none
 from artistools.misc import format_range_list
 from artistools.misc import get_model_folder
 from artistools.misc import get_runfolders
-from artistools.misc import parquet_is_readable
 from artistools.misc import parse_cli_args
 from artistools.misc import path_is_dir
 from artistools.misc import print_detail
@@ -51,6 +51,8 @@ from artistools.packets import get_packets_cache_missing_ranks
 
 if t.TYPE_CHECKING:
     from collections.abc import Callable
+
+    from artistools.estimators import RankFileStat
 
 # the names of the caches that the readers write: the input model, the line list, the estimators, and the batches of
 # the packets and the virtual packets. A file of a different name, e.g. science.out.parquet, belongs to the user
@@ -87,7 +89,13 @@ def find_cache_files(modelfolder: Path) -> tuple[list[Path], list[Path]]:
     caches: list[Path] = []
     leftovers: list[Path] = []
     for folder in get_cache_folders(modelfolder):
-        for path in sorted(folder.iterdir()):
+        try:
+            paths = sorted(folder.iterdir())
+        except PermissionError:
+            # e.g. a run folder of a different user in a shared model folder. The readers also skip such a folder
+            print_warning(f"The user cannot read the folder {folder}, thus artistools does not examine its caches")
+            continue
+        for path in paths:
             if CACHE_NAME_PATTERN.fullmatch(path.name) and path.is_file():
                 caches.append(path)
             elif LEFTOVER_NAME_PATTERN.fullmatch(path.name):
@@ -211,7 +219,7 @@ def make_caches(modelfolder: Path) -> pl.DataFrame:
     return pl.DataFrame(rows, schema={"data": pl.String, "status": pl.String, "detail": pl.String}, orient="row")
 
 
-class TextFilesState(t.NamedTuple):
+class CacheOnlyCopyState(t.NamedTuple):
     """The state of the text files of a cache, which shows if a conversion can make the cache again."""
 
     missingranks: list[int]
@@ -221,9 +229,12 @@ class TextFilesState(t.NamedTuple):
     text_is_older: bool
 
 
-def get_text_files_state(
-    modelfolder: Path, cachepath: Path, folderlistings: dict[Path, dict[str, os.DirEntry[str]]]
-) -> TextFilesState:
+def get_cache_only_copy_state(
+    modelfolder: Path,
+    cachepath: Path,
+    folderlistings: dict[Path, dict[str, os.DirEntry[str]]],
+    rankfilestats: "dict[Path, dict[int, RankFileStat]]",
+) -> CacheOnlyCopyState:
     """Return each rank whose text file is absent, the folder of the text files, and whether the text is older.
 
     No conversion can make a cache with an absent rank or with older text again. The readers of the packets, the
@@ -232,14 +243,14 @@ def get_text_files_state(
     """
     if cachepath.name.startswith(("packetsbatch", "vpacketsbatch")):
         missingranks, textfolder = get_packets_cache_missing_ranks(modelfolder, cachepath, folderlistings)
-        return TextFilesState(missingranks, textfolder, text_is_older=False)
+        return CacheOnlyCopyState(missingranks, textfolder, text_is_older=False)
     if cachepath.name.startswith(("estimbatch", "estimators_allranks")):
-        missingranks, text_is_older = get_estimator_cache_only_copy_state(modelfolder, cachepath)
-        return TextFilesState(missingranks, cachepath.parent, text_is_older)
+        missingranks, text_is_older = get_estimator_cache_only_copy_state(modelfolder, cachepath, rankfilestats)
+        return CacheOnlyCopyState(missingranks, cachepath.parent, text_is_older)
     if cachepath.name == NLTE_CACHE_FILENAME:
         missingranks, text_is_older = get_nltepops_cache_only_copy_state(modelfolder, cachepath.parent)
-        return TextFilesState(missingranks, cachepath.parent, text_is_older)
-    return TextFilesState([], None, text_is_older=False)
+        return CacheOnlyCopyState(missingranks, cachepath.parent, text_is_older)
+    return CacheOnlyCopyState([], None, text_is_older=False)
 
 
 def get_only_copies(modelfolder: Path, caches: Sequence[Path]) -> dict[Path, str]:
@@ -252,17 +263,30 @@ def get_only_copies(modelfolder: Path, caches: Sequence[Path]) -> dict[Path, str
     deletion must not lose data.
     """
     folderlistings: dict[Path, dict[str, os.DirEntry[str]]] = {}
+    rankfilestats: dict[Path, dict[int, RankFileStat]] = {}
     onlycopies: dict[Path, str] = {}
     for cachepath in caches:
-        if not os.access(cachepath, os.R_OK):
+        try:
+            pl.read_parquet_metadata(cachepath)
+        except FileNotFoundError:
+            continue
+        except PermissionError:
             onlycopies[cachepath] = "the user cannot read it, thus artistools cannot examine it"
             continue
-        if not parquet_is_readable(cachepath):
+        except pl.exceptions.PolarsError:
+            # polars gives ComputeError for a damaged file. Such a file holds no data
+            continue
+        except OSError as exc:
+            # e.g. a timeout of a network drive. The file can hold data
+            onlycopies[cachepath] = f"artistools cannot read it. {type(exc).__name__}: {exc}"
             continue
         try:
-            missingranks, textfolder, text_is_older = get_text_files_state(modelfolder, cachepath, folderlistings)
-        except (OSError, ValueError) as exc:
-            onlycopies[cachepath] = f"artistools cannot identify its text files ({type(exc).__name__}: {exc})"
+            missingranks, textfolder, text_is_older = get_cache_only_copy_state(
+                modelfolder, cachepath, folderlistings, rankfilestats
+            )
+        except (OSError, ValueError, EOFError, IndexError, pl.exceptions.PolarsError) as exc:
+            # e.g. an input.txt with too few lines, or an empty model.txt
+            onlycopies[cachepath] = f"artistools cannot identify its text files. {type(exc).__name__}: {exc}"
             continue
         if missingranks:
             ranktext = (
@@ -329,8 +353,8 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         "--include-only-copies",
         action="store_true",
         help=(
-            "With delete: also delete each cache that is the only copy of its data, because its text files are absent"
-            " or older than the text of the cache. The data is then lost"
+            "With delete: also delete each cache that is the only copy of its data. The text files of such a cache are"
+            " absent or older than the text of the cache. The data is then lost"
         ),
     )
     addarg_table_output(parser)

@@ -476,7 +476,7 @@ def test_packets_cache_check_stays_in_memory(tmp_path: Path) -> None:
         assert get_packets_batch_parquet_paths(tmp_path) == (32, [cachepath])
         assert scandir.call_count > 0
 
-        # a new text file in the model folder can change the folder that the reader reads, thus it needs a new scan.
+        # a new text file in the model folder can change the folder of the read, thus the check needs a new scan.
         # run1 holds more ranks, thus the reader still reads run1 and the cache stays current
         scandir.reset_mock()
         newtextfile = tmp_path / "packets00_0000.out"
@@ -522,7 +522,7 @@ def test_packets_folder_selection_omits_a_link_to_an_absent_file(tmp_path: Path)
 
     The reader does not read a link to an absent file. The selection counted the names. Thus an earlier run folder of
     such links came before a later run folder with all the files. The reader then found no text file. A subfolder
-    that the user cannot read also stopped the selection.
+    that the user cannot read also stopped the selection, and so did a link into such a folder.
     """
     from artistools.packets.core import find_packets_textsources
     from artistools.packets.core import select_packets_textfolder
@@ -531,8 +531,10 @@ def test_packets_folder_selection_omits_a_link_to_an_absent_file(tmp_path: Path)
     for runfolder in ("100.slurm", "200.slurm", "300.slurm"):
         (tmp_path / runfolder).mkdir()
     for filename in filenames:
-        (tmp_path / "100.slurm" / filename).symlink_to(tmp_path / "archive" / filename)
         (tmp_path / "200.slurm" / filename).touch()
+    (tmp_path / "300.slurm" / filenames[1]).touch()
+    (tmp_path / "100.slurm" / filenames[0]).symlink_to(tmp_path / "archive" / filenames[0])
+    (tmp_path / "100.slurm" / filenames[1]).symlink_to(tmp_path / "300.slurm" / filenames[1])
 
     folderlistings: dict[Path, dict[str, os.DirEntry[str]]] = {}
     (tmp_path / "300.slurm").chmod(0)
@@ -550,7 +552,7 @@ def test_packets_folder_selection_omits_a_link_to_an_absent_file(tmp_path: Path)
 def test_packets_reader_takes_the_text_files_of_one_run(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], write_packets_runfolder: Callable[[Path, str, float], None]
 ) -> None:
-    """Read the packets text files of all the ranks from one folder, thus a cache holds the packets of one run.
+    """Read the packets text files of all the ranks from one folder. A cache then holds the packets of one run.
 
     The search took the first file of each rank. A rank that the first run folder did not hold thus came from a later
     run, and two complete sets gave no message. The packets of each run here have a different energy.
@@ -614,7 +616,7 @@ def test_packets_reader_and_filter_keep_the_only_cache_of_an_earlier_run(
     for textfile in (tmp_path / "200.slurm").glob("packets00_*.out*"):
         textfile.unlink()
     assert at.packets.get_packets_batch_parquet_paths(tmp_path)[1] == [latercache]
-    assert "does not read the caches in packets" in capsys.readouterr().err
+    assert "It does not read the caches of the text files in 100.slurm" in capsys.readouterr().err
     earliercache.unlink()
     assert at.packets.get_packets_batch_parquet_paths(tmp_path)[1] == [latercache]
     assert at.packets.core.has_packets_files(tmp_path)
@@ -626,7 +628,8 @@ def test_packets_reader_takes_the_caches_of_one_folder_for_a_model_with_no_text_
     """Read all the batches from one folder when a later run folder holds the cache of only some batches.
 
     A read of the first batch alone wrote that cache beside the text files of the later run. With no text files, a
-    read of all the batches took that cache and the cache of the earlier run for the other batch.
+    read of all the batches took that cache and the cache of the earlier run for the other batch. A second read of
+    the first batch alone then took the later run. A read with maxpacketfiles must take the run of a full read.
     """
     import shutil
 
@@ -644,6 +647,7 @@ def test_packets_reader_takes_the_caches_of_one_folder_for_a_model_with_no_text_
         (tmp_path / "200.slurm" / earliercaches[1].name).symlink_to(tmp_path / "absent")
 
         assert at.packets.get_packets_batch_parquet_paths(tmp_path)[1] == earliercaches
+        assert at.packets.get_packets_batch_parquet_paths(tmp_path, maxpacketfiles=1)[1] == earliercaches[:1]
 
 
 def test_packets_reader_takes_the_caches_of_one_recorded_run_for_a_model_with_no_text_files(
@@ -651,8 +655,8 @@ def test_packets_reader_takes_the_caches_of_one_recorded_run_for_a_model_with_no
 ) -> None:
     """Read the caches of the text files of one folder when the caches of that run are in two places.
 
-    The reader keeps the only copy of one batch of an earlier run, puts the cache of the later run for that batch
-    beside the text files, and replaces the cache of the other batch. After a user deletes all the text files, no
+    The reader keeps the only copy of one batch of an earlier run. It puts the cache of the later run for that batch
+    beside the text files, and it replaces the cache of the other batch. After a user deletes all the text files, no
     folder holds a cache of each batch. The read then took the two caches in packets/, which hold two runs.
     """
 
@@ -673,7 +677,7 @@ def test_packets_reader_takes_the_caches_of_one_recorded_run_for_a_model_with_no
         _, cachepaths = at.packets.get_packets_batch_parquet_paths(tmp_path)
         assert cachepaths == latercaches
         assert get_energies(cachepaths) == pytest.approx([2e40], rel=1e-6)
-        assert "does not read the caches in packets of a different run" in capsys.readouterr().err
+        assert "It does not read the caches of the text files in 100.slurm" in capsys.readouterr().err
 
         # with no complete set of one run, the read gives a warning that names the folders of the records
         latercaches[0].unlink()
@@ -682,10 +686,150 @@ def test_packets_reader_takes_the_caches_of_one_recorded_run_for_a_model_with_no
         assert "are from the text files of more than one folder: 100.slurm, 200.slurm" in capsys.readouterr().err
 
 
+def test_packets_reader_with_no_text_files_takes_the_run_of_the_newest_text_files(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], write_packets_runfolder: Callable[[Path, str, float], None]
+) -> None:
+    """Read the caches of the newest run when no text files remain, also when the folder names sort differently.
+
+    The selection took the last folder in the natural order of the paths. packets/ comes after a numbered run folder
+    in that order, thus the read took the earlier run. A subfolder that the user cannot read also stopped the read.
+    """
+    write_packets_runfolder(tmp_path, "packets", 1e40)
+    _, (earliercache,) = at.packets.get_packets_batch_parquet_paths(tmp_path)
+    for textfile in (tmp_path / "packets").glob("packets00_*.out"):
+        textfile.unlink()
+    write_packets_runfolder(tmp_path, "100.slurm", 2e40)
+    _, (latercache,) = at.packets.get_packets_batch_parquet_paths(tmp_path)
+    assert latercache == tmp_path / "100.slurm" / earliercache.name
+    for textfile in (tmp_path / "100.slurm").glob("packets00_*.out"):
+        textfile.unlink()
+    (tmp_path / "private").mkdir()
+    (tmp_path / "private").chmod(0)
+    capsys.readouterr()
+    try:
+        _, cachepaths = at.packets.get_packets_batch_parquet_paths(tmp_path)
+    finally:
+        # pytest must delete the folder after the test
+        (tmp_path / "private").chmod(0o700)
+
+    assert cachepaths == [latercache]
+    assert "It does not read the caches of the text files in packets." in capsys.readouterr().err
+
+
+def test_packets_reader_takes_the_cache_beside_the_text_files_when_the_cache_folder_holds_none(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], write_packets_runfolder: Callable[[Path, str, float], None]
+) -> None:
+    """Read the cache beside the text files after a user deletes the only copy in packets/ of an earlier run.
+
+    The reader took the path in packets/ also when no cache existed at that path. Thus the reader converted the text
+    files again, and two caches of one run stayed.
+    """
+    import shutil
+
+    write_packets_runfolder(tmp_path, "100.slurm", 1e40)
+    _, (earliercache,) = at.packets.get_packets_batch_parquet_paths(tmp_path)
+    shutil.rmtree(tmp_path / "100.slurm")
+    write_packets_runfolder(tmp_path, "200.slurm", 2e40)
+    _, (latercache,) = at.packets.get_packets_batch_parquet_paths(tmp_path)
+    earliercache.unlink()
+    capsys.readouterr()
+
+    assert at.packets.get_packets_batch_parquet_paths(tmp_path)[1] == [latercache]
+    assert "Generating" not in capsys.readouterr().out
+    assert not earliercache.exists()
+
+
+def test_packets_reader_and_filter_keep_an_only_copy_that_the_user_cannot_read(
+    tmp_path: Path, write_packets_runfolder: Callable[[Path, str, float], None]
+) -> None:
+    """Keep a cache that the user cannot read, because artistools cannot examine it, as cache delete does.
+
+    The reader took such a cache as a damaged file. Thus a conversion of the text files of a later run replaced it,
+    and filterpackets removed it.
+    """
+    import shutil
+
+    write_packets_runfolder(tmp_path, "100.slurm", 1e40)
+    _, (earliercache,) = at.packets.get_packets_batch_parquet_paths(tmp_path)
+    shutil.rmtree(tmp_path / "100.slurm")
+    write_packets_runfolder(tmp_path, "200.slurm", 2e40)
+    earliercache.chmod(0o200)
+    try:
+        if os.access(earliercache, os.R_OK):
+            pytest.skip("the user can read a file with no read permission, e.g. root")
+        _, cachepaths = at.packets.get_packets_batch_parquet_paths(tmp_path)
+        assert cachepaths == [tmp_path / "200.slurm" / earliercache.name]
+        at.packets.filterpackets.main(argsraw=[str(tmp_path), "-f"])
+    finally:
+        earliercache.chmod(0o600)
+
+    assert pl.read_parquet(earliercache)["e_rf"].unique().to_list() == pytest.approx([1e40], rel=1e-6)
+
+
+def test_packets_reader_keeps_the_cache_of_text_files_that_a_user_moves(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], write_packets_runfolder: Callable[[Path, str, float], None]
+) -> None:
+    """Read the cache of the text files after a user moves them, e.g. into packets/ for exspec.
+
+    The record of a cache names the path of each text file. The reader took a move as a different run. A move into
+    packets/ stopped each read with an error, and a rename of the run folder converted the text files again.
+    """
+    from artistools.cache import main as cachemain
+
+    intopackets, renamed = tmp_path / "intopackets", tmp_path / "renamed"
+    for modelfolder in (intopackets, renamed):
+        modelfolder.mkdir()
+        write_packets_runfolder(modelfolder, "100.slurm", 1e40)
+        at.packets.get_packets_batch_parquet_paths(modelfolder)
+    for textfile in (intopackets / "100.slurm").iterdir():
+        textfile.rename(intopackets / "packets" / textfile.name)
+    (renamed / "100.slurm").rename(renamed / "run1")
+    capsys.readouterr()
+
+    for modelfolder in (intopackets, renamed):
+        _, cachepaths = at.packets.get_packets_batch_parquet_paths(modelfolder)
+        assert cachepaths == [modelfolder / "packets" / "packetsbatch00_0000_0001.out.parquet"]
+    assert "Generating" not in capsys.readouterr().out
+
+    # the cache is a copy of the text files that the model holds, thus cache delete deletes it
+    for modelfolder in (intopackets, renamed):
+        cachemain(argsraw=["delete", "-f", str(modelfolder)])
+        assert not any(modelfolder.rglob("*.parquet"))
+
+
+def test_virtual_packets_cache_beside_text_files_in_packets_is_found_with_no_text_files(
+    tmp_path: Path, copy_vpktcontrib_model: Callable[[Path, str, str], Path]
+) -> None:
+    """Find a cache of the virtual packets that the reader wrote beside virtual text files in packets/.
+
+    With no text files, the search of the caches skipped packets/ for each kind of cache. The viewers also looked
+    only in vpackets/ for a cache of the virtual packets.
+    """
+    import shutil
+
+    from artistools.viewertools.core import model_has_direction_data
+
+    modelpath = copy_vpktcontrib_model(tmp_path / "model", "1 130 140", "1 2 3500 6000 6400 7200")
+    _, (earliercache,) = at.packets.get_packets_batch_parquet_paths(modelpath, virtual=True)
+    # a copy of the text files is a different set of files, thus the cache in vpackets/ is the only copy of the first
+    (modelpath / "packets").mkdir()
+    for textfile in modelpath.glob("vpackets_*.out.zst"):
+        shutil.copy(textfile, modelpath / "packets" / textfile.name)
+        textfile.unlink()
+    _, (latercache,) = at.packets.get_packets_batch_parquet_paths(modelpath, virtual=True)
+    assert latercache == modelpath / "packets" / earliercache.name
+    for textfile in (modelpath / "packets").glob("vpackets_*.out.zst"):
+        textfile.unlink()
+
+    assert at.packets.get_packets_batch_parquet_paths(modelpath, virtual=True)[1] == [latercache]
+    shutil.rmtree(earliercache.parent)
+    assert model_has_direction_data(modelpath, "vpkt", (), "", frompackets=True)
+
+
 def test_packets_reader_takes_no_cache_of_a_different_folder_for_an_incomplete_batch(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], write_packets_runfolder: Callable[[Path, str, float], None]
 ) -> None:
-    """Stop the read when the folder of the text files lacks a rank and only a cache of a different folder holds it.
+    """Stop the read when only a cache of a different folder holds a rank that the text files lack.
 
     The reader took that cache for the batch, because the text files could not make a cache. One read then gave the
     packets of two runs.
@@ -1159,8 +1303,8 @@ def test_scan_packets_gives_one_name_and_type_to_the_flag_of_the_particle_origin
     """An older ARTIS writes originated_from_positron, and the current ARTIS writes originated_from_particlenotgamma.
 
     The cache keeps the name and the type of its text file. The text reader gives the older flag the type Boolean,
-    and the current flag stays an integer. The scan of a batch of each format stopped with an InvalidOperationError,
-    because the change of the type to Boolean came after the concatenation of the batches.
+    and the current flag stays an integer. The scan of a batch of each format stopped with an InvalidOperationError.
+    The change of the type to Boolean came after the concatenation of the batches.
     """
     flagvalues_of_format: list[tuple[str, list[bool] | list[int]]] = [
         ("originated_from_positron", [True, False]),

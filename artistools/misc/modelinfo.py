@@ -1248,7 +1248,7 @@ def get_rank_text_state(textfiles: Sequence[Path]) -> tuple[float, int]:
 def get_rank_text_cache_only_copy_state(
     modelpath: Path, folderpath: Path, filenameformat: str, cachefilename: str
 ) -> tuple[list[int], bool]:
-    """Return each rank with no text file in a run folder, and whether the text is older than the cache.
+    """Return each rank with no text file, and whether the text is older than the text of the cache.
 
     No conversion can make the cache again in each of the two cases. scan_rank_text_cache converts the text of each
     rank with matter, or the file of all ranks. A rank whose cells all hold no matter writes no file. The search of

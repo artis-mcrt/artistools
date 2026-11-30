@@ -45,8 +45,8 @@ def test_cache_delete_keeps_the_lock_files_and_other_parquet_files(tmp_path: Pat
 def test_cache_delete_keeps_the_only_copy_of_the_packets(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     """Keep a packets cache whose text files are absent, because the cache is then the only copy of the packets.
 
-    The reader takes such a cache, e.g. in an archived model folder. The command deleted it with the other caches, and
-    it said that the next read converts the text files again.
+    The reader takes such a cache, e.g. in an archived model folder. The command deleted such a cache with the other
+    caches. The command then said that the next read converts the text files again.
     """
     from unittest import mock
 
@@ -100,7 +100,7 @@ def copy_model_with_estimator_caches(modelfolder: Path) -> list[Path]:
     sourcemodel = at.get_path("testdata") / "test-classicmode_3d"
     for filename in ("input.txt", "model.txt", "modelgridrankassignments.out"):
         shutil.copy(sourcemodel / filename, modelfolder)
-    # the copy leaves out the caches of earlier runs of the tests
+    # the copy leaves out the caches that earlier tests wrote
     for runfolder in ("job0", "job1"):
         shutil.copytree(
             sourcemodel / runfolder, modelfolder / runfolder, ignore=shutil.ignore_patterns(".*", "*.parquet*")
@@ -143,8 +143,8 @@ def test_cache_delete_takes_the_ranks_of_an_estimator_cache_from_its_metadata(
 ) -> None:
     """Keep an estimator cache when the text file of one of its ranks is absent.
 
-    A run can have more ranks than input.txt gives now. The command took the ranks of the model for each run folder,
-    thus it deleted the only copy of the estimators of a rank that only the earlier run had.
+    A run can have more ranks than input.txt gives now. The command took the ranks of the model for each run folder.
+    Thus it deleted the only copy of the estimators of a rank that only the earlier run had.
     """
     from artistools.cache import main as cachemain
 
@@ -208,13 +208,95 @@ def test_cache_delete_keeps_a_packets_cache_whose_text_files_it_cannot_identify(
     cachepaths[2].chmod(0)
     capsys.readouterr()
 
-    for modelfolder in (currentmodel, othermodel, unreadablemodel):
-        cachemain(argsraw=["delete", "-f", str(modelfolder)])
+    try:
+        if os.access(cachepaths[2], os.R_OK):
+            pytest.skip("the user can read a file with no read permission, e.g. root")
+        for modelfolder in (currentmodel, othermodel, unreadablemodel):
+            cachemain(argsraw=["delete", "-f", str(modelfolder)])
+    finally:
+        cachepaths[2].chmod(0o600)
 
     assert [cachepath.exists() for cachepath in cachepaths] == [False, True, True]
     stderr = capsys.readouterr().err
-    assert "the text files in 200.slurm do not have the time of the stamp of the cache" in stderr
+    assert "The text files in 200.slurm do not have the time of the stamp of the cache" in stderr
     assert "the user cannot read it" in stderr
+
+
+def test_cache_delete_keeps_a_cache_after_an_error_that_is_not_damage(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], write_packets_runfolder: Callable[[Path, str, float], None]
+) -> None:
+    """Keep an only copy when a read fails, and pass a folder that the user cannot read.
+
+    The command took a timeout of the metadata read as a damaged cache, and it deleted the only copy. An input.txt
+    with too few lines stopped the command with a traceback. So did a subfolder that the user cannot read.
+    """
+    import errno
+    import shutil
+    from unittest import mock
+
+    from artistools.cache import main as cachemain
+
+    timeoutmodel, shortinputmodel = tmp_path / "timeout", tmp_path / "shortinput"
+    timeoutmodel.mkdir()
+    write_packets_runfolder(timeoutmodel, "100.slurm", 1e40)
+    _, (timeoutcache,) = at.packets.get_packets_batch_parquet_paths(timeoutmodel)
+    shutil.rmtree(timeoutmodel / "100.slurm")
+    # a read keeps the number of ranks in memory, thus the model with the short input.txt gets a copy of the cache
+    shortinputcache = shortinputmodel / "packets" / timeoutcache.name
+    shortinputcache.parent.mkdir(parents=True)
+    shutil.copy(timeoutcache, shortinputcache)
+    inputlines = (timeoutmodel / "input.txt").read_text(encoding="utf-8").splitlines()
+    (shortinputmodel / "input.txt").write_text("\n".join(inputlines[:10]) + "\n", encoding="utf-8")
+    cachepaths = [timeoutcache, shortinputcache]
+    (timeoutmodel / "private").mkdir()
+    (timeoutmodel / "private").chmod(0)
+    capsys.readouterr()
+
+    read_parquet_metadata = pl.read_parquet_metadata
+
+    def read_metadata_with_timeout(source: Path) -> dict[str, str]:
+        if Path(source) == cachepaths[0]:
+            raise TimeoutError(errno.ETIMEDOUT, "Operation timed out")
+        return read_parquet_metadata(source)
+
+    try:
+        with mock.patch.object(pl, "read_parquet_metadata", side_effect=read_metadata_with_timeout):
+            cachemain(argsraw=["delete", "-f", str(timeoutmodel)])
+    finally:
+        # pytest must delete the folder after the test
+        (timeoutmodel / "private").chmod(0o700)
+    cachemain(argsraw=["delete", "-f", str(shortinputmodel)])
+
+    assert all(cachepath.is_file() for cachepath in cachepaths)
+    stderr = capsys.readouterr().err
+    assert "artistools cannot read it. TimeoutError" in stderr
+    assert "artistools cannot identify its text files. IndexError" in stderr
+
+
+def test_cache_delete_leaves_no_path_of_a_deleted_cache_in_memory(
+    tmp_path: Path, write_packets_runfolder: Callable[[Path, str, float], None]
+) -> None:
+    """Give a cache that exists after cache delete deletes a cache that a read in the same process wrote.
+
+    The key of the result in memory held the state before the conversion. A deletion of the new cache gave that key
+    again, thus the next read gave the path of the deleted cache.
+    """
+    import shutil
+
+    from artistools.cache import main as cachemain
+
+    write_packets_runfolder(tmp_path, "100.slurm", 1e40)
+    at.packets.get_packets_batch_parquet_paths(tmp_path)
+    shutil.rmtree(tmp_path / "100.slurm")
+    write_packets_runfolder(tmp_path, "200.slurm", 2e40)
+    _, (latercache,) = at.packets.get_packets_batch_parquet_paths(tmp_path)
+    assert latercache.parent.name == "200.slurm"
+
+    cachemain(argsraw=["delete", "-f", str(tmp_path)])
+    assert not latercache.exists()
+
+    _, cachepaths = at.packets.get_packets_batch_parquet_paths(tmp_path)
+    assert all(cachepath.is_file() for cachepath in cachepaths)
 
 
 def test_cache_delete_keeps_a_cache_with_older_text_or_with_a_link_to_an_absent_file(
@@ -240,7 +322,7 @@ def test_cache_delete_keeps_a_cache_with_older_text_or_with_a_link_to_an_absent_
         (tmp_path / "job1" / f"nlte_{rank:04d}.out").symlink_to(tmp_path / "absent")
     (tmp_path / "job1" / "estimators_0001.out.zst").unlink()
     (tmp_path / "job1" / "estimators_0001.out.zst").symlink_to(tmp_path / "absent")
-    # an older file of all ranks cannot make a cache of a batch again, which an earlier artistools version wrote
+    # an earlier artistools version wrote a cache of each batch. An older file of all ranks cannot make it again
     (tmp_path / "job1" / "estimators_allranks.out").touch()
     os.utime(tmp_path / "job1" / "estimators_allranks.out", (1e9, 1e9))
     batchcache = tmp_path / "job1" / "estimbatch00_0000_0001.out.parquet"
@@ -304,7 +386,7 @@ def test_cache_make_gives_no_data_for_virtual_packets_without_their_files(tmp_pa
     )
     assert "error" not in dfresults["status"].to_list()
 
-    # the copy leaves out the caches of earlier runs of the tests
+    # the copy leaves out the caches that earlier tests wrote
     vpktmodel = tmp_path / "vpktcontrib"
     shutil.copytree(at.get_path("testdata") / "vpktcontrib", vpktmodel, ignore=shutil.ignore_patterns("vpackets"))
     dfresults = make_caches(vpktmodel)

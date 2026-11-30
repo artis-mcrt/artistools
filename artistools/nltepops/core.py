@@ -193,7 +193,7 @@ NLTE_RANK_FILENAME_FORMAT = "nlte_{mpirank:04d}.out"
 
 
 def get_nltepops_cache_only_copy_state(modelpath: Path, runfolder: Path) -> tuple[list[int], bool]:
-    """Return each rank with no NLTE text in a run folder, and whether the text is older than the cache.
+    """Return each rank with no NLTE text, and whether the text is older than the text of the cache.
 
     No conversion can make the cache again in each of the two cases.
     """
