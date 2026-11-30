@@ -144,6 +144,35 @@ def test_writecomparisondata_keeps_a_tiny_ion_fraction(tmp_path: Path) -> None:
     assert float(datalines[0].split()[2]) == pytest.approx(expected, rel=1e-4, abs=0.0)
 
 
+def test_writecomparisondata_skips_an_element_with_no_ions(tmp_path: Path) -> None:
+    """ARTIS accepts an element with nions 0 and the ion stages 0, e.g. helium in a kilonova model.
+
+    The export wrote a file with #NSTAGES: -1, then stopped with a ComputeError. It wrote no file for the next elements.
+    """
+    from artistools.writecomparisondata import write_ionfracts
+
+    modelfolder = tmp_path / "model"
+    modelfolder.mkdir()
+    (modelfolder / "input.txt").write_bytes((modelpath / "input.txt").read_bytes())
+    (modelfolder / "compositiondata.txt").write_text(
+        "2\n0\n0\n2  0  0  0  -1 0.0 4.\n26  5  1  5  -1 0.0 55.845\n", encoding="utf-8"
+    )
+    dfestimators = pl.DataFrame({
+        "timestep": [0],
+        "vel_r_mid": [1e9],
+        "nnelement_He": [1e8],
+        "nnelement_Fe": [1e8],
+        "nnion_Fe_II": [1e8],
+    })
+    outputfolder = tmp_path / "output"
+    outputfolder.mkdir()
+
+    keptpaths = write_ionfracts(modelfolder, "noions", [0], dfestimators, outputfolder)
+
+    assert keptpaths == [outputfolder / "ionfrac_fe_noions_artisnebular.txt"]
+    assert sorted(path.name for path in outputfolder.iterdir()) == ["ionfrac_fe_noions_artisnebular.txt"]
+
+
 def write_edep_of_model_with_deposition(
     tmp_path: Path, copy_model_inputs: Callable[[Path, Path, Sequence[str]], None], timestep: int
 ) -> list[float]:

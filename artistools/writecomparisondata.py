@@ -249,6 +249,10 @@ def write_ionfracts(
     keptpaths = []
     for atomic_number, nions, lowermost_ion_stage in dfcomposition.iter_rows():
         elsymb = get_elsymbol(atomic_number)
+        # ARTIS accepts an element with nions 0, e.g. helium in a kilonova model. Such an element has no ion fractions
+        if nions <= 0:
+            print(f"Writing no ion fractions for {elsymb}, because compositiondata.txt gives it no ions")
+            continue
         # the format labels the neutral stage 0 and needs a column for each stage up to the highest one. ARTIS
         # holds no population below lowermost_ion_stage, thus those columns hold zero
         nstages = lowermost_ion_stage + nions - 1
