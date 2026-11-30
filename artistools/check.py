@@ -42,7 +42,7 @@ from artistools.lightcurve import scan_lightcurve
 from artistools.lightcurve import scan_lightcurve_from_packets
 from artistools.logs import get_archived_log_folder
 from artistools.logs import get_folder_log_ranks
-from artistools.logs import get_log_summary
+from artistools.logs import get_log_summary_and_errors
 from artistools.logs import get_logfiles
 from artistools.logs import get_logged_rank_count
 from artistools.logs import get_logs_with_archive
@@ -107,13 +107,14 @@ def get_names_text(names: Sequence[str]) -> str:
 def check_log_messages(modelpath: Path) -> tuple[str, str]:
     """Count the errors and the warnings in the rank-0 log of each run folder, and return the status and the detail.
 
-    The logs are the logs of `artistools logsummary --ranks 0`, also in logfiles.tar.zst.
+    The logs are the logs of `artistools logsummary --ranks 0`, also in logfiles.tar.zst. A damaged log gives the
+    status "error", because the check could not read its messages.
     """
     logfiles, archivedlogs = get_logs_with_archive(modelpath, [0])
     if not logfiles and not archivedlogs:
         return "not checked", f"the model folder, its subfolders, and {LOG_ARCHIVE_NAME} hold no rank-0 log"
 
-    dfkinds = get_log_summary(logfiles, modelpath / LOG_ARCHIVE_NAME, archivedlogs)
+    dfkinds, errortexts = get_log_summary_and_errors(logfiles, modelpath / LOG_ARCHIVE_NAME, archivedlogs)
     errorcount = int(dfkinds.filter(pl.col("level") == "error")["count"].sum())
     warningcount = int(dfkinds.filter(pl.col("level") == "warning")["count"].sum())
     logfolders = [logfile.parent for logfile in logfiles] + [
@@ -125,15 +126,18 @@ def check_log_messages(modelpath: Path) -> tuple[str, str]:
         f" warnings of {dfkinds.height} kinds"
     )
     if dfkinds.height > 0:
-        # get_log_summary puts the errors and the warnings in one list, sorted by the count
+        # the summary puts the errors and the warnings in one list, sorted by the count
         dfworst = dfkinds.sort(["level", "count"], descending=[False, True]).row(0, named=True)
         exampletext = str(dfworst["example"])
         if len(exampletext) > 100:
             exampletext = f"{exampletext[:100]}..."
         detail += f", and the most frequent {dfworst['level']} is {dfworst['count']} times '{exampletext}'"
+    if errortexts:
+        detail += f". {len(errortexts)} logs are unreadable, e.g. {errortexts[0]}"
     # almost each run of ARTIS logs warnings, e.g. of the solver of Te, thus only an error changes the status. The
     # check of the temperature limits gives the effect of the warnings of the solver of Te
-    return ("error" if errorcount else "ok"), f"{detail} (`artistools logsummary --ranks 0` gives each kind)"
+    status = "error" if errorcount or errortexts else "ok"
+    return status, f"{detail} (`artistools logsummary --ranks 0` gives each kind)"
 
 
 def check_temperature_limits(modelpath: Path) -> tuple[str, str]:

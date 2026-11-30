@@ -365,3 +365,20 @@ def test_check_log_messages_reads_the_archived_rank0_logs(
     status, detail = check_log_messages(modelfolder)
     assert status == "error"
     assert "the rank-0 logs of 2 run folders (job_from_ts0000, job_from_ts0010) hold 1 errors and 1 warnings" in detail
+
+
+def test_check_log_messages_gives_an_error_for_an_unreadable_rank0_log(tmp_path: Path) -> None:
+    """A damaged rank-0 log gave "ok", because the summary gives a warning and leaves out the messages of that log.
+
+    The check could not read the log, thus it must not certify the model.
+    """
+    from artistools.check import check_log_messages
+
+    modelfolder = tmp_path / "model"
+    (modelfolder / "job_from_ts0000").mkdir(parents=True)
+    (modelfolder / "job_from_ts0000" / "output_0-0.txt.gz").write_bytes(b"not gzip data")
+
+    status, detail = check_log_messages(modelfolder)
+    assert status == "error"
+    assert "1 logs are unreadable, e.g. " in detail
+    assert "output_0-0.txt.gz is unreadable" in detail

@@ -523,18 +523,29 @@ def get_log_summary(
     reads them, because only the summary goes through ssh. The workers decompress the logs of the archive, because
     one process takes 100 s for 3840 logs. The log files come first, thus a log file gives the example of its kinds.
     """
+    dfsummary, errortexts = get_log_summary_and_errors(logfiles, archivepath, archivedlogs)
+    for errortext in errortexts:
+        print_warning(errortext)
+    return dfsummary
+
+
+def get_log_summary_and_errors(
+    logfiles: Sequence[Path], archivepath: Path | None, archivedlogs: Sequence[str]
+) -> tuple[pl.DataFrame, list[str]]:
+    """Return the summary of the logs, as get_log_summary does, and the error text of each damaged log.
+
+    A damaged log gives no messages. Thus a check of the logs needs the error texts, because it must not certify a log
+    that it could not read.
+    """
     logs: list[Path | tuple[str, bytes]] = list(logfiles)
     if archivepath is not None and archivedlogs:
         logs.extend(read_archived_logs(archivepath, archivedlogs))
-    partialsummaries: list[pl.DataFrame] = []
     maxworkers = min(os.process_cpu_count() or 1, MAX_LOG_WORKERS)
-    for partialsummary, errortext in parallel_map(
-        read_log_summary, logs, desc="logs", unit="log", max_workers=maxworkers
-    ):
-        if errortext:
-            print_warning(errortext)
-        partialsummaries.append(partialsummary)
-    return combine_log_summaries(partialsummaries)
+    results = parallel_map(read_log_summary, logs, desc="logs", unit="log", max_workers=maxworkers)
+    return (
+        combine_log_summaries([partialsummary for partialsummary, _ in results]),
+        [errortext for _, errortext in results if errortext],
+    )
 
 
 # ARTIS writes two forms of each line. The old form holds a Unix time and whole seconds:
