@@ -340,6 +340,16 @@ def test_spectra_get_spectrum_polar_angles_frompackets(benchmark: BenchmarkFixtu
         assert math.isclose(actual_std, expected_std, rel_tol=1e-3)
 
 
+def get_packet_contributions_with_no_series(
+    *_args: t.Any, lambda_bin_edges: npt.NDArray[np.floating], **_kwargs: t.Any
+) -> tuple[list[atspectra.FluxContributionTuple], npt.NDArray[np.floating], npt.NDArray[np.floating]]:
+    """Mock the packet reader with no series, a total f_lambda of 1 in each bin, and the bin centres.
+
+    The emission plot takes the widths of the bins from the same edges, thus each array has one value for each bin.
+    """
+    return [], np.ones(len(lambda_bin_edges) - 1), 0.5 * (lambda_bin_edges[:-1] + lambda_bin_edges[1:])
+
+
 def get_contributions_classic_3d(
     **kwargs: t.Any,
 ) -> tuple[list[atspectra.FluxContributionTuple], npt.NDArray[np.floating], npt.NDArray[np.floating]]:
@@ -362,18 +372,14 @@ def get_contributions_classic_3d(
         (
             "ion",
             10,
-            [
-                ("Co II", 1.541452039348011e-08),
-                ("free-free", 5.6865311711303595e-09),
-                ("Co III", 6.196070067481124e-10),
-            ],
+            [("Co II", 1.576267984808799e-08), ("free-free", 5.743977239757294e-09), ("Co III", 6.42728956796956e-10)],
         ),
         (
             "line",
             776,
             [
-                ("free-free", 5.6865311711303595e-09),
-                ("Co II λ3755 69-25", 4.2743896083241423e-10),
+                ("free-free", 5.743977239757294e-09),
+                ("Co II λ3755 69-25", 4.3202887112558606e-10),
                 ("Co II λ4161 69-31", 3.974052796767683e-10),
             ],
         ),
@@ -484,6 +490,70 @@ def test_spectra_gamma_element_contributions(
     assert set(fractions) == {"Ni", "Co", "initial energy"}
     for label, energy in (("Ni", 5.0), ("Co", 2.0), ("initial energy", 8.0)):
         assert np.isclose(fractions[label], energy / 15.0, rtol=1e-12, atol=0.0)
+
+
+def test_packet_contribution_of_one_bin_is_the_flux_density_times_the_bin_width(
+    monkeypatch: pytest.MonkeyPatch,
+    patch_scan_packets: Callable[[pl.DataFrame], None],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The flux of a series of packets is the sum of f_lambda times the width of each wavelength bin.
+
+    The trapezoidal rule over the bin centres gave zero for one bin, thus the reader dropped the series. With more bins,
+    that rule left out half of each end bin. The contribution table uses the same sum.
+    """
+    patch_scan_packets(
+        pl.DataFrame({
+            "e_rf": [1.0],
+            "t_arrive_d": [2.0],
+            "pellet_nucindex": [0],
+            "nu_rf": [at.constants.c_ang_per_s / 5000.0],
+        })
+    )
+
+    def scan_nuclides(modelpath: Path | str) -> pl.LazyFrame:
+        del modelpath
+        return pl.LazyFrame({"pellet_nucindex": [0], "elsymbol": ["Ni"], "nucname": ["Ni56"]})
+
+    monkeypatch.setattr(atspectra, "scan_nuclides", scan_nuclides)
+    lambda_bin_edges = np.array([4000.0, 6000.0])
+    contributions, array_flambda_emission_total, array_lambda = atspectra.get_flux_contributions_from_packets(
+        modelpath=Path(),
+        timelowdays=1.5,
+        timehighdays=2.5,
+        lambda_bin_edges=lambda_bin_edges,
+        getabsorption=False,
+        groupby="nuc",
+        gamma=True,
+    )
+
+    assert [contribution.linelabel for contribution in contributions] == ["Ni56"]
+    totalflux = float(array_flambda_emission_total[0]) * 2000.0
+    # one packet of 1 erg in a time range of 1 day, at a distance of 1 Mpc
+    packetflux = 1.0 / (at.constants.day_to_s * 4 * math.pi * at.constants.megaparsec_to_cm**2)
+    assert np.isclose(totalflux, packetflux, rtol=1e-12, atol=0.0)
+    assert np.isclose(contributions[0].fluxcontrib, totalflux, rtol=1e-12, atol=0.0)
+
+    # reversed edges gave a frequency window with its lower end above its upper end, thus the filter kept no packet
+    contributions_descending, *_ = atspectra.get_flux_contributions_from_packets(
+        modelpath=Path(),
+        timelowdays=1.5,
+        timehighdays=2.5,
+        lambda_bin_edges=lambda_bin_edges[::-1],
+        getabsorption=False,
+        groupby="nuc",
+        gamma=True,
+    )
+    assert [contribution.linelabel for contribution in contributions_descending] == ["Ni56"]
+    assert np.isclose(contributions_descending[0].fluxcontrib, totalflux, rtol=1e-12, atol=0.0)
+
+    capsys.readouterr()
+    plotspectra.sort_and_reduce_flux_contribution_list(
+        contributions, 14, array_lambda, arraydeltalambda=np.diff(lambda_bin_edges)
+    )
+    table = capsys.readouterr().out
+    assert "Σ f_λ Δλ over 1 wavelength bin from 4000 to 6000 Å" in table
+    assert re.search(rf"Ni56\s+emission {packetflux:.2e} \(100.0%\)", table)
 
 
 def test_spectra_emission_text_files_fill_the_plot_range() -> None:
@@ -1388,8 +1458,7 @@ def test_spectra_contribution_plot_forwards_packet_time(
     expected_use_time: str,
 ) -> None:
     """The contribution plot must use the packet time that the command selects."""
-    contribution_list: list[atspectra.FluxContributionTuple] = []
-    mockgetcontributions.return_value = (contribution_list, np.zeros(2), np.array([4000.0, 5000.0]))
+    mockgetcontributions.side_effect = get_packet_contributions_with_no_series
 
     at.spectra.plot(
         argsraw=[],
@@ -1429,6 +1498,105 @@ def test_spectra_gamma_emission_time_uses_decay(patch_scan_packets: Callable[[pl
     integrated_flux = dfspectrum.select((pl.col("f_lambda") * pl.col("delta_lambda")).sum()).item()
     expected_flux = 1.0 / at.constants.day_to_s / (4 * math.pi * at.constants.megaparsec_to_cm**2)
     assert np.isclose(integrated_flux, expected_flux, rtol=1e-12, atol=0.0)
+
+
+def test_packet_bin_keeps_the_packet_flux_in_each_x_unit(patch_scan_packets: Callable[[pl.DataFrame], None]) -> None:
+    """A packet bin from 1 to 2 MeV has its centre at 1.5 MeV, and f_x Δx gives the packet flux in each unit.
+
+    The reader converted f_lambda to f_nu at the centre of the bin in wavelength. The centre was then 1.333 MeV, and
+    f_E ΔE gave 1.125 times the packet flux. The emission plot converts its series with the same rule.
+    """
+    photonenergy_mev = 1.2
+    patch_scan_packets(
+        pl.DataFrame({
+            "e_rf": [1.0],
+            "t_arrive_d": [2.0],
+            "nu_rf": [photonenergy_mev * at.constants.MEV_to_erg / at.constants.h_erg_s],
+        })
+    )
+    lambda_bin_edges = np.sort(atspectra.convert_unit_to_angstroms(np.array([1.0, 2.0]), "mev"))
+    dfspectrum = atspectra.scan_spectra_from_packets(
+        modelpath=Path(),
+        timelowdays=1.5,
+        timehighdays=2.5,
+        lambda_bin_edges=lambda_bin_edges,
+        gamma=True,
+        directionbins=[-1],
+        relnoise=True,
+    )[-1].collect()
+    # one packet of 1 erg in a time range of 1 day, at a distance of 1 Mpc
+    packetflux = 1.0 / (at.constants.day_to_s * 4 * math.pi * at.constants.megaparsec_to_cm**2)
+
+    # the photon energy of the bin is h nu at the mean of its two frequency edges, which is 1.5 MeV
+    photonrate = 1.0 / at.constants.day_to_s / (at.constants.h_erg_s * dfspectrum["nu"].item())
+
+    for xunit in ("angstrom", "hz", "mev"):
+        dfxy = atspectra.get_dfspectrum_x_y_with_units(
+            dfspectrum, xunit=xunit, yvariable="flux", fluxdistance_mpc=1.0
+        ).collect()
+        x_edges = atspectra.convert_angstroms_to_unit(lambda_bin_edges, xunit)
+        assert np.isclose(dfxy["x"].item(), 0.5 * (x_edges[0] + x_edges[1]), rtol=1e-12, atol=0.0), xunit
+        assert np.isclose(dfxy["delta_x"].item(), abs(x_edges[1] - x_edges[0]), rtol=1e-12, atol=0.0), xunit
+        assert np.isclose(dfxy["y"].item() * dfxy["delta_x"].item(), packetflux, rtol=1e-12, atol=0.0), xunit
+        if xunit == "mev":
+            assert np.isclose(dfxy["x"].item(), 1.5, rtol=1e-12, atol=0.0)
+
+        # the trapezoidal rule over the one bin centre gave an integrated flux of zero
+        integratedflux = atspectra.print_integrated_flux(dfxy["dflux_on_dx_onempc"], dfxy["x"], dfxy["delta_x"])
+        assert np.isclose(integratedflux, packetflux, rtol=1e-12, atol=0.0), xunit
+
+        # the trapezoidal rule gave a luminosity of zero for the one bin. Axis limits that hold a fraction of the
+        # wavelength range of the bin give that fraction of its luminosity on each axis. A fraction of one quarter
+        # does not hold the centre of the bin
+        for fractioninside in (1.0, 0.75, 0.25):
+            summaryrows: list[dict[str, t.Any]] = []
+            lambdalimits = lambda_bin_edges[0] + np.array([0.0, fractioninside]) * np.diff(lambda_bin_edges)
+            xlow, xhigh = sorted(atspectra.convert_angstroms_to_unit(lambdalimits, xunit))
+            plotspectra.print_spectrum_summary("onebin", dfxy, (xlow, xhigh), xunit, "flux", summaryrows=summaryrows)
+            assert np.isclose(
+                summaryrows[0]["luminosity_erg_per_s"], fractioninside / at.constants.day_to_s, rtol=1e-9, atol=0.0
+            ), (xunit, fractioninside)
+            # the luminosity of the part is the fraction times the energy of the one packet. Thus its relative noise is
+            # the relative noise of one packet. The old code divided it by sqrt(fraction)
+            assert summaryrows[0]["packet_count"] == 1, (xunit, fractioninside)
+            assert np.isclose(summaryrows[0]["relnoise_luminosity"], 1.0, rtol=1e-9, atol=0.0), (xunit, fractioninside)
+
+        # the photon energy changed with the x axis, thus the photon rate of the one bin was different on each axis
+        dfphotons = atspectra.get_dfspectrum_x_y_with_units(
+            dfspectrum, xunit=xunit, yvariable="photoncount", fluxdistance_mpc=1.0
+        ).collect()
+        assert np.isclose(dfphotons["y"].item() * dfphotons["delta_x"].item(), photonrate, rtol=1e-12, atol=0.0), xunit
+
+        dfseries = atspectra.get_xy_spectrum(
+            dfspectrum["f_lambda"].to_numpy(),
+            dfspectrum["lambda_angstroms"].to_numpy(),
+            arraydeltalambda=dfspectrum["delta_lambda"].to_numpy(),
+            xunit=xunit,
+            yvariable="flux",
+            fluxdistance_mpc=1.0,
+        ).collect()
+        assert np.isclose(dfseries["x"].item(), dfxy["x"].item(), rtol=1e-12, atol=0.0), xunit
+        assert np.isclose(dfseries["y"].item(), dfxy["y"].item(), rtol=1e-12, atol=0.0), xunit
+
+
+def test_summary_counts_no_packet_of_a_bin_outside_the_axis_limits() -> None:
+    """Axis limits on two bin edges give the packet count of the one bin between them, on each x axis.
+
+    The conversion of a limit to a wavelength and back left a part of approximately 1e-12 Å of the next bin. The count
+    then took all the packets of that bin, e.g. 1100 and not 100 on an axis in MeV.
+    """
+    lambda_bin_edges = np.array([4000.0, 5000.0, 6000.0, 7000.0])
+    dfbins = atspectra.get_binned_lambda_frame(lambda_bin_edges).with_columns(
+        f_lambda=pl.lit(1e-15), packetcount=pl.Series([10, 100, 1000]), relnoise=pl.lit(0.1)
+    )
+    for xunit in ("angstrom", "nm", "hz", "ev", "kev", "mev"):
+        dfxy = atspectra.get_dfspectrum_x_y_with_units(
+            dfbins, xunit=xunit, yvariable="flux", fluxdistance_mpc=1.0
+        ).collect()
+        xlow, xhigh = sorted(atspectra.convert_angstroms_to_unit(lambda_bin_edges[1:3], xunit))
+        summaryrows: list[dict[str, t.Any]] = []
+        plotspectra.print_spectrum_summary("threebins", dfxy, (xlow, xhigh), xunit, "flux", summaryrows=summaryrows)
+        assert summaryrows[0]["packet_count"] == 100, xunit
 
 
 # The comoving escape time of a packet is sqrt(t_esc^2 - r^2 / c^2), with its escape radius r = beta c t_esc.
@@ -2050,9 +2218,12 @@ def test_plotspectra_emission_draws_the_bins_around_a_narrow_x_range(tmp_path: P
 def test_plotspectra_emission_takes_an_x_unit_other_than_angstroms(
     mockgetcontributions: mock.MagicMock, tmp_path: Path
 ) -> None:
-    """The check for an empty x range must not compare the limits in keV with bins in Angstroms."""
-    contribution_list: list[atspectra.FluxContributionTuple] = []
-    mockgetcontributions.return_value = (contribution_list, np.ones(3), np.array([0.01, 0.02, 0.03]))
+    """The check for an empty x range must not compare the limits in keV with bins in Angstroms.
+
+    The bins of deltax are at gamma-ray wavelengths, thus their values in Angstroms are outside the keV limits. The
+    bins of spec.out at 600 Å are inside them, and the test then missed the defect.
+    """
+    mockgetcontributions.side_effect = get_packet_contributions_with_no_series
 
     at.spectra.plot(
         argsraw=[],
@@ -2065,6 +2236,7 @@ def test_plotspectra_emission_takes_an_x_unit_other_than_angstroms(
         xunit="kev",
         xmin=100.0,
         xmax=2000.0,
+        deltax=100.0,
     )
 
     assert (tmp_path / "gamma.pdf").is_file()
@@ -3550,10 +3722,19 @@ def test_plotspectra_showtime_of_multispecplot_stays_inside_each_panel(tmp_path:
         assert timetext.get_position() == (0.03, 0.97)
 
 
-def test_deltax_refuses_a_bin_edge_at_or_below_zero() -> None:
-    """A bin edge at or below zero gives a negative wavelength, thus one bin would hold all the packets below it."""
+def test_bin_widths_refuse_a_bin_edge_at_or_below_zero() -> None:
+    """A bin edge at or below zero gives a negative wavelength or frequency, thus the bin holds the incorrect packets.
+
+    With --deltalambda, the first bin of a gamma-ray spectrum got a negative frequency. An energy axis then dropped
+    that bin, and the bin held 41 % of the flux of the test model.
+    """
     with pytest.raises(ValueError, match="above half a bin width"):
         atspectra.get_lambda_bin_edges(0.0, 1e15, 1e14, None, None, "hz", modelpath)
+    # 3100 keV is 0.004 Å, thus a bin of 0.01 Å with its centre there has an edge below zero
+    with pytest.raises(ValueError, match="above half a bin width"):
+        atspectra.get_lambda_bin_edges(62.0, 3100.0, None, None, 0.01, "kev", modelpath)
+    with pytest.raises(ValueError, match="must be above zero"):
+        atspectra.get_binned_lambda_frame(np.array([0.0, 0.009, 0.019]))
 
 
 def test_shell_groupby_with_no_model_gives_the_error_of_the_emission_plot(
@@ -3671,8 +3852,9 @@ def test_summary_table_agrees_with_the_summary_lines(
 ) -> None:
     """The table _summary of --write_data gives the numbers of each summary line, thus an agent need not parse the line.
 
-    The luminosity must also agree with 4π (1 Mpc)² times the trapezoid integral of f_λ in the table of the spectrum. A
-    reference spectrum has no packets, thus its row has no noise.
+    The luminosity must also agree with 4π (1 Mpc)² times the sum of f_λ Δλ in the table of the spectrum. The table had
+    no bin widths, thus a reader could not get the luminosity again. A reference spectrum has no packets, thus its row
+    has no noise.
     """
     plotspectra.main(
         argsraw=[],
@@ -3722,13 +3904,18 @@ def test_summary_table_agrees_with_the_summary_lines(
     dfspectrumtable = read_data_file(tmp_path / "spec.txt")
     # the table of a spectrum from packets gives the noise of each bin also without --shownoise
     assert "flux_relnoise.TEST MODEL" in dfspectrumtable.columns
-    dfspectrum = dfspectrumtable.filter(
-        pl.col("lambda_angstroms").is_between(modelrow["lambda_min_angstroms"], modelrow["lambda_max_angstroms"])
+    lambdas = dfspectrumtable["lambda_angstroms"].to_numpy()
+    halfwidths = 0.5 * dfspectrumtable["delta_lambda_angstroms"].to_numpy()
+    # the summary takes the part of each end bin inside the axis limits
+    widthsinside = np.clip(
+        np.minimum(lambdas + halfwidths, modelrow["lambda_max_angstroms"])
+        - np.maximum(lambdas - halfwidths, modelrow["lambda_min_angstroms"]),
+        0.0,
+        None,
     )
-    integral = np.trapezoid(dfspectrum["f_lambda.TEST MODEL"], dfspectrum["lambda_angstroms"])
-    # the summary also takes the part of the end bins up to the axis limits, which this integral leaves out
+    flux = float(np.sum(dfspectrumtable["f_lambda.TEST MODEL"].to_numpy() * widthsinside))
     assert np.isclose(
-        4 * math.pi * at.constants.megaparsec_to_cm**2 * integral, modelrow["luminosity_erg_per_s"], rtol=0.02
+        4 * math.pi * at.constants.megaparsec_to_cm**2 * flux, modelrow["luminosity_erg_per_s"], rtol=1e-6, atol=0.0
     )
 
 

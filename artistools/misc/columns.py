@@ -29,6 +29,11 @@ SPECTRUM_YVARIABLES: t.Final = (
 COLUMN_FAMILIES: t.Final[tuple[tuple[str, str, str | None], ...]] = (
     # the spectra of plotspectra and the other spectra
     ("lambda_angstroms", "the wavelength, in the rest frame of the source for an emergent spectrum", "Å"),
+    (
+        "delta_lambda_angstroms",
+        "the width of the wavelength bin of the packets, thus f_lambda times this width is the flux of the bin",
+        "Å",
+    ),
     ("x_plotted_(\\w+)", "the plotted horizontal value: the rest-frame wavelength, frequency, or photon energy", "{0}"),
     ("x_(lower|upper)_(\\w+)", "the {0} edge of the bin of the plotted horizontal value", "{1}"),
     ("f_lambda(\\..+)?", "the flux per unit wavelength at 1 Mpc", "erg/s/cm^2/Å"),
