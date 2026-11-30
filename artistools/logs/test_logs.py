@@ -422,7 +422,8 @@ def test_logsummary_cell_reads_the_rank_of_the_cell_in_each_run(
     assert "300.slurm has no modelgridrankassignments.out" in captured.err
     assert read_data_file(io.StringIO(captured.out))["count"].item() == 1
 
-    # a copy of the model left out 400.slurm, and the cells then had no layout and no logs in that folder
+    # sn3d divides the non-empty cells among the ranks, and the archive holds no modelgridrankassignments.out. Thus the
+    # blocks of the rank count of 400.slurm can give the wrong rank of a cell, and the summary leaves out that folder
     write_log_archive(
         modelfolder / "logfiles.tar.zst",
         {
@@ -432,7 +433,9 @@ def test_logsummary_cell_reads_the_rank_of_the_cell_in_each_run(
         },
     )
     artistools.__main__.main(argsraw=["logsummary", str(modelfolder), "-modelgridindex", "999", "--quiet"])
-    assert read_data_file(io.StringIO(capsys.readouterr().out))["count"].item() == 2
+    captured = capsys.readouterr()
+    assert read_data_file(io.StringIO(captured.out))["count"].item() == 1
+    assert "400.slurm is only in logfiles.tar.zst, which holds no modelgridrankassignments.out" in captured.err
 
 
 def test_logsummary_log_that_cannot_be_read_is_not_a_copy(tmp_path: Path) -> None:

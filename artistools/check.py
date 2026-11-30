@@ -40,10 +40,13 @@ from artistools.lightcurve import find_lightcurve_file
 from artistools.lightcurve import get_katz_integral
 from artistools.lightcurve import scan_lightcurve
 from artistools.lightcurve import scan_lightcurve_from_packets
+from artistools.logs import get_archived_log_folder
 from artistools.logs import get_folder_log_ranks
 from artistools.logs import get_log_summary
 from artistools.logs import get_logfiles
 from artistools.logs import get_logged_rank_count
+from artistools.logs import get_logs_with_archive
+from artistools.logs import LOG_ARCHIVE_NAME
 from artistools.misc import addarg_modelpath
 from artistools.misc import addarg_table_output
 from artistools.misc import exit_with_error
@@ -102,17 +105,23 @@ def get_names_text(names: Sequence[str]) -> str:
 
 
 def check_log_messages(modelpath: Path) -> tuple[str, str]:
-    """Count the errors and the warnings in the rank-0 log of each run folder, and return the status and the detail."""
-    logfiles = get_logfiles(modelpath, ranks=[0])
-    if not logfiles:
-        return "not checked", "the model folder and its subfolders hold no rank-0 log (output_0-0.txt)"
+    """Count the errors and the warnings in the rank-0 log of each run folder, and return the status and the detail.
 
-    dfkinds = get_log_summary(logfiles)
+    The logs are the logs of `artistools logsummary --ranks 0`, also in logfiles.tar.zst.
+    """
+    logfiles, archivedlogs = get_logs_with_archive(modelpath, [0])
+    if not logfiles and not archivedlogs:
+        return "not checked", f"the model folder, its subfolders, and {LOG_ARCHIVE_NAME} hold no rank-0 log"
+
+    dfkinds = get_log_summary(logfiles, modelpath / LOG_ARCHIVE_NAME, archivedlogs)
     errorcount = int(dfkinds.filter(pl.col("level") == "error")["count"].sum())
     warningcount = int(dfkinds.filter(pl.col("level") == "warning")["count"].sum())
-    runnames = get_names_text([get_runname(modelpath, logfile.parent) for logfile in logfiles])
+    logfolders = [logfile.parent for logfile in logfiles] + [
+        get_archived_log_folder(modelpath, logname) for logname in archivedlogs
+    ]
+    runnames = get_names_text([get_runname(modelpath, folder) for folder in logfolders])
     detail = (
-        f"the rank-0 logs of {len(logfiles)} run folders ({runnames}) hold {errorcount} errors and {warningcount}"
+        f"the rank-0 logs of {len(logfolders)} run folders ({runnames}) hold {errorcount} errors and {warningcount}"
         f" warnings of {dfkinds.height} kinds"
     )
     if dfkinds.height > 0:

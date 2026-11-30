@@ -341,3 +341,27 @@ def test_check_names_the_missing_input_files_and_the_leftover_files(tmp_path: Pa
     status, detail = check_caches(tmp_path)
     assert status == "warning"
     assert "1 leftover files of conversions that stopped" in detail
+
+
+def test_check_log_messages_reads_the_archived_rank0_logs(
+    tmp_path: Path, write_log_archive: Callable[[Path, dict[str, str]], None]
+) -> None:
+    """The check gave "ok" for the rank-0 logs on disk, but `logsummary --ranks 0` gave an error from the archive.
+
+    A copy of a model can leave out a job folder and keep logfiles.tar.zst.
+    """
+    from artistools.check import check_log_messages
+
+    header = "timestep 0: time before update grid 0.1 (tstart + tdelta/2) 2.0 days\n"
+    modelfolder = tmp_path / "model"
+    (modelfolder / "job_from_ts0000").mkdir(parents=True)
+    (modelfolder / "job_from_ts0000" / "output_0-0.txt").write_text(
+        f"{header}[warning] cell 5 is cold\n", encoding="utf-8"
+    )
+    write_log_archive(
+        modelfolder / "logfiles.tar.zst", {"job_from_ts0010/output_0-0.txt": f"{header}[error] cell 3 has no matter\n"}
+    )
+
+    status, detail = check_log_messages(modelfolder)
+    assert status == "error"
+    assert "the rank-0 logs of 2 run folders (job_from_ts0000, job_from_ts0010) hold 1 errors and 1 warnings" in detail

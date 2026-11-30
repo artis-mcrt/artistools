@@ -202,6 +202,11 @@ def get_archived_log_names(modelpath: Path) -> tuple[dict[Path, dict[int, str]],
         return {}, {}
 
 
+def get_archived_log_folder(modelpath: Path, logname: str) -> Path:
+    """Return the job folder of an archived log, e.g. job_from_ts0010 of ./job_from_ts0010/output_1-0.txt."""
+    return modelpath / posixpath.dirname(posixpath.normpath(logname))
+
+
 def list_archived_logs(archivepath: Path, modelpath: Path) -> tuple[dict[Path, dict[int, str]], dict[Path, int]]:
     """Return the names and the rank counts of the logs in a log archive, as get_archived_log_names does."""
     lognames: dict[Path, dict[int, str]] = {}
@@ -214,7 +219,7 @@ def list_archived_logs(archivepath: Path, modelpath: Path) -> tuple[dict[Path, d
             if posixpath.isabs(membername) or membername.split("/", maxsplit=1)[0] == "..":
                 continue
             if member.isfile() and (rank := get_log_rank(member.name)) is not None:
-                folder = modelpath / posixpath.dirname(membername)
+                folder = get_archived_log_folder(modelpath, member.name)
                 lognames.setdefault(folder, {})[rank] = member.name
                 if rank == 0 and (rankcount := get_archived_rank_count(archive, member)) is not None:
                     rankcounts[folder] = rankcount
@@ -298,19 +303,24 @@ def get_folder_ranks(
 
     The ranks are the given ranks, the ranks of the cells, or each rank with a log. A folder with no log gives no
     ranks, e.g. the folder of the packets. The rank-0 log gives the number of ranks, and archivedrankcount gives it
-    for a folder that only the archive holds. The cells take the modelgridrankassignments.out of the folder. A folder
-    with no such file takes the blocks of ARTIS for the number of ranks. It does not use the file of the model folder,
-    because that file can come from a later job.
+    for a folder that only the archive holds. The cells take the modelgridrankassignments.out of the folder, because
+    sn3d divides the non-empty cells among the ranks. The archive holds no such file, thus a folder that only the
+    archive holds gives no ranks of the cells. A different folder with no such file takes the blocks of ARTIS for the
+    number of ranks, but not the file of the model folder, which can come from a later job.
     """
     if not folderlogranks:
         return []
     if ranks is not None and cells is None:
         return ranks
     nprocs = get_logged_rank_count(folder)
-    if nprocs is None:
-        nprocs = archivedrankcount
     if cells is None:
-        return get_ranks_of_current_job(folder, folderlogranks, nprocs)
+        return get_ranks_of_current_job(folder, folderlogranks, nprocs if nprocs is not None else archivedrankcount)
+    if not folder.is_dir():
+        print_warning(
+            f"{folder} is only in {LOG_ARCHIVE_NAME}, which holds no modelgridrankassignments.out, thus the ranks of"
+            " the cells are not known, and the summary leaves out the logs of this folder"
+        )
+        return []
     lzrankassignments = scan_rankassignments(folder)
     if lzrankassignments is None and nprocs is None:
         # the logs of the highest ranks can be missing, thus the names of the logs do not give the number of ranks

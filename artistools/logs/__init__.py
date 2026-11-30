@@ -2,6 +2,7 @@
 
 __all__ = ("plot",)
 
+from artistools.logs.core import get_archived_log_folder as get_archived_log_folder
 from artistools.logs.core import get_folder_log_ranks as get_folder_log_ranks
 from artistools.logs.core import get_log_summary as get_log_summary
 from artistools.logs.core import get_logfiles as get_logfiles
