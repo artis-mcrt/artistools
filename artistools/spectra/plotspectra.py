@@ -417,8 +417,8 @@ def print_spectrum_summary(
     the largest point comes from the rows inside the x range, and the integral uses f_lambda and lambda interpolated
     linearly in x at each axis limit. A packet histogram has the columns delta_lambda and delta_x, and its integral is
     the sum of f_lambda delta_lambda over the bins, with the part of the wavelength range of each end bin inside the
-    axis limits. The packet count is the count of all the packets of these bins. The noise of a part of a bin takes
-    its fraction of the packets of the bin.
+    axis limits. The packet count is the count of all the packets of these bins. The part of a bin gives each packet of
+    the bin the weight of that fraction, thus the noise of the part has the relnoise of the bin.
 
     The luminosity is 4 pi (1 Mpc)^2 times the integral of f_lambda at 1 Mpc, thus it does not depend on --distmpc or
     --normalised. The luminosity of the full spectrum needs all the wavelengths, e.g. all the packets, thus the summary
@@ -467,14 +467,9 @@ def print_spectrum_summary(
         gapwidth = float(widthsinside[~hasvalue].sum())
         lambdaends = np.array([lambdalow, lambdahigh])
         method = "sum of f_λ Δλ over the packet bins, with the part of each end bin inside the axis limits"
-        # the noise takes the bins of the luminosity. A part of a bin with the fraction f of its width holds the
-        # fraction f of its packets on average, thus its sqrt(sum(e^2)) decreases by sqrt(f) and its sum(e) by f
-        fractioninside = pl.Series(widthsinside / deltalambdas)
-        dfnoisebins = dfsorted.with_columns(delta_lambda=pl.Series(widthsinside)).filter(fractioninside > 0.0)
-        if "relnoise" in dfnoisebins.columns:
-            dfnoisebins = dfnoisebins.with_columns(
-                relnoise=pl.col("relnoise") / fractioninside.filter(fractioninside > 0.0).sqrt()
-            )
+        # the noise takes the bins of the luminosity. The luminosity of a part of a bin is f sum(e) over all its
+        # packets, thus its noise is f sqrt(sum(e^2)), and the relnoise of the bin does not change
+        dfnoisebins = dfsorted.with_columns(delta_lambda=pl.Series(widthsinside)).filter(pl.col("delta_lambda") > 0.0)
     else:
         # np.interp gives the end value outside the data, thus a limit outside the data is the end of the data
         xlimitsinside = [max(xlow, float(xvalues[0])), min(xhigh, float(xvalues[-1]))]

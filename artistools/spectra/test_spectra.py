@@ -1543,11 +1543,10 @@ def test_packet_bin_keeps_the_packet_flux_in_each_x_unit(patch_scan_packets: Cal
             assert np.isclose(
                 summaryrows[0]["luminosity_erg_per_s"], fractioninside / at.constants.day_to_s, rtol=1e-9, atol=0.0
             ), (xunit, fractioninside)
-            # the noise is sqrt(sum(e^2)) / sum(e) of the packets in the part of the bin. The bin holds one packet
+            # the luminosity of the part is the fraction times the energy of the one packet, thus its relative noise is
+            # the relative noise of one packet. The old code divided it by sqrt(fraction)
             assert summaryrows[0]["packet_count"] == 1, (xunit, fractioninside)
-            assert np.isclose(
-                summaryrows[0]["relnoise_luminosity"], 1.0 / math.sqrt(fractioninside), rtol=1e-9, atol=0.0
-            ), (xunit, fractioninside)
+            assert np.isclose(summaryrows[0]["relnoise_luminosity"], 1.0, rtol=1e-9, atol=0.0), (xunit, fractioninside)
 
         # the photon energy changed with the x axis, thus the photon rate of the one bin was different on each axis
         dfphotons = atspectra.get_dfspectrum_x_y_with_units(
