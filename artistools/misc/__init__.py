@@ -81,6 +81,7 @@ from artistools.misc.commandoutput import resolve_table_outputfile as resolve_ta
 from artistools.misc.commandoutput import write_gif as write_gif
 from artistools.misc.console import add_help_note as add_help_note
 from artistools.misc.console import confirm_deletion as confirm_deletion
+from artistools.misc.console import confirm_overwrite_of_files as confirm_overwrite_of_files
 from artistools.misc.console import exit_with_error as exit_with_error
 from artistools.misc.console import get_help_notes as get_help_notes
 from artistools.misc.console import HELP_NOTE_PREFIX as HELP_NOTE_PREFIX

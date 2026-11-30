@@ -18,6 +18,7 @@ from types import MappingProxyType
 import polars as pl
 
 from artistools.atomic import get_composition_data
+from artistools.atomic import get_elsymbol
 from artistools.atomic import get_ionstring
 from artistools.inputmodel import add_derived_cols_to_modeldata
 from artistools.inputmodel import scan_modeldata
@@ -223,12 +224,15 @@ def get_selection_lines(modelpath: Path) -> list[str]:
 
 
 def get_ion_lines(modelpath: Path) -> list[str]:
-    """Return one line for each element of compositiondata.txt, with its lowest and its top ion."""
+    """Return one line for each element of compositiondata.txt, with its lowest and its top ion, or no ions."""
     dfcomposition = get_composition_data(modelpath)
     lines = ["ions (ARTIS cannot ionise an element above its top ion):"]
+    # ARTIS accepts an element with nions 0, e.g. helium in a kilonova model, and its ion stages are then 0
     lines.extend(
-        f"  {get_ionstring(z, lowest)} to {get_ionstring(z, top)}"
-        for z, lowest, top in dfcomposition.select("Z", "lowermost_ion_stage", "uppermost_ion_stage").iter_rows()
+        f"  {get_elsymbol(z)}: no ions" if nions <= 0 else f"  {get_ionstring(z, lowest)} to {get_ionstring(z, top)}"
+        for z, nions, lowest, top in dfcomposition.select(
+            "Z", "nions", "lowermost_ion_stage", "uppermost_ion_stage"
+        ).iter_rows()
     )
     return lines
 
