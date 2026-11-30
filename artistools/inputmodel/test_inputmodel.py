@@ -3129,13 +3129,15 @@ def map_grid_with_donor(
     bs_thr: float = 0.5,
     dfgridcontributions: pl.DataFrame | None = None,
     dfdonorcontributions: pl.DataFrame | None = None,
+    emptydonor: bool = False,
 ) -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame | None]:
-    """Return the cells, the element abundances, and the particle contributions of a 2x2x2 grid with a donor model.
+    """Return the cells, the abundances, and the particle contributions of a 2x2x2 grid with a model of --replacedyn.
 
-    map_to_artis mixes the grid with the donor. Each cell of the grid holds He4 and Zn56 with mass fractions of 0.5.
-    The donor holds He4 with 0.75, and its element table gives O with 0.25. Each cell of the donor has the density of
-    the grid. Thus the weight of the donor in a cell is the bin state of the cell. dfdonorcontributions gives the
-    gridcontributions.txt of the donor, with the cell ids of the grid.
+    map_to_artis mixes the grid with the model of --replacedyn. Each cell of the grid holds He4 and Zn56 with mass
+    fractions of 0.5. The model of --replacedyn holds He4 with 0.75, and its element abundances give O with 0.25. Each
+    of its cells has the density of the grid, thus its weight in a cell is the bin state of the cell. If emptydonor is
+    true, each of its cells is empty. dfdonorcontributions gives its gridcontributions.txt, with the cell ids of the
+    grid.
     """
     from artistools.constants import C_cm_per_s
     from artistools.inputmodel.from_e2e_model import map_to_artis
@@ -3145,12 +3147,14 @@ def map_grid_with_donor(
     vmax_on_c = 0.4
     dims = np.array([2, 2, 2])
     ncells = int(dims.prod())
-    # a Float32 value, thus the donor file holds the same density
+    # a Float32 value, thus the model.txt of the model of --replacedyn holds the same density
     rho = 2.0**-33
     lzdonor, donormeta = get_empty_3d_model(2, vmax_on_c * C_cm_per_s, t_model_init_s / day_to_s)
     donorfolder = tmp_path / "donor"
     at.inputmodel.save_modeldata(
-        lzdonor.collect().with_columns(rho=pl.lit(rho), q=pl.lit(1e13), Ye=pl.lit(0.3), X_He4=pl.lit(0.75)),
+        lzdonor.collect().with_columns(
+            rho=pl.lit(0.0 if emptydonor else rho), q=pl.lit(1e13), Ye=pl.lit(0.3), X_He4=pl.lit(0.75)
+        ),
         modelmeta=donormeta,
         outpath=donorfolder,
         dfelabundances=pl.DataFrame({
@@ -3198,9 +3202,9 @@ def map_grid_with_donor(
 
 @pytest.mark.parametrize("donorformatversion", [1, 2])
 def test_from_e2e_model_interpolation_keeps_the_elements_of_the_donor(tmp_path: Path, donorformatversion: int) -> None:
-    """The interpolation with the donor of --replacedyn keeps an element of the donor that has no nuclide column.
+    """The interpolation with the model of --replacedyn keeps an element of that model that has no nuclide column.
 
-    The element mass fractions came from the nuclide columns alone, thus the output lost the oxygen of the donor. The
+    The element mass fractions came from the nuclide columns alone, thus the output lost the oxygen of that model. The
     normalisation of the nuclide columns to a sum of 1 then gave the mass of the oxygen to the other nuclides.
     """
     dfmodel, dfelabundances, _ = map_grid_with_donor(tmp_path, donorformatversion, interpolate=True)
@@ -3214,14 +3218,39 @@ def test_from_e2e_model_interpolation_keeps_the_elements_of_the_donor(tmp_path: 
     np.testing.assert_allclose(dfmodel["X_Zn56"], 0.5 * (1.0 - donorweight), rtol=1e-6)
 
 
+def test_from_e2e_model_mix_keeps_an_element_where_the_dynamical_ejecta_have_no_value() -> None:
+    """An element of this model stays in a cell where the model of --replacedyn is empty and has a null value.
+
+    The element mix multiplied the null by the weight 0, which gives a null. The writer then gave the cell a mass
+    fraction of 0.
+    """
+    from artistools.inputmodel.from_e2e_model import mix_composition
+
+    dfmodel = pl.DataFrame({
+        "inputcellid": [1, 2],
+        "rho": [1.0, 1.0],
+        "beta_3D": [0.5, 0.0],
+        "beta_2D": [0.5, 1.0],
+        "X_He4": [1.0, 1.0],
+    })
+    dfelabundances = pl.DataFrame({"inputcellid": [1, 2], "X_He": [1.0, 1.0]})
+    dyn_model = pl.DataFrame({"inputcellid": [1, 2], "rho": [1.0, 0.0], "X_He4": [1.0, 0.0]})
+    # the second cell of the model of --replacedyn is empty, and its element abundances hold a null there
+    dyn_abunds = pl.DataFrame({"inputcellid": [1, 2], "X_He": [1.0, None]})
+
+    _, dfabundances = mix_composition(dfmodel, dfelabundances, dyn_model, dyn_abunds)
+
+    assert dfabundances["X_He"].to_list() == pytest.approx([1.0, 1.0])
+
+
 @pytest.mark.parametrize("donorformatversion", [1, 2])
 def test_from_e2e_model_replacedyn_gives_the_cells_the_particles_of_the_donor(
     tmp_path: Path, donorformatversion: int, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A cell with material of the donor of --replacedyn gets the particle contributions of the donor.
+    """A cell with material of the model of --replacedyn gets the particle contributions of that model.
 
     gridcontributions.txt kept the tracers of the e2e model in each cell. Thus the network comparison read the
-    trajectories of the e2e model for a cell that held the material of the donor.
+    trajectories of the e2e model for a cell that held the material of the model of --replacedyn.
     """
     cellids = list(range(1, len(DONOR_TEST_BIN_STATES) + 1))
 
@@ -3273,7 +3302,7 @@ def test_from_e2e_model_replacedyn_gives_the_cells_the_particles_of_the_donor(
     assert dfwithnodonormap is None
     assert "has no gridcontributions.txt" in capsys.readouterr().err
 
-    # a threshold at the highest bin state replaces no cell, thus the particle map of the grid stays valid
+    # a threshold at the highest bin state replaces no cell, thus the particle contributions of the grid stay valid
     _, _, dfnocellreplaced = map_grid_with_donor(
         tmp_path / "nocellreplaced",
         donorformatversion,
@@ -3284,31 +3313,51 @@ def test_from_e2e_model_replacedyn_gives_the_cells_the_particles_of_the_donor(
     assert dfnocellreplaced is not None
     pltest.assert_frame_equal(dfnocellreplaced, dfgridcontributions)
 
+    # the empty model of --replacedyn makes each replaced cell empty, thus such a cell keeps no particle
+    _, _, dfemptiedcells = map_grid_with_donor(
+        tmp_path / "emptiedcells",
+        donorformatversion,
+        interpolate=False,
+        dfgridcontributions=dfgridcontributions,
+        emptydonor=True,
+    )
+    replacedcellids = [
+        cellid for cellid, binstate in zip(cellids, DONOR_TEST_BIN_STATES, strict=True) if binstate > 0.5
+    ]
+    assert dfemptiedcells is not None
+    pltest.assert_frame_equal(dfemptiedcells, dfgridcontributions.filter(~pl.col("cellindex").is_in(replacedcellids)))
 
-def test_from_e2e_model_mixed_particle_map_excludes_the_missing_particles() -> None:
-    """The mixed particle map of --replacedyn gives frac_of_cellmass the sum 1 over the particles with data.
 
-    The mix took the mean of frac_of_cellmass in the two maps. A donor cell with no particle data then gave a sum of
-    0.5 in a cell with equal masses. A donor cell with a missing particle gave its other particle too much weight.
+@pytest.mark.parametrize("firstcellid", [0, 1])
+def test_from_e2e_model_mixed_particle_contributions_give_the_mixed_composition(firstcellid: int) -> None:
+    """The particle contributions of --replacedyn --interpolate give the mixed composition of the two models.
+
+    The composition of a cell from its particles uses frac_of_cellmass as the weights, thus the mix takes the
+    mass-weighted mean. A normalisation over the particles with data gave a different composition if a particle of the
+    model of --replacedyn had no data. Cell ids from 0 gave two source cells the same id.
     """
     from artistools.inputmodel.from_e2e_model import mix_gridcontributions
 
-    dfgridcontributions = pl.DataFrame({"particleid": [2, 2], "cellindex": [1, 2], "frac_of_cellmass": [1.0, 1.0]})
-    # particle 5002 has no abundance data. It holds half of cell 1 of the donor and all of cell 2
+    cellids = [firstcellid, firstcellid + 1]
+    dfgridcontributions = pl.DataFrame({"particleid": [2, 2], "cellindex": cellids, "frac_of_cellmass": [1.0, 1.0]})
+    # particle 5002 has no abundance data. It holds half of the first cell of the model of --replacedyn and all of
+    # the second cell
     dyn_gridcontributions = pl.DataFrame({
         "particleid": [5002, 5003, 5002],
-        "cellindex": [1, 1, 2],
+        "cellindex": [cellids[0], cellids[0], cellids[1]],
         "frac_of_cellmass": [0.0, 1.0, 0.0],
         "frac_of_cellmass_includemissing": [0.5, 0.5, 1.0],
     })
-    dfcellmasses = pl.DataFrame({"inputcellid": [1, 2], "mass_g": [1.0, 1.0], "dyn_mass_g": [1.0, 3.0]})
+    dfcellmasses = pl.DataFrame({"inputcellid": cellids, "mass_g": [1.0, 1.0], "dyn_mass_g": [1.0, 3.0]})
 
     dfmixed = mix_gridcontributions(dfgridcontributions, dyn_gridcontributions, dfcellmasses)
 
+    # the weights of the two models are 1/2 and 1/2 in the first cell, and 1/4 and 3/4 in the second cell. The model
+    # of --replacedyn has no composition in the second cell, thus the mixed composition of that cell has the sum 1/4
     dfexpected = pl.DataFrame({
         "particleid": [2, 5002, 5003, 2, 5002],
-        "cellindex": [1, 1, 1, 2, 2],
-        "frac_of_cellmass": [2.0 / 3.0, 0.0, 1.0 / 3.0, 1.0, 0.0],
+        "cellindex": [cellids[0], cellids[0], cellids[0], cellids[1], cellids[1]],
+        "frac_of_cellmass": [0.5, 0.0, 0.5, 0.25, 0.0],
         "frac_of_cellmass_includemissing": [0.5, 0.25, 0.25, 0.25, 0.75],
     })
     pltest.assert_frame_equal(dfmixed, dfexpected, check_dtypes=False, rel_tol=1e-10)
@@ -3512,6 +3561,11 @@ def test_from_e2e_model_integrates_the_heating_to_the_model_time(
     write_dat(datpath, [0.0, 0.3, 0.7, 0.9])
     with pytest.raises(ValueError, match="has an interval with no data"):
         get_q(datpath)
+
+    # a single network time at T gives an interval of zero width. The interpolation then read a second network time,
+    # which did not exist
+    write_dat(datpath, [1.0])
+    np.testing.assert_allclose(get_q(datpath), 0.0)
 
 
 def test_maptogrid_keeps_the_mirror_symmetry_of_the_particles(tmp_path: Path) -> None:
