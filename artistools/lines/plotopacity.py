@@ -23,6 +23,7 @@ from artistools.lines.core import get_cell_batches
 from artistools.lines.core import get_cell_estimators
 from artistools.lines.core import get_excitation_temperature_column
 from artistools.lines.core import get_expansion_opacities
+from artistools.lines.core import get_expopac_bin_edges
 from artistools.lines.core import get_expopac_grid
 from artistools.lines.core import get_lambda_bin_edges
 from artistools.lines.core import get_opacity_atomic_data
@@ -77,7 +78,7 @@ if t.TYPE_CHECKING:
     import matplotlib.typing as mplt
     import numpy.typing as npt
 
-# the width of a bin in Angstroms for a model with no rpkt.h. ARTIS used this width in 2026
+# the width of a bin in Angstroms for a model with no ARTIS grid in rpkt.h or rpkt.cc. ARTIS used this width in 2026
 DEFAULT_DELTALAMBDA: t.Final = 20.0
 
 # the line style of each capped opacity, in the order of the caps. The expansion opacity and an opacity capped at 1
@@ -180,7 +181,7 @@ def get_massweighted_opacities(
         if planckrange is None:
             continue
         dfplanckmean = get_planck_mean_opacities(
-            dfbinnedopacities.filter(pl.col("lambda_angstroms_bin_mid").is_between(*planckrange))
+            dfbinnedopacities.filter(pl.col("lambda_angstroms_bin_mid").is_between(*planckrange)), deltalambda
         )
         planckmean_times_mass += dfplanckmean.select(pl.col("planckmean_opacity").dot(pl.col("mass_g"))).item()
         planckmass += dfplanckmean.select(pl.col("mass_g").sum()).item()
@@ -273,19 +274,27 @@ def get_computed_bin_edges(
 ) -> tuple[list[float], float]:
     """Return the edges of the bins that the plot needs, and the width of a bin.
 
-    The bins lie on the grid of rpkt.h of the model. The command calculates only the bins of the plot range, and one bin
-    more than half the window of the moving average at each end. Each moving average of the plot then takes the same
-    bins as a calculation of the full grid. A model with no rpkt.h takes bins from xmin, with a width of 20 Angstroms.
+    The bins lie on the ARTIS grid of rpkt.h or rpkt.cc of the model. The command calculates only the bins of the plot
+    range, and one bin more than half the window of the moving average at each end. Each moving average of the plot
+    then takes the same bins as a calculation of the full grid. A model with no ARTIS grid takes bins from xmin, with a
+    width of 20 Angstroms.
     """
     grid = get_expopac_grid(modelpath)
     if deltalambda is None:
         deltalambda = DEFAULT_DELTALAMBDA if grid is None else grid[2]
         if grid is None:
-            print_warning(f"{modelpath} has no artis/rpkt.h, thus each bin takes a width of {deltalambda:g} Angstroms")
+            print_warning(
+                f"{modelpath} has no expopac constants in artis/rpkt.h or artis/rpkt.cc, thus each bin takes a width"
+                f" of {deltalambda:g} Angstroms"
+            )
     marginbins = get_window_bins(movingaveragewidth, deltalambda) // 2 + 1 if movingaveragewidth > 0.0 else 0
     lower, upper = xmin - marginbins * deltalambda, xmax + marginbins * deltalambda
     gridmin, gridmax = (lower, upper) if grid is None else grid[:2]
-    gridlowers = get_lambda_bin_edges(gridmin, gridmax, deltalambda)[:-1]
+    gridlowers = (
+        get_lambda_bin_edges(gridmin, gridmax, deltalambda)
+        if grid is None
+        else get_expopac_bin_edges(gridmin, gridmax, deltalambda)
+    )[:-1]
     lowers = (
         df_filter_minmax_bracketed(pl.DataFrame({"lower": gridlowers}), "lower", lower, upper)
         .collect()
@@ -293,15 +302,10 @@ def get_computed_bin_edges(
         .to_list()
     )
     if not lowers or lowers[0] >= xmax or lowers[-1] + deltalambda <= xmin:
-        msg = (
-            f"The grid of rpkt.h, {gridmin:g} to {gridmax:g} Angstroms, holds no bin from {xmin:g} to {xmax:g}"
-            " Angstroms"
-        )
+        msg = f"The ARTIS grid, {gridmin:g} to {gridmax:g} Angstroms, holds no bin from {xmin:g} to {xmax:g} Angstroms"
         raise ValueError(msg)
     edges = [*lowers, lowers[-1] + deltalambda]
-    gridtext = (
-        "" if grid is None else f" of the {len(gridlowers)} bins of rpkt.h from {gridmin:g} to {gridmax:g} Angstroms"
-    )
+    gridtext = "" if grid is None else f" of the {len(gridlowers)} ARTIS bins from {gridmin:g} to {gridmax:g} Angstroms"
     print_detail(
         f"{len(lowers)} wavelength bins of {deltalambda:g} Angstroms from {edges[0]:g} to {edges[-1]:g}"
         f" Angstroms{gridtext}"
@@ -657,8 +661,8 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         type=float,
         default=None,
         help=(
-            "Wavelength bin width in Angstroms. The default is expopac_deltalambda of artis/rpkt.h in the model"
-            f" folder, or {DEFAULT_DELTALAMBDA:g} if the model has no rpkt.h"
+            "Wavelength bin width in Angstroms. The default is expopac_deltalambda of artis/rpkt.h or"
+            f" artis/rpkt.cc in the model folder, or {DEFAULT_DELTALAMBDA:g} if the model has no such value"
         ),
     )
     parser.add_argument(

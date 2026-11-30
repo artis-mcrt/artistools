@@ -4260,7 +4260,7 @@ def test_column_description_lines_give_the_meaning_and_the_unit_of_each_known_co
         ),
         (
             "column linebinned_cap1_cm2_per_g: the line-binned opacity with each Sobolev optical depth capped at 1,"
-            " as the mass-weighted mean or median of the cells (--cellaverage) [cm^2/g]"
+            " of one cell or as the mass-weighted mean or median of the cells (--cellaverage) [cm^2/g]"
         ),
     ]
 

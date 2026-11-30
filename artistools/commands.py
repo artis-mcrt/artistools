@@ -284,8 +284,17 @@ subcommandtree: CommandTree = {
     "ejectaopacity": CommandSpec(
         "lines.ejectaopacity",
         helptext="Compute the opacities of the ejecta.",
-        note="This gives the binned expansion opacities and the Planck-mean opacities.",
-        examples=(("--modelpath . -t 300", "the opacities of the ejecta at 300 days"),),
+        note=(
+            "This gives the binned expansion opacities and the Planck-mean opacities. With -o, it writes them to"
+            " space-separated text files."
+        ),
+        examples=(
+            ("--modelpath . -t 300", "the opacities of the ejecta at 300 days"),
+            (
+                "--modelpath . -t 260,300 --show-binned-opacities -o opacities",
+                "the text files of the opacities of each cell at 260 and 300 days",
+            ),
+        ),
     ),
     "exportmassfractions": CommandSpec(
         "estimators.exportmassfractions",

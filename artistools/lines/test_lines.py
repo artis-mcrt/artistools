@@ -34,6 +34,87 @@ def test_ejectaopacity(capsys: pytest.CaptureFixture[str]) -> None:
     assert np.isclose(float(planckmeanline.split(":")[1].split()[0]), 13.21, rtol=1e-3)
 
 
+def test_ejectaopacity_writes_the_tables_of_each_timestep(tmp_path: Path) -> None:
+    """With -o, the command writes the Planck means of the cells and the binned opacities of each timestep.
+
+    The Planck mean of the one cell at timestep 40 agrees with the reference value of test_ejectaopacity. The binned
+    file holds one row for each cell and bin, with the edges of each bin.
+    """
+    at.lines.ejectaopacity.main(
+        argsraw=[str(modelpath), "--timestep", "39,40", "-xmin", "3000", "-xmax", "4000", "-deltalambda", "10"],
+        show_binned_opacities=True,
+        outputfile=tmp_path,
+    )
+
+    def read_table(filename: str) -> pl.DataFrame:
+        return pl.read_csv(tmp_path / filename, separator=" ", comment_prefix="#")
+
+    dfmassweighted = read_table("ejectaopacity_planckmean.txt")
+    dfcells = read_table("ejectaopacity_planckmean_cells.txt")
+    assert dfmassweighted["timestep"].to_list() == [39, 40]
+    assert dfcells["timestep"].to_list() == [39, 40]
+    planckmean_ts40 = dfmassweighted.filter(pl.col("timestep") == 40)["planckmean_exopac_cm2_per_g"].item()
+    assert np.isclose(planckmean_ts40, 13.21, rtol=1e-3)
+    # the model has one cell, thus the mean over the cells is the value of that cell
+    assert np.allclose(dfcells["planckmean_exopac_cm2_per_g"], dfmassweighted["planckmean_exopac_cm2_per_g"])
+    assert dfcells["planck_fraction_in_range"].is_between(0.0, 1.0).all()
+
+    time_days = at.get_timestep_times(modelpath)[40]
+    dfbinned = read_table(f"ejectaopacity_binned_ts40_{time_days:.3f}d.txt")
+    assert dfbinned.height == 100
+    assert dfbinned["lambda_angstroms_lower"].to_list() == pytest.approx([3000.0 + 10.0 * i for i in range(100)])
+    assert dfbinned["lambda_angstroms_upper"][-1] == pytest.approx(4000.0)
+    assert (dfbinned["linebinned_cm2_per_g"] >= dfbinned["linebinned_cap1_cm2_per_g"]).all()
+    commentlines = (tmp_path / "ejectaopacity_planckmean.txt").read_text(encoding="utf-8").splitlines()
+    assert any(line.startswith("# column planckmean_exopac_cm2_per_g:") for line in commentlines)
+
+
+def test_expopac_grid_comes_from_rpkt_cc_with_the_bins_of_artis(tmp_path: Path) -> None:
+    """A model with the expopac constants in rpkt.cc and not in rpkt.h takes the grid of rpkt.cc.
+
+    ARTIS truncates the number of bins, thus the grid of 534.5 to 35000 Angstroms in bins of 35.5 Angstroms has 970
+    bins, and the last bin ends at 34969.5 Angstroms.
+    """
+    (tmp_path / "artis").mkdir()
+    (tmp_path / "artis" / "rpkt.h").write_text("#pragma once\n", encoding="utf-8")
+    (tmp_path / "artis" / "rpkt.cc").write_text(
+        "constexpr float expopac_lambdamin = 534.5;\n"
+        "constexpr float expopac_lambdamax = 35000.;\n"
+        "constexpr float expopac_deltalambda = 35.5;\n",
+        encoding="utf-8",
+    )
+    grid = at.lines.core.get_expopac_grid(tmp_path)
+    assert grid == (534.5, 35000.0, 35.5)
+    edges = at.lines.core.get_expopac_bin_edges(*grid)
+    assert len(edges) - 1 == 970
+    assert edges[-1] == pytest.approx(34969.5)
+    assert at.lines.ejectaopacity.get_bin_edges(tmp_path, None, None, None) == edges
+
+
+def test_planck_fraction_in_range_is_one_for_bins_that_hold_the_planck_function() -> None:
+    """The bins from 100 to 10^6 Angstroms hold all of the Planck function at 5000 K, and 1000 to 2000 Angstroms not.
+
+    At 5000 K, B_lambda has its peak at 5800 Angstroms.
+    """
+    deltalambda = 10.0
+    lambda_mids = np.arange(100.0 + deltalambda / 2, 1.0e6, deltalambda)
+    dfbinned = pl.DataFrame({
+        "modelgridindex": 0,
+        "mass_g": 1.0,
+        "T_exc": 5000.0,
+        "lambda_angstroms_bin_mid": lambda_mids,
+        "exopac": 1.0,
+    })
+    dfplanck = at.lines.core.get_planck_mean_opacities(dfbinned, deltalambda)
+    assert dfplanck["planck_fraction_in_range"].item() == pytest.approx(1.0, rel=1e-4)
+    assert dfplanck["planckmean_opacity"].item() == pytest.approx(1.0, rel=1e-12)
+
+    dfpart = at.lines.core.get_planck_mean_opacities(
+        dfbinned.filter(pl.col("lambda_angstroms_bin_mid").is_between(1000.0, 2000.0)), deltalambda
+    )
+    assert 0.0 < dfpart["planck_fraction_in_range"].item() < 0.1
+
+
 def test_line_contributions_follow_the_level_populations_of_artis() -> None:
     """Each method of the level populations gives the same tau_sobolev and emission as a calculation by hand.
 
@@ -1126,8 +1207,8 @@ def test_plotopacity_calculates_only_the_bins_of_the_plot(tmp_path: Path, capsys
     assert deltalambda == pytest.approx(10.0, rel=1e-12, abs=0.0)
     assert len(edges) - 1 < 50 < dffull.height
     assert (
-        f"{len(edges) - 1} wavelength bins of 10 Angstroms from {edges[0]:g} to {edges[-1]:g} Angstroms of the 100 bins"
-        " of rpkt.h from 3000 to 4000 Angstroms"
+        f"{len(edges) - 1} wavelength bins of 10 Angstroms from {edges[0]:g} to {edges[-1]:g} Angstroms of the 100"
+        " ARTIS bins from 3000 to 4000 Angstroms"
     ) in capsys.readouterr().out
     dfpart, _ = at.lines.plotopacity.get_massweighted_opacities(adata, time_days, dfcell, edges)
 
