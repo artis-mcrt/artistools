@@ -6,6 +6,8 @@ from artistools.logs.core import get_folder_log_ranks as get_folder_log_ranks
 from artistools.logs.core import get_log_summary as get_log_summary
 from artistools.logs.core import get_logfiles as get_logfiles
 from artistools.logs.core import get_logged_rank_count as get_logged_rank_count
+from artistools.logs.core import get_logs_with_archive as get_logs_with_archive
+from artistools.logs.core import LOG_ARCHIVE_NAME as LOG_ARCHIVE_NAME
 from artistools.logs.core import RE_TIMESTEP as RE_TIMESTEP
 from artistools.logs.core import read_time_taken as read_time_taken
 

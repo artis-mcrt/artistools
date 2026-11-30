@@ -3,6 +3,7 @@
 import filecmp
 import io
 import itertools
+import os
 import posixpath
 import re
 import tarfile
@@ -53,6 +54,11 @@ RE_NUMBER = re.compile(r"[-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?")
 
 # tar_rm_logs.sh of ARTIS writes this archive of the logs of the job folders
 LOG_ARCHIVE_NAME: t.Final = "logfiles.tar.zst"
+
+
+# a worker process takes about 150 MB, thus 128 workers took 20 GB. 14 workers read 3840 logs in 8 s, thus 32
+# workers need approximately 4 s and 5 GB
+MAX_LOG_WORKERS: t.Final = 32
 
 
 MESSAGESCHEMA: t.Final[Mapping[str, pl.DataType | type[pl.DataType]]] = MappingProxyType({
@@ -505,7 +511,10 @@ def get_log_summary(
         archivedlogbytes = read_archived_logs(archivepath, archivedlogs)
         logs = [*without_copies_of_archived_logs(logfiles, archivedlogbytes, archivepath.parent), *archivedlogbytes]
     partialsummaries: list[pl.DataFrame] = []
-    for partialsummary, errortext in parallel_map(read_log_summary, logs, desc="logs", unit="log"):
+    maxworkers = min(os.process_cpu_count() or 1, MAX_LOG_WORKERS)
+    for partialsummary, errortext in parallel_map(
+        read_log_summary, logs, desc="logs", unit="log", max_workers=maxworkers
+    ):
         if errortext:
             print_warning(errortext)
         partialsummaries.append(partialsummary)

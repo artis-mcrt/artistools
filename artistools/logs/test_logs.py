@@ -17,32 +17,6 @@ modelpath = at.get_path("testdata") / "testmodel"
 modelpath_classic_3d = at.get_path("testdata") / "test-classicmode_3d"
 
 
-def write_log_archive(archivepath: Path, logtexts: dict[str, str]) -> None:
-    """Write a log archive as tar_rm_logs.sh does, with the text of each log, e.g. job_from_ts0000/output_1-0.txt.
-
-    A name that ends with .zst gets the zstd data of its text, because exspec-after.sh compresses a large log first.
-    """
-    import tarfile
-
-    from artistools.misc import get_decompress_open
-    from artistools.misc import write_zstd_lines
-
-    tarbytes = io.BytesIO()
-    with tarfile.open(fileobj=tarbytes, mode="w") as archive:
-        for logname, logtext in logtexts.items():
-            memberbytes = io.BytesIO()
-            if logname.endswith(".zst"):
-                write_zstd_lines(memberbytes, logtext.splitlines())
-            else:
-                memberbytes.write(logtext.encode("utf-8"))
-            tarinfo = tarfile.TarInfo(name=f"./{logname}")
-            tarinfo.size = memberbytes.tell()
-            memberbytes.seek(0)
-            archive.addfile(tarinfo, memberbytes)
-    with get_decompress_open(".zst")(archivepath, "wb") as farchive:
-        farchive.write(tarbytes.getvalue())
-
-
 @mock.patch.object(mplax.Axes, "plot", side_effect=mplax.Axes.plot, autospec=True)
 @pytest.mark.benchmark
 def test_logfiles(mockplot: mock.MagicMock, tmp_path: Path) -> None:
@@ -219,7 +193,10 @@ def test_logsummary_all_ranks_reads_the_ranks_of_each_run(
 
 
 def test_logsummary_reads_the_logs_in_the_archive(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], read_data_file: Callable[[Path | io.StringIO], pl.DataFrame]
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    read_data_file: Callable[[Path | io.StringIO], pl.DataFrame],
+    write_log_archive: Callable[[Path, dict[str, str]], None],
 ) -> None:
     """A finished model keeps most of its logs only in logfiles.tar.zst, and the command read only the rank-0 logs.
 
@@ -273,7 +250,10 @@ def test_logsummary_reads_the_logs_in_the_archive(
 
 
 def test_logsummary_gives_a_warning_for_a_damaged_log_or_archive(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], read_data_file: Callable[[Path | io.StringIO], pl.DataFrame]
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    read_data_file: Callable[[Path | io.StringIO], pl.DataFrame],
+    write_log_archive: Callable[[Path, dict[str, str]], None],
 ) -> None:
     """A cut log or a cut logfiles.tar.zst stopped the summary of all the other logs, and the error named no file.
 
@@ -304,7 +284,10 @@ def test_logsummary_gives_a_warning_for_a_damaged_log_or_archive(
 
 
 def test_logsummary_leaves_out_the_logs_of_an_earlier_job_with_more_ranks(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], read_data_file: Callable[[Path | io.StringIO], pl.DataFrame]
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    read_data_file: Callable[[Path | io.StringIO], pl.DataFrame],
+    write_log_archive: Callable[[Path, dict[str, str]], None],
 ) -> None:
     """A folder kept the logs of the higher ranks of an earlier job, and the default counted their messages.
 
@@ -348,7 +331,10 @@ def test_logsummary_leaves_out_the_logs_of_an_earlier_job_with_more_ranks(
 
 
 def test_logsummary_of_the_home_folder_of_a_remote_host(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], read_data_file: Callable[[Path | io.StringIO], pl.DataFrame]
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    read_data_file: Callable[[Path | io.StringIO], pl.DataFrame],
+    write_log_archive: Callable[[Path, dict[str, str]], None],
 ) -> None:
     """The command joined the name of the archive to "host:", and the host then read /logfiles.tar.zst.
 
@@ -390,7 +376,10 @@ def test_logsummary_of_the_home_folder_of_a_remote_host(
 
 
 def test_logsummary_cell_reads_the_rank_of_the_cell_in_each_run(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], read_data_file: Callable[[Path | io.StringIO], pl.DataFrame]
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    read_data_file: Callable[[Path | io.StringIO], pl.DataFrame],
+    write_log_archive: Callable[[Path, dict[str, str]], None],
 ) -> None:
     """A restart can use more ranks, and the rank of a cell in the current input.txt is a different cell in a run.
 

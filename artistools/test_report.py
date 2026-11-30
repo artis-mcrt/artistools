@@ -177,3 +177,27 @@ def test_report_part_with_a_polars_panic_gives_an_error_line() -> None:
         raise pl.exceptions.PanicException(msg)
 
     assert run_captured(read_truncated_file)[:2] == (None, "PanicException: EOFError")
+
+
+def test_report_log_summary_reads_the_archived_rank0_logs(
+    tmp_path: Path, write_log_archive: Callable[[Path, dict[str, str]], None]
+) -> None:
+    """The report named `logsummary --ranks 0`, but it left out the rank-0 logs that only logfiles.tar.zst holds.
+
+    A copy of a model can leave out a job folder and keep the archive.
+    """
+    from artistools.report import get_log_summary_table
+
+    logtext = "timestep 0: time before update grid 0.1 (tstart + tdelta/2) 2.0 days\n[warning] cell 5 is cold\n"
+    modelfolder = tmp_path / "model"
+    (modelfolder / "job_from_ts0000").mkdir(parents=True)
+    (modelfolder / "job_from_ts0000" / "output_0-0.txt").write_text(logtext, encoding="utf-8")
+    write_log_archive(
+        modelfolder / "logfiles.tar.zst",
+        {"job_from_ts0000/output_0-0.txt": logtext, "job_from_ts0010/output_0-0.txt": logtext},
+    )
+
+    lognames, dfsummary = get_log_summary_table(modelfolder)
+    assert lognames == ["job_from_ts0000/output_0-0.txt", "job_from_ts0010/output_0-0.txt in logfiles.tar.zst"]
+    assert dfsummary is not None
+    assert dfsummary["count"].to_list() == [2]
