@@ -24,6 +24,7 @@ from artistools.misc import get_decompress_open
 from artistools.misc import get_npts_model
 from artistools.misc import get_ranks_of_cells_in_layout
 from artistools.misc import get_run_subfolders
+from artistools.misc import natural_sort_key
 from artistools.misc import on_model_host
 from artistools.misc import parallel_map
 from artistools.misc import print_warning
@@ -77,11 +78,10 @@ def read_log_messages(logpath: Path) -> pl.DataFrame:
 
 
 def parse_log_messages(lines: Iterable[str], rank: int | None) -> pl.DataFrame:
-    """Return one row for each warning and error in the lines of a log.
+    """Return one row for each warning and error in the lines of a log, with the columns of MESSAGESCHEMA.
 
-    A row holds the level, the kind, the rank, the timestep, the cell, and the text of the message. A progress text
-    can come before the tag on the same line, e.g. "Finding T_e in cell 4...[warning] ...", thus the message starts
-    at the tag. A message before the first timestep has no timestep.
+    A progress text can come before the tag on the same line, e.g. "Finding T_e in cell 4...[warning] ...", thus the
+    message starts at the tag. A message before the first timestep has no timestep.
     """
     rows: list[tuple[str, str, int | None, int | None, int | None, str]] = []
     timestep: int | None = None
@@ -137,14 +137,21 @@ def find_logs(
     job folder.
 
     A job that stops before it writes an estimator file has no folder in get_runfolders, but its log can hold the
-    error. Thus the search reads each subfolder of the model folder. A restart can use a different number of ranks,
-    thus None finds the ranks of each folder from the names of its logs, and cells finds the ranks of these cells in
-    the layout of each folder. A folder with logs gives a warning if it has no log of a selected rank. The summary
-    then has no messages of that rank in that job.
+    error. Thus the search reads each subfolder of the model folder. A copy of a model can leave out a job folder and
+    keep the archive, thus the search also reads the folders of the archive. A restart can use a different number of
+    ranks. Thus None takes the ranks of each folder from the names of its logs. With cells, the ranks come from the
+    layout of each folder.
+
+    A folder with logs gives a warning if it has no log of a selected rank. The summary then has no messages of that
+    rank in that job. sn3d makes a link to the rank-0 log of the job in the model folder. Thus the model folder gives
+    this warning only for a local run, which writes its logs there.
     """
     logfiles: list[Path] = []
     archivedlogs: list[str] = []
-    for folder in get_run_subfolders(modelpath):
+    folders = sorted({*get_run_subfolders(modelpath), *archivedlognames} - {modelpath}, key=natural_sort_key)
+    modelfolderisrun = model_folder_is_run_folder(modelpath)
+    # the model folder comes last, thus get_unique_logfiles keeps the log of a job and not its copy
+    for folder in (*folders, modelpath):
         folderarchivedlogs = archivedlognames.get(folder, {})
         folderlogranks = sorted({*get_folder_log_ranks(folder), *folderarchivedlogs})
         missingranks: list[int] = []
@@ -158,7 +165,7 @@ def find_logs(
             else:
                 missingranks.append(rank)
         # a folder with no log is not a job folder, e.g. a folder of plots, thus only a folder with logs gives a warning
-        if missingranks and folderlogranks:
+        if missingranks and folderlogranks and (folder != modelpath or modelfolderisrun):
             print_warning(
                 f"{folder} has no log of the ranks {format_range_list(missingranks)}, thus the summary leaves out their"
                 " messages of this job"
@@ -170,19 +177,29 @@ def get_archived_log_names(modelpath: Path) -> dict[Path, dict[int, str]]:
     """Return the name of each log in logfiles.tar.zst of the model folder, by job folder and by rank.
 
     A .zst file has no index of its members, thus the function reads the full archive. For a model of two jobs with
-    1920 ranks, the archive holds 300 MB of compressed logs.
+    1920 ranks, the archive holds 300 MB of compressed logs. A damaged or unreadable archive gives a warning and no
+    names, because the logs on disk must still give their summary.
     """
     archivepath = modelpath / LOG_ARCHIVE_NAME
     if not archivepath.is_file():
         return {}
     lognames: dict[Path, dict[int, str]] = {}
-    with zopen(archivepath, mode="rb") as archivestream, tarfile.open(fileobj=archivestream, mode="r|") as archive:
-        for member in archive:
-            # tar_rm_logs.sh gives names such as ./job_from_ts0010/output_12-0.txt.zst
-            folder = posixpath.dirname(posixpath.normpath(member.name))
-            if member.isfile() and (rank := get_log_rank(member.name)) is not None:
-                lognames.setdefault(modelpath / folder, {})[rank] = member.name
+    try:
+        with zopen(archivepath, mode="rb") as archivestream, tarfile.open(fileobj=archivestream, mode="r|") as archive:
+            for member in archive:
+                # tar_rm_logs.sh gives names such as ./job_from_ts0010/output_12-0.txt.zst
+                folder = posixpath.dirname(posixpath.normpath(member.name))
+                if member.isfile() and (rank := get_log_rank(member.name)) is not None:
+                    lognames.setdefault(modelpath / folder, {})[rank] = member.name
+    except (OSError, EOFError, tarfile.TarError, *get_decompress_errors()) as exc:
+        print_warning(f"{archivepath} is unreadable ({exc}), thus the summary leaves out the logs in the archive")
+        return {}
     return lognames
+
+
+def model_folder_is_run_folder(modelpath: Path) -> bool:
+    """Return True if a local run wrote its estimator files, and thus also its logs, into the model folder."""
+    return any(modelpath.glob("estimators_*.out*"))
 
 
 def get_unique_logfiles(modelpath: Path, logfiles: Sequence[Path]) -> list[Path]:
@@ -199,8 +216,8 @@ def get_unique_logfiles(modelpath: Path, logfiles: Sequence[Path]) -> list[Path]
     """
     uniquelogs: list[Path] = []
     uniquelogsofname: dict[str, list[Path]] = {}
-    # a local job writes its estimator files into the model folder, thus its log there is a job log and not a copy
-    modelfolderisrun = any(modelpath.glob("estimators_*.out*"))
+    # the log of a local run in the model folder is a job log, and not a copy
+    modelfolderisrun = model_folder_is_run_folder(modelpath)
     for logfile in logfiles:
         samename = uniquelogsofname.setdefault(without_compressed_extension(logfile).name, [])
         comparetext = logfile.parent == modelpath and not modelfolderisrun
@@ -241,13 +258,15 @@ def get_folder_ranks(
 ) -> Sequence[int]:
     """Return the ranks to read in a job folder.
 
-    The ranks are the given ranks, the ranks of the cells, or each rank with a log. The cells take the
-    modelgridrankassignments.out of the folder. A folder with no such file takes the blocks of ARTIS for the number of
-    ranks in its rank-0 log. It does not use the file of the model folder, because that file can come from a later
-    job.
+    The ranks are the given ranks, the ranks of the cells, or each rank with a log. A folder with no log gives no
+    ranks, e.g. the folder of the packets. The cells take the modelgridrankassignments.out of the folder. A folder with
+    no such file takes the blocks of ARTIS for the number of ranks in its rank-0 log. It does not use the file of the
+    model folder, because that file can come from a later job.
     """
+    if not folderlogranks:
+        return []
     if cells is None:
-        return folderlogranks if ranks is None else ranks
+        return get_ranks_of_current_job(folder, folderlogranks) if ranks is None else ranks
     lzrankassignments = scan_rankassignments(folder)
     nprocs = get_logged_rank_count(folder)
     if lzrankassignments is None and nprocs is None:
@@ -269,6 +288,23 @@ def get_folder_ranks(
         get_nprocs_of_folder,
     )
     return sorted({int(rank) for rank in cellranks})
+
+
+def get_ranks_of_current_job(folder: Path, folderlogranks: Sequence[int]) -> list[int]:
+    """Return the ranks of the logs of a folder that are below the number of ranks of its rank-0 log.
+
+    Before 2026-09, sn3d removed only the log of each rank that ran. Thus a folder can keep the logs of an earlier job
+    with more ranks. Each job writes the rank-0 log again, thus that log gives the number of ranks of the job.
+    """
+    nprocs = get_logged_rank_count(folder)
+    if nprocs is None:
+        return list(folderlogranks)
+    if staleranks := [rank for rank in folderlogranks if rank >= nprocs]:
+        print_warning(
+            f"{folder} has logs of the ranks {format_range_list(staleranks)}, but its rank-0 log gives {nprocs} ranks,"
+            " thus the summary leaves out these logs of an earlier job"
+        )
+    return [rank for rank in folderlogranks if rank < nprocs]
 
 
 def get_logged_rank_count(folder: Path) -> int | None:
@@ -305,7 +341,7 @@ def get_partial_log_summary(dfmessages: pl.DataFrame) -> pl.DataFrame:
 
 
 def combine_log_summaries(partialsummaries: Sequence[pl.DataFrame]) -> pl.DataFrame:
-    """Return the summary of all the logs from the partial summary of each log, with the example of the first log.
+    """Return the summary of all the logs from the partial summaries, with the example of the first log.
 
     A restart repeats the ranks, thus the column ranks counts each rank one time for all the job folders.
     """
@@ -329,24 +365,22 @@ def combine_log_summaries(partialsummaries: Sequence[pl.DataFrame]) -> pl.DataFr
 def read_archived_logs(archivepath: Path, lognames: Sequence[str]) -> list[tuple[str, bytes]]:
     """Return the name and the bytes of each named log in the archive, in the order of the names.
 
-    The function reads the archive one time. The workers of get_log_summary decompress the logs, e.g.
-    output_12-0.txt.zst, thus the logs of two jobs with 1920 ranks take 300 MB. The order of the names, and not of the
-    archive, gives the example of a kind.
+    The function reads the archive one time. The bytes of all the logs stay in the memory until the workers of
+    get_log_summary read them. exspec-after.sh compresses each log above 200 kB, thus the 3840 logs of two jobs
+    with 1920 ranks take 300 MB. An archive from 2024 holds mostly plain logs, and its 11520 logs took 2.1 GB. The
+    order of the names, and not of the archive, gives the example of a kind.
     """
     wantednames = set(lognames)
-    bytes_of_log: dict[str, bytes] = {}
+    bytesoflog: dict[str, bytes] = {}
     with zopen(archivepath, mode="rb") as archivestream, tarfile.open(fileobj=archivestream, mode="r|") as archive:
         for member in archive:
             if member.name in wantednames and (memberfile := archive.extractfile(member)) is not None:
-                bytes_of_log[member.name] = memberfile.read()
-    return [(logname, bytes_of_log[logname]) for logname in lognames if logname in bytes_of_log]
+                bytesoflog[member.name] = memberfile.read()
+    return [(logname, bytesoflog[logname]) for logname in lognames if logname in bytesoflog]
 
 
-def read_log_summary(log: Path | tuple[str, bytes]) -> pl.DataFrame:
-    """Return the partial summary of a log file, or of the name and the bytes of an archived log."""
-    if isinstance(log, Path):
-        return get_partial_log_summary(read_log_messages(log))
-    logname, logbytes = log
+def parse_archived_log(logname: str, logbytes: bytes) -> pl.DataFrame:
+    """Return the messages of an archived log from its name and its bytes, as parse_log_messages does."""
     suffix = posixpath.splitext(logname)[1]
     bytestream = io.BytesIO(logbytes)
     with (
@@ -354,7 +388,25 @@ def read_log_summary(log: Path | tuple[str, bytes]) -> pl.DataFrame:
         if suffix in COMPRESSED_EXTENSIONS
         else io.TextIOWrapper(bytestream, encoding="utf-8")
     ) as flog:
-        return get_partial_log_summary(parse_log_messages(flog, get_log_rank(logname)))
+        return parse_log_messages(flog, get_log_rank(logname))
+
+
+def read_log_summary(log: Path | tuple[str, bytes]) -> tuple[pl.DataFrame, str]:
+    """Return the partial summary of a log file or an archived log, and the error text of a damaged log.
+
+    A damaged log gives an empty summary, because one cut log of 3840 logs must not stop the summary. The error text
+    is empty for a log with no damage. The caller prints the error texts, thus the warnings come in the order of the
+    logs.
+    """
+    try:
+        dfmessages = read_log_messages(log) if isinstance(log, Path) else parse_archived_log(*log)
+    except (OSError, EOFError, UnicodeDecodeError, *get_decompress_errors()) as exc:
+        logtext = log if isinstance(log, Path) else f"{log[0]} in {LOG_ARCHIVE_NAME}"
+        return (
+            get_partial_log_summary(pl.DataFrame(schema=MESSAGESCHEMA)),
+            f"{logtext} is unreadable ({exc}), thus the summary leaves out its messages",
+        )
+    return get_partial_log_summary(dfmessages), ""
 
 
 @on_model_host
@@ -363,7 +415,7 @@ def get_log_summary(
 ) -> pl.DataFrame:
     """Return the summary of the messages of the log files, and of the named logs in the archive.
 
-    A job of 2000 ranks can repeat a warning of each cell at each timestep, thus the messages of all the logs did not
+    A job of 2000 ranks can repeat a warning of each cell at each timestep. The messages of all the logs then did not
     fit in the memory. Each log gives its own summary first, and the summaries then combine. The host of remote logs
     reads them, because only the summary goes through ssh. The workers decompress the logs of the archive, because
     one process takes 100 s for 3840 logs. The log files come first, thus a log file gives the example of its kinds.
@@ -371,7 +423,12 @@ def get_log_summary(
     logs: list[Path | tuple[str, bytes]] = list(logfiles)
     if archivepath is not None and archivedlogs:
         logs.extend(read_archived_logs(archivepath, archivedlogs))
-    return combine_log_summaries(parallel_map(read_log_summary, logs, desc="logs", unit="log"))
+    partialsummaries: list[pl.DataFrame] = []
+    for partialsummary, errortext in parallel_map(read_log_summary, logs, desc="logs", unit="log"):
+        if errortext:
+            print_warning(errortext)
+        partialsummaries.append(partialsummary)
+    return combine_log_summaries(partialsummaries)
 
 
 # ARTIS writes two forms of each line. The old form holds a Unix time and whole seconds:

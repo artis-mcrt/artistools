@@ -17,6 +17,32 @@ modelpath = at.get_path("testdata") / "testmodel"
 modelpath_classic_3d = at.get_path("testdata") / "test-classicmode_3d"
 
 
+def write_log_archive(archivepath: Path, logtexts: dict[str, str]) -> None:
+    """Write a log archive as tar_rm_logs.sh does, with the text of each log, e.g. job_from_ts0000/output_1-0.txt.
+
+    A name that ends with .zst gets the zstd data of its text, because exspec-after.sh compresses a large log first.
+    """
+    import tarfile
+
+    from artistools.misc import get_decompress_open
+    from artistools.misc import write_zstd_lines
+
+    tarbytes = io.BytesIO()
+    with tarfile.open(fileobj=tarbytes, mode="w") as archive:
+        for logname, logtext in logtexts.items():
+            memberbytes = io.BytesIO()
+            if logname.endswith(".zst"):
+                write_zstd_lines(memberbytes, logtext.splitlines())
+            else:
+                memberbytes.write(logtext.encode("utf-8"))
+            tarinfo = tarfile.TarInfo(name=f"./{logname}")
+            tarinfo.size = memberbytes.tell()
+            memberbytes.seek(0)
+            archive.addfile(tarinfo, memberbytes)
+    with get_decompress_open(".zst")(archivepath, "wb") as farchive:
+        farchive.write(tarbytes.getvalue())
+
+
 @mock.patch.object(mplax.Axes, "plot", side_effect=mplax.Axes.plot, autospec=True)
 @pytest.mark.benchmark
 def test_logfiles(mockplot: mock.MagicMock, tmp_path: Path) -> None:
@@ -198,31 +224,22 @@ def test_logsummary_reads_the_logs_in_the_archive(
     """A finished model keeps most of its logs only in logfiles.tar.zst, and the command read only the rank-0 logs.
 
     tar_rm_logs.sh of ARTIS archives each log of a job folder, and then it removes each log except the rank-0 log. Thus
-    the rank-0 log is also in the archive, and it must count one time.
+    the rank-0 log is also in the archive, and it must count one time. A copy of a model can leave out a job folder,
+    and the archive then holds the only logs of that job.
     """
-    import tarfile
-
     import artistools.__main__
-    from artistools.misc import get_decompress_open
 
-    stagingfolder = tmp_path / "staging" / "job_from_ts0000"
-    stagingfolder.mkdir(parents=True)
     logtext = "timestep 0: time before update grid 0.1 (tstart + tdelta/2) 2.0 days\n[warning] cell 5 is cold\n"
-    (stagingfolder / "output_0-0.txt").write_text(logtext, encoding="utf-8")
-    (stagingfolder / "output_2-0.txt").write_text(logtext, encoding="utf-8")
-    # exspec-after.sh compresses a large log before tar_rm_logs.sh archives it, and a small log stays plain
-    with get_decompress_open(".zst")(stagingfolder / "output_1-0.txt.zst", "wt") as flog:
-        flog.write(logtext)
-    tarbytes = io.BytesIO()
-    with tarfile.open(fileobj=tarbytes, mode="w") as archive:
-        archive.add(stagingfolder, arcname="./job_from_ts0000")
-
     modelfolder = tmp_path / "model"
     (modelfolder / "job_from_ts0000").mkdir(parents=True)
     shutil.copy(modelpath / "input.txt", modelfolder / "input.txt")
-    shutil.copy(stagingfolder / "output_0-0.txt", modelfolder / "job_from_ts0000" / "output_0-0.txt")
-    with get_decompress_open(".zst")(modelfolder / "logfiles.tar.zst", "wb") as farchive:
-        farchive.write(tarbytes.getvalue())
+    (modelfolder / "job_from_ts0000" / "output_0-0.txt").write_text(logtext, encoding="utf-8")
+    archivedlogtexts = {
+        "job_from_ts0000/output_0-0.txt": logtext,
+        "job_from_ts0000/output_1-0.txt.zst": logtext,
+        "job_from_ts0000/output_2-0.txt": logtext,
+    }
+    write_log_archive(modelfolder / "logfiles.tar.zst", archivedlogtexts)
 
     artistools.__main__.main(argsraw=["logsummary", str(modelfolder), "--quiet"])
     dfsummary = read_data_file(io.StringIO(capsys.readouterr().out))
@@ -233,6 +250,113 @@ def test_logsummary_reads_the_logs_in_the_archive(
     assert read_data_file(io.StringIO(captured.out)).select("count", "ranks").rows() == [(2, 2)]
     # the archive holds the logs of the ranks 1 and 2, thus the warning names rank 3 alone
     assert "job_from_ts0000 has no log of the ranks 3," in captured.err
+
+    # the folder job_from_ts0010 is not on disk, and the command left out its logs with no warning
+    archivedlogtexts |= {"job_from_ts0010/output_0-0.txt": logtext, "job_from_ts0010/output_1-0.txt.zst": logtext}
+    write_log_archive(modelfolder / "logfiles.tar.zst", archivedlogtexts)
+    artistools.__main__.main(argsraw=["logsummary", str(modelfolder), "--quiet"])
+    dfsummary = read_data_file(io.StringIO(capsys.readouterr().out))
+    assert dfsummary.select("count", "ranks").rows() == [(5, 3)]
+
+
+def test_logsummary_gives_a_warning_for_a_damaged_log_or_archive(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], read_data_file: Callable[[Path | io.StringIO], pl.DataFrame]
+) -> None:
+    """A cut log or a cut logfiles.tar.zst stopped the summary of all the other logs, and the error named no file.
+
+    A partial copy can cut a file. The rank-0 log of each job folder stays on disk, thus --ranks 0 needs no archive.
+    """
+    import artistools.__main__
+
+    logtext = "timestep 0: time before update grid 0.1 (tstart + tdelta/2) 2.0 days\n[warning] cell 5 is cold\n"
+    modelfolder = tmp_path / "model"
+    (modelfolder / "job_from_ts0000").mkdir(parents=True)
+    shutil.copy(modelpath / "input.txt", modelfolder / "input.txt")
+    (modelfolder / "job_from_ts0000" / "output_0-0.txt").write_text(logtext, encoding="utf-8")
+    (modelfolder / "job_from_ts0000" / "output_1-0.txt.gz").write_bytes(b"not gzip data")
+    archivepath = modelfolder / "logfiles.tar.zst"
+    write_log_archive(archivepath, {"job_from_ts0000/output_2-0.txt": logtext * 1000})
+    archivepath.write_bytes(archivepath.read_bytes()[: archivepath.stat().st_size // 2])
+
+    for selection in ((), ("-ranks", "0")):
+        artistools.__main__.main(argsraw=["logsummary", str(modelfolder), *selection, "--quiet"])
+        captured = capsys.readouterr()
+        assert read_data_file(io.StringIO(captured.out))["count"].to_list() == [1]
+        assert f"{archivepath} is unreadable" in captured.err
+        assert ("output_1-0.txt.gz is unreadable" in captured.err) == (not selection)
+
+
+def test_logsummary_leaves_out_the_logs_of_an_earlier_job_with_more_ranks(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], read_data_file: Callable[[Path | io.StringIO], pl.DataFrame]
+) -> None:
+    """A folder kept the logs of the higher ranks of an earlier job, and the default counted their messages.
+
+    Before 2026-09, sn3d removed only the log of each rank that ran. Each job writes the rank-0 log again, thus that
+    log gives the number of ranks of the current job.
+    """
+    import artistools.__main__
+
+    modelfolder = tmp_path / "model"
+    (modelfolder / "job_from_ts0000").mkdir(parents=True)
+    shutil.copy(modelpath / "input.txt", modelfolder / "input.txt")
+    header = "timestep 0: time before update grid 0.1 (tstart + tdelta/2) 2.0 days\n"
+    # the current job has 2 ranks, and the logs of the ranks 2 and 3 come from an earlier job with 4 ranks
+    for rank, rankcount, message in [
+        (0, 2, "[warning] cell 5 is cold"),
+        (1, 2, "[warning] cell 5 is cold"),
+        (2, 4, "[error] cell 3 has no matter"),
+        (3, 4, "[error] cell 3 has no matter"),
+    ]:
+        (modelfolder / "job_from_ts0000" / f"output_{rank}-0.txt").write_text(
+            f"  rank {rank} of [0..{rankcount - 1}] in MPI_COMM_WORLD\n{header}{message}\n", encoding="utf-8"
+        )
+
+    artistools.__main__.main(argsraw=["logsummary", str(modelfolder), "--quiet"])
+    captured = capsys.readouterr()
+    assert read_data_file(io.StringIO(captured.out)).select("level", "count", "ranks").rows() == [("warning", 2, 2)]
+    assert "job_from_ts0000 has logs of the ranks 2-3, but its rank-0 log gives 2 ranks" in captured.err
+
+
+def test_logsummary_of_the_home_folder_of_a_remote_host(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], read_data_file: Callable[[Path | io.StringIO], pl.DataFrame]
+) -> None:
+    """The command joined the name of the archive to "host:", and the host then read /logfiles.tar.zst.
+
+    As for rsync, "host:" names the home folder of the host, thus the archive is "host:~/logfiles.tar.zst".
+    """
+    import sys
+
+    import artistools.__main__
+    from artistools.misc import remote
+
+    logtext = "timestep 0: time before update grid 0.1 (tstart + tdelta/2) 2.0 days\n[warning] cell 5 is cold\n"
+    homefolder = tmp_path / "home"
+    (homefolder / "job_from_ts0000").mkdir(parents=True)
+    shutil.copy(modelpath / "input.txt", homefolder / "input.txt")
+    (homefolder / "job_from_ts0000" / "output_0-0.txt").write_text(logtext, encoding="utf-8")
+    write_log_archive(
+        homefolder / "logfiles.tar.zst",
+        {"job_from_ts0000/output_0-0.txt": logtext, "job_from_ts0000/output_1-0.txt.zst": logtext},
+    )
+
+    remote.forget_server("testhost")
+    # the server starts with the model folder as its home folder, and the client keeps its own home folder
+    with (
+        mock.patch.dict(os.environ, {"HOME": str(homefolder)}),
+        mock.patch.object(remote, "get_server_argv", return_value=[sys.executable, "-m", "artistools", "server"]),
+    ):
+        process, _ = remote.get_server("testhost")
+    # the start of the server prints its command and its protocol, and the table must come alone
+    capsys.readouterr()
+    try:
+        artistools.__main__.main(argsraw=["logsummary", "testhost:", "--quiet"])
+        dfsummary = read_data_file(io.StringIO(capsys.readouterr().out))
+    finally:
+        assert process.stdin is not None
+        process.stdin.close()
+        assert process.wait(timeout=30) == 0
+        remote.forget_server("testhost")
+    assert dfsummary.select("count", "ranks").rows() == [(2, 2)]
 
 
 def test_logsummary_cell_reads_the_rank_of_the_cell_in_each_run(

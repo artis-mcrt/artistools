@@ -124,7 +124,7 @@ def check_log_messages(modelpath: Path) -> tuple[str, str]:
         detail += f", and the most frequent {dfworst['level']} is {dfworst['count']} times '{exampletext}'"
     # almost each run of ARTIS logs warnings, e.g. of the solver of Te, thus only an error changes the status. The
     # check of the temperature limits gives the effect of the warnings of the solver of Te
-    return ("error" if errorcount else "ok"), f"{detail} (`artistools logsummary` gives each kind)"
+    return ("error" if errorcount else "ok"), f"{detail} (`artistools logsummary --ranks 0` gives each kind)"
 
 
 def check_temperature_limits(modelpath: Path) -> tuple[str, str]:

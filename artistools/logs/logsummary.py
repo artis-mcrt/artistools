@@ -21,6 +21,7 @@ from artistools.misc import addarg_modelpath
 from artistools.misc import exit_with_error
 from artistools.misc import format_range_list
 from artistools.misc import get_model_folder
+from artistools.misc import normalize_path_list
 from artistools.misc import parse_cli_args
 from artistools.misc import parse_range_list
 from artistools.misc import print_detail
@@ -34,10 +35,11 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     addarg_modelgridindex(parser, helptext="Read the logs of the ranks that update these cells, in place of --ranks")
 
 
-def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None = None, **kwargs: t.Any) -> None:
-    """Count the warnings and the errors in the logs of an ARTIS model, by kind of message."""
-    args = parse_cli_args(addargs, __doc__, args, argsraw, kwargs)
-    modelpath = get_model_folder(args.modelpath)
+def find_selected_logs(args: argparse.Namespace, modelpath: Path) -> tuple[list[Path], list[str]]:
+    """Return the log files and the archived logs of the ranks that the arguments select.
+
+    The function prints the number of the logs and of their ranks, and it stops with an error if it finds no log.
+    """
     ranks: list[int] | None = None
     cells: list[int] | None = None
     if args.modelgridindex:
@@ -66,5 +68,13 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
     )
     if archivedlogs:
         print_detail(f"{LOG_ARCHIVE_NAME} holds {len(archivedlogs)} of the logs")
+    return logfiles, archivedlogs
 
+
+def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None = None, **kwargs: t.Any) -> None:
+    """Count the warnings and the errors in the logs of an ARTIS model, by kind of message."""
+    args = parse_cli_args(addargs, __doc__, args, argsraw, kwargs)
+    # the canonical form of "host:" is "host:~", thus the path of the archive below it stays in the home folder
+    modelpath = get_model_folder(normalize_path_list(args.modelpath)[0])
+    logfiles, archivedlogs = find_selected_logs(args, modelpath)
     print_product(args, get_log_summary(logfiles, modelpath / LOG_ARCHIVE_NAME, archivedlogs))
