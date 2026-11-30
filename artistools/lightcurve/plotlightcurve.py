@@ -1047,17 +1047,17 @@ def draw_artis_lightcurve(
 
 
 def get_top_nuclides_packets_text(
-    escape_type: str, timemin: float | None, timemax: float | None, *, use_pellet_decay_time: bool
+    escape_type: str, timemindays: float | None, timemaxdays: float | None, *, use_pellet_decay_time: bool
 ) -> str:
     """Return the text that names the packets whose energy --topnucs sums, with the type of time and the time range."""
     timename = "a pellet decay time" if use_pellet_decay_time else "an arrival time"
-    if timemin is None and timemax is None:
+    if timemindays is None and timemaxdays is None:
         return f"all the escaped {escape_type} packets"
-    if timemax is None:
-        return f"the escaped {escape_type} packets with {timename} of {timemin} d or later"
-    if timemin is None:
-        return f"the escaped {escape_type} packets with {timename} of {timemax} d or earlier"
-    return f"the escaped {escape_type} packets with {timename} from {timemin} d to {timemax} d"
+    if timemaxdays is None:
+        return f"the escaped {escape_type} packets with {timename} of {timemindays} d or later"
+    if timemindays is None:
+        return f"the escaped {escape_type} packets with {timename} of {timemaxdays} d or earlier"
+    return f"the escaped {escape_type} packets with {timename} from {timemindays} d to {timemaxdays} d"
 
 
 def make_plot_figure(
@@ -1158,8 +1158,11 @@ def draw_plot(
                         )
                         print(f"Top nuclides by the energy sum of {packetstext}: {top_nuclides['nucname'].to_list()}")
                         pellet_nucnames.extend(top_nuclides["nucname"])
-                    except FileNotFoundError:
-                        print_warning("No nuclides.out file found, skipping top nuclides")
+                    except FileNotFoundError as exc:
+                        # --topnucs reads nuclides.out and the packets files, and the error names the missing file
+                        print_warning(
+                            f"The plot shows no light curves of the top nuclides, because a file is missing. {exc}"
+                        )
 
                 for pellet_nucname in pellet_nucnames:
                     seriesplotkwargs = get_series_plotkwargs(args, lcindex)

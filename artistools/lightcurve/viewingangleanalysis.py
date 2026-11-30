@@ -432,10 +432,11 @@ def get_datafile_dirbins(dfdata: pl.DataFrame, datafilename: Path, args: argpars
             )
 
     if len(dirbins) != dfdata.height or -1 in dirbins:
+        selectionflag = "--plotvspecpol" if args.plotvspecpol else "--plotviewingangle"
         msg = (
-            f"The plot needs the direction bin of each row of {datafilename},"
-            f" which has {dfdata.height} rows and gives {len(dirbins)} direction bins."
-            " Write the file again with a --plotviewingangle selection, and give the same selection here."
+            f"The plot needs a direction bin of 0 or more for each row of {datafilename}."
+            f" The file has {dfdata.height} rows, and the plot finds {len(dirbins)} direction bins for them."
+            f" Write the file again with a {selectionflag} selection. Then give the same selection here."
         )
         raise ValueError(msg)
 
@@ -593,7 +594,10 @@ def make_peak_colour_viewing_angle_plot(args: argparse.Namespace) -> None:
     # The package holds no copy of the observed data, thus look for the file before the slow fits
     observations = get_phillips_relation_data() if bands == ["B", "V"] else None
     if observations is None:
-        print(f"The observed data give B-V at B maximum, thus the plot of {bands[0]}-{bands[1]} shows no observed data")
+        print(
+            "The observed data give B-V at B maximum in the standard bands B and V."
+            f" Thus the plot of {bands[0]}-{bands[1]} shows no observed data"
+        )
     fig, axesgrid = make_frame_figure(args)
     ax = axesgrid[0][0]
     dfplotted: list[pl.DataFrame] = []
@@ -615,11 +619,10 @@ def make_peak_colour_viewing_angle_plot(args: argparse.Namespace) -> None:
 
         # the rows of the file can have a different order from the direction bins
         dirbins = get_datafile_dirbins(viewing_angle_plot_data, datafilename, args)
-        second_band_brightness: t.Any = second_band_brightness_at_peak_first_band(
-            dirbins, data[f"time_{bands[0]}max"], bands[1], modelpath, args
+        data[f"{bands[1]}at{bands[0]}max"] = np.asarray(
+            second_band_brightness_at_peak_first_band(dirbins, data[f"time_{bands[0]}max"], bands, modelpath, args),
+            dtype=np.float64,
         )
-
-        data[f"{bands[1]}at{bands[0]}max"] = second_band_brightness
 
         dfdata = pl.DataFrame(data).with_columns(
             (pl.col(f"{bands[0]}max") - pl.col(f"{bands[1]}at{bands[0]}max")).alias("peakcolour")
@@ -666,36 +669,54 @@ def make_peak_colour_viewing_angle_plot(args: argparse.Namespace) -> None:
         get_viewing_angle_data_folder(args)
         / f"plotviewinganglecolour{get_filename_part(bands[0])}-{get_filename_part(bands[1])}.pdf"
     )
-    tables = {"": pl.concat(dfplotted) if dfplotted else pl.DataFrame()}
-    if observations is not None:
-        # the observed data have their own columns, thus they go in a second table
-        tables["_observations"] = observations[0]
+    # the observed data have their own columns, thus they go in a second table. An empty table replaces the file of an
+    # earlier command, which can hold the observed data for a different pair of bands
+    tables = {
+        "": pl.concat(dfplotted) if dfplotted else pl.DataFrame(),
+        "_observations": observations[0] if observations is not None else pl.DataFrame(),
+    }
     output_data(args, tables, plotname)
     save_figure(fig, plotname, format="pdf", args=args)
 
 
 def second_band_brightness_at_peak_first_band(
     dirbins: Sequence[int],
-    first_band_peak_times: npt.NDArray[np.float64],
-    second_band: str,
+    first_band_peak_times_days: npt.NDArray[np.float64],
+    bands: Sequence[str],
     modelpath: Path,
     args: argparse.Namespace,
 ) -> list[float]:
-    """Return the second band's magnitude at the time the first band peaks, for each direction bin."""
+    """Return the second band's magnitude at the time the first band peaks, for each direction bin.
+
+    The peak times come from the data file of an earlier command, which can have a different time range. A peak time
+    outside the fit of the second band gives the magnitude at the nearest end of the fit, and a warning.
+    """
     second_band_brightness: list[float] = []
-    for dirbin, first_band_peak_time in zip(dirbins, first_band_peak_times, strict=True):
+    dirbins_with_peak_outside_fit: list[int] = []
+    for dirbin, first_band_peak_time_days in zip(dirbins, first_band_peak_times_days, strict=True):
         lightcurve_data = generate_band_lightcurve_data_for_args(modelpath, args.filter, dirbin, args)
         time, brightness_in_mag = get_band_lightcurve(
-            lightcurve_data, second_band, timemin=args.timemin, timemax=args.timemax
+            lightcurve_data, bands[1], timemin=args.timemin, timemax=args.timemax
         )
 
         fxfit, xfit = lightcurve_polyfit(time, brightness_in_mag)
+        fittimes_days = np.asarray(xfit, dtype=float)
+        if not fittimes_days[0] <= first_band_peak_time_days <= fittimes_days[-1]:
+            dirbins_with_peak_outside_fit.append(dirbin)
 
-        index_at_max = int(np.abs(np.asarray(xfit, dtype=float) - first_band_peak_time).argmin())
+        index_at_max = int(np.abs(fittimes_days - first_band_peak_time_days).argmin())
 
         brightness_in_second_band_at_first_band_peak = fxfit[index_at_max]
         print(brightness_in_second_band_at_first_band_peak)
         second_band_brightness.append(brightness_in_second_band_at_first_band_peak)
+
+    if dirbins_with_peak_outside_fit:
+        print_warning(
+            f"The peak time of {bands[0]} is outside the fit of {bands[1]} for the direction bins"
+            f" {dirbins_with_peak_outside_fit}. The plot then uses {bands[1]} at the nearest end of the fit."
+            f" Give a time range that holds the peak times of {bands[0]}."
+            " The time range of the command that wrote the file holds them"
+        )
 
     return second_band_brightness
 

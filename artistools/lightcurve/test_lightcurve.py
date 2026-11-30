@@ -3437,20 +3437,24 @@ PHILLIPS_RELATION_TEXT = (
 def run_colour_at_peak_plot(folder: Path, bands: list[str], dirbins: Sequence[int]) -> tuple[mplfig.Figure, Path]:
     """Return the figure and the path of the plot that --colouratpeak makes from a data file of the first band.
 
-    The file holds the bins in the order of dirbins, and bin n has its peak of -19 + 0.001 n at 10 d. Each band of
-    bin n has the magnitude -18 - 0.01 n at each time. The mock fit returns the magnitudes that it receives, thus the
-    second band has that magnitude at the peak.
+    The file holds the direction bins in the order of dirbins. Direction bin n has its peak of -19 + 0.001 n at
+    5 + 0.1 n d. Each band of direction bin n has the magnitude -18 - 0.01 n + 0.001 t at the time t in days. The mock
+    fit returns the magnitudes that it receives, thus the second band has that magnitude at the peak time.
     """
     dataname = viewingangleanalysis.get_viewing_angle_data_names([modelpath])[0]
-    rows = "".join(f"{dirbin} {-19.0 + 0.001 * dirbin} 10.0 1.0\n" for dirbin in dirbins)
+    rows = "".join(f"{dirbin} {-19.0 + 0.001 * dirbin} {5.0 + 0.1 * dirbin} 1.0\n" for dirbin in dirbins)
     (folder / viewingangleanalysis.get_viewing_angle_data_filename(bands[0], dataname)).write_text(
         f"dirbin peak_mag_polyfit risetime_polyfit deltam15_polyfit\n{rows}", encoding="utf-8"
     )
+    times_days = [5.0 + 0.1 * timeindex for timeindex in range(101)]
 
     def get_band_magnitudes_of_dirbin(
         _modelpath: Path, filternames: Sequence[str], dirbin: int, _args: argparse.Namespace
     ) -> dict[str, list[tuple[float, float]]]:
-        return {band: [(time, -18.0 - 0.01 * dirbin) for time in (5.0, 10.0, 15.0)] for band in filternames}
+        return {
+            band: [(time_days, -18.0 - 0.01 * dirbin + 0.001 * time_days) for time_days in times_days]
+            for band in filternames
+        }
 
     def fit_that_keeps_the_magnitudes(
         time: Sequence[float], magnitude: npt.NDArray[np.floating]
@@ -3459,7 +3463,7 @@ def run_colour_at_peak_plot(folder: Path, bands: list[str], dirbins: Sequence[in
 
     savedfigures: list[mplfig.Figure] = []
 
-    def save_figure_spy(fig: mplfig.Figure, *_args: t.Any, **_kwargs: t.Any) -> None:
+    def save_figure_spy(fig: mplfig.Figure, *_args: object, **_kwargs: object) -> None:
         savedfigures.append(fig)
 
     with (
@@ -3480,10 +3484,10 @@ def run_colour_at_peak_plot(folder: Path, bands: list[str], dirbins: Sequence[in
 def test_colour_at_peak_reads_the_second_band_of_the_bin_of_each_row(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, read_data_file: Callable[[Path], pl.DataFrame]
 ) -> None:
-    """The second band of a row of the data file must come from the direction bin of that row.
+    """The second band of a row of the data file must come from the direction bin and the peak time of that row.
 
-    The command read the second band of the bin with the number of the row. Thus a file in reverse order gave the row
-    of bin 99 the V magnitude of bin 0.
+    The command read the second band of the direction bin with the number of the row. Thus a file in reverse order
+    gave the row of direction bin 99 the V magnitude of direction bin 0.
     """
     monkeypatch.chdir(tmp_path)
     (tmp_path / "CfA3_Phillips.dat").write_text(PHILLIPS_RELATION_TEXT, encoding="utf-8")
@@ -3496,8 +3500,8 @@ def test_colour_at_peak_reads_the_second_band_of_the_bin_of_each_row(
 
     pltest.assert_frame_equal(colourtables[0], colourtables[1])
     assert colourtables[0]["dirbin"].to_list() == list(range(100))
-    # the colour of bin n is (-19 + 0.001 n) - (-18 - 0.01 n)
-    assert np.allclose(colourtables[0]["peakcolour"], -1.0 + 0.011 * np.arange(100), rtol=0.0, atol=1e-9)
+    # the colour of direction bin n is (-19 + 0.001 n) - (-18 - 0.01 n + 0.001 (5 + 0.1 n))
+    assert np.allclose(colourtables[0]["peakcolour"], -1.005 + 0.0109 * np.arange(100), rtol=0.0, atol=1e-9)
 
 
 @mock.patch.object(mplax.Axes, "errorbar", side_effect=mplax.Axes.errorbar, autospec=True)
@@ -3510,13 +3514,16 @@ def test_colour_at_peak_shows_the_observations_only_for_b_minus_v_at_b_maximum(
     """The observed data give B-V at B maximum and the peak B magnitude. Thus only the axes of these values show them.
 
     The command drew and wrote the observed data for each pair of bands, and it needed the observation file for each
-    pair.
+    pair. The file of the observed data from such a command must not stay beside the new table.
     """
     monkeypatch.chdir(tmp_path)
     # the working folder holds no observation file, thus a command that reads it stops
     for bands in (["U", "R"], ["V", "B"]):
         folder = tmp_path / "-".join(bands)
         folder.mkdir()
+        observationsfile = folder / f"plotviewinganglecolour{bands[0]}-{bands[1]}_observations.txt"
+        if bands == ["V", "B"]:
+            observationsfile.write_text(PHILLIPS_RELATION_TEXT, encoding="utf-8")
         figure, plotpath = run_colour_at_peak_plot(folder, bands, range(100))
         assert figure.axes[0].get_xlabel() == f"{bands[0]}-{bands[1]} at {bands[0]}max"
         assert figure.axes[0].get_ylabel() == f"{bands[0]}max"
@@ -3524,7 +3531,10 @@ def test_colour_at_peak_shows_the_observations_only_for_b_minus_v_at_b_maximum(
             read_data_file(plotpath.with_suffix(".txt")).columns
         )
         assert not mockerrorbar.called
-        assert not plotpath.with_name(f"{plotpath.stem}_observations.txt").exists()
+        if bands == ["V", "B"]:
+            assert "sn1" not in observationsfile.read_text(encoding="utf-8")
+        else:
+            assert not observationsfile.exists()
 
     (tmp_path / "CfA3_Phillips.dat").write_text(PHILLIPS_RELATION_TEXT, encoding="utf-8")
     folder = tmp_path / "B-V"
