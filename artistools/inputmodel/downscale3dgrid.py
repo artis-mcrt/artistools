@@ -14,6 +14,7 @@ import polars.selectors as cs
 from artistools.constants import day_to_s
 from artistools.inputmodel.core import get_gridcontributions_folder
 from artistools.inputmodel.core import remap_gridcontributions
+from artistools.inputmodel.core import renormalise_composition
 from artistools.inputmodel.core import require_no_ye_file_of_earlier_model
 from artistools.inputmodel.core import save_modeldata
 from artistools.inputmodel.core import scan_initelemabundances
@@ -206,6 +207,7 @@ def make_downscaled_3d_grid(
     dfelemabund_small = pl.DataFrame({"inputcellid": inputcellid}).with_columns(
         downscaled_columns(dfelemabund, elemcolnames, grid, massweightedmean)
     )
+    dfmodel_small, dfelemabund_small = renormalise_composition(dfmodel_small, dfelemabund_small)
 
     dfgridcontributions_small = None
     if dfgridcontributions is not None:

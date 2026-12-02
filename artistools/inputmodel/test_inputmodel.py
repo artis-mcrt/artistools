@@ -5483,6 +5483,31 @@ def test_otherstable_columns_give_the_element_mass_fractions() -> None:
     assert df1d["X_Ni_otherstable"].to_list() == pytest.approx([0.25, 0.0])
 
 
+def test_renormalise_composition_divides_both_tables_by_the_element_sum() -> None:
+    """Only a cell with an element sum above the sn3d limit changes, and its model.txt columns use the same sum.
+
+    The cells of the model table come in a different sequence from the element table, thus the join on inputcellid
+    must find the sum of each cell.
+    """
+    dfmodel = pl.DataFrame({
+        "inputcellid": [3, 1, 2],
+        "rho": [0.0, 1.0, 1.0],
+        "X_Fegroup": [0.0, 0.5, 0.4],
+        "X_Ni56": [0.0, 0.25, 0.2],
+    })
+    dfelabundances = pl.DataFrame({"inputcellid": [1, 2, 3], "X_Fe": [0.6, 0.4, 0.0], "X_Ni": [0.7, 0.6005, 0.0]})
+    dfmodel_out, dfelabundances_out = at.inputmodel.core.renormalise_composition(dfmodel, dfelabundances)
+
+    expected_model = dfmodel.with_columns(
+        pl.when(pl.col("inputcellid") == 1).then(pl.col("^X_.*$") / 1.3).otherwise(pl.col("^X_.*$")).name.keep()
+    )
+    expected_abundances = dfelabundances.with_columns(
+        pl.when(pl.col("inputcellid") == 1).then(pl.col("^X_.*$") / 1.3).otherwise(pl.col("^X_.*$")).name.keep()
+    )
+    pltest.assert_frame_equal(dfmodel_out, expected_model)
+    pltest.assert_frame_equal(dfelabundances_out, expected_abundances)
+
+
 def test_conversion_takes_a_folder_name_with_a_different_letter_case_as_the_same_folder(tmp_path: Path) -> None:
     """A file system that ignores the letter case gives one folder to modelA and MODELA.
 

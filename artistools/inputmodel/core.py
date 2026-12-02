@@ -2002,6 +2002,57 @@ def raise_if_element_sum_above_limit(elementsums: pl.DataFrame, reason: str) -> 
         raise ValueError(msg)
 
 
+def renormalise_composition(dfmodel: pl.DataFrame, dfelabundances: pl.DataFrame) -> tuple[pl.DataFrame, pl.DataFrame]:
+    """Divide each cell with an element sum above ELEMENT_MASSFRAC_SUM_LIMIT by its sum, and return both tables.
+
+    sn3d stops for such a cell. The sum is the sum of the element mass fractions in dfelabundances. The function
+    prints a warning that gives the sum of each such cell. It then divides each element mass fraction of the cell by
+    that sum. It also divides each X_ column of dfmodel (X_Fegroup, the nuclides, and the otherstable columns) by the
+    same sum, because these columns are parts of the elements. Thus the nuclide fraction of each element does not
+    change. A cell with a sum of the limit or less keeps its values.
+    """
+    elementcols = [col for col in dfelabundances.columns if col.startswith("X_")]
+    elementsum = pl.sum_horizontal(
+        pl.col(col).cast(pl.Float64).fill_nan(0.0).clip(lower_bound=0.0) for col in elementcols
+    )
+    dfsums = dfelabundances.select("inputcellid", elementsum=elementsum)
+    dfabovelimit = dfsums.filter(pl.col("elementsum") > ELEMENT_MASSFRAC_SUM_LIMIT)
+    if dfabovelimit.is_empty():
+        return dfmodel, dfelabundances
+
+    nprinted = 5
+    for inputcellid, cellsum in dfabovelimit.sort("elementsum", descending=True).head(nprinted).iter_rows():
+        print_warning(
+            f"The element mass fractions of the cell with inputcellid {inputcellid} sum to {cellsum:.6g}, which is"
+            f" more than 1 plus the tolerance of {ELEMENT_MASSFRAC_SUM_LIMIT - 1.0:g}. The command divides each"
+            " element mass fraction of the cell by this sum"
+        )
+    if dfabovelimit.height > nprinted:
+        print_warning(
+            f"{dfabovelimit.height - nprinted} more cells have an element mass fraction sum of more than"
+            f" {ELEMENT_MASSFRAC_SUM_LIMIT:g}, but a smaller sum than the cells above. The command also divides the"
+            " mass fractions of these cells by their sums"
+        )
+    scale = pl.when(elementsum > ELEMENT_MASSFRAC_SUM_LIMIT).then(elementsum).otherwise(1.0)
+    dfelabundances_out = dfelabundances.with_columns(
+        (pl.col(col).cast(pl.Float64) / scale).cast(dfelabundances.schema[col]) for col in elementcols
+    )
+    dfscales = dfabovelimit.select(
+        pl.col("inputcellid").cast(dfmodel.schema["inputcellid"]), scale=pl.col("elementsum")
+    )
+    modelcols = [col for col in dfmodel.columns if col.startswith("X_")]
+    dfmodel_out = (
+        dfmodel
+        .join(dfscales, on="inputcellid", how="left", maintain_order="left")
+        .with_columns(
+            (pl.col(col).cast(pl.Float64) / pl.col("scale").fill_null(1.0)).cast(dfmodel.schema[col])
+            for col in modelcols
+        )
+        .drop("scale")
+    )
+    return dfmodel_out, dfelabundances_out
+
+
 def with_otherstable_columns(dfmodel: pl.DataFrame, dfelabundances: pl.DataFrame) -> pl.DataFrame:
     """Return the cells of a model with the columns X_<element>_otherstable that give the element mass fractions.
 

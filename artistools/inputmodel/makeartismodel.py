@@ -21,6 +21,7 @@ from artistools.inputmodel.core import get_middle_layer_lower_edge
 from artistools.inputmodel.core import get_model_input_folder
 from artistools.inputmodel.core import get_modelmeta
 from artistools.inputmodel.core import MODEL_FILE_NAMES
+from artistools.inputmodel.core import renormalise_composition
 from artistools.inputmodel.core import require_no_ye_file_of_earlier_model
 from artistools.inputmodel.core import require_no_ye_file_of_version_2_model
 from artistools.inputmodel.core import save_modeldata
@@ -477,6 +478,8 @@ def reduce_model_dimensions(
             dfgridcontributions=dfgridcontributions,
             modelmeta=modelmeta,
         )
+    if dfelabundances_out is not None:
+        dfmodel_out, dfelabundances_out = renormalise_composition(dfmodel_out, dfelabundances_out)
     outdir.mkdir(exist_ok=True, parents=True)
     modelmeta_out["headercommentlines"] = [
         *modelmeta.get("headercommentlines", []),
