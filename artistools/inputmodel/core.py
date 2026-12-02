@@ -2005,18 +2005,28 @@ def raise_if_element_sum_above_limit(elementsums: pl.DataFrame, reason: str) -> 
 def renormalise_composition(dfmodel: pl.DataFrame, dfelabundances: pl.DataFrame) -> tuple[pl.DataFrame, pl.DataFrame]:
     """Divide each cell with an element sum above ELEMENT_MASSFRAC_SUM_LIMIT by its sum, and return both tables.
 
-    sn3d stops for such a cell. The sum is the sum of the element mass fractions in dfelabundances. The function
-    prints a warning that gives the sum of each such cell. It then divides each element mass fraction of the cell by
-    that sum. It also divides each X_ column of dfmodel (X_Fegroup, the nuclides, and the otherstable columns) by the
-    same sum, because these columns are parts of the elements. Thus the nuclide fraction of each element does not
-    change. A cell with a sum of the limit or less keeps its values.
+    sn3d stops for such a cell, but only for a cell with density. The sum is the sum of the element mass fractions in
+    dfelabundances. The function prints a warning that gives the sum of each such cell. It then divides each element
+    mass fraction of the cell by that sum. It also divides each X_ column of dfmodel (X_Fegroup, the nuclides, and the
+    otherstable columns) by the same sum, because these columns are parts of the elements. Thus the nuclide fraction
+    of each element does not change. A cell with no density, and a cell with a sum of the limit or less, keep their
+    values.
     """
     elementcols = [col for col in dfelabundances.columns if col.startswith("X_")]
     elementsum = pl.sum_horizontal(
         pl.col(col).cast(pl.Float64).fill_nan(0.0).clip(lower_bound=0.0) for col in elementcols
     )
-    dfsums = dfelabundances.select("inputcellid", elementsum=elementsum)
-    dfabovelimit = dfsums.filter(pl.col("elementsum") > ELEMENT_MASSFRAC_SUM_LIMIT)
+    dfdensity = dfmodel.select(
+        pl.col("inputcellid").cast(dfelabundances.schema["inputcellid"]),
+        get_has_density_expr(dfmodel.columns).fill_null(value=False).alias("hasdensity"),
+    )
+    dfabovelimit = (
+        dfelabundances
+        .select("inputcellid", elementsum=elementsum)
+        .join(dfdensity, on="inputcellid", how="inner")
+        .filter(pl.col("hasdensity") & (pl.col("elementsum") > ELEMENT_MASSFRAC_SUM_LIMIT))
+        .drop("hasdensity")
+    )
     if dfabovelimit.is_empty():
         return dfmodel, dfelabundances
 
@@ -2033,17 +2043,25 @@ def renormalise_composition(dfmodel: pl.DataFrame, dfelabundances: pl.DataFrame)
             f" {ELEMENT_MASSFRAC_SUM_LIMIT:g}, but a smaller sum than the cells above. The command also divides the"
             " mass fractions of these cells by their sums"
         )
-    scale = pl.when(elementsum > ELEMENT_MASSFRAC_SUM_LIMIT).then(elementsum).otherwise(1.0)
-    dfelabundances_out = dfelabundances.with_columns(
-        (pl.col(col).cast(pl.Float64) / scale).cast(dfelabundances.schema[col]) for col in elementcols
-    )
-    dfscales = dfabovelimit.select(
-        pl.col("inputcellid").cast(dfmodel.schema["inputcellid"]), scale=pl.col("elementsum")
+    dfscales = dfabovelimit.select("inputcellid", scale=pl.col("elementsum"))
+    dfelabundances_out = (
+        dfelabundances
+        .join(dfscales, on="inputcellid", how="left", maintain_order="left")
+        .with_columns(
+            (pl.col(col).cast(pl.Float64) / pl.col("scale").fill_null(1.0)).cast(dfelabundances.schema[col])
+            for col in elementcols
+        )
+        .drop("scale")
     )
     modelcols = [col for col in dfmodel.columns if col.startswith("X_")]
     dfmodel_out = (
         dfmodel
-        .join(dfscales, on="inputcellid", how="left", maintain_order="left")
+        .join(
+            dfscales.with_columns(pl.col("inputcellid").cast(dfmodel.schema["inputcellid"])),
+            on="inputcellid",
+            how="left",
+            maintain_order="left",
+        )
         .with_columns(
             (pl.col(col).cast(pl.Float64) / pl.col("scale").fill_null(1.0)).cast(dfmodel.schema[col])
             for col in modelcols

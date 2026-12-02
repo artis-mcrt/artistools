@@ -5484,18 +5484,19 @@ def test_otherstable_columns_give_the_element_mass_fractions() -> None:
 
 
 def test_renormalise_composition_divides_both_tables_by_the_element_sum() -> None:
-    """Only a cell with an element sum above the sn3d limit changes, and its model.txt columns use the same sum.
+    """Only a cell with density and a sum above the sn3d limit changes, and its model.txt columns use the same sum.
 
     The cells of the model table come in a different sequence from the element table, thus the join on inputcellid
-    must find the sum of each cell.
+    must find the sum of each cell. sn3d ignores the composition of a cell with no density, thus such a cell keeps
+    its values even when they sum to more than the limit.
     """
     dfmodel = pl.DataFrame({
         "inputcellid": [3, 1, 2],
         "rho": [0.0, 1.0, 1.0],
-        "X_Fegroup": [0.0, 0.5, 0.4],
-        "X_Ni56": [0.0, 0.25, 0.2],
+        "X_Fegroup": [0.9, 0.5, 0.4],
+        "X_Ni56": [0.9, 0.25, 0.2],
     })
-    dfelabundances = pl.DataFrame({"inputcellid": [1, 2, 3], "X_Fe": [0.6, 0.4, 0.0], "X_Ni": [0.7, 0.6005, 0.0]})
+    dfelabundances = pl.DataFrame({"inputcellid": [1, 2, 3], "X_Fe": [0.6, 0.4, 0.9], "X_Ni": [0.7, 0.6005, 0.9]})
     dfmodel_out, dfelabundances_out = at.inputmodel.core.renormalise_composition(dfmodel, dfelabundances)
 
     expected_model = dfmodel.with_columns(
