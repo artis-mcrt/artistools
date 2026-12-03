@@ -1,9 +1,9 @@
 """Make a table of the ARTIS models below a folder, with one row for each model.
 
 The table gives the cells, the time steps, the main physics options, the ARTIS version, and the peak of the
-bolometric light curve of each model. The command reads model.txt, timesteps.out or input.txt, artisoptions.h, the
-start of the first log of each run folder, and light_curve.out. It reads no packets, estimators, or spectra, thus a
-folder of many models takes a short time.
+bolometric light curve of each model. The command reads model.txt, timesteps.out or the input parameters,
+artisoptions.h, the start of the first log of each run folder, and light_curve.out. It reads no packets, estimators,
+or spectra, thus a folder of many models takes a short time.
 """
 
 import argparse
@@ -61,8 +61,8 @@ METHODLINES: t.Final = (
     ),
     "  cells_with_matter: the cells of model.txt with a density above zero",
     (
-        "  timesteps, tstart_days, tend_days: timesteps.out, or the logarithmic time steps of input.txt with no such"
-        " file. The run can stop before the last time step"
+        "  timesteps, tstart_days, tend_days: timesteps.out, or the logarithmic time steps of the input parameters with"
+        " no such file. The run can stop before the last time step"
     ),
     (
         "  nlte: false if ION_NLEVELS_EXCITED_NLTE (LEVEL_IS_NLTE before June 2025) of artisoptions.h always returns 0"

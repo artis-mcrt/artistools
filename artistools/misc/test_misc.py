@@ -3896,7 +3896,7 @@ INPUT_TOML_TEXT = """# a comment line
 random_seed = 1281360349        # the seed
 num_timesteps = 20
 timestep_start = 8
-timestep_finish = 20
+timestep_finish = 14
 time_start_days = 2
 time_end_days = 30.0
 continue_from_saved = true
@@ -3920,7 +3920,7 @@ def test_input_toml_gives_the_parameters(tmp_path: Path) -> None:
         "pre_zseed": 1281360349,
         "ntstep": 20,
         "itstep": 8,
-        "ftstep": 20,
+        "ftstep": 14,
     }
     # an integer is a valid value of a time, and the readers must still give a float
     assert isinstance(inputparams["tmin"], float)
@@ -3932,12 +3932,60 @@ def test_input_toml_gives_the_parameters(tmp_path: Path) -> None:
     assert np.isclose(tstarts[0], 2.0)
 
 
-def test_input_toml_has_priority_over_input_txt(tmp_path: Path) -> None:
-    """A converted model folder holds the two files, and sn3d reads only input.toml."""
+def test_input_toml_has_priority_over_input_txt(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """One of input.toml and input.txt is out of date in a folder with both, thus the reader must give a warning."""
     write_input_txt(tmp_path, nprocs=4)
     assert at.misc.get_inputfilepath(tmp_path).name == "input.txt"
+    assert not capsys.readouterr().err
     (tmp_path / "input.toml").write_text(INPUT_TOML_TEXT, encoding="utf-8")
     assert at.misc.get_inputfilepath(tmp_path).name == "input.toml"
+    warning = " ".join(capsys.readouterr().err.split())
+    assert "holds input.toml and input.txt, and artistools reads input.toml" in warning
+    # each reader of the parameters asks for the path, and one warning for a folder is sufficient
+    assert at.misc.get_inputfilepath(tmp_path).name == "input.toml"
+    assert not capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("oldtext", "newtext", "errortext"),
+    [
+        ("num_packet_files = 6", "", "must give an integer for the key num_packet_files, but it has no such key"),
+        ("num_packet_files = 6", "num_packet_files = 6.5", "for the key num_packet_files, but it gives 6.5"),
+        ("num_packet_files = 6", 'num_packet_files = "6"', "for the key num_packet_files, but it gives '6'"),
+        ("num_packet_files = 6", "num_packet_files = true", "for the key num_packet_files, but it gives True"),
+        ("num_lte_timesteps = 3", "", "must give an integer for the key num_lte_timesteps, but it has no such key"),
+        ("time_end_days = 30.0", "time_end_days = false", "must give a number for the key time_end_days"),
+        ("num_timesteps = 20", "num_timesteps = 008", "is not a valid TOML file"),
+        ("# a comment line", "# a comment with the byte \xb0", "is not a valid TOML file"),
+    ],
+)
+def test_input_toml_with_an_error_gives_a_valueerror_with_the_path(
+    tmp_path: Path, oldtext: str, newtext: str, errortext: str
+) -> None:
+    """An error in input.toml must give a ValueError that names the file, as an input.txt with an error does.
+
+    The callers of the readers catch a ValueError, e.g. the reader of the virtual packet spectra, which must keep its
+    result. They do not catch the KeyError of an absent key.
+    """
+    import re
+
+    assert oldtext in INPUT_TOML_TEXT
+    inputtomlpath = tmp_path / "input.toml"
+    inputtomlpath.write_bytes(INPUT_TOML_TEXT.replace(oldtext, newtext).encode("latin-1"))
+
+    def read_each_parameter() -> None:
+        at.get_nprocs(tmp_path)
+        at.get_inputparams(tmp_path)
+        at.lines.linecontributions.get_num_lte_timesteps(tmp_path)
+
+    with pytest.raises(ValueError, match=re.escape(errortext)) as excinfo:
+        read_each_parameter()
+    assert str(inputtomlpath) in str(excinfo.value)
+
+    if "num_packet_files" in oldtext or "valid TOML" in errortext:
+        totalfile = tmp_path / "vspecpol_total-0.out"
+        totalfile.write_text("0 0\n", encoding="utf-8")
+        assert not at.spectra.core.vspecpol_total_is_older_than_its_rank_files(tmp_path, totalfile)
 
 
 def write_input_txt(

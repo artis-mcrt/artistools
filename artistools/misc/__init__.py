@@ -198,6 +198,7 @@ from artistools.misc.modelinfo import MODEL_EDGE_KEYS as MODEL_EDGE_KEYS
 from artistools.misc.modelinfo import parse_npts_line as parse_npts_line
 from artistools.misc.modelinfo import parse_vpkt_input as parse_vpkt_input
 from artistools.misc.modelinfo import print_modelpath as print_modelpath
+from artistools.misc.modelinfo import read_input_toml as read_input_toml
 from artistools.misc.modelinfo import read_keyword_model_header as read_keyword_model_header
 from artistools.misc.modelinfo import read_rank_outputfiles as read_rank_outputfiles
 from artistools.misc.modelinfo import remove_cpp_comments as remove_cpp_comments

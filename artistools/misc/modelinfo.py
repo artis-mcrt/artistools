@@ -877,20 +877,63 @@ def get_npts_model(modelpath: Path) -> int:
         return math.prod(parse_npts_line(line or readnoncommentline(modelfile), modelfilepath))
 
 
+@lru_cache(maxsize=64)
+def warn_about_two_input_files(modelfolder: Path) -> None:
+    """Print a warning for a model folder that holds input.toml and input.txt. The cache gives each folder one warning.
+
+    Each version of ARTIS changes only its own file at a restart point, thus the other file is out of date.
+    """
+    print_warning(
+        f"{modelfolder} holds input.toml and input.txt, and artistools reads input.toml. A version of ARTIS before"
+        " December 2026 reads and changes only input.txt. Remove the file that the ARTIS version of this simulation"
+        " does not read"
+    )
+
+
 def get_inputfilepath(modelpath: Path | str) -> Path:
     """Return the path to input.toml, or to the input.txt of a version of ARTIS before December 2026.
 
     The function raises a helpful error if the model folder holds neither file.
     """
     check_local_path(modelpath)
-    for filename in INPUT_FILENAMES:
-        if (inputfilepath := Path(modelpath, filename)).is_file():
-            return inputfilepath
-    msg = (
-        f"{Path(modelpath, 'input.toml')} and {Path(modelpath, 'input.txt')} do not exist. Is"
-        f" {Path(modelpath).resolve()} an ARTIS model folder?"
-    )
-    raise FileNotFoundError(msg)
+    inputfilepaths = [path for filename in INPUT_FILENAMES if (path := Path(modelpath, filename)).is_file()]
+    if not inputfilepaths:
+        msg = (
+            f"{Path(modelpath, 'input.toml')} and {Path(modelpath, 'input.txt')} do not exist. Is"
+            f" {Path(modelpath).resolve()} an ARTIS model folder?"
+        )
+        raise FileNotFoundError(msg)
+    if len(inputfilepaths) > 1:
+        warn_about_two_input_files(Path(modelpath).resolve())
+    return inputfilepaths[0]
+
+
+def read_input_toml(inputfilepath: Path, valuetypes: "Mapping[str, type[int | float]]") -> dict[str, t.Any]:
+    """Return the value of each key of valuetypes from an input.toml, as its type in valuetypes.
+
+    An error in the file gives a ValueError with the path of the file, as an input.txt with an error does. The callers
+    of the readers catch that error, and a command prints it with no traceback. The errors are a file that is not
+    valid TOML, an absent key, and a value of the wrong type. A key with the type float also takes an integer, as sn3d
+    does.
+    """
+    try:
+        tomlvalues = tomllib.loads(inputfilepath.read_text(encoding="utf-8"))
+    except ValueError as exc:
+        # TOMLDecodeError and UnicodeDecodeError are both a ValueError, and their text does not name the file
+        msg = f"{inputfilepath} is not a valid TOML file: {exc}"
+        raise ValueError(msg) from exc
+    values: dict[str, t.Any] = {}
+    for key, valuetype in valuetypes.items():
+        value = tomlvalues.get(key)
+        # true and false are also an int in Python, and no key of a number takes them
+        if isinstance(value, bool) or not isinstance(value, int if valuetype is int else (int, float)):
+            valueform = "an integer" if valuetype is int else "a number"
+            found = f"gives {value!r}" if key in tomlvalues else "has no such key"
+            msg = f"{inputfilepath} must give {valueform} for the key {key}, but it {found}"
+            # the callers catch a ValueError, as for the other errors of the file
+            raise ValueError(msg)  # ruff:ignore[type-check-without-type-error]
+        values[key] = valuetype(value)
+    return values
 
 
 @modelpath_cache(maxsize=8)
@@ -902,7 +945,7 @@ def get_nprocs(modelpath: Path) -> int:
     """
     inputfilepath = get_inputfilepath(modelpath)
     if inputfilepath.suffix == ".toml":
-        return int(tomllib.loads(inputfilepath.read_text(encoding="utf-8"))["num_packet_files"])
+        return int(read_input_toml(inputfilepath, {"num_packet_files": int})["num_packet_files"])
     lines = inputfilepath.read_text(encoding="utf-8").splitlines()
     valuelines = [line for line in lines if line.strip() and not line.lstrip().startswith("#")]
     return int(valuelines[21].split("#")[0])
@@ -913,7 +956,7 @@ def get_nprocs(modelpath: Path) -> int:
 def get_inputparams(modelpath: Path) -> dict[str, t.Any]:
     """Return the parameters that input.toml or input.txt gives, as a dict.
 
-    The keys are the same for the two files. The key of input.toml is in brackets where it is different:
+    input.txt gives each key of this list, and input.toml gives the first six. The key of input.toml is in brackets:
 
     - pre_zseed (random_seed), the seed of the random numbers if it is above 0. ARTIS makes a random seed for a
       different value;
@@ -931,14 +974,24 @@ def get_inputparams(modelpath: Path) -> dict[str, t.Any]:
     """
     inputfilepath = get_inputfilepath(modelpath)
     if inputfilepath.suffix == ".toml":
-        tomlvalues = tomllib.loads(inputfilepath.read_text(encoding="utf-8"))
+        tomlvalues = read_input_toml(
+            inputfilepath,
+            {
+                "random_seed": int,
+                "num_timesteps": int,
+                "timestep_start": int,
+                "timestep_finish": int,
+                "time_start_days": float,
+                "time_end_days": float,
+            },
+        )
         return {
-            "pre_zseed": int(tomlvalues["random_seed"]),
-            "ntstep": int(tomlvalues["num_timesteps"]),
-            "itstep": int(tomlvalues["timestep_start"]),
-            "ftstep": int(tomlvalues["timestep_finish"]),
-            "tmin": float(tomlvalues["time_start_days"]),
-            "tmax": float(tomlvalues["time_end_days"]),
+            "pre_zseed": tomlvalues["random_seed"],
+            "ntstep": tomlvalues["num_timesteps"],
+            "itstep": tomlvalues["timestep_start"],
+            "ftstep": tomlvalues["timestep_finish"],
+            "tmin": tomlvalues["time_start_days"],
+            "tmax": tomlvalues["time_end_days"],
         }
     params: dict[str, t.Any] = {}
     with inputfilepath.open("r", encoding="utf-8") as inputfile:

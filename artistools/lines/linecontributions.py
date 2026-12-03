@@ -2,7 +2,6 @@
 
 import argparse
 import math
-import tomllib
 import typing as t
 from collections.abc import Collection
 from collections.abc import Iterator
@@ -55,6 +54,7 @@ from artistools.misc import print_detail
 from artistools.misc import print_modelpath
 from artistools.misc import print_or_write_table
 from artistools.misc import print_warning
+from artistools.misc import read_input_toml
 from artistools.misc import resolve_table_outputfile
 from artistools.nltepops import has_nlte_populations
 from artistools.nltepops import read_nltepops
@@ -508,13 +508,13 @@ def parse_ions(iontexts: Sequence[str], optionname: str) -> list[tuple[int, int]
 
 @on_model_host
 def get_num_lte_timesteps(modelpath: Path) -> int:
-    """Return the number of LTE timesteps at the start of a run.
+    """Return the number of LTE timesteps at the start of the model.
 
     This is num_lte_timesteps of input.toml, or the 19th value line of input.txt.
     """
     inputfilepath = get_inputfilepath(modelpath)
     if inputfilepath.suffix == ".toml":
-        return int(tomllib.loads(inputfilepath.read_text(encoding="utf-8"))["num_lte_timesteps"])
+        return int(read_input_toml(inputfilepath, {"num_lte_timesteps": int})["num_lte_timesteps"])
     lines = inputfilepath.read_text(encoding="utf-8").splitlines()
     valuelines = [line for line in lines if line.strip() and not line.lstrip().startswith("#")]
     return int(valuelines[18].split("#")[0])
