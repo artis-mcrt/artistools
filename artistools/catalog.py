@@ -55,7 +55,10 @@ CATALOGSCHEMA: t.Final = pl.Schema({
 
 METHODLINES: t.Final = (
     "the method of each column:",
-    "  modelfolder: the path of the model folder relative to the given folder. A model folder holds input.txt",
+    (
+        "  modelfolder: the path of the model folder relative to the given folder. A model folder holds input.toml or"
+        " input.txt"
+    ),
     "  cells_with_matter: the cells of model.txt with a density above zero",
     (
         "  timesteps, tstart_days, tend_days: timesteps.out, or the logarithmic time steps of input.txt with no such"
@@ -217,7 +220,7 @@ def get_catalog(folder: Path) -> pl.DataFrame:
     """Return a table with one row for each model folder at or below a folder."""
     modelfolders = find_model_folders(folder)
     if not modelfolders:
-        exit_with_error(f"{folder} holds no model folder", "A model folder holds input.txt")
+        exit_with_error(f"{folder} holds no model folder", "A model folder holds input.toml or input.txt")
     print_detail(f"{len(modelfolders)} model folders below {folder.resolve()}")
     return pl.DataFrame([get_catalog_row(modelfolder, folder) for modelfolder in modelfolders], schema=CATALOGSCHEMA)
 

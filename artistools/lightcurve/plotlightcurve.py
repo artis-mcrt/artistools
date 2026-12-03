@@ -891,7 +891,7 @@ def draw_artis_lightcurve(
     try:
         nts_last, validrange_start_days, validrange_end_days = get_escaped_arrivalrange(modelpath)
     except FileNotFoundError:
-        print(" Range of validity: not available, because input.txt or model.txt is missing")
+        print(" Range of validity: not available, because input.toml (or input.txt) or model.txt is missing")
         nts_last, validrange_start_days, validrange_end_days = None, -math.inf, math.inf
     else:
         if validrange_start_days is not None and validrange_end_days is not None:

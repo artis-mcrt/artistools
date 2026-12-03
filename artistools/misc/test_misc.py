@@ -1689,7 +1689,7 @@ def test_server_protocol_changes_with_the_readers(package_modules: list[Path]) -
     digest = hashlib.sha256("\n".join(hashedlines).encode()).hexdigest()[:16]
 
     # each release keeps its server protocol, thus give each new digest a new number
-    assert (remote.SERVER_PROTOCOL, digest) == (34, "a48b2c85c0260a0a"), (
+    assert (remote.SERVER_PROTOCOL, digest) == (35, "a48b2c85c0260a0a"), (
         f"The readers on the server have the digest {digest}. Increase SERVER_PROTOCOL in remote.py. Then write the"
         " new number and the digest in this test"
     )
@@ -3890,6 +3890,54 @@ def test_the_server_answers_each_request_in_this_process(tmp_path: Path, monkeyp
 
 
 # --- round three of the review: fileio.py, modelinfo.py, timesteps.py, dirbins.py ----------------------------------
+
+
+INPUT_TOML_TEXT = """# a comment line
+random_seed = 1281360349        # the seed
+num_timesteps = 20
+timestep_start = 8
+timestep_finish = 20
+time_start_days = 2
+time_end_days = 30.0
+continue_from_saved = true
+num_lte_timesteps = 3
+num_grey_timesteps = 5
+grey_optical_depth_threshold = 1e-6
+num_packet_files = 6            # one for each rank
+"""
+
+
+def test_input_toml_gives_the_parameters(tmp_path: Path) -> None:
+    """ARTIS from December 2026 reads input.toml with a key for each value, and the readers knew only input.txt."""
+    assert not at.misc.folder_is_artis_model(tmp_path)
+    (tmp_path / "input.toml").write_text(INPUT_TOML_TEXT, encoding="utf-8")
+
+    assert at.misc.folder_is_artis_model(tmp_path)
+    assert at.get_nprocs(tmp_path) == 6
+    assert at.lines.linecontributions.get_num_lte_timesteps(tmp_path) == 3
+    inputparams = at.get_inputparams(tmp_path)
+    assert {key: inputparams[key] for key in ("pre_zseed", "ntstep", "itstep", "ftstep")} == {
+        "pre_zseed": 1281360349,
+        "ntstep": 20,
+        "itstep": 8,
+        "ftstep": 20,
+    }
+    # an integer is a valid value of a time, and the readers must still give a float
+    assert isinstance(inputparams["tmin"], float)
+    assert np.isclose(inputparams["tmin"], 2.0)
+    assert np.isclose(inputparams["tmax"], 30.0)
+    # without timesteps.out, the times come from the logarithmic time steps of the input parameters
+    tstarts = at.get_timestep_times(tmp_path, loc="start")
+    assert len(tstarts) == 20
+    assert np.isclose(tstarts[0], 2.0)
+
+
+def test_input_toml_has_priority_over_input_txt(tmp_path: Path) -> None:
+    """A converted model folder holds the two files, and sn3d reads only input.toml."""
+    write_input_txt(tmp_path, nprocs=4)
+    assert at.misc.get_inputfilepath(tmp_path).name == "input.txt"
+    (tmp_path / "input.toml").write_text(INPUT_TOML_TEXT, encoding="utf-8")
+    assert at.misc.get_inputfilepath(tmp_path).name == "input.toml"
 
 
 def write_input_txt(

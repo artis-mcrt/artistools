@@ -1186,7 +1186,9 @@ def explain_model_selection(modelpath: Path, args: argparse.Namespace) -> None:
         return
     if not folder_is_artis_model(modelfolder):
         # plotspectra also reads a reference spectrum, which is a file outside a model folder
-        print_detail(f"Path: {modelpath} (no model folder, because {modelfolder} holds no input.txt)")
+        print_detail(
+            f"Path: {modelpath} (no model folder, because {modelfolder} holds neither input.toml nor input.txt)"
+        )
         return
     print_detail(f"Model: {modelfolder}")
 
