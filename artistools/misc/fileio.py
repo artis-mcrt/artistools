@@ -242,27 +242,21 @@ def get_decompress_errors() -> tuple[type[Exception], ...]:
     an ImportError replaces the original error. The function leaves out the type of a module that is not available.
     """
     errors: list[type[Exception]] = []
-    try:
+    with contextlib.suppress(ImportError):
         import zlib
 
         errors.append(zlib.error)
-    except ImportError:
-        pass
-    try:
+    with contextlib.suppress(ImportError):
         import lzma
 
         errors.append(lzma.LZMAError)
-    except ImportError:
-        pass
-    try:
+    with contextlib.suppress(ImportError):
         if sys.version_info >= (3, 14):
             from compression.zstd import ZstdError
         else:
             from zstandard import ZstdError
 
         errors.append(ZstdError)
-    except ImportError:
-        pass
     return tuple(errors)
 
 
