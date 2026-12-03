@@ -134,6 +134,7 @@ def test_report_takes_the_model_folder_of_a_remote_file_path() -> None:
 
     assert get_remote_model_folder_from_text(Path("host:~/models/foo/light_curve.out")).name == "foo"
     assert get_remote_model_folder_from_text(Path("host:~/models/foo/spec.out.zst")).name == "foo"
+    assert get_remote_model_folder_from_text(Path("host:~/models/foo/input.toml")).name == "foo"
     assert get_remote_model_folder_from_text(Path("host:~/models/foo")).name == "foo"
 
 

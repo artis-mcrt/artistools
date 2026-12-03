@@ -1689,7 +1689,7 @@ def test_server_protocol_changes_with_the_readers(package_modules: list[Path]) -
     digest = hashlib.sha256("\n".join(hashedlines).encode()).hexdigest()[:16]
 
     # each release keeps its server protocol, thus give each new digest a new number
-    assert (remote.SERVER_PROTOCOL, digest) == (34, "a48b2c85c0260a0a"), (
+    assert (remote.SERVER_PROTOCOL, digest) == (35, "a48b2c85c0260a0a"), (
         f"The readers on the server have the digest {digest}. Increase SERVER_PROTOCOL in remote.py. Then write the"
         " new number and the digest in this test"
     )
@@ -3890,6 +3890,102 @@ def test_the_server_answers_each_request_in_this_process(tmp_path: Path, monkeyp
 
 
 # --- round three of the review: fileio.py, modelinfo.py, timesteps.py, dirbins.py ----------------------------------
+
+
+INPUT_TOML_TEXT = """# a comment line
+random_seed = 1281360349        # the seed
+num_timesteps = 20
+timestep_start = 8
+timestep_finish = 14
+time_start_days = 2
+time_end_days = 30.0
+continue_from_saved = true
+num_lte_timesteps = 3
+num_grey_timesteps = 5
+grey_optical_depth_threshold = 1e-6
+num_packet_files = 6            # one for each rank
+"""
+
+
+def test_input_toml_gives_the_parameters(tmp_path: Path) -> None:
+    """ARTIS from December 2026 reads input.toml with a key for each value, and the readers knew only input.txt."""
+    assert not at.misc.folder_is_artis_model(tmp_path)
+    (tmp_path / "input.toml").write_text(INPUT_TOML_TEXT, encoding="utf-8")
+
+    assert at.misc.folder_is_artis_model(tmp_path)
+    assert at.get_nprocs(tmp_path) == 6
+    assert at.lines.linecontributions.get_num_lte_timesteps(tmp_path) == 3
+    inputparams = at.get_inputparams(tmp_path)
+    assert {key: inputparams[key] for key in ("pre_zseed", "ntstep", "itstep", "ftstep")} == {
+        "pre_zseed": 1281360349,
+        "ntstep": 20,
+        "itstep": 8,
+        "ftstep": 14,
+    }
+    # an integer is a valid value of a time, and the readers must still give a float
+    assert isinstance(inputparams["tmin"], float)
+    assert np.isclose(inputparams["tmin"], 2.0)
+    assert np.isclose(inputparams["tmax"], 30.0)
+    # without timesteps.out, the times come from the logarithmic time steps of the input parameters
+    tstarts = at.get_timestep_times(tmp_path, loc="start")
+    assert len(tstarts) == 20
+    assert np.isclose(tstarts[0], 2.0)
+
+
+def test_input_toml_has_priority_over_input_txt(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """One of input.toml and input.txt is out of date in a folder with both, thus the reader must give a warning."""
+    write_input_txt(tmp_path, nprocs=4)
+    assert at.misc.get_inputfilepath(tmp_path).name == "input.txt"
+    assert not capsys.readouterr().err
+    (tmp_path / "input.toml").write_text(INPUT_TOML_TEXT, encoding="utf-8")
+    assert at.misc.get_inputfilepath(tmp_path).name == "input.toml"
+    warning = " ".join(capsys.readouterr().err.split())
+    assert "holds input.toml and input.txt, and artistools reads input.toml" in warning
+    # each reader of the parameters asks for the path, and one warning for a folder is sufficient
+    assert at.misc.get_inputfilepath(tmp_path).name == "input.toml"
+    assert not capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("oldtext", "newtext", "errortext"),
+    [
+        ("num_packet_files = 6", "", "must give an integer for the key num_packet_files, but it has no such key"),
+        ("num_packet_files = 6", "num_packet_files = 6.5", "for the key num_packet_files, but it gives 6.5"),
+        ("num_packet_files = 6", 'num_packet_files = "6"', "for the key num_packet_files, but it gives '6'"),
+        ("num_packet_files = 6", "num_packet_files = true", "for the key num_packet_files, but it gives True"),
+        ("num_lte_timesteps = 3", "", "must give an integer for the key num_lte_timesteps, but it has no such key"),
+        ("time_end_days = 30.0", "time_end_days = false", "must give a number for the key time_end_days"),
+        ("num_timesteps = 20", "num_timesteps = 008", "is not a valid TOML file"),
+        ("# a comment line", "# a comment with the byte \xb0", "is not a valid TOML file"),
+    ],
+)
+def test_input_toml_with_an_error_gives_a_valueerror_with_the_path(
+    tmp_path: Path, oldtext: str, newtext: str, errortext: str
+) -> None:
+    """An error in input.toml must give a ValueError that names the file, as an input.txt with an error does.
+
+    The callers of the readers catch a ValueError, e.g. the reader of the virtual packet spectra, which must keep its
+    result. They do not catch the KeyError of an absent key.
+    """
+    import re
+
+    assert oldtext in INPUT_TOML_TEXT
+    inputtomlpath = tmp_path / "input.toml"
+    inputtomlpath.write_bytes(INPUT_TOML_TEXT.replace(oldtext, newtext).encode("latin-1"))
+
+    def read_each_parameter() -> None:
+        at.get_nprocs(tmp_path)
+        at.get_inputparams(tmp_path)
+        at.lines.linecontributions.get_num_lte_timesteps(tmp_path)
+
+    with pytest.raises(ValueError, match=re.escape(errortext)) as excinfo:
+        read_each_parameter()
+    assert str(inputtomlpath) in str(excinfo.value)
+
+    if "num_packet_files" in oldtext or "valid TOML" in errortext:
+        totalfile = tmp_path / "vspecpol_total-0.out"
+        totalfile.write_text("0 0\n", encoding="utf-8")
+        assert not at.spectra.core.vspecpol_total_is_older_than_its_rank_files(tmp_path, totalfile)
 
 
 def write_input_txt(

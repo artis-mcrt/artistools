@@ -275,7 +275,8 @@ def get_editable_fields() -> list[VpktField]:
         ),
         VpktField(
             "override_thickcell_tau",
-            "Set the thick cell optical depth of virtual packets here? (no takes optical_depth_is_thick of input.txt)",
+            "Set the thick cell optical depth of virtual packets here? (no takes the grey optical depth of the input"
+            " parameters: grey_optical_depth_threshold of input.toml, or optical_depth_is_thick of input.txt)",
             parse_bool,
             show_bool,
         ),
@@ -356,8 +357,9 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         action="store_false",
         default=None,
         help=(
-            "Take the thick cell optical depth of virtual packets from optical_depth_is_thick of input.txt, and not"
-            " from --cell-is-optically-thick. A cell above that optical depth still creates no virtual packets"
+            "Take the thick cell optical depth of virtual packets from grey_optical_depth_threshold of input.toml"
+            " (optical_depth_is_thick of input.txt), and not from --cell-is-optically-thick. A cell above that optical"
+            " depth still creates no virtual packets"
         ),
     )
     parser.add_argument(

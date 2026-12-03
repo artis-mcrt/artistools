@@ -262,7 +262,8 @@ def require_model_folder(modelpath: Path) -> None:
     helptext = (
         f"Name one of these subfolders after the variables: {', '.join(nearby)}"
         if nearby
-        else "A model folder holds input.txt. Name one after the variables, e.g. `artistools values Te -t 300 mymodel`"
+        else "A model folder holds input.toml or input.txt. Name one after the variables, e.g. `artistools values Te -t"
+        " 300 mymodel`"
     )
     exit_with_error(f"'{modelpath.resolve()}' is not an ARTIS model folder", helptext)
 

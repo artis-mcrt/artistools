@@ -18,6 +18,10 @@ from artistools.misc.remote import is_remote_path
 from artistools.misc.remote import on_model_host
 from artistools.paths import get_path
 
+# the files of the run-time parameters of ARTIS. A version of ARTIS before December 2026 reads input.txt, which gives
+# each value by the number of its line. A later version reads input.toml, which gives each value by a key
+INPUT_FILENAMES = ("input.toml", "input.txt")
+
 
 @lru_cache(maxsize=256)
 @on_model_host
@@ -28,7 +32,7 @@ def get_remote_path_kind(path: Path) -> tuple[bool, bool, bool]:
     plot, and 10 round trips took 0.33 s of the 0.5 s of a plot. The kind of a model path does not change while the
     process runs, thus the cache keeps the answers until the process stops.
     """
-    return path.is_dir(), path.is_file(), path.is_dir() and (path / "input.txt").is_file()
+    return path.is_dir(), path.is_file(), path.is_dir() and any((path / name).is_file() for name in INPUT_FILENAMES)
 
 
 def path_is_file(path: Path) -> bool:
@@ -96,9 +100,9 @@ def path_is_reference_data(filepath: Path | str, bundledsubfolder: str) -> bool:
     """Return whether the path names a file of reference data and not the output of an ARTIS model.
 
     A name that ends in .out belongs to ARTIS, e.g. spec.out. A user can give reference data such a
-    name as well, thus the folder decides: a model folder holds input.txt beside the output files. A reader opens a
-    file of reference data on this host, thus a remote path names a model, and the test needs no connection to its
-    host.
+    name as well, thus the folder decides: a model folder holds input.toml or input.txt beside the output files. A
+    reader opens a file of reference data on this host, thus a remote path names a model, and the test needs no
+    connection to its host.
     """
     path = Path(filepath)
     if is_remote_path(path) or path_is_dir(path) or find_reference_data_file(path, bundledsubfolder) is None:
@@ -132,14 +136,14 @@ def path_is_artis_model(filepath: Path | str) -> bool:
 def folder_is_artis_model(folder: Path | str) -> bool:
     """Return whether this folder is a model folder.
 
-    A model folder holds input.txt beside the output files. Every reader of a model needs that file, thus
-    this function tests for it. The host of a remote path gives the answer.
+    A model folder holds input.toml or input.txt beside the output files. Every reader of a model needs that file,
+    thus this function tests for it. The host of a remote path gives the answer.
     """
     folder = Path(folder)
     if is_remote_path(folder):
         return get_remote_path_kind(folder)[2]
 
-    return folder.is_dir() and (folder / "input.txt").is_file()
+    return folder.is_dir() and any((folder / name).is_file() for name in INPUT_FILENAMES)
 
 
 def get_artis_model_folders(modelpaths: Sequence[Path | str]) -> list[Path]:

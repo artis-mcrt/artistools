@@ -489,7 +489,7 @@ def get_model_conditions(
         )
     elif cell.timestep < (numltetimesteps := get_num_lte_timesteps(modelpath)):
         print_detail(
-            f"Timestep {cell.timestep} is an LTE timestep (input.txt gives {numltetimesteps} LTE timesteps). ARTIS"
+            f"Timestep {cell.timestep} is an LTE timestep (the input gives {numltetimesteps} LTE timesteps). ARTIS"
             " writes no NLTE populations for such a timestep (nltepop.cc), thus each ion takes its LTE populations"
         )
         # a file with only a header line gives a column of text for each column, thus the frame takes the schema
