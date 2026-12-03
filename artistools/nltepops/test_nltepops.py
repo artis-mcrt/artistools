@@ -45,7 +45,7 @@ def make_model_without_plotted_cell_estimators(tmp_path: Path) -> None:
     """Fabricate a model whose estimator files cover timestep 40 but omit the plotted cell 0.
 
     The test model's files are symlinked, except that model.txt gains a second cell and the
-    estimator file's timestep 40 block is reassigned to that cell, so the run folder is matched
+    estimator file's timestep 40 block is reassigned to that cell, so the job folder is matched
     for timestep 40 yet read_estimators finds no (40, 0) entry.
     """
     for filename in (

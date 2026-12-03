@@ -126,7 +126,7 @@ def equals_analytic_rate(channel: str) -> pl.Expr:
 def check_channels_of_each_run(dfestim: pl.LazyFrame, channels: Sequence[str], *, analytic: bool) -> None:
     """Stop if the rows of a timestep do not follow the deposition scheme of artisoptions.h for a channel.
 
-    The estimators join the rows of all the run folders, and artisoptions.h gives the options of one build. A restart
+    The estimators join the rows of all the job folders, and artisoptions.h gives the options of one build. A restart
     with a different PARTICLE_THERMALISATION_SCHEME changes the rule of its rows in either direction:
 
     - an analytic channel differs from its emission_ana_ rate in a row of a Monte Carlo run;
@@ -471,7 +471,7 @@ def get_selected_timesteps(modelpath: Path | str, timedays: str | None, timestep
 def format_channel_list(modelpath: Path | str, verbose: bool = False) -> str:
     """Return the deposition channels that the estimators of a model hold.
 
-    The scan reads the files of one cell. If the caches of the run folders are current, this list costs much less
+    The scan reads the files of one cell. If the caches of the job folders are current, this list costs much less
     than the table.
     """
     channels = get_deposition_channels(

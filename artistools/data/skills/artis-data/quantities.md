@@ -4,9 +4,9 @@ This file lists each file of an ARTIS model, what it holds, and the artistools f
 explain the behaviour of a model, e.g. which process heats, ionises, or cools the ejecta. SKILL.md gives the rules for
 all the data, and the examples.
 
-A rank file is one file for each MPI rank, e.g. `estimators_0012.out`, or one `<name>_allranks.out` for each run folder.
+A rank file is one file for each MPI rank, e.g. `estimators_0012.out`, or one `<name>_allranks.out` for each job folder.
 `at.misc.read_rank_outputfiles(modelpath, "<name>_{mpirank:04d}.out", timestep=..., modelgridindex=...)` reads any rank
-file into a DataFrame. It finds the run folders, and it drops the time step that a restarted run writes again.
+file into a DataFrame. It finds the job folders, and it drops the time step that a restarted run writes again.
 
 The estimators, the NLTE populations, and the radiation field of row n are the state that ARTIS uses in time step n.
 ARTIS calculates this state at the start of time step n from the Monte Carlo estimators of time step n - 1.
@@ -147,7 +147,7 @@ These options and commands describe a run:
 - `MINTEMP` and `MAXTEMP` (K), the lowest and the highest Te of `artisoptions.h`. ARTIS sets Te to a limit when no Te
   between them gives the balance of heating and cooling, thus a Te at a limit is not a physical value. `artistools
   check <modelpath>` counts the cells at each limit.
-- `artistools describe <modelpath>` gives the ARTIS version of each run folder and the physics options by topic.
+- `artistools describe <modelpath>` gives the ARTIS version of each job folder and the physics options by topic.
   `--alloptions` gives each option of `artisoptions.h`. `at.misc.get_artis_options(modelpath)` gives them as a dict.
 - `at.misc.get_artis_option(modelpath, name)` reads an option of `artisoptions.h` in the model folder. If that file
   does not exist, it reads `artis/artisoptions.h`. ARTIS renamed some options on 2026-10-16, e.g.
@@ -155,9 +155,10 @@ These options and commands describe a run:
   `FIRST_NLTE_RADFIELD_TIMESTEP`. For an older model, also try each older name.
 - `at.logs.read_time_taken(at.logs.get_logfiles(Path(modelpath), None))` gives the time of each part of
   each time step, from the logs `output_*.txt`.
-- `artistools logsummary <modelpath>` counts the warnings and the errors of the logs by kind, with their time steps and
-  the number of cells. Each rank logs the cells that it updates, thus `--ranks all` or `--modelgridindex <cell>` reads
-  more logs. Use it to explain an odd value, e.g. a cell at `MAXTEMP`.
+- `artistools logsummary <modelpath>` counts the warnings and the errors in the logs of all the ranks, by kind of
+  message. For each kind, it gives the time steps, the number of ranks, and the number of cells. It also reads the logs
+  in `logfiles.tar.zst`. Each rank logs the cells that it updates, thus `--modelgridindex <cell>` reads only the logs of
+  the ranks of that cell. Use it to explain an odd value, e.g. a cell at `MAXTEMP`.
 - `artistools corehours <modelpath> --output-format json` gives the core hours of each run and their sum, from the rank-0 logs. A run
   that stopped early gets an estimate from the timestamps of its log.
 - The log `output_0-0.txt` holds the messages of ARTIS for each time step. Search it for a message, e.g. a warning.

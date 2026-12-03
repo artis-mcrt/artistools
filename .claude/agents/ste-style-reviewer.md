@@ -19,7 +19,7 @@ not repeat them. Read these parts of AGENTS.md before each review:
   apply to;
 - the rules for a name, a comment, and a docstring in the section "Python and
   type annotations";
-- the terms of the section "Model paths, model folders, and run folders".
+- the terms of the section "Model paths, model folders, and job folders".
 
 A report about a text that the rules do not apply to is a false positive, e.g.
 an identifier in the code, the name of a column of an ARTIS file, or a quoted

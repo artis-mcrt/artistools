@@ -1711,8 +1711,8 @@ def test_runfolder_timesteps_of_a_compressed_rank_file_that_a_job_cut(
 ) -> None:
     """A job that stops during a write can leave a file of a rank that ends inside a zstd frame.
 
-    The timesteps of the run folder then come from the complete frames, as the parser reads them. The cut file must
-    not stop the commands that look for the run folders.
+    The timesteps of the job folder then come from the complete frames, as the parser reads them. The cut file must
+    not stop the commands that look for the job folders.
     """
     from artistools.misc import get_runfolder_timesteps
 
@@ -1786,9 +1786,9 @@ def test_scan_estimators_reads_the_file_of_all_ranks(
     write_zstd_frames: Callable[[Path, Sequence[str]], None],
     copy_model_inputs: Callable[[Path, Path, Sequence[str]], None],
 ) -> None:
-    """A run folder with the estimator file of all ranks gives the same rows as the files of the ranks.
+    """A job folder with the estimator file of all ranks gives the same rows as the files of the ranks.
 
-    Each folder gets one parquet cache and no batch caches, from either form of text. An archived run folder keeps the
+    Each folder gets one parquet cache and no batch caches, from either form of text. An archived job folder keeps the
     cache and drops the text file, and the cache then stays in use.
     """
     from artistools.misc import get_runfolder_timesteps
@@ -2048,7 +2048,7 @@ def test_averageexcitation_plotitem_needs_nlte_files(tmp_path: Path) -> None:
     (tmp_path / "emptyrank0" / "job_from_ts0000" / "nlte_0001.out.zst").touch()
     assert get_default_plotitem_skip_reason(plotitem, estimatorcolumns, tmp_path / "emptyrank0") is None
 
-    # with the option WRITE_COMBINED_ALLRANK_OUT_FILES, a run folder holds the NLTE populations of all ranks in one file
+    # with the option WRITE_COMBINED_ALLRANK_OUT_FILES, a job folder holds the NLTE populations of all ranks in one file
     (tmp_path / "allranks" / "job_from_ts0000").mkdir(parents=True)
     (tmp_path / "allranks" / "job_from_ts0000" / "nlte_allranks.out.zst").touch()
     assert get_default_plotitem_skip_reason(plotitem, estimatorcolumns, tmp_path / "allranks") is None
@@ -2668,7 +2668,7 @@ def build_classic_restart_model(
     *,
     secondfolderfirsttimestep: int | None,
 ) -> Path:
-    """Write a classic model of two run folders, as a restarted run leaves behind."""
+    """Write a classic model of two job folders, as a restarted run leaves behind."""
     source = at.get_path("testdata") / "test-classicmode_3d"
     copy_model_inputs(source, tmp_path, [])
     # a classic log of one element and no ion, thus a row of the estimators holds no ion population
@@ -2691,7 +2691,7 @@ def build_classic_restart_model(
 def test_classic_restart_without_an_offset_is_refused(
     tmp_path: Path, copy_model_inputs: Callable[[Path, Path, Sequence[str]], None]
 ) -> None:
-    """Two run folders that both start at timestep zero write the same keys.
+    """Two job folders that both start at timestep zero write the same keys.
 
     The later folder took the place of the earlier one in the dictionary, thus a plot showed the wrong
     data and said nothing.
@@ -2723,9 +2723,9 @@ CLASSIC1DPATH = at.get_path("testdata") / "test-classicmode_1d"
 def test_classic_estimators_read_a_real_model() -> None:
     """Read the estimators of a classic ARTIS model of one dimension.
 
-    The 3D classic model of the test data does not parse with this reader, thus this model covers the
-    classic code path: the ion counts of output_0-0.txt, the rows of the estimator files, and the run
-    folder that holds them.
+    The 3D classic model of the test data does not parse with this reader. Thus this model covers the
+    classic code path: the ion counts of output_0-0.txt, the rows of the estimator files, and their job
+    folder.
     """
     from artistools.estimators.estimators_classic import read_classic_estimators
 
@@ -3967,7 +3967,7 @@ def test_a_series_of_tellurium_is_no_electron_temperature() -> None:
 
 
 def test_an_archived_run_folder_keeps_a_cache_of_an_old_version(tmp_path: Path) -> None:
-    """A run folder that holds no text file must keep its cache, whatever the cache format version.
+    """A job folder that holds no text file must keep its cache, whatever the cache format version.
 
     No conversion can replace such a cache. A rejection made get_runfolder_timesteps() find no
     timesteps, thus get_runfolders() dropped the folder and the reader saw a model that holds no data.
@@ -4011,7 +4011,7 @@ def test_an_archived_run_folder_keeps_a_cache_of_an_old_version(tmp_path: Path) 
 
 @pytest.mark.parametrize("metadata", [None, {"cacheversion": "0", "textsource_mtime": "1000.0"}])
 def test_an_archived_run_folder_keeps_its_timesteps(tmp_path: Path, metadata: dict[str, str] | None) -> None:
-    """get_runfolder_timesteps() must read the cache of a run folder whose text files are incomplete.
+    """get_runfolder_timesteps() must read the cache of a job folder whose text files are incomplete.
 
     A batch of three ranks keeps the file of rank 0 alone, thus no conversion can replace the cache.
     A rejection made get_runfolder_timesteps() find no timesteps, and the folder then held no data.
@@ -4459,7 +4459,7 @@ def test_ionpoptype_changes_populations_alone(mockplot: mock.MagicMock, tmp_path
 def test_an_empty_selection_of_cells_gives_no_rows() -> None:
     """A selection of no cells, e.g. an empty -readonlymgi cone, gives no rows and no error.
 
-    The search for the caches found no rank for no cells. The scan then said that no run folder held the timestep.
+    The search for the caches found no rank for no cells. The scan then said that no job folder held the timestep.
     """
     estimators = at.scan_estimators(modelpath_classic_3d, modelgridindex=(), timestep=5).collect()
     assert estimators.is_empty()
