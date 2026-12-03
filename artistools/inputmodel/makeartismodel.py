@@ -478,8 +478,6 @@ def reduce_model_dimensions(
             dfgridcontributions=dfgridcontributions,
             modelmeta=modelmeta,
         )
-    if dfelabundances_out is not None:
-        dfmodel_out, dfelabundances_out = renormalise_composition(dfmodel_out, dfelabundances_out)
     outdir.mkdir(exist_ok=True, parents=True)
     modelmeta_out["headercommentlines"] = [
         *modelmeta.get("headercommentlines", []),
@@ -498,6 +496,13 @@ def reduce_model_dimensions(
         dfmodel_out, dfelabundances_out, dfgridcontributions_out = with_cell_ids_from_zero(
             dfmodel_out, dfelabundances_out, dfgridcontributions_out
         )
+    if dfelabundances_out is not None:
+        # the warning gives the cell ids of the output files, thus the division comes after the change of the ids
+        dfmodel_out, dfelabundances_out, divisioncomment = renormalise_composition(
+            dfmodel_out, dfelabundances_out, outputformatversion, outdir
+        )
+        if divisioncomment is not None:
+            modelmeta_out["headercommentlines"].append(divisioncomment)
     extracols = (
         [
             col

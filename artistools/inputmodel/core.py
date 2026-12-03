@@ -2002,73 +2002,113 @@ def raise_if_element_sum_above_limit(elementsums: pl.DataFrame, reason: str) -> 
         raise ValueError(msg)
 
 
-def renormalise_composition(dfmodel: pl.DataFrame, dfelabundances: pl.DataFrame) -> tuple[pl.DataFrame, pl.DataFrame]:
-    """Divide each cell with an element sum above ELEMENT_MASSFRAC_SUM_LIMIT by its sum, and return both tables.
+def renormalise_composition(
+    dfmodel: pl.DataFrame, dfelabundances: pl.DataFrame, formatversion: int, outputfolder: Path
+) -> tuple[pl.DataFrame, pl.DataFrame, str | None]:
+    """Divide the composition of each cell that sn3d stops for by its element sum, and return the tables and a comment.
 
-    sn3d stops for such a cell, but only for a cell with density. The sum is the sum of the element mass fractions in
-    dfelabundances. The function prints a warning that gives the sum of each such cell. It then divides each element
-    mass fraction of the cell by that sum. It also divides each X_ column of dfmodel (X_Fegroup, the nuclides, and the
-    otherstable columns) by the same sum, because these columns are parts of the elements. Thus the nuclide fraction
-    of each element does not change. A cell with no density, and a cell with a sum of the limit or less, keep their
-    values.
+    sn3d stops for a cell with density whose element mass fractions sum to more than ELEMENT_MASSFRAC_SUM_LIMIT. The
+    function divides each X_ column of such a cell by that sum, in dfmodel and in dfelabundances. Thus the nuclide
+    fraction of each element does not change. The test of the sum uses the limit minus a small margin, because sn3d
+    sums the 32-bit values of the file. A cell with no density and a cell with a smaller sum keep their values. The
+    function prints a warning that names outputfolder and the cells with the largest sums.
+
+    For format version 1, the sum is the sum of the element columns of dfelabundances. For format version 2, the
+    mass fraction of an element is the larger of its element column and the sum of its nuclide columns. The function
+    stops for a sum that is not finite. The third value of the result is a header comment line that records the
+    division, or None if no cell changes.
     """
-    elementcols = [col for col in dfelabundances.columns if col.startswith("X_")]
+    elementcolofz: dict[int, str] = {}
+    for col in dfelabundances.columns:
+        elsymbol = col.removeprefix("X_")
+        atomic_number = get_atomic_number(elsymbol) if col.startswith("X_") else -1
+        # get_atomic_number does not use the case of the symbol, thus n for the free neutrons gives nitrogen
+        if atomic_number >= 1 and get_elsymbol(atomic_number) == elsymbol:
+            elementcolofz[atomic_number] = col
+    nuclidecolsofz = (
+        get_element_columns_of_model([col for col in dfmodel.columns if not col.endswith(OTHERSTABLE_SUFFIX)])
+        if formatversion == 2
+        else {}
+    )
+    atomic_numbers = sorted(elementcolofz.keys() | nuclidecolsofz.keys())
+    if not atomic_numbers:
+        return dfmodel, dfelabundances, None
     elementsum = pl.sum_horizontal(
-        pl.col(col).cast(pl.Float64).fill_nan(0.0).clip(lower_bound=0.0) for col in elementcols
+        pl.max_horizontal(
+            clamped_nuclide_massfrac(elementcolofz[atomic_number]) if atomic_number in elementcolofz else pl.lit(0.0),
+            pl.sum_horizontal([clamped_nuclide_massfrac(col) for col in nuclidecolsofz.get(atomic_number, [])])
+            if atomic_number in nuclidecolsofz
+            else pl.lit(0.0),
+        )
+        for atomic_number in atomic_numbers
     )
-    dfdensity = dfmodel.select(
-        pl.col("inputcellid").cast(dfelabundances.schema["inputcellid"]),
-        get_has_density_expr(dfmodel.columns).fill_null(value=False).alias("hasdensity"),
-    )
-    dfabovelimit = (
-        dfelabundances
+    dfsums = (
+        dfmodel
+        .select(
+            pl.col("inputcellid").cast(dfelabundances.schema["inputcellid"]),
+            get_has_density_expr(dfmodel.columns).fill_null(value=False).alias("hasdensity"),
+            *[col for cols in nuclidecolsofz.values() for col in cols],
+        )
+        .join(dfelabundances, on="inputcellid", how="inner")
+        .filter(pl.col("hasdensity"))
         .select("inputcellid", elementsum=elementsum)
-        .join(dfdensity, on="inputcellid", how="inner")
-        .filter(pl.col("hasdensity") & (pl.col("elementsum") > ELEMENT_MASSFRAC_SUM_LIMIT))
-        .drop("hasdensity")
+    )
+    dfnotfinite = dfsums.filter(~pl.col("elementsum").is_finite())
+    if not dfnotfinite.is_empty():
+        msg = (
+            f"The element mass fractions of the cell with inputcellid {dfnotfinite['inputcellid'].min()} have a sum"
+            f" that is not finite, in the output model for {outputfolder}. The number of such cells with density is"
+            f" {dfnotfinite.height}. Each element mass fraction must be a finite number"
+        )
+        raise ValueError(msg)
+    # sn3d sums the 32-bit values of the file, and that sum was up to 1.1e-7 above the 64-bit sum here
+    margin = 1e-6
+    dfabovelimit = dfsums.filter(pl.col("elementsum") > ELEMENT_MASSFRAC_SUM_LIMIT - margin).sort(
+        "elementsum", descending=True
     )
     if dfabovelimit.is_empty():
-        return dfmodel, dfelabundances
+        return dfmodel, dfelabundances, None
 
-    nprinted = 5
-    for inputcellid, cellsum in dfabovelimit.sort("elementsum", descending=True).head(nprinted).iter_rows():
-        print_warning(
-            f"The element mass fractions of the cell with inputcellid {inputcellid} sum to {cellsum:.6g}, which is"
-            f" more than 1 plus the tolerance of {ELEMENT_MASSFRAC_SUM_LIMIT - 1.0:g}. The command divides each"
-            " element mass fraction of the cell by this sum"
-        )
-    if dfabovelimit.height > nprinted:
-        print_warning(
-            f"{dfabovelimit.height - nprinted} more cells have an element mass fraction sum of more than"
-            f" {ELEMENT_MASSFRAC_SUM_LIMIT:g}, but a smaller sum than the cells above. The command also divides the"
-            " mass fractions of these cells by their sums"
-        )
-    dfscales = dfabovelimit.select("inputcellid", scale=pl.col("elementsum"))
-    dfelabundances_out = (
-        dfelabundances
-        .join(dfscales, on="inputcellid", how="left", maintain_order="left")
-        .with_columns(
-            (pl.col(col).cast(pl.Float64) / pl.col("scale").fill_null(1.0)).cast(dfelabundances.schema[col])
-            for col in elementcols
-        )
-        .drop("scale")
+    ncells = dfabovelimit.height
+    cellword = "cell" if ncells == 1 else "cells"
+    largestsums = ", ".join(
+        f"{cellsum:.9g} (inputcellid {inputcellid})" for inputcellid, cellsum in dfabovelimit.head(3).iter_rows()
     )
-    modelcols = [col for col in dfmodel.columns if col.startswith("X_")]
-    dfmodel_out = (
-        dfmodel
-        .join(
-            dfscales.with_columns(pl.col("inputcellid").cast(dfmodel.schema["inputcellid"])),
-            on="inputcellid",
-            how="left",
-            maintain_order="left",
-        )
-        .with_columns(
-            (pl.col(col).cast(pl.Float64) / pl.col("scale").fill_null(1.0)).cast(dfmodel.schema[col])
-            for col in modelcols
-        )
-        .drop("scale")
+    version2method = (
+        " In format version 2, the mass fraction of an element is the larger of its element column and the sum of its"
+        " nuclide columns."
+        if formatversion == 2
+        else ""
     )
-    return dfmodel_out, dfelabundances_out
+    print_warning(
+        f"The element mass fractions of {ncells} {cellword} with density sum to more than"
+        f" {ELEMENT_MASSFRAC_SUM_LIMIT - margin:.7g} in the output model for {outputfolder}. sn3d stops for a sum of"
+        f" more than {ELEMENT_MASSFRAC_SUM_LIMIT:g}, and its sum of the 32-bit values can be {margin:g} larger."
+        f"{version2method} The command divides each X_ column of such a cell by the sum of the cell. The"
+        f" {'sum is' if ncells == 1 else 'largest sums are'} {largestsums}"
+    )
+    dividedtables = []
+    for df in (dfmodel, dfelabundances):
+        # an expression would search the cell ids again for each X_ column, thus one Series holds the divisors
+        divisor = df["inputcellid"].replace_strict(
+            dfabovelimit["inputcellid"].cast(df.schema["inputcellid"]),
+            dfabovelimit["elementsum"],
+            default=1.0,
+            return_dtype=pl.Float64,
+        )
+        dividedtables.append(
+            df.with_columns(
+                (pl.col(col).cast(pl.Float64) / divisor).cast(df.schema[col])
+                for col in df.columns
+                if col.startswith("X_")
+            )
+        )
+    dfmodel_out, dfelabundances_out = dividedtables
+    headercomment = (
+        f"makeartismodel divided each X_ column of {ncells} {cellword} by the element sum of the cell, because sn3d"
+        f" stops for a sum of more than {ELEMENT_MASSFRAC_SUM_LIMIT:g}"
+    )
+    return dfmodel_out, dfelabundances_out, headercomment
 
 
 def with_otherstable_columns(dfmodel: pl.DataFrame, dfelabundances: pl.DataFrame) -> pl.DataFrame:

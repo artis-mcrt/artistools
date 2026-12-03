@@ -207,7 +207,9 @@ def make_downscaled_3d_grid(
     dfelemabund_small = pl.DataFrame({"inputcellid": inputcellid}).with_columns(
         downscaled_columns(dfelemabund, elemcolnames, grid, massweightedmean)
     )
-    dfmodel_small, dfelemabund_small = renormalise_composition(dfmodel_small, dfelemabund_small)
+    dfmodel_small, dfelemabund_small, divisioncomment = renormalise_composition(
+        dfmodel_small, dfelemabund_small, formatversion, outputfolder
+    )
 
     dfgridcontributions_small = None
     if dfgridcontributions is not None:
@@ -226,6 +228,8 @@ def make_downscaled_3d_grid(
         "ncoordgridz": smallgrid,
         "vmax_cmps": vmax,
     }
+    if divisioncomment is not None:
+        modelmeta_small["headercommentlines"] = [*modelmeta.get("headercommentlines", []), divisioncomment]
 
     # a version 1 model also gets abundances.txt, and a version 2 model gets otherstable columns in model.txt
     print("Writing model file")
