@@ -185,7 +185,7 @@ def test_report_log_summary_reads_the_archived_rank0_logs(
     """The report named `logsummary --ranks 0`, but it left out the rank-0 logs that only logfiles.tar.zst holds.
 
     "cp model/*" leaves out the job folders and keeps the archive. It also copies the target of the link to the rank-0
-    log of the last job, and the list of the logs then named that copy.
+    log of the last run. The list of the logs then named that copy.
     """
     from artistools.report import get_log_summary_table
 

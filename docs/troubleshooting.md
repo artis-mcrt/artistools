@@ -17,7 +17,7 @@ job folder.
 - `artistools cache delete mymodel` deletes them.
 
 `cache make` does not convert the NLTE populations. A read of all the cells converts the text of each job folder that
-holds a timestep of the read to `nltepops_allranks.out.parquet` in that folder. A restarted model has more than one run
+holds a timestep of the read to `nltepops_allranks.out.parquet` in that folder. A restarted model has more than one job
 folder, thus the read takes the first timestep of each job folder. This includes a job folder that holds only the last
 timestep of the run before it, which a restart repeats:
 

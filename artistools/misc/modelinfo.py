@@ -1016,7 +1016,7 @@ def get_runfolders(modelpath: Path | str, timesteps: Sequence[int] | None = None
 
     Without a timestep, the list holds each folder whose estimator files give at least one timestep. A restarted run
     repeats the last timestep of the folder before it, and the earlier folder keeps each timestep that two folders
-    hold, as in scan_estimators. A folder with no earlier folder keeps its first timestep, e.g. a model whose first run
+    hold, as in scan_estimators. A folder with no earlier folder keeps its first timestep, e.g. a model whose first job
     folder is gone.
     """
     ownedtimesteps_of_folder: dict[Path, set[int]] = {}
@@ -1345,7 +1345,7 @@ def read_rank_outputfiles(
     text one time. A later read selects the rows from the cache. The rows of the cache have the order of the timesteps
     and the cells. Thus the rows of a large read can have a different order from the text.
 
-    With the option WRITE_COMBINED_ALLRANK_OUT_FILES, ARTIS writes the rows of all ranks into one file of a run
+    With the option WRITE_COMBINED_ALLRANK_OUT_FILES, ARTIS writes the rows of all ranks into one file of a job
     folder, e.g. radfield_allranks.out. The script scripts/combine_allrank_out_files.py of ARTIS makes the same file
     from the files of the ranks, and it keeps them by default. A read of some cells takes the files of their ranks,
     because a file of all ranks holds every cell. A read of all cells takes the file of all ranks, unless a file of a

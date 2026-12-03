@@ -235,12 +235,19 @@ def zopenpl(filename: Path | str) -> t.IO[bytes] | Path:
 
 @cache
 def get_decompress_errors() -> tuple[type[Exception], ...]:
-    """Return the error types that the .xz and .zst modules raise for damaged data. They are not an OSError.
+    """Return the error types that the .gz, .xz, and .zst modules raise for damaged data. They are not an OSError.
 
-    A Python build can lack a module. The caller evaluates this in an except clause, thus an ImportError here would
-    replace the original error. The function leaves out the type of a module that is not available.
+    The gzip module raises zlib.error for damaged data in the stream. It raises an OSError or an EOFError for a damaged
+    header and for a cut file. A Python build can lack a module. The caller evaluates this in an except clause, where
+    an ImportError replaces the original error. The function leaves out the type of a module that is not available.
     """
     errors: list[type[Exception]] = []
+    try:
+        import zlib
+
+        errors.append(zlib.error)
+    except ImportError:
+        pass
     try:
         import lzma
 

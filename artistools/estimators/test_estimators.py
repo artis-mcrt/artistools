@@ -2723,9 +2723,9 @@ CLASSIC1DPATH = at.get_path("testdata") / "test-classicmode_1d"
 def test_classic_estimators_read_a_real_model() -> None:
     """Read the estimators of a classic ARTIS model of one dimension.
 
-    The 3D classic model of the test data does not parse with this reader, thus this model covers the
-    classic code path: the ion counts of output_0-0.txt, the rows of the estimator files, and the run
-    folder that holds them.
+    The 3D classic model of the test data does not parse with this reader. Thus this model covers the
+    classic code path: the ion counts of output_0-0.txt, the rows of the estimator files, and their job
+    folder.
     """
     from artistools.estimators.estimators_classic import read_classic_estimators
 

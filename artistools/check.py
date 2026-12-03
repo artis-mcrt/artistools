@@ -60,6 +60,7 @@ from artistools.misc import get_model_format_version
 from artistools.misc import get_run_subfolders
 from artistools.misc import get_runfolders
 from artistools.misc import get_timestep_times
+from artistools.misc import natural_sort_key
 from artistools.misc import on_model_host
 from artistools.misc import parse_cli_args
 from artistools.misc import path_is_dir
@@ -105,12 +106,12 @@ def get_names_text(names: Sequence[str]) -> str:
 
 
 def check_log_messages(modelpath: Path) -> tuple[str, str]:
-    """Count the errors and the warnings in the rank-0 log of each job folder, and return the status and the detail.
+    """Return the status and the detail of the errors and the warnings in the rank-0 log of each job folder.
 
     The logs are the logs of `artistools logsummary --ranks 0`, also in logfiles.tar.zst. A damaged log gives the
     status "error", because the check could not read its messages. A damaged archive gives a warning if the check
-    read the rank-0 logs of the job folders, because the archive can also hold the logs of a job folder that a copy
-    of the model left out.
+    read the rank-0 logs of the job folders. The archive can also hold the logs of a job folder that a copy of the
+    model left out.
     """
     logfiles, archivedlogs, archiveerror = get_logs_and_archive_error(modelpath, [0], None)
     if not logfiles and not archivedlogs:
@@ -121,9 +122,14 @@ def check_log_messages(modelpath: Path) -> tuple[str, str]:
     dfkinds, errortexts = get_log_summary_and_errors(logfiles, modelpath / LOG_ARCHIVE_NAME, archivedlogs)
     errorcount = int(dfkinds.filter(pl.col("level") == "error")["count"].sum())
     warningcount = int(dfkinds.filter(pl.col("level") == "warning")["count"].sum())
-    logfolders = [logfile.parent for logfile in logfiles] + [
-        get_archived_log_folder(modelpath, logname) for logname in archivedlogs
-    ]
+    # the names give the first and the last of a long list, thus the folders have the order of the runs
+    logfolders = sorted(
+        [
+            *(logfile.parent for logfile in logfiles),
+            *(get_archived_log_folder(modelpath, name) for name in archivedlogs),
+        ],
+        key=lambda folder: (folder == modelpath, natural_sort_key(folder)),
+    )
     runnames = get_names_text([get_runname(modelpath, folder) for folder in logfolders])
     detail = (
         f"the rank-0 logs of {len(logfolders)} job folders ({runnames}) hold {errorcount} errors and {warningcount}"

@@ -31,6 +31,7 @@ from artistools.misc import get_model_folder
 from artistools.misc import get_provenance_lines
 from artistools.misc import get_timestep_times
 from artistools.misc import is_remote_path
+from artistools.misc import natural_sort_key
 from artistools.misc import on_model_host
 from artistools.misc import parse_cli_args
 from artistools.misc import print_detail
@@ -160,7 +161,7 @@ def get_model_summary_html(modelfolder: Path) -> str:
 
 @on_model_host
 def get_log_summary_table(modelfolder: Path) -> "tuple[list[str], pl.DataFrame | None]":
-    """Return the names of the logs of rank 0 of the model, and the table of the kinds of their messages.
+    """Return the names of the rank-0 logs of the model, and the table of the kinds of their messages.
 
     The logs are the logs of `artistools logsummary --ranks 0`, also in logfiles.tar.zst. The table is None if the
     model has no log of rank 0. The host of a remote model gives the names, because it expands "~" in the model
@@ -171,9 +172,14 @@ def get_log_summary_table(modelfolder: Path) -> "tuple[list[str], pl.DataFrame |
     from artistools.logs import LOG_ARCHIVE_NAME
 
     logfiles, archivedlogs = get_logs_with_archive(modelfolder, [0])
-    lognames = [str(logfile.relative_to(modelfolder)) for logfile in logfiles] + [
-        f"{logname.removeprefix('./')} in {LOG_ARCHIVE_NAME}" for logname in archivedlogs
-    ]
+    # the log files come before the archived logs, thus the sort gives the order of the runs
+    lognames = sorted(
+        [
+            *(str(logfile.relative_to(modelfolder)) for logfile in logfiles),
+            *(f"{logname.removeprefix('./')} in {LOG_ARCHIVE_NAME}" for logname in archivedlogs),
+        ],
+        key=natural_sort_key,
+    )
     return lognames, get_log_summary(logfiles, modelfolder / LOG_ARCHIVE_NAME, archivedlogs) if lognames else None
 
 

@@ -178,8 +178,8 @@ Use each of these terms with one meaning only:
 - A **model folder** holds the input of one model, e.g. `input.txt`, and its output, e.g. `light_curve.out`.
   `folder_is_artis_model` tests for `input.txt`, and `get_artis_model_folders` returns the model folder of each model
   path.
-- A **job folder** is a folder where one run writes its rank files. ARTIS gives this name to the folder, and a run on
-  a cluster writes into a subfolder of the model folder, e.g. `job_from_ts0010/estimators_0000.out` or the older
+- A **job folder** is a folder where one run writes its rank files. ARTIS gives this name to the folder. A run on a
+  cluster writes into a subfolder of the model folder, e.g. `job_from_ts0010/estimators_0000.out` or the older
   `12411848.slurm/estimators_0000.out`. A local run writes its rank files into the model folder, which is then also a
   job folder. `get_runfolders` and `get_run_subfolders` in `artistools/misc/modelinfo.py` return the job folders.
   These names of functions are older than the term, and they keep "run".
