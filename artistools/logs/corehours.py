@@ -76,7 +76,7 @@ def get_log_elapsed_hours(loglines: Sequence[str]) -> float | None:
     time_end = next((time for line in reversed(loglines) if (time := parse_log_time(line)) is not None), None)
     if time_start is None or time_end is None:
         return None
-    return (time_end - time_start).total_seconds() / 3600.0
+    return (time_end.timestamp() - time_start.timestamp()) / 3600.0
 
 
 def get_timestep_range(last_line: str) -> tuple[int, int] | None:
