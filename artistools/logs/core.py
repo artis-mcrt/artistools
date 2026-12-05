@@ -50,6 +50,9 @@ RE_MPIRANKS = re.compile(r"rank \d+ of \[0\.\.(\d+)\] in MPI_COMM_WORLD")
 RE_LOGFILENAME = re.compile(r"output_(\d+)-0\.txt(?:\.gz|\.xz|\.zst)?")
 
 
+RE_THREADLOGFILENAME = re.compile(r"output_\d+-0*[1-9]\d*\.txt(?:\.gz|\.xz|\.zst)?")
+
+
 RE_NUMBER = re.compile(r"[-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?")
 
 
@@ -76,6 +79,11 @@ def get_log_rank(logname: str) -> int | None:
     """Return the MPI rank of a log from its file name, e.g. 12 for output_12-0.txt.zst, or None."""
     namematch = RE_LOGFILENAME.fullmatch(posixpath.basename(logname))
     return int(namematch.group(1)) if namematch is not None else None
+
+
+def is_thread_log(logname: str) -> bool:
+    """Return True for the log of an OpenMP thread above 0, e.g. output_12-1.txt.zst."""
+    return RE_THREADLOGFILENAME.fullmatch(posixpath.basename(logname)) is not None
 
 
 def read_log_messages(logpath: Path) -> pl.DataFrame:
@@ -149,9 +157,31 @@ def get_logs_and_archive_error(
 
     A check of the logs needs the error text, because it must not certify the logs that it could not read.
     """
-    archivedlognames, archivedrankcounts, archiveerror = get_archived_log_names(modelpath)
+    archivedlognames, archivedrankcounts, archivedthreadlogs, archiveerror = get_archived_log_names(modelpath)
     logfiles, archivedlogs = find_logs(modelpath, ranks, cells, archivedlognames, archivedrankcounts, allrunranks=True)
+    warn_of_thread_logs(modelpath, archivedthreadlogs)
     return without_copies_of_archived_logs(modelpath, logfiles, archivedlogs), archivedlogs, archiveerror
+
+
+def warn_of_thread_logs(modelpath: Path, archivedthreadlogs: Iterable[str]) -> None:
+    """Print one warning if the job folders or the archive hold a log of an OpenMP thread above 0.
+
+    An ARTIS build with OpenMP writes output_{rank}-{thread}.txt for each thread, and a thread above 0 can write the
+    warnings of a cell. The search reads only the log of thread 0 of each rank.
+    """
+    threadlogs = {posixpath.normpath(logname) for logname in archivedthreadlogs}
+    for folder in get_run_subfolders(modelpath):
+        threadlogs |= {
+            path.relative_to(modelpath).as_posix()
+            for path in folder.glob("output_*-*.txt*")
+            if is_thread_log(path.name)
+        }
+    if threadlogs:
+        print_warning(
+            f"{modelpath} has logs of OpenMP threads above 0 (number of logs: {len(threadlogs)}, e.g."
+            f" {min(threadlogs)}). The search reads only the log of thread 0 of each rank, thus it leaves out the"
+            " messages of these logs"
+        )
 
 
 def find_logs(
@@ -212,22 +242,23 @@ def find_logs(
     return get_unique_logfiles(modelpath, logfiles), archivedlogs
 
 
-def get_archived_log_names(modelpath: Path) -> tuple[dict[Path, dict[int, str]], dict[Path, int], str]:
-    """Return the name of each archived log by job folder and rank, the numbers of ranks, and an error text.
+def get_archived_log_names(modelpath: Path) -> tuple[dict[Path, dict[int, str]], dict[Path, int], list[str], str]:
+    """Return the archived logs by job folder and rank, the numbers of ranks, the thread logs, and an error text.
 
     A .zst file has no index of its members, thus the function reads the full archive. For a model of two runs with
     1920 ranks, the archive holds 300 MB of compressed logs. The archived rank-0 log of a folder gives its number of
     ranks, because a copy of the model can leave out the folder. A damaged or unreadable archive gives no names and
-    an error text, because the logs on disk must still give their summary. The error text is "" for no error.
+    an error text, because the logs on disk must still give their summary. The error text is "" for no error. A
+    thread log is the log of an OpenMP thread above 0, e.g. output_12-1.txt, which the search does not read.
     """
     archivepath = modelpath / LOG_ARCHIVE_NAME
     if not archivepath.is_file():
-        return {}, {}, ""
+        return {}, {}, [], ""
     try:
-        lognames, rankcounts = list_archived_logs(archivepath, modelpath)
+        lognames, rankcounts, threadlognames = list_archived_logs(archivepath, modelpath)
     except (OSError, EOFError, tarfile.TarError, *get_decompress_errors()) as exc:
-        return {}, {}, f"{archivepath} is unreadable ({exc}), thus the search leaves out the logs in the archive"
-    return lognames, rankcounts, ""
+        return {}, {}, [], f"{archivepath} is unreadable ({exc}), thus the search leaves out the logs in the archive"
+    return lognames, rankcounts, threadlognames, ""
 
 
 def get_archived_log_folder(modelpath: Path, logname: str) -> Path:
@@ -235,25 +266,30 @@ def get_archived_log_folder(modelpath: Path, logname: str) -> Path:
     return modelpath / posixpath.dirname(posixpath.normpath(logname))
 
 
-def list_archived_logs(archivepath: Path, modelpath: Path) -> tuple[dict[Path, dict[int, str]], dict[Path, int]]:
-    """Return the names and the numbers of ranks of the logs in a log archive, as get_archived_log_names does."""
+def list_archived_logs(
+    archivepath: Path, modelpath: Path
+) -> tuple[dict[Path, dict[int, str]], dict[Path, int], list[str]]:
+    """Return the logs, the numbers of ranks, and the thread logs of a log archive, as get_archived_log_names does."""
     lognames: dict[Path, dict[int, str]] = {}
     rankcounts: dict[Path, int] = {}
+    threadlognames: list[str] = []
     with zopen(archivepath, mode="rb") as archivestream, tarfile.open(fileobj=archivestream, mode="r|") as archive:
         for member in archive:
             # tar_rm_logs.sh gives names such as ./job_from_ts0010/output_12-0.txt.zst
             foldername = posixpath.dirname(posixpath.normpath(member.name))
             # the search for the log files reads the model folder and its subfolders. The list skips the logs of a
             # different folder, e.g. backup/job_from_ts0010 or ../model2, which is not a job folder of the model
-            if "/" in foldername or foldername == "..":
+            if "/" in foldername or foldername == ".." or not member.isfile():
                 continue
-            if member.isfile() and (rank := get_log_rank(member.name)) is not None:
+            if is_thread_log(member.name):
+                threadlognames.append(member.name)
+            elif (rank := get_log_rank(member.name)) is not None:
                 folder = get_archived_log_folder(modelpath, member.name)
                 lognames.setdefault(folder, {})[rank] = member.name
                 if rank == 0 and (rankcount := get_archived_rank_count(archive, member)) is not None:
                     rankcounts[folder] = rankcount
         check_end_of_archive(archive)
-    return lognames, rankcounts
+    return lognames, rankcounts, threadlognames
 
 
 def check_end_of_archive(archive: tarfile.TarFile) -> None:

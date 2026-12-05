@@ -265,6 +265,43 @@ def test_logsummary_reads_the_logs_in_the_archive(
     assert dfsummary.select("count", "ranks", "cells").rows() == [(2, 1, 2)]
 
 
+def test_logsummary_gives_a_warning_for_the_logs_of_the_other_threads(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    read_data_file: Callable[[Path | io.StringIO], pl.DataFrame],
+    write_log_archive: Callable[[Path, dict[str, str]], None],
+) -> None:
+    """An ARTIS build with OpenMP writes one log for each thread, and the command reads only the log of thread 0.
+
+    The command left out the messages of the other threads with no warning. A thread log must not replace the log of
+    thread 0 of its rank, and one warning must name the thread logs of the job folders and of the archive.
+    """
+    import artistools.__main__
+
+    logtext = "timestep 0: time before update grid 0.1 (tstart + tdelta/2) 2.0 days\n[warning] cell 5 is cold\n"
+    threadlogtext = "[error] cell 3 has no matter\n"
+    modelfolder = tmp_path / "model"
+    (modelfolder / "job_from_ts0000").mkdir(parents=True)
+    shutil.copy(modelpath / "input.txt", modelfolder / "input.txt")
+    (modelfolder / "job_from_ts0000" / "output_0-0.txt").write_text(logtext, encoding="utf-8")
+    (modelfolder / "job_from_ts0000" / "output_0-1.txt").write_text(threadlogtext, encoding="utf-8")
+    archivedlogtexts = {
+        "job_from_ts0000/output_1-1.txt.zst": threadlogtext,
+        "job_from_ts0000/output_1-0.txt": logtext,
+        "job_from_ts0000/output_1-10.txt": threadlogtext,
+        # the folder backup/100.slurm is not a job folder of the model, thus its thread log gives no warning
+        "backup/100.slurm/output_0-1.txt": threadlogtext,
+    }
+    write_log_archive(modelfolder / "logfiles.tar.zst", archivedlogtexts)
+
+    artistools.__main__.main(argsraw=["logsummary", str(modelfolder), "--quiet"])
+    captured = capsys.readouterr()
+    dfsummary = read_data_file(io.StringIO(captured.out))
+    assert dfsummary.select("level", "count", "ranks").rows() == [("warning", 2, 2)]
+    assert captured.err.count("logs of OpenMP threads above 0") == 1
+    assert "(number of logs: 3, e.g. job_from_ts0000/output_0-1.txt)" in captured.err.replace("\n", " ")
+
+
 def test_logsummary_gives_a_warning_for_a_damaged_log_or_archive(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
