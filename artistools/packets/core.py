@@ -34,6 +34,7 @@ from artistools.misc import COMPRESSED_EXTENSIONS
 from artistools.misc import drop_trailing_null_column
 from artistools.misc import firstexisting
 from artistools.misc import firstexisting_or_none
+from artistools.misc import folder_is_artis_model
 from artistools.misc import get_artis_option
 from artistools.misc import get_bin_index_expr
 from artistools.misc import get_costhetabin_expr
@@ -709,6 +710,19 @@ def get_folder_listing(
     return folderlistings[folder]
 
 
+def get_packets_run_subfolders(modelpath: Path, folderlistings: dict[Path, dict[str, os.DirEntry[str]]]) -> list[Path]:
+    """Return the subfolders of a model folder that can hold the packet files of a run of this model.
+
+    A subfolder with an input.txt holds a different model, e.g. a copy in lowres_test/, thus the result does not
+    include it. get_run_subfolders applies the same rule to the other output files.
+    """
+    return [
+        Path(entry.path)
+        for entry in get_folder_listing(modelpath, folderlistings).values()
+        if entry.is_dir() and not folder_is_artis_model(entry.path)
+    ]
+
+
 def find_packets_textsources(
     modelpath: Path, filenames: Sequence[str], folderlistings: dict[Path, dict[str, os.DirEntry[str]]] | None = None
 ) -> dict[str, os.DirEntry[str]]:
@@ -724,10 +738,7 @@ def find_packets_textsources(
     found: dict[str, os.DirEntry[str]] = {}
     # firstexisting searches the subfolders in their natural order, e.g. by job number, and the
     # conversion reads the file that it finds. A different order stamps the cache from another file
-    subfolders = sorted(
-        (Path(entry.path) for entry in get_folder_listing(modelpath, folderlistings).values() if entry.is_dir()),
-        key=natural_sort_key,
-    )
+    subfolders = sorted(get_packets_run_subfolders(modelpath, folderlistings), key=natural_sort_key)
     for folder in (modelpath, *subfolders):
         entries = get_folder_listing(folder, folderlistings)
         for filename in filenames:
@@ -786,7 +797,7 @@ def count_packets_textfiles(modelpath: Path) -> tuple[int, int]:
     filenames = [get_packets_textfilename(rank, virtual=False) for rank in range(nprocs)]
     readcount = len(find_packets_textsources(modelpath, filenames, folderlistings))
     # the search stops at the first folder that holds every rank, thus the files of an earlier run need a scan here
-    subfolders = [Path(entry.path) for entry in folderlistings[modelpath].values() if entry.is_dir()]
+    subfolders = get_packets_run_subfolders(modelpath, folderlistings)
     # two earlier runs can each leave a file of one rank, thus the count takes each pair of folder and rank
     otherrankfiles = {
         (folder, int(namematch.group(1)))

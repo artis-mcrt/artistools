@@ -1523,3 +1523,29 @@ def test_a_position_in_a_spherical_grid_gets_the_cell_of_its_radius_and_angles()
     # cos(theta) = 0 is in the cell with the index 1. phi = 2 pi is the angle 0, thus it is in the first cell of phi,
     # and an angle below it is in the last cell. The centre is in the first cell of each axis
     assert cells[ncells:] == [1 + 3 * (0 + 3 * 0), 1 + 3 * (1 + 3 * 0), 1 + 3 * (1 + 3 * 3), 0, None, None]
+
+
+def test_packet_search_does_not_read_a_nested_model(tmp_path: Path) -> None:
+    """The packet search takes a run folder, but not a subfolder that holds a different model.
+
+    The search took each subfolder, thus the conversion read the packets of a copy of a model in lowres_test/.
+    """
+    from artistools.cache import has_packet_files
+    from artistools.packets.core import find_packets_textsources
+
+    modelfolder = tmp_path / "model"
+    nestedmodel = modelfolder / "lowres_test"
+    jobfolder = modelfolder / "12345.slurm"
+    for folder in (nestedmodel, jobfolder):
+        folder.mkdir(parents=True)
+    for modelinput in (modelfolder / "input.txt", nestedmodel / "input.txt"):
+        modelinput.write_text("")
+    (nestedmodel / "packets00_0000.out").write_text("")
+
+    assert not find_packets_textsources(modelfolder, ["packets00_0000.out"])
+    assert not has_packet_files(modelfolder, virtual=False)
+
+    (jobfolder / "packets00_0000.out").write_text("")
+    found = find_packets_textsources(modelfolder, ["packets00_0000.out"])
+    assert Path(found["packets00_0000.out"].path) == jobfolder / "packets00_0000.out"
+    assert has_packet_files(modelfolder, virtual=False)
