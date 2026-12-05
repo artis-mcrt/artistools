@@ -914,14 +914,15 @@ def read_input_toml(inputfilepath: Path, valuetypes: "Mapping[str, type[int | fl
 
     An error in the file gives a ValueError with the path of the file, as an input.txt with an error does. The callers
     of the readers catch that error, and a command prints it with no traceback. The errors are a file that is not
-    valid TOML, an absent key, and a value of the wrong type. A key with the type float also takes an integer, as sn3d
-    does.
+    valid TOML, a compressed file with damaged data, an absent key, and a value of the wrong type. A key with the type
+    float also takes an integer, as sn3d does.
     """
     try:
         with zopen(inputfilepath, encoding="utf-8") as inputfile:
             tomlvalues = tomllib.loads(inputfile.read())
-    except ValueError as exc:
-        # TOMLDecodeError and UnicodeDecodeError are both a ValueError, and their text does not name the file
+    except (ValueError, EOFError, *get_decompress_errors()) as exc:
+        # TOMLDecodeError and UnicodeDecodeError are both a ValueError. The other errors come from a damaged
+        # input.toml.zst. No text of these errors names the file
         msg = f"{inputfilepath} is not a valid TOML file: {exc}"
         raise ValueError(msg) from exc
     values: dict[str, t.Any] = {}

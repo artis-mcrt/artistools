@@ -4025,6 +4025,15 @@ def test_input_file_that_zstd_compressed_gives_the_parameters(tmp_path: Path, fi
     assert at.misc.get_inputfilepath(plainfolder).name == filename
 
 
+def test_damaged_input_toml_zst_gives_a_valueerror_with_the_path(tmp_path: Path) -> None:
+    """A compressed input.toml with damaged data must give the ValueError of a file that is not valid TOML."""
+    inputfilepath = tmp_path / "input.toml.zst"
+    inputfilepath.write_bytes(b"\x28\xb5\x2f\xfd damaged")
+    with pytest.raises(ValueError, match="is not a valid TOML file") as excinfo:
+        at.get_nprocs(tmp_path)
+    assert str(inputfilepath) in str(excinfo.value)
+
+
 def test_input_file_in_a_data_folder_makes_no_model_folder(tmp_path: Path) -> None:
     """The name input.txt is common, thus only a file in the folder itself makes a model folder."""
     (tmp_path / "data").mkdir()
