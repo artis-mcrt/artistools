@@ -176,8 +176,8 @@ Use each of these terms with one meaning only:
 - A **model path** is the path that a user gives. It names a model folder, a file in a model folder (e.g.
   `light_curve.out`), or a remote model as `host:path`. `get_model_folder` returns the model folder of a model path.
 - A **model folder** holds the input of one model, e.g. `input.toml`, and its output, e.g. `light_curve.out`.
-  `folder_is_artis_model` tests for `input.toml` or `input.txt`, and `get_artis_model_folders` returns the model folder of each model
-  path.
+  `folder_is_artis_model` tests for `input.toml` or `input.txt`, plain or compressed by zstd, and
+  `get_artis_model_folders` returns the model folder of each model path.
 - A **run folder** is a folder where one run writes its rank files. A run on a cluster writes them into a subfolder of
   the model folder, e.g. `12411848.slurm/estimators_0000.out`. A local run writes them into the model folder, which is
   then also a run folder. `get_runfolders` and `get_run_subfolders` in `artistools/misc/modelinfo.py` return the run

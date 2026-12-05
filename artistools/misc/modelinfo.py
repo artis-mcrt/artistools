@@ -38,7 +38,7 @@ from artistools.misc.fileio import readnoncommentline
 from artistools.misc.fileio import without_compressed_extension
 from artistools.misc.fileio import zopen
 from artistools.misc.modelpaths import clear_at_reload
-from artistools.misc.modelpaths import INPUT_FILENAMES
+from artistools.misc.modelpaths import find_input_files
 from artistools.misc.modelpaths import modelpath_cache
 from artistools.misc.modelpaths import path_is_codecomparison
 from artistools.misc.modelpaths import resolve_modelpath
@@ -893,10 +893,11 @@ def warn_about_two_input_files(modelfolder: Path) -> None:
 def get_inputfilepath(modelpath: Path | str) -> Path:
     """Return the path to input.toml, or to the input.txt of a version of ARTIS before December 2026.
 
-    The function raises a helpful error if the model folder holds neither file.
+    The file can be a copy that zstd compressed, e.g. input.toml.zst. The function raises a helpful error if the model
+    folder holds neither file.
     """
     check_local_path(modelpath)
-    inputfilepaths = [path for filename in INPUT_FILENAMES if (path := Path(modelpath, filename)).is_file()]
+    inputfilepaths = find_input_files(Path(modelpath))
     if not inputfilepaths:
         msg = (
             f"{Path(modelpath, 'input.toml')} and {Path(modelpath, 'input.txt')} do not exist. Is"
@@ -917,7 +918,8 @@ def read_input_toml(inputfilepath: Path, valuetypes: "Mapping[str, type[int | fl
     does.
     """
     try:
-        tomlvalues = tomllib.loads(inputfilepath.read_text(encoding="utf-8"))
+        with zopen(inputfilepath, encoding="utf-8") as inputfile:
+            tomlvalues = tomllib.loads(inputfile.read())
     except ValueError as exc:
         # TOMLDecodeError and UnicodeDecodeError are both a ValueError, and their text does not name the file
         msg = f"{inputfilepath} is not a valid TOML file: {exc}"
@@ -944,9 +946,10 @@ def get_nprocs(modelpath: Path) -> int:
     For input.txt, ARTIS counts only the lines that hold a value, and it keeps comment lines when it rewrites the file.
     """
     inputfilepath = get_inputfilepath(modelpath)
-    if inputfilepath.suffix == ".toml":
+    if without_compressed_extension(inputfilepath).suffix == ".toml":
         return int(read_input_toml(inputfilepath, {"num_packet_files": int})["num_packet_files"])
-    lines = inputfilepath.read_text(encoding="utf-8").splitlines()
+    with zopen(inputfilepath, encoding="utf-8") as inputfile:
+        lines = inputfile.read().splitlines()
     valuelines = [line for line in lines if line.strip() and not line.lstrip().startswith("#")]
     return int(valuelines[21].split("#")[0])
 
@@ -973,7 +976,7 @@ def get_inputparams(modelpath: Path) -> dict[str, t.Any]:
     change the dict that this function returns. The next caller gets the same object. docs/data.md gives the readers.
     """
     inputfilepath = get_inputfilepath(modelpath)
-    if inputfilepath.suffix == ".toml":
+    if without_compressed_extension(inputfilepath).suffix == ".toml":
         tomlvalues = read_input_toml(
             inputfilepath,
             {
@@ -994,7 +997,7 @@ def get_inputparams(modelpath: Path) -> dict[str, t.Any]:
             "tmax": tomlvalues["time_end_days"],
         }
     params: dict[str, t.Any] = {}
-    with inputfilepath.open("r", encoding="utf-8") as inputfile:
+    with zopen(inputfilepath, encoding="utf-8") as inputfile:
         params["pre_zseed"] = int(readnoncommentline(inputfile).split("#")[0])
 
         # number of timesteps

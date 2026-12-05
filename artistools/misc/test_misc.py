@@ -1689,7 +1689,7 @@ def test_server_protocol_changes_with_the_readers(package_modules: list[Path]) -
     digest = hashlib.sha256("\n".join(hashedlines).encode()).hexdigest()[:16]
 
     # each release keeps its server protocol, thus give each new digest a new number
-    assert (remote.SERVER_PROTOCOL, digest) == (35, "a48b2c85c0260a0a"), (
+    assert (remote.SERVER_PROTOCOL, digest) == (36, "a48b2c85c0260a0a"), (
         f"The readers on the server have the digest {digest}. Increase SERVER_PROTOCOL in remote.py. Then write the"
         " new number and the digest in this test"
     )
@@ -3986,6 +3986,52 @@ def test_input_toml_with_an_error_gives_a_valueerror_with_the_path(
         totalfile = tmp_path / "vspecpol_total-0.out"
         totalfile.write_text("0 0\n", encoding="utf-8")
         assert not at.spectra.core.vspecpol_total_is_older_than_its_rank_files(tmp_path, totalfile)
+
+
+@pytest.mark.parametrize("filename", ["input.toml", "input.txt"])
+def test_input_file_that_zstd_compressed_gives_the_parameters(tmp_path: Path, filename: str) -> None:
+    """sn3d reads input.toml.zst, thus a folder with only that file must be a model folder with the same parameters."""
+
+    def read_each_parameter(modelfolder: Path) -> tuple[int, dict[str, t.Any], int]:
+        return (
+            at.get_nprocs(modelfolder),
+            at.get_inputparams(modelfolder),
+            at.lines.linecontributions.get_num_lte_timesteps(modelfolder),
+        )
+
+    # a reader caches its result for a model folder, thus each form of the file gets its own folder
+    plainfolder, compressedfolder = tmp_path / "plain", tmp_path / "compressed"
+    for modelfolder in (plainfolder, compressedfolder):
+        modelfolder.mkdir()
+        if filename == "input.toml":
+            (modelfolder / filename).write_text(INPUT_TOML_TEXT, encoding="utf-8")
+        else:
+            write_input_txt(modelfolder, nprocs=6)
+    plainfile = compressedfolder / filename
+    compressedfile = compressedfolder / f"{filename}.zst"
+    with compressedfile.open("wb") as fileobj:
+        at.misc.write_zstd_lines(fileobj, plainfile.read_text(encoding="utf-8").splitlines())
+    plainfile.unlink()
+
+    assert at.misc.folder_is_artis_model(compressedfolder)
+    assert at.misc.modelpaths.get_remote_path_kind(compressedfolder) == (True, False, True)
+    assert at.misc.get_inputfilepath(compressedfolder) == compressedfile
+    assert read_each_parameter(compressedfolder) == read_each_parameter(plainfolder)
+    assert at.get_nprocs(compressedfolder) == 6
+
+    # the plain file has priority, as in sn3d
+    assert at.misc.get_inputfilepath(plainfolder).name == filename
+    (plainfolder / f"{filename}.zst").write_bytes(compressedfile.read_bytes())
+    assert at.misc.get_inputfilepath(plainfolder).name == filename
+
+
+def test_input_file_in_a_data_folder_makes_no_model_folder(tmp_path: Path) -> None:
+    """The name input.txt is common, thus only a file in the folder itself makes a model folder."""
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "input.txt").write_text("-1\n", encoding="utf-8")
+    assert not at.misc.folder_is_artis_model(tmp_path)
+    with pytest.raises(FileNotFoundError, match="an ARTIS model folder"):
+        at.misc.get_inputfilepath(tmp_path)
 
 
 def write_input_txt(

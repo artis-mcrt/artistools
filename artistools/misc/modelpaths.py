@@ -13,6 +13,7 @@ from pathlib import Path
 
 from artistools.misc.console import add_help_note
 from artistools.misc.fileio import COMPRESSED_EXTENSIONS
+from artistools.misc.fileio import find_sn3d_input_file
 from artistools.misc.fileio import firstexisting_or_none
 from artistools.misc.remote import is_remote_path
 from artistools.misc.remote import on_model_host
@@ -21,6 +22,15 @@ from artistools.paths import get_path
 # the files of the run-time parameters of ARTIS. A version of ARTIS before December 2026 reads input.txt, which gives
 # each value by the number of its line. A later version reads input.toml, which gives each value by a key
 INPUT_FILENAMES = ("input.toml", "input.txt")
+
+
+def find_input_files(modelfolder: Path) -> list[Path]:
+    """Return the path of each file of INPUT_FILENAMES that the model folder holds, plain or compressed by zstd.
+
+    sn3d reads the two forms, and the plain file has priority. It also searches its data folders, but it writes
+    the file into the model folder at the start of a simulation, thus this function searches only there.
+    """
+    return [path for name in INPUT_FILENAMES if (path := find_sn3d_input_file(name, modelfolder, (".",))) is not None]
 
 
 @lru_cache(maxsize=256)
@@ -32,7 +42,7 @@ def get_remote_path_kind(path: Path) -> tuple[bool, bool, bool]:
     plot, and 10 round trips took 0.33 s of the 0.5 s of a plot. The kind of a model path does not change while the
     process runs, thus the cache keeps the answers until the process stops.
     """
-    return path.is_dir(), path.is_file(), path.is_dir() and any((path / name).is_file() for name in INPUT_FILENAMES)
+    return path.is_dir(), path.is_file(), path.is_dir() and bool(find_input_files(path))
 
 
 def path_is_file(path: Path) -> bool:
@@ -136,14 +146,14 @@ def path_is_artis_model(filepath: Path | str) -> bool:
 def folder_is_artis_model(folder: Path | str) -> bool:
     """Return whether this folder is a model folder.
 
-    A model folder holds input.toml or input.txt beside the output files. Every reader of a model needs that file,
-    thus this function tests for it. The host of a remote path gives the answer.
+    A model folder holds input.toml or input.txt beside the output files, plain or compressed by zstd. Every reader
+    of a model needs that file, thus this function tests for it. The host of a remote path gives the answer.
     """
     folder = Path(folder)
     if is_remote_path(folder):
         return get_remote_path_kind(folder)[2]
 
-    return folder.is_dir() and any((folder / name).is_file() for name in INPUT_FILENAMES)
+    return folder.is_dir() and bool(find_input_files(folder))
 
 
 def get_artis_model_folders(modelpaths: Sequence[Path | str]) -> list[Path]:
