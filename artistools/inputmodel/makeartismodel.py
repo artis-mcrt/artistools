@@ -21,6 +21,7 @@ from artistools.inputmodel.core import get_middle_layer_lower_edge
 from artistools.inputmodel.core import get_model_input_folder
 from artistools.inputmodel.core import get_modelmeta
 from artistools.inputmodel.core import MODEL_FILE_NAMES
+from artistools.inputmodel.core import renormalise_composition
 from artistools.inputmodel.core import require_no_ye_file_of_earlier_model
 from artistools.inputmodel.core import require_no_ye_file_of_version_2_model
 from artistools.inputmodel.core import save_modeldata
@@ -495,6 +496,13 @@ def reduce_model_dimensions(
         dfmodel_out, dfelabundances_out, dfgridcontributions_out = with_cell_ids_from_zero(
             dfmodel_out, dfelabundances_out, dfgridcontributions_out
         )
+    if dfelabundances_out is not None:
+        # the warning gives the cell ids of the output files, thus the division comes after the change of the ids
+        dfmodel_out, dfelabundances_out, divisioncomment = renormalise_composition(
+            dfmodel_out, dfelabundances_out, outputformatversion, outdir
+        )
+        if divisioncomment is not None:
+            modelmeta_out["headercommentlines"].append(divisioncomment)
     extracols = (
         [
             col
