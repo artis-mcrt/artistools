@@ -14,6 +14,7 @@ import polars.selectors as cs
 from artistools.constants import day_to_s
 from artistools.inputmodel.core import get_gridcontributions_folder
 from artistools.inputmodel.core import remap_gridcontributions
+from artistools.inputmodel.core import renormalise_composition
 from artistools.inputmodel.core import require_no_ye_file_of_earlier_model
 from artistools.inputmodel.core import save_modeldata
 from artistools.inputmodel.core import scan_initelemabundances
@@ -206,6 +207,9 @@ def make_downscaled_3d_grid(
     dfelemabund_small = pl.DataFrame({"inputcellid": inputcellid}).with_columns(
         downscaled_columns(dfelemabund, elemcolnames, grid, massweightedmean)
     )
+    dfmodel_small, dfelemabund_small, divisioncomment = renormalise_composition(
+        dfmodel_small, dfelemabund_small, formatversion, outputfolder
+    )
 
     dfgridcontributions_small = None
     if dfgridcontributions is not None:
@@ -224,6 +228,8 @@ def make_downscaled_3d_grid(
         "ncoordgridz": smallgrid,
         "vmax_cmps": vmax,
     }
+    if divisioncomment is not None:
+        modelmeta_small["headercommentlines"] = [*modelmeta.get("headercommentlines", []), divisioncomment]
 
     # a version 1 model also gets abundances.txt, and a version 2 model gets otherstable columns in model.txt
     print("Writing model file")
