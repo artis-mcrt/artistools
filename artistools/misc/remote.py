@@ -13,6 +13,7 @@ restricted unpickler, because a different user can control a host that the clien
 import argparse
 import contextlib
 import functools
+import inspect
 import os
 import pickle
 import re
@@ -902,20 +903,50 @@ def call_on_host(host: str, modulename: str, qualname: str, args: tuple[t.Any, .
     return map_leaves(result, lambda leaf: Path(f"{host}:{leaf}") if isinstance(leaf, Path) else leaf)
 
 
+def with_modelpath_as_path(
+    args: tuple[t.Any, ...], kwargs: dict[str, t.Any], modelpathposition: int | None
+) -> tuple[tuple[t.Any, ...], dict[str, t.Any]]:
+    """Return the arguments with a Path for a str model path of a remote model, e.g. "host:/model".
+
+    to_server_arguments finds a remote path only in a Path. A local str model path stays the same str.
+    """
+    if modelpathposition is not None and modelpathposition < len(args):
+        positionaltext = args[modelpathposition]
+        if isinstance(positionaltext, str) and is_remote_path(modelpath := model_path_from_text(positionaltext)):
+            return (*args[:modelpathposition], modelpath, *args[modelpathposition + 1 :]), kwargs
+    elif isinstance(keywordtext := kwargs.get("modelpath"), str) and is_remote_path(
+        modelpath := model_path_from_text(keywordtext)
+    ):
+        return args, {**kwargs, "modelpath": modelpath}
+
+    return args, kwargs
+
+
 def on_model_host[**P, R](func: Callable[P, R]) -> Callable[P, R]:
     """Run the function on the host of the model when an argument is a remote path.
 
-    The decorator finds a remote path only in a Path argument. A str argument stays local, because a label can have
-    the form "name:text". The arguments go through pickle, and an argparse.Namespace goes with only its plain values
-    (see is_plain_value). A LazyFrame result comes back as the collected data.
+    The decorator finds a remote path in a Path argument, and in a str argument of the parameter modelpath. A model
+    path is the path that a user gives, thus a str model path of the form "host:path" names a remote model. A str
+    argument of a different parameter stays local, because a label can have the form "name:text". The arguments go
+    through pickle, and an argparse.Namespace goes with only its plain values (see is_plain_value). A LazyFrame result
+    comes back as the collected data.
 
     Put this decorator only on a function that returns a small result, e.g. a spectrum. Do not put it on a function
     that returns all the packets.
     """
+    positionalkinds = (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+    modelpathposition = next(
+        (
+            position
+            for position, parameter in enumerate(inspect.signature(func).parameters.values())
+            if parameter.name == "modelpath" and parameter.kind in positionalkinds
+        ),
+        None,
+    )
 
     @functools.wraps(func)
     def run_on_model_host(*args: P.args, **kwargs: P.kwargs) -> R:
-        host, (serverargs, serverkwargs) = to_server_arguments((args, kwargs))
+        host, (serverargs, serverkwargs) = to_server_arguments(with_modelpath_as_path(args, kwargs, modelpathposition))
         if host is None:
             return func(*args, **kwargs)
 
