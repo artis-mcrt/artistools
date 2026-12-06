@@ -331,7 +331,8 @@ def apply_time_range_args(
     # only a timestep needs the times of a model. A reference light curve holds no such data, thus a
     # command that plots reference data alone still takes a range in days
     # a path can name a light curve file of a model, and get_time_range reads the model folder. A folder
-    # without input.txt is not a model folder, e.g. reference data named .out, and the plot code skips it with a warning
+    # without input.toml or input.txt is not a model folder, e.g. reference data named .out, and the plot code skips
+    # it with a warning
     artispaths = get_artis_model_folders(modelpaths)
     if not artispaths:
         if dayrange is None:
@@ -371,8 +372,8 @@ def apply_time_range_args(
         if args.timestep is not None:
             for otherpath in artispaths[1:]:
                 _, _, othermin, othermax = get_time_range(otherpath, timestep_range_str=args.timestep)
-                # timesteps.out gives each time with 6 significant digits, and the fallback of input.txt gives
-                # more, thus one grid from the two sources differs by up to 5e-6 of the time
+                # timesteps.out gives each time with 6 significant digits, and the fallback of the input parameters
+                # gives more, thus one grid from the two sources differs by up to 5e-6 of the time
                 if not (
                     math.isclose(othermin, rangemin, rel_tol=1e-5) and math.isclose(othermax, rangemax, rel_tol=1e-5)
                 ):

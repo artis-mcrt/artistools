@@ -30,6 +30,7 @@ from artistools.misc import exit_with_error
 from artistools.misc import firstexisting_or_none
 from artistools.misc import folder_is_artis_model
 from artistools.misc import get_artis_options
+from artistools.misc import get_inputfilepath
 from artistools.misc import get_model_folder
 from artistools.misc import get_rank_outputfiles
 from artistools.misc import get_runfolders
@@ -164,7 +165,8 @@ def get_output_lines(modelpath: Path) -> list[str]:
     if otherrankcount:
         # a restart with fewer ranks leaves the files of the higher ranks of an earlier run
         lines.append(
-            f"  {otherrankcount} more packets files have a rank above the ranks of input.txt, thus the readers do not"
+            f"  {otherrankcount} more packets files have a rank above the ranks of {get_inputfilepath(modelpath).name},"
+            " thus the readers do not"
             " read them. They can come from an earlier run with more ranks"
         )
 
@@ -449,6 +451,7 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
     if not folder_is_artis_model(modelpath):
         exit_with_error(
             f"'{modelpath}' is not an ARTIS model folder",
-            "An ARTIS model folder holds input.txt. Give a model folder, e.g. `artistools describe mymodel`",
+            "An ARTIS model folder holds input.toml or input.txt. Give a model folder, e.g. `artistools describe"
+            " mymodel`",
         )
     print_product(args, "\n".join(get_model_summary(modelpath, alloptions=args.alloptions)))

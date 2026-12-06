@@ -185,7 +185,7 @@ def path_is_reference_spectrum(filepath: str | Path) -> bool:
     This mirrors path_is_reference_lightcurve, so that the two commands classify a path the same way.
 
     A name that ends in .out belongs to ARTIS, e.g. spec.out. A user can give reference data such a
-    name as well, thus the folder decides: an ARTIS model folder holds input.txt beside its output files.
+    name as well, thus the folder decides: an ARTIS model folder holds input.toml or input.txt beside its output files.
     """
     return path_is_reference_data(filepath, REFERENCE_SPECTRA_FOLDER)
 

@@ -5,6 +5,7 @@ import dataclasses as dc
 import itertools
 import math
 import re
+import tomllib
 import typing as t
 import warnings
 from collections.abc import Callable
@@ -37,6 +38,7 @@ from artistools.misc.fileio import readnoncommentline
 from artistools.misc.fileio import without_compressed_extension
 from artistools.misc.fileio import zopen
 from artistools.misc.modelpaths import clear_at_reload
+from artistools.misc.modelpaths import INPUT_FILENAMES
 from artistools.misc.modelpaths import modelpath_cache
 from artistools.misc.modelpaths import path_is_codecomparison
 from artistools.misc.modelpaths import resolve_modelpath
@@ -877,24 +879,76 @@ def get_npts_model(modelpath: Path) -> int:
         return math.prod(parse_npts_line(line or readnoncommentline(modelfile), modelfilepath))
 
 
+@lru_cache(maxsize=64)
+def warn_about_two_input_files(modelfolder: Path) -> None:
+    """Print a warning for a model folder that holds input.toml and input.txt. The cache gives each folder one warning.
+
+    Each version of ARTIS changes only its own file at a restart point, thus the other file is out of date.
+    """
+    print_warning(
+        f"{modelfolder} holds input.toml and input.txt, and artistools reads input.toml. A version of ARTIS before"
+        " December 2026 reads and changes only input.txt. Remove the file that the ARTIS version of this simulation"
+        " does not read"
+    )
+
+
 def get_inputfilepath(modelpath: Path | str) -> Path:
-    """Return the path to input.txt, raising a helpful error if it does not exist."""
+    """Return the path to input.toml, or to the input.txt of a version of ARTIS before December 2026.
+
+    The function raises a helpful error if the model folder holds neither file.
+    """
     check_local_path(modelpath)
-    inputfilepath = Path(modelpath, "input.txt")
-    if not inputfilepath.is_file():
-        msg = f"{inputfilepath} does not exist. Is {Path(modelpath).resolve()} an ARTIS model folder?"
+    inputfilepaths = [path for filename in INPUT_FILENAMES if (path := Path(modelpath, filename)).is_file()]
+    if not inputfilepaths:
+        msg = (
+            f"{Path(modelpath, 'input.toml')} and {Path(modelpath, 'input.txt')} do not exist. Is"
+            f" {Path(modelpath).resolve()} an ARTIS model folder?"
+        )
         raise FileNotFoundError(msg)
-    return inputfilepath
+    if len(inputfilepaths) > 1:
+        warn_about_two_input_files(Path(modelpath).resolve())
+    return inputfilepaths[0]
+
+
+def read_input_toml(inputfilepath: Path, valuetypes: "Mapping[str, type[int | float]]") -> dict[str, t.Any]:
+    """Return the value of each key of valuetypes from an input.toml, as its type in valuetypes.
+
+    An error in the file gives a ValueError with the path of the file, as an input.txt with an error does. The callers
+    of the readers catch that error, and a command prints it with no traceback. The errors are a file that is not
+    valid TOML, an absent key, and a value of the wrong type. A key with the type float also takes an integer, as sn3d
+    does.
+    """
+    try:
+        tomlvalues = tomllib.loads(inputfilepath.read_text(encoding="utf-8"))
+    except ValueError as exc:
+        # TOMLDecodeError and UnicodeDecodeError are both a ValueError, and their text does not name the file
+        msg = f"{inputfilepath} is not a valid TOML file: {exc}"
+        raise ValueError(msg) from exc
+    values: dict[str, t.Any] = {}
+    for key, valuetype in valuetypes.items():
+        value = tomlvalues.get(key)
+        # true and false are also an int in Python, and no key of a number takes them
+        if isinstance(value, bool) or not isinstance(value, int if valuetype is int else (int, float)):
+            valueform = "an integer" if valuetype is int else "a number"
+            found = f"gives {value!r}" if key in tomlvalues else "has no such key"
+            msg = f"{inputfilepath} must give {valueform} for the key {key}, but it {found}"
+            # the callers catch a ValueError, as for the other errors of the file
+            raise ValueError(msg)  # ruff:ignore[type-check-without-type-error]
+        values[key] = valuetype(value)
+    return values
 
 
 @modelpath_cache(maxsize=8)
 @on_model_host
 def get_nprocs(modelpath: Path) -> int:
-    """Return the number of MPI processes specified in input.txt.
+    """Return the number of MPI processes, which is num_packet_files of input.toml or the 22nd value line of input.txt.
 
-    ARTIS counts only the lines that hold a value, and it keeps comment lines when it rewrites input.txt.
+    For input.txt, ARTIS counts only the lines that hold a value, and it keeps comment lines when it rewrites the file.
     """
-    lines = get_inputfilepath(modelpath).read_text(encoding="utf-8").splitlines()
+    inputfilepath = get_inputfilepath(modelpath)
+    if inputfilepath.suffix == ".toml":
+        return int(read_input_toml(inputfilepath, {"num_packet_files": int})["num_packet_files"])
+    lines = inputfilepath.read_text(encoding="utf-8").splitlines()
     valuelines = [line for line in lines if line.strip() and not line.lstrip().startswith("#")]
     return int(valuelines[21].split("#")[0])
 
@@ -902,22 +956,47 @@ def get_nprocs(modelpath: Path) -> int:
 @modelpath_cache(maxsize=8)
 @on_model_host
 def get_inputparams(modelpath: Path) -> dict[str, t.Any]:
-    """Return the parameters that input.txt gives, as a dict.
+    """Return the parameters that input.toml or input.txt gives, as a dict.
 
-    The keys are:
+    input.txt gives each key of this list, and input.toml gives the first six. The key of input.toml is in brackets:
 
-    - pre_zseed, the seed of the random numbers if it is above 0. ARTIS makes a random seed for a different value;
-    - ntstep, the number of timesteps;
-    - itstep and ftstep, the first timestep of the run and the timestep after its last timestep;
-    - tmin and tmax (days), the start time and the end time of the timesteps;
-    - nusyn_min, nusyn_max (Hz), nsyn_time, nsyn_time_start, and nsyn_time_end, which the current ARTIS does not use;
-    - n_dimensions, the number of dimensions of model.txt. The current ARTIS reads that number from model.txt.
+    - pre_zseed (random_seed), the seed of the random numbers if it is above 0. ARTIS makes a random seed for a
+      different value;
+    - ntstep (num_timesteps), the number of timesteps;
+    - itstep and ftstep (timestep_start and timestep_finish), the first timestep of the run and the timestep after its
+      last timestep;
+    - tmin and tmax (time_start_days and time_end_days), the start time and the end time of the timesteps in days;
+    - nusyn_min, nusyn_max (Hz), nsyn_time, nsyn_time_start, and nsyn_time_end, which the current ARTIS does not use.
+      Only input.txt gives them;
+    - n_dimensions, the number of dimensions of model.txt. The current ARTIS reads that number from model.txt, and
+      only input.txt gives it.
 
     artistools keeps the dict of the last eight models in memory, and the call writes no cache to the disk. Do not
     change the dict that this function returns. The next caller gets the same object. docs/data.md gives the readers.
     """
+    inputfilepath = get_inputfilepath(modelpath)
+    if inputfilepath.suffix == ".toml":
+        tomlvalues = read_input_toml(
+            inputfilepath,
+            {
+                "random_seed": int,
+                "num_timesteps": int,
+                "timestep_start": int,
+                "timestep_finish": int,
+                "time_start_days": float,
+                "time_end_days": float,
+            },
+        )
+        return {
+            "pre_zseed": tomlvalues["random_seed"],
+            "ntstep": tomlvalues["num_timesteps"],
+            "itstep": tomlvalues["timestep_start"],
+            "ftstep": tomlvalues["timestep_finish"],
+            "tmin": tomlvalues["time_start_days"],
+            "tmax": tomlvalues["time_end_days"],
+        }
     params: dict[str, t.Any] = {}
-    with get_inputfilepath(modelpath).open("r", encoding="utf-8") as inputfile:
+    with inputfilepath.open("r", encoding="utf-8") as inputfile:
         params["pre_zseed"] = int(readnoncommentline(inputfile).split("#")[0])
 
         # number of timesteps

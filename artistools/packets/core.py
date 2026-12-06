@@ -778,8 +778,8 @@ def count_packets_textfiles(modelpath: Path) -> tuple[int, int]:
     """Return the number of packets text files that the reader reads, and the number of the other rank files.
 
     A run on a cluster writes its packets into a run folder, e.g. 12411848.slurm, and the reader also searches there.
-    The reader reads the ranks of input.txt. A restart can use fewer ranks, and the files of the higher ranks of an
-    earlier run then stay. The second number counts these files, thus a summary can name them.
+    The reader reads the ranks of input.toml or input.txt. A restart can use fewer ranks, and the files of the higher
+    ranks of an earlier run then stay. The second number counts these files, thus a summary can name them.
     """
     nprocs = get_nprocs(modelpath)
     folderlistings: dict[Path, dict[str, os.DirEntry[str]]] = {}
@@ -807,8 +807,8 @@ def get_first_packets_file(modelpath: Path) -> Path | None:
     textfile = firstexisting_or_none(get_packets_textfilename(0, virtual=False), folder=modelpath)
     if textfile is not None:
         return textfile
-    # the name of the cache needs the number of ranks in input.txt, thus the function reads that file only if a
-    # cache exists
+    # the name of the cache needs the number of ranks in input.toml or input.txt, thus the function reads that file
+    # only if a cache exists
     if not any(
         any((modelpath / "packets").glob(pattern))
         for pattern in ("packetsbatch00_*.parquet", "packetsbatch00_*.parquet.tmp")

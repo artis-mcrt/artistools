@@ -381,10 +381,10 @@ def get_remote_model_folder_from_text(modelpath: Path) -> Path:
     """Return the model folder of a remote model path from its text alone, with no question to the host.
 
     A model path can name a file of the model folder, e.g. host:~/models/foo/light_curve.out. An output file of ARTIS
-    ends with .out, possibly with a compressed extension, and an input file of a model ends with .txt.
+    ends with .out, possibly with a compressed extension, and an input file of a model ends with .txt or .toml.
     """
     name = without_compressed_extension(modelpath).name
-    return modelpath.parent if name.endswith((".out", ".txt")) else modelpath
+    return modelpath.parent if name.endswith((".out", ".txt", ".toml")) else modelpath
 
 
 def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None = None, **kwargs: t.Any) -> None:

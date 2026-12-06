@@ -50,7 +50,7 @@ cell:
   `MINTEMP` to `MAXTEMP` gives this balance, ARTIS sets Te to one of the two limits. Each step of the solver changes
   Te by a factor of 2 or less.
 
-ARTIS uses LTE in the first time steps. `input.txt` gives the number of these time steps. It also gives the time steps
+ARTIS uses LTE in the first time steps. `input.toml` gives the number of these time steps. It also gives the time steps
 of the grey approximation. In a time step of the grey approximation, ARTIS uses LTE in a cell that is optically
 thick.
 
