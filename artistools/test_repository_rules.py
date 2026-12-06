@@ -149,14 +149,15 @@ def test_help_shows_the_top_level_names_and_the_readers() -> None:
     assert TOPLEVEL_API | deprecatedaliases | {"inputmodel", "misc", "paths", "spectra"} <= namespace.keys()
     othernames = set(at.__all__) - TOPLEVEL_API - deprecatedaliases
     assert not [name for name in othernames if not isinstance(getattr(at, name), types.ModuleType)]
-    packagereaders = {
-        at.estimators: ["read_estimators", "scan_estimators"],
-        at.lightcurve: ["scan_lightcurve", "scan_lightcurve_from_packets"],
-        at.nltepops: ["read_nltepops"],
-        at.packets: ["scan_packets"],
-        at.spectra: ["scan_spectra", "scan_spectra_from_packets"],
-    }
-    for package, readers in [(at, sorted(TOPLEVEL_API)), *packagereaders.items()]:
+    packagereaders = [
+        (at, sorted(TOPLEVEL_API)),
+        (at.estimators, ["read_estimators", "scan_estimators"]),
+        (at.lightcurve, ["scan_lightcurve", "scan_lightcurve_from_packets"]),
+        (at.nltepops, ["read_nltepops"]),
+        (at.packets, ["scan_packets"]),
+        (at.spectra, ["scan_spectra", "scan_spectra_from_packets"]),
+    ]
+    for package, readers in packagereaders:
         assert not [name for name in package.__all__ if getattr(package, name, None) is None], package.__name__
         helptext = pydoc.plain(pydoc.render_doc(package))
         # a cached reader is an object and not a function, thus pydoc lists it as "name = <...>"

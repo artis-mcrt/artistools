@@ -272,20 +272,25 @@ def get_artis_option_value(typename: str, initialiser: str) -> str:
     return value
 
 
+def remove_cpp_comments(text: str) -> str:
+    """Return the text of C++ source code with no comments, and with each string literal and character literal."""
+    # a disabled alternative can be in a comment, and it must not replace the value that ARTIS compiles. A string
+    # literal can hold "//", e.g. a URL, thus the pattern finds the literals first and keeps them
+    return re.sub(
+        rf"{CPP_LITERAL_PATTERN}|/\*.*?\*/|//[^\n]*",
+        lambda match: match.group(0) if match.group(0)[0] in "\"'" else "",
+        text,
+        flags=re.DOTALL,
+    )
+
+
 def parse_artis_options(text: str) -> dict[str, str]:
     """Return each constexpr option of the text of an artisoptions.h and the text of its value.
 
     A function option gives its parameters and its body. The body of ION_NLEVELS_EXCITED_NLTE can hold an if block,
     thus the body ends at the brace that closes its first brace.
     """
-    # a disabled alternative can be in a comment, and it must not replace the option that ARTIS compiles. A string
-    # literal can hold "//", e.g. a URL, thus the pattern finds the literals first and keeps them
-    text = re.sub(
-        rf"{CPP_LITERAL_PATTERN}|/\*.*?\*/|//[^\n]*",
-        lambda match: match.group(0) if match.group(0)[0] in "\"'" else "",
-        text,
-        flags=re.DOTALL,
-    )
+    text = remove_cpp_comments(text)
     options: dict[str, str] = {}
     for match in ARTIS_OPTION_PATTERN.finditer(text):
         typename, name, valuetext = match.groups()
