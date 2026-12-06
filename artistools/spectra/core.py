@@ -45,7 +45,6 @@ from artistools.misc import df_filter_minmax_bracketed
 from artistools.misc import drop_trailing_null_column
 from artistools.misc import firstexisting
 from artistools.misc import firstexisting_or_none
-from artistools.misc import folder_is_artis_model
 from artistools.misc import get_auto_velocity_unit
 from artistools.misc import get_average_group_dirbins
 from artistools.misc import get_bin_index_expr
@@ -1019,9 +1018,7 @@ def get_vspecpol_rank_files(modelpath: Path | str) -> list[Path]:
     folders have the same time, the newest run folder applies.
     """
     modelfolder = Path(modelpath)
-    subfolders_newest_first = [
-        folder for folder in reversed(get_run_subfolders(modelfolder)[:-1]) if not folder_is_artis_model(folder)
-    ]
+    subfolders_newest_first = list(reversed(get_run_subfolders(modelfolder)[:-1]))
     # a dict keeps the first place of the folder vspecpol of the model folder, which is also a subfolder
     searchfolders = dict.fromkeys(
         searchfolder
@@ -1326,6 +1323,20 @@ def check_time_range_overlaps_time_bins(
         )
 
 
+def get_vspecpol_time_bins_of_range(
+    timemids: Sequence[float], timemin: float, timemax: float, filedescription: str
+) -> range:
+    """Return the indices of the time bins of the virtual packet spectra that overlap the range timemin to timemax.
+
+    If timemin is on a bin edge, the range starts with the later bin. If timemax is on a bin edge, the range ends
+    with the earlier bin. Thus a range that ends on the lower edge of a bin does not hold that bin.
+    """
+    check_time_range_overlaps_time_bins(timemids, timemin, timemax, filedescription)
+    firstbin = get_vspecpol_time_bin_index(timemids, timemin, side="right")
+    lastbin = max(firstbin, get_vspecpol_time_bin_index(timemids, timemax, side="left"))
+    return range(firstbin, lastbin + 1)
+
+
 def get_vspecpol_bin_range_inside_vpkt_window(
     modelpath: Path, timemids: Sequence[float], timestepmin: int, timestepmax: int
 ) -> tuple[int, int]:
@@ -1374,18 +1385,11 @@ def scan_vspecpol_spectrum(
     arr_tmid = [float(i) for i in vspecdata.collect_schema().names()[1:]]
 
     timerangelow, timerangehigh = (timeavg, timeavg) if timemin is None or timemax is None else (timemin, timemax)
-    check_time_range_overlaps_time_bins(
+    timebins = get_vspecpol_time_bins_of_range(
         arr_tmid, timerangelow, timerangehigh, f"vspecpol_total-{angle}.out of {modelpath}"
     )
-    if timemin is not None and timemax is not None:
-        timestepmin = get_vspecpol_time_bin_index(arr_tmid, timemin, side="right")
-        # a range that ends on the lower edge of a bin does not hold that bin
-        timestepmax = max(timestepmin, get_vspecpol_time_bin_index(arr_tmid, timemax, side="left"))
-    else:
-        timestepmin = get_vspecpol_time_bin_index(arr_tmid, timeavg, side="right")
-        timestepmax = timestepmin
     timestepmin, timestepmax = get_vspecpol_bin_range_inside_vpkt_window(
-        Path(modelpath), arr_tmid, timestepmin, timestepmax
+        Path(modelpath), arr_tmid, timebins.start, timebins.stop - 1
     )
 
     timelower = arr_tmid[timestepmin]
@@ -1610,32 +1614,35 @@ def get_flux_contributions_cached(
         if getabsorption
         else None
     )
-    series: list[FluxSeries] = []
+    ioncolumnlabels: list[tuple[int, str]] = []
     for elementindex in range(nelements):
         for ion in range(elementlist["nions"][elementindex]):
             ionstr = get_ionstring(
                 elementlist["Z"][elementindex], ion + elementlist["lowermost_ion_stage"][elementindex]
             )
-            ionserieslist = [
+            ioncolumnlabels.extend([
                 (elementindex * maxion + ion, ionstr),
                 (nelements * maxion + elementindex * maxion + ion, f"{ionstr} bound-free"),
-            ]
-            if elementindex == ion == 0:
-                ionserieslist.append((2 * nelements * maxion, "free-free"))
+            ])
 
-            for selectedcolumn, linelabel in ionserieslist:
-                array_fnu_emission = (
-                    fnu_emission_of_column[:, selectedcolumn]
-                    if fnu_emission_of_column is not None
-                    else np.zeros_like(arraylambda, dtype=float)
-                )
-                # only a bound-bound process has an absorption column
-                array_fnu_absorption = (
-                    fnu_absorption_of_column[:, selectedcolumn]
-                    if fnu_absorption_of_column is not None and selectedcolumn < nelements * maxion
-                    else None
-                )
-                series.append((linelabel, array_fnu_emission, array_fnu_absorption))
+    # the free-free series keeps its place after the series of the first ion. It must not need an ion of the first
+    # element, because compositiondata.txt of a kilonova model can give no ion to its first element, e.g. helium
+    columnlabels = [*ioncolumnlabels[:2], (2 * nelements * maxion, "free-free"), *ioncolumnlabels[2:]]
+
+    series: list[FluxSeries] = []
+    for selectedcolumn, linelabel in columnlabels:
+        array_fnu_emission = (
+            fnu_emission_of_column[:, selectedcolumn]
+            if fnu_emission_of_column is not None
+            else np.zeros_like(arraylambda, dtype=float)
+        )
+        # only a bound-bound process has an absorption column
+        array_fnu_absorption = (
+            fnu_absorption_of_column[:, selectedcolumn]
+            if fnu_absorption_of_column is not None and selectedcolumn < nelements * maxion
+            else None
+        )
+        series.append((linelabel, array_fnu_emission, array_fnu_absorption))
 
     if getemission and not use_lastemissiontype:
         fnu_notset = get_notset_thermal_emission(

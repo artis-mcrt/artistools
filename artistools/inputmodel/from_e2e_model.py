@@ -228,16 +228,27 @@ def get_grid(
     time_s = dat.f.time
     tot_Q_rel = 0
 
-    # an excluded ejecta type keeps no mass and no energy release. The exclusion must also remove its neutrino loss
-    mass_arr = dat.f.mass.copy()
-    qdot_arr = dat.f.qdot.copy()
-    hnuloss_arr = dat.f.hnuloss.copy() if no_nu_trapping else np.zeros_like(qdot_arr, dtype=np.float64)
-    excludedstates = [
-        ejectastate for ejectastate, isexcluded in ((0, nohmns), (1, notorus), (-1, nodynej)) if isexcluded
+    exclusions = [
+        (flag, ejectastate)
+        for flag, ejectastate, isexcluded in (
+            ("--nohmns", 0, nohmns),
+            ("--notorus", 1, notorus),
+            ("--nodyn", -1, nodynej),
+        )
+        if isexcluded
     ]
-    isexcludedtraj = np.isin(state, excludedstates)
-    for arr in (mass_arr, qdot_arr, hnuloss_arr):
-        arr[isexcludedtraj] = 1e-30
+    isexcludedrow = np.isin(state, [ejectastate for _, ejectastate in exclusions])
+    # the interpolation gives an excluded tracer no weight. Its mass is 1e-30 Msun and not 0, because the smoothing
+    # length of each tracer needs a density above 0
+    mass_arr = dat.f.mass.copy()
+    mass_arr[isexcludedrow] = 1e-30
+    # True for each excluded tracer, in the sequence of trajids
+    isexcludedtraj = np.isin(trajids, idx[isexcludedrow] % 10000)
+    if exclusions:
+        print(
+            f"With {' and '.join(flag for flag, _ in exclusions)}, the interpolation gives no weight to"
+            f" {np.count_nonzero(isexcludedtraj)} of {ntraj} tracers"
+        )
 
     print(
         "The specific heating rate is qdot + hnuloss of the tracer files, because --nonutrapping is on"
@@ -245,7 +256,9 @@ def get_grid(
         else "The specific heating rate is qdot of the tracer files without hnuloss, because --nonutrapping is off"
     )
     # the specific energy release [erg/g] of each row of the tracer files
-    q_of_row = integrate_heating_to_model_time(time_s, qdot_arr + hnuloss_arr, t_model_init_s)
+    q_of_row = integrate_heating_to_model_time(
+        time_s, dat.f.qdot + dat.f.hnuloss if no_nu_trapping else dat.f.qdot, t_model_init_s
+    )
 
     # nodid comes first in trajids, then dynid
     for i, i1 in enumerate(nodid):  # i1 is the id of Oli's original list
@@ -388,18 +401,27 @@ def get_grid(
     # 2D density rho_2D = rho_3D/(2 \pi R) = \sum_i m_i W_2D
     # with particle masses m_i and 2D interpolation kernel W_2D
     print("Computing particle densities...")
+    if eqsymfac == 2:
+        print(
+            "The tracers are above the plane z = 0, thus the model has equatorial symmetry. Each kernel sum also takes"
+            " the mirror image (rcyl, -z) of each tracer"
+        )
+    # the neighbours of a tracer are the tracers, and the mirror images of the tracers for equatorial symmetry
+    neighbourrcyl = np.tile(rcyltraj, eqsymfac)
+    neighbourz = np.concatenate([zcyltraj, -zcyltraj]) if eqsymfac == 2 else zcyltraj
+    neighbourmass = np.tile(mtraj, eqsymfac)
     rho2dtraj = np.zeros(ntraj)  # this is the 2D density!!!
     hsmooth = np.zeros(ntraj)
     for i in range(ntraj):
         cont = True
         hl, hr = 0.00001 * CLIGHT * t_model_init_s, 1.0 * CLIGHT * t_model_init_s
-        dist = np.sqrt((rcyltraj[i] - rcyltraj) ** 2 + (zcyltraj[i] - zcyltraj) ** 2)
+        dist = np.sqrt((rcyltraj[i] - neighbourrcyl) ** 2 + (zcyltraj[i] - neighbourz) ** 2)
         ic = 0
         while cont:
             ic += 1
             h1 = 0.5 * (hl + hr)
             wsph = sphkernel(dist, h1, nu)
-            rhos = np.sum(wsph * mtraj)
+            rhos = np.sum(wsph * neighbourmass)
             fun = (mtraj[i] / ((h1 / hsmeta) ** nu) - rhos) / rhos
             if fun > 0.0:
                 hl = h1
@@ -409,7 +431,7 @@ def get_grid(
                 cont = False
                 hsmooth[i] = 0.5 * (hl + hr)
                 wsph = sphkernel(dist, 0.5 * (hl + hr), nu)
-                rho2dtraj[i] = np.sum(wsph * mtraj)
+                rho2dtraj[i] = np.sum(wsph * neighbourmass)
             if ic > 50:
                 print("Not good:", ic, hl, hr, fun)
                 if ic > 60:
@@ -420,10 +442,12 @@ def get_grid(
     rho2dhat = rho2dtraj * f1corr(rcyltraj, hsmooth)
 
     # cross check: count the number of neighbours within the smoothing length
+    neighbourhsmooth = np.tile(hsmooth, eqsymfac)
+    neighbouriskept = np.tile(~isexcludedtraj, eqsymfac)
     neinum = np.zeros(ntraj)
     for i in range(ntraj):
-        dist = np.sqrt((rcyltraj[i] - rcyltraj) ** 2 + (zcyltraj[i] - zcyltraj) ** 2)
-        neinum[i] = np.sum(np.where(dist / hsmooth < 2.0, 1.0, 0.0))
+        dist = np.sqrt((rcyltraj[i] - neighbourrcyl) ** 2 + (zcyltraj[i] - neighbourz) ** 2)
+        neinum[i] = np.count_nonzero((dist / neighbourhsmooth < 2.0) & neighbouriskept)
     neinumavg = np.sum(neinum * mtraj) / np.sum(mtraj)
     print("Average number of neighbours:", neinumavg)
 
@@ -434,7 +458,15 @@ def get_grid(
     distall = np.sqrt(oa(gridrcyl, -rcyltraj) ** 2 + oa(gridz, -zcyltraj) ** 2)
     hall = np.multiply.outer(np.ones(gridrcyl.shape), hsmooth)
     wall = sphkernel(distall, hall, nu)
+    if eqsymfac == 2:
+        # the kernel of the mirror image (rcyl, -z) of each tracer
+        wall += sphkernel(np.sqrt(oa(gridrcyl, -rcyltraj) ** 2 + oa(gridz, zcyltraj) ** 2), hall, nu)
     weight = wall * (mtraj / rho2dhat)
+    # --replacedyn reads bin_state to find the cells of the dynamical ejecta, also for --nodyn. Thus bin_state takes
+    # the weights of the excluded tracers
+    bsinterpol = np.sum(weight * bstraj, axis=interpol_axis) / (np.sum(weight, axis=interpol_axis) + 1.0e-100)
+    wall[..., isexcludedtraj] = 0.0
+    weight[..., isexcludedtraj] = 0.0
     weinor = (weight.T / (np.sum(weight, axis=interpol_axis) + 1.0e-100).T).T
     hint = np.sum(weinor * hsmooth, axis=interpol_axis)
 
@@ -453,7 +485,6 @@ def get_grid(
     # ... temperature
     qinterpol = np.sum(weinor * qtraj, axis=interpol_axis)
     yeinterpol = np.sum(weinor * yetraj, axis=interpol_axis)
-    bsinterpol = np.sum(weinor * bstraj, axis=interpol_axis)
 
     # the 2D cylindrical grid holds one half of an equatorially symmetric model. The 3D grid and each spherical grid
     # hold both halves

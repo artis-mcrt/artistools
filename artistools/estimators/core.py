@@ -36,8 +36,10 @@ from artistools.atomic import get_ion_levels
 from artistools.atomic import get_kept_level_counts
 from artistools.atomic import get_kept_levels
 from artistools.atomic import roman_numerals
+from artistools.codecomparison import add_shell_velocities
 from artistools.codecomparison import read_reference_estimators
 from artistools.constants import C_cm_per_s
+from artistools.constants import day_to_s
 from artistools.constants import km_to_cm
 from artistools.inputmodel import add_derived_cols_to_modeldata
 from artistools.inputmodel import get_spherical_image_cell_indices
@@ -1222,7 +1224,10 @@ def scan_remote_estimators(
 def join_cell_modeldata(
     estimators: pl.LazyFrame, modelpath: Path | str, verbose: bool = False
 ) -> tuple[pl.LazyFrame, dict[str, t.Any]]:
-    """Join the estimator data with data from model.txt and derived quantities, e.g. density, volume, etc."""
+    """Join the estimator data with data from model.txt and derived quantities, e.g. density, volume, etc.
+
+    The join reads no model.txt for a code comparison path. The density and the velocities come from the file.
+    """
     estimators = estimators.join(
         scan_timesteps(Path(modelpath))
         .select("timestep", "tstart_days", "tmid_days", "twidth_days")
@@ -1231,6 +1236,9 @@ def join_cell_modeldata(
         how="left",
         maintain_order="left",
     )
+    if path_is_codecomparison(modelpath):
+        return add_codecomparison_shell_volumes(estimators)
+
     dfmodel, modelmeta = scan_modeldata(modelpath, get_elemabundances=True, printwarningsonly=not verbose)
     dfmodel = add_derived_cols_to_modeldata(dfmodel, modelmeta=modelmeta)
 
@@ -1248,6 +1256,22 @@ def join_cell_modeldata(
         volume_prevtimestep=pl.col("init_volume")
         * (pl.col("tmid_days_prevtimestep") / modelmeta["t_model_init_days"]) ** 3,
     ), modelmeta
+
+
+def add_codecomparison_shell_volumes(estimators: pl.LazyFrame) -> tuple[pl.LazyFrame, dict[str, t.Any]]:
+    """Return the estimators of a code comparison file with the volume of each shell, and the metadata of the shells.
+
+    The rows of the file are not the cells of an ARTIS model, thus model.txt gives no column. The file gives the
+    density of each shell, and add_shell_velocities gives its edges. The metadata describes the shells of the file.
+    """
+    # the velocities and the times are Float64. A volume of about 1e48 cm^3 is larger than the maximum of Float32
+    shellvolume_per_t3 = 4.0 / 3.0 * math.pi * (pl.col("vel_r_max").pow(3) - pl.col("vel_r_min").pow(3))
+    estimators = estimators.with_columns(
+        volume=shellvolume_per_t3 * (pl.col("tmid_days") * day_to_s).pow(3),
+        volume_prevtimestep=shellvolume_per_t3 * (pl.col("tmid_days_prevtimestep") * day_to_s).pow(3),
+    )
+    vmax_cmps = estimators.select(pl.col("vel_r_max").max()).collect().item()
+    return estimators, {"dimensions": 1, "vmax_cmps": 0.0 if vmax_cmps is None else float(vmax_cmps)}
 
 
 def add_element_group_mass_fractions(dfmodel: pl.LazyFrame) -> pl.LazyFrame:
@@ -1442,6 +1466,9 @@ def scan_estimators(
     - mass_g;
     - the values of model.txt with the prefix init_.
 
+    A code comparison path gives the rho of its file, and the velocities and the volume of each shell of its file. The
+    join adds no column of model.txt to it.
+
     modelgridindex and timestep take one value or a sequence. A selection reads fewer files, thus the scan is faster.
 
     Before it returns, the scan converts each text file of the selection that has no current cache to a parquet cache
@@ -1469,11 +1496,12 @@ def scan_estimators(
         )
 
     # a codecomparison path has no ARTIS run folders to scan, so build the frame from the reference file and
-    # fall through to the shared filter/derive/join tail rather than returning early and skipping it
+    # fall through to the shared filter/derive/join tail rather than returning early and skipping it.
+    # The edges of a shell come from its neighbours, thus the scan calculates them before it selects the shells
     is_codecomparison = path_is_codecomparison(modelpath)
 
     if is_codecomparison:
-        pldflazy = lazyframe_from_estimator_dict(read_reference_estimators(modelpath))
+        pldflazy = add_shell_velocities(lazyframe_from_estimator_dict(read_reference_estimators(modelpath)))
     elif classicartis or (not batchcaches and has_classic_estimator_format(modelpath)):
         estimatorsdict = read_classic_estimators(modelpath)
         if estimatorsdict is None:
