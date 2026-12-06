@@ -10,14 +10,14 @@ modelpath_classic_3d = at.get_path("testdata") / "test-classicmode_3d"
 
 
 def test_describe_counts_the_cells_and_the_rank_files_of_each_run_folder(capsys: pytest.CaptureFixture[str]) -> None:
-    """The summary must count the cells with matter and the rank files of all the run folders, e.g. job0 and job1."""
+    """The summary must count the cells with matter and the rank files of all the job folders, e.g. job0 and job1."""
     import artistools.__main__
 
     artistools.__main__.main(argsraw=["describe", str(modelpath_classic_3d), "--quiet"])
     output = capsys.readouterr().out
     assert "1000 cells, 695 cells with matter" in output
     assert "timesteps: 30, from 3.000 to 8.000 days" in output
-    assert "run folders with estimators: job0, job1" in output
+    assert "job folders with estimators: job0, job1" in output
     assert "estimators: 4 rank files" in output
     assert "nlte: 0 rank files" in output
     assert "Fe I to Fe V" in output
@@ -26,7 +26,7 @@ def test_describe_counts_the_cells_and_the_rank_files_of_each_run_folder(capsys:
     assert "temperature limits: MINTEMP = 3500.; MAXTEMP = 140000." in output
     # an old ARTIS gave a different name to an option, e.g. NT_ON and not NT_SCHEME
     assert "non-thermal: NT_ON = false" in output
-    assert "ARTIS of run folder job0: v2023.10-106-gfcb7e2c (branch develop)" in output
+    assert "ARTIS of job folder job0: v2023.10-106-gfcb7e2c (branch develop)" in output
 
 
 def test_describe_gives_the_effect_of_the_physics_options() -> None:
@@ -80,7 +80,7 @@ def test_describe_names_the_packets_files_of_an_earlier_run_with_more_ranks(tmp_
     assert any(line.startswith(f"packets: {nprocs} rank files") for line in lines)
     assert "  1 more packets files have a rank above the ranks of input.txt" in "\n".join(lines)
 
-    # the search stopped at the model folder when it held every rank, thus the count missed the run folder
+    # the search stopped at the model folder when it held every rank, thus the count missed the job folder
     for rank in range(nprocs):
         (tmp_path / "100.slurm" / f"packets00_{rank:04d}.out").rename(tmp_path / f"packets00_{rank:04d}.out")
     lines = get_output_lines(tmp_path)
@@ -142,9 +142,9 @@ def test_describe_names_an_element_with_no_ions(tmp_path: Path) -> None:
 
 
 def test_describe_finds_the_light_curve_in_a_run_folder(tmp_path: Path) -> None:
-    """A run on a cluster writes light_curve.out into its run folder, and the summary searched only the model folder.
+    """A run on a cluster writes light_curve.out into its job folder, and the summary searched only the model folder.
 
-    The light curve reader searches the run folders, and scan_deposition reads only the model folder.
+    The light curve reader searches the job folders, and scan_deposition reads only the model folder.
     """
     from artistools.describemodel import get_output_lines
 

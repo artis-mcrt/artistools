@@ -772,7 +772,7 @@ def get_ionstages_from_outputfile(modelpath: Path | str) -> dict[int, list[int]]
     """
     elementpattern = re.compile(r"\[(?:input\.c|input|info)\]\s+element (?:Z = |\d+ \(Z=\s*)(\d+)")
     ionpattern = re.compile(r"\[(?:input\.c|input|info)\]\s+(?:ionstage|ion) (\d+)\b")
-    # a run on a cluster writes its log into a run folder
+    # a run on a cluster writes its log into a job folder
     logpath = firstexisting(
         "output_0-0.txt", folder=modelpath, tryzipped=True, purpose="The log of a run gives the ion stages of a model"
     )
@@ -1327,7 +1327,7 @@ def scan_linelist(modelpath: Path | str) -> pl.LazyFrame:
     Do not add a sort operation, a filter operation, or a unique operation to this function.
 
     ARTIS writes linelist.out, and an older ARTIS writes linestat.out, into the model folder only. Thus the search
-    includes no run folder.
+    includes no job folder.
     """
     readers = {"linelist.out": read_linelistfile, "linestat.out": read_linestatfile}
     textfile = firstexisting(

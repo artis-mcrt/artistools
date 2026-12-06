@@ -777,7 +777,7 @@ def test_interactive_unexpected_error_keeps_the_old_plot(
 def test_interactive_codecomparison_model(
     toy_codecomparison_model: str, make_viewer: Callable[[str, list[str]], interactive.EstimatorViewer]
 ) -> None:
-    """The viewer opens a codecomparison model, which has no run folders, as the command does."""
+    """The viewer opens a codecomparison model, which has no job folders, as the command does."""
     viewer = make_viewer("estimators", ["Te", toy_codecomparison_model, "-timestep", "0", "--interactive"])
     assert viewer.modeldata.validtimesteps == [0]
     assert viewer.fig.axes[0].get_lines()
