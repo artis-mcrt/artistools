@@ -634,7 +634,7 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         help=(
             "Mask the cells of one plotvar below this velocity, in a 2D plot. Give the plotvar and the velocity, in"
             " the unit of -velocityunitplot, e.g. -vmin rho 9000. Repeat -vmin for more than one plotvar. A plotvar"
-            " that -vmin does not name keeps every cell."
+            " that -vmin does not name keeps every cell"
         ),
     )
 
