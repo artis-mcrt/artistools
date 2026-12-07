@@ -3414,6 +3414,22 @@ def test_band_outside_a_virtual_packet_spectrum_gives_a_warning(capsys: pytest.C
     assert "the uvw1 filter" in stderr
 
 
+def test_virtual_packet_bands_of_a_range_with_no_bin_centre_are_empty() -> None:
+    """A time range between two bin centres gives empty bands, as for the other spectra.
+
+    The valid range of the arrival times can give such a range. The virtual packet observers raised ValueError, thus
+    one model stopped the plot of all the models.
+    """
+    from artistools.lightcurve.core import generate_band_lightcurve_data
+
+    vspecpolmodel = at.get_path("testdata") / "vspecpolmodel"
+    # the bin centres near this range are 10.102 and 11.373 days, and both are inside the window of vpkt.txt
+    bandmags = generate_band_lightcurve_data(
+        vspecpolmodel, ["bol", "B"], dirbin=0, vpkt_observers=True, timemin=10.5, timemax=11.0
+    )
+    assert bandmags == {"bol": [], "B": []}
+
+
 def test_band_light_curve_of_a_model_with_only_specpol_out() -> None:
     """A model with POL_ON can hold specpol.out and no spec.out. Its Stokes I spectrum gives the angle average.
 

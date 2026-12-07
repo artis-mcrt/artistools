@@ -462,7 +462,8 @@ def generate_band_lightcurve_data(
         vpkt_config = get_vpkt_config(Path(modelpath))
         insidebins = set(get_vspecpol_bins_inside_vpkt_window([float(time) for time in timearray], vpkt_config))
         insidetimes = [(timestep, time) for timestep, time in selectedtimes if timestep in insidebins]
-        if not insidetimes:
+        # a time range with no bin centre gives empty bands, as for the other spectra, thus the caller gives a warning
+        if selectedtimes and not insidetimes:
             msg = (
                 f"No selected time bin of the virtual packets lies fully inside the time window"
                 f" {vpkt_config['initial_time']} to {vpkt_config['final_time']} days of vpkt.txt"
