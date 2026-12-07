@@ -59,7 +59,7 @@ LEFTOVER_NAME_PATTERN: t.Final = re.compile(rf"\.{CACHE_BASENAME}\.(?:partial\w+
 
 
 def get_cache_folders(modelfolder: Path) -> list[Path]:
-    """Return the model folder and its subfolders, e.g. packets and the run folders, where the readers put caches.
+    """Return the model folder and its subfolders, e.g. packets and the job folders, where the readers put caches.
 
     The reader of abundances.txt takes the file that sn3d reads, which can be in artis/data/. The reader puts the
     cache beside that file.
@@ -128,14 +128,14 @@ def make_linelist_cache(modelfolder: Path) -> str | None:
 
 
 def make_estimator_caches(modelfolder: Path) -> str | None:
-    """Scan the estimators. The reader then converts the files of each run folder.
+    """Scan the estimators. The reader then converts the files of each job folder.
 
     Return None for a model with no estimator files.
     """
     if not get_runfolders(modelfolder):
         return None
     scan_estimators(modelfolder)
-    return "one cache for each batch of ranks in each run folder"
+    return "one cache for each batch of ranks in each job folder"
 
 
 def has_packet_files(modelfolder: Path, virtual: bool) -> bool:

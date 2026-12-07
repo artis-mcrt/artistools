@@ -37,7 +37,7 @@ def parse_ion_row_classic(row: list[str], outdict: dict[str, t.Any], atomic_comp
 
 
 def get_first_ts_in_run_directory(modelpath: str | Path) -> dict[str, int]:
-    """Return the first timestep contained in each run folder, since classic estimator files restart their numbering."""
+    """Return the first timestep contained in each job folder, since classic estimator files restart their numbering."""
     first_timesteps_in_dir = {}
 
     for folder in get_run_subfolders(modelpath):
@@ -58,7 +58,7 @@ def get_first_ts_in_run_directory(modelpath: str | Path) -> dict[str, int]:
 
 
 def get_classic_estimator_files(modelpath: Path) -> list[Path]:
-    """Return one file for each rank, from the model folder and its run subfolders.
+    """Return one file for each rank, from the model folder and its job folders.
 
     The trailing wildcard accepts a compressed file, and also a sibling such as .bak, thus only zopen's
     own formats take part. Two forms of one rank file share a stem, and firstexisting picks between
@@ -79,7 +79,7 @@ def get_classic_estimator_files(modelpath: Path) -> list[Path]:
 def has_classic_estimator_format(modelpath: Path) -> bool:
     """Return True if the estimator files of the model hold the format of the classic ARTIS code.
 
-    A classic file starts each row with the cell number, and a modern file starts with "timestep". A run folder of a
+    A classic file starts each row with the cell number, and a modern file starts with "timestep". A job folder of a
     modern run gives timesteps, thus this function opens no file for a modern model.
     """
     if is_remote_path(modelpath) or path_is_codecomparison(modelpath) or get_runfolders(modelpath):

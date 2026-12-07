@@ -103,7 +103,7 @@ def plot_specout(
     """Plot the ARTIS spectrum, and return the label, the wavelengths, and the drawn values.
 
     The caller gives the model path, because a run on a cluster writes spec.out to a subfolder of the
-    model folder. The parent folder of that file is then the run folder and not the model folder.
+    model folder. The parent folder of that file is then the job folder and not the model folder.
     """
     dfspectrum = scan_spectra(modelpath=modelpath, timestepmin=timestep, directionbins=[-1])[-1].collect()
     label = "Emergent spectrum"
