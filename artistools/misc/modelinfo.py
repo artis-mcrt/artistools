@@ -86,7 +86,8 @@ def get_grid_mapping(modelpath: Path | str) -> tuple[dict[int, list[int]], dict[
     - dict[cellindex] = modelgridindex,
     - bool indicating if the mapping is direct (one-to-one).
 
-    on_model_host finds a remote path only in a Path argument, thus a str path becomes a Path first.
+    read_grid_mapping takes a Path, and on_model_host keeps a local str model path as a str. Thus a str model path
+    becomes a Path first.
     """
     return read_grid_mapping(resolve_modelpath(modelpath))
 
@@ -311,7 +312,8 @@ def parse_artis_options(text: str) -> dict[str, str]:
 def get_artis_options(modelpath: Path | str) -> dict[str, str]:
     """Return each constexpr option of the artisoptions.h of a model and the text of its value, or an empty dict.
 
-    on_model_host finds a remote path only in a Path argument, thus a str path becomes a Path first.
+    read_artis_options takes a Path, and on_model_host keeps a local str model path as a str. Thus a str model path
+    becomes a Path first.
     """
     return read_artis_options(resolve_modelpath(modelpath))
 

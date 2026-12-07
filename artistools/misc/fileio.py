@@ -589,7 +589,7 @@ def firstexisting(
     names alone does not tell a user what to do next.
     """
     if isinstance(folder, str) and is_remote_path(remotefolder := model_path_from_text(folder)):
-        # on_model_host finds a remote path only in a Path argument, thus a str folder of a different host comes
+        # on_model_host converts a str only for the parameter modelpath, thus a str folder of a different host comes
         # here. This call sends the folder to that host as a Path
         return firstexisting(filelist, remotefolder, tryzipped, search_subfolders, purpose)
 
