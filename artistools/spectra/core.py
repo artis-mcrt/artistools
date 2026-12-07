@@ -1013,10 +1013,10 @@ def get_vspecpol_rank_files(modelpath: Path | str) -> list[Path]:
     """Return the file of the virtual packet spectra of each MPI rank, which make_virtual_spectra_summed_file sums.
 
     A restarted run reads the sums of the run before it, thus the newest complete set of files holds the complete
-    sums. A folder is complete if it holds a file for each rank. The search covers the model folder and the run
-    folders, and also the folder vspecpol in each of them, where ARTIS writes the files since 2026-09-27. A subfolder
+    sums. A folder is complete if it holds a file for each rank. The search covers the model folder, the job
+    folders, and the folder vspecpol in each, where ARTIS writes the files since 2026-09-27. A subfolder
     with an input.toml or an input.txt is a different model. Of the complete folders, the folder with the newest file
-    applies. If two folders have the same time, the newest run folder applies.
+    applies. If two folders have the same time, the newest job folder applies.
     """
     modelfolder = Path(modelpath)
     subfolders_newest_first = [
@@ -1044,13 +1044,13 @@ def get_vspecpol_rank_files(modelpath: Path | str) -> list[Path]:
         if len(rankfiles) == nprocs:
             completerankfiles.append(rankfiles)
     if not completerankfiles:
-        msg = f"No run folder of {modelfolder} holds a vspecpol_NNNN.out file for each of the {nprocs} MPI ranks"
+        msg = f"No job folder of {modelfolder} holds a vspecpol_NNNN.out file for each of the {nprocs} MPI ranks"
         raise FileNotFoundError(msg)
 
     def get_newest_mtime(rankfiles: list[Path]) -> float:
         return max(rankfile.stat().st_mtime for rankfile in rankfiles)
 
-    # max takes the first of equal values, which is the newest run folder
+    # max takes the first of equal values, which is the newest job folder
     return max(completerankfiles, key=get_newest_mtime)
 
 

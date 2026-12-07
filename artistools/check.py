@@ -40,10 +40,13 @@ from artistools.lightcurve import find_lightcurve_file
 from artistools.lightcurve import get_katz_integral
 from artistools.lightcurve import scan_lightcurve
 from artistools.lightcurve import scan_lightcurve_from_packets
+from artistools.logs import get_archived_log_folder
 from artistools.logs import get_folder_log_ranks
-from artistools.logs import get_log_summary
+from artistools.logs import get_log_summary_and_errors
 from artistools.logs import get_logfiles
 from artistools.logs import get_logged_rank_count
+from artistools.logs import get_logs_and_archive_error
+from artistools.logs import LOG_ARCHIVE_NAME
 from artistools.misc import addarg_modelpath
 from artistools.misc import addarg_table_output
 from artistools.misc import exit_with_error
@@ -57,6 +60,7 @@ from artistools.misc import get_model_format_version
 from artistools.misc import get_run_subfolders
 from artistools.misc import get_runfolders
 from artistools.misc import get_timestep_times
+from artistools.misc import natural_sort_key
 from artistools.misc import on_model_host
 from artistools.misc import parse_cli_args
 from artistools.misc import path_is_dir
@@ -92,7 +96,7 @@ DEPOSITIONCOLUMN = "total_dep_Lsun"
 
 
 def get_runname(modelpath: Path, folder: Path) -> str:
-    """Return the name of a run folder relative to the model folder, or "." for the model folder."""
+    """Return the name of a job folder relative to the model folder, or "." for the model folder."""
     return "." if folder == modelpath else str(folder.relative_to(modelpath))
 
 
@@ -102,29 +106,50 @@ def get_names_text(names: Sequence[str]) -> str:
 
 
 def check_log_messages(modelpath: Path) -> tuple[str, str]:
-    """Count the errors and the warnings in the rank-0 log of each run folder, and return the status and the detail."""
-    logfiles = get_logfiles(modelpath, ranks=[0])
-    if not logfiles:
-        return "not checked", "the model folder and its subfolders hold no rank-0 log (output_0-0.txt)"
+    """Return the status and the detail of the errors and the warnings in the rank-0 log of each job folder.
 
-    dfkinds = get_log_summary(logfiles)
+    The logs are the logs of `artistools logsummary --ranks 0`, also in logfiles.tar.zst. A damaged log gives the
+    status "error", because the check could not read its messages. A damaged archive gives a warning if the check
+    read the rank-0 logs of the job folders. The archive can also hold the logs of a job folder that a copy of the
+    model left out.
+    """
+    logfiles, archivedlogs, archiveerror = get_logs_and_archive_error(modelpath, [0], None)
+    if not logfiles and not archivedlogs:
+        if archiveerror:
+            return "error", archiveerror
+        return "not checked", f"the model folder, its subfolders, and {LOG_ARCHIVE_NAME} hold no rank-0 log"
+
+    dfkinds, errortexts = get_log_summary_and_errors(logfiles, modelpath / LOG_ARCHIVE_NAME, archivedlogs)
     errorcount = int(dfkinds.filter(pl.col("level") == "error")["count"].sum())
     warningcount = int(dfkinds.filter(pl.col("level") == "warning")["count"].sum())
-    runnames = get_names_text([get_runname(modelpath, logfile.parent) for logfile in logfiles])
+    # the names give the first and the last of a long list, thus the folders have the order of the runs
+    logfolders = sorted(
+        [
+            *(logfile.parent for logfile in logfiles),
+            *(get_archived_log_folder(modelpath, name) for name in archivedlogs),
+        ],
+        key=lambda folder: (folder == modelpath, natural_sort_key(folder)),
+    )
+    runnames = get_names_text([get_runname(modelpath, folder) for folder in logfolders])
     detail = (
-        f"the rank-0 logs of {len(logfiles)} run folders ({runnames}) hold {errorcount} errors and {warningcount}"
+        f"the rank-0 logs of {len(logfolders)} job folders ({runnames}) hold {errorcount} errors and {warningcount}"
         f" warnings of {dfkinds.height} kinds"
     )
     if dfkinds.height > 0:
-        # get_log_summary puts the errors and the warnings in one list, sorted by the count
+        # the summary puts the errors and the warnings in one list, sorted by the count
         dfworst = dfkinds.sort(["level", "count"], descending=[False, True]).row(0, named=True)
         exampletext = str(dfworst["example"])
         if len(exampletext) > 100:
             exampletext = f"{exampletext[:100]}..."
         detail += f", and the most frequent {dfworst['level']} is {dfworst['count']} times '{exampletext}'"
+    if errortexts:
+        detail += f". {len(errortexts)} logs are unreadable, e.g. {errortexts[0]}"
+    if archiveerror:
+        detail += f". {archiveerror}"
     # almost each run of ARTIS logs warnings, e.g. of the solver of Te, thus only an error changes the status. The
     # check of the temperature limits gives the effect of the warnings of the solver of Te
-    return ("error" if errorcount else "ok"), f"{detail} (`artistools logsummary` gives each kind)"
+    status = "error" if errorcount or errortexts else "warning" if archiveerror else "ok"
+    return status, f"{detail} (`artistools logsummary --ranks 0` gives each kind)"
 
 
 def check_temperature_limits(modelpath: Path) -> tuple[str, str]:
@@ -271,7 +296,7 @@ def check_restarts(modelpath: Path) -> tuple[str, str]:
         if folder.resolve() in estimatorfolders or folder.resolve() in logfolders
     ]
     if not runfolders:
-        return "not checked", "the model has no run folder with estimator files or logs"
+        return "not checked", "the model has no job folder with estimator files or logs"
 
     versionofrun = {
         foldername: f"{fields.get('git version', 'unknown version')} (branch {fields.get('git branch', 'unknown')})"
@@ -280,7 +305,7 @@ def check_restarts(modelpath: Path) -> tuple[str, str]:
         if "git version" in fields
     }
     runnames = [get_runname(modelpath, folder) for folder in runfolders]
-    # a run folder with no rank-0 log gives no version, and a run folder with no log gives no count
+    # a job folder with no rank-0 log gives no version, and a job folder with no log gives no count
     versions = [
         (name, version)
         for name, folder in zip(runnames, runfolders, strict=True)
@@ -330,15 +355,15 @@ def check_restarts(modelpath: Path) -> tuple[str, str]:
         else "no rank-0 log gives the number of ranks"
     )
     runcounttext = (
-        f"{len(runfolders)} run folders with estimators or logs ({get_names_text(runnames)})"
+        f"{len(runfolders)} job folders with estimators or logs ({get_names_text(runnames)})"
         if len(runfolders) > 1
-        else f"1 run folder with estimators or logs ({runnames[0]}), thus no restart"
+        else f"1 job folder with estimators or logs ({runnames[0]}), thus no restart"
     )
 
     # a run with no data for a comparison is not checked, thus the agreement of the other runs is not enough
     def get_some_names_text(names: Sequence[str]) -> str:
         # the names can skip runs, thus a range such as "job0 to job14" would name runs that have the data
-        return ", ".join(names) if len(names) <= 3 else f"{len(names)} run folders, e.g. {', '.join(names[:3])},"
+        return ", ".join(names) if len(names) <= 3 else f"{len(names)} job folders, e.g. {', '.join(names[:3])},"
 
     gaps: list[str] = []
     if len(runfolders) > 1:

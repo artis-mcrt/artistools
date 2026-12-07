@@ -249,11 +249,13 @@ def parallel_map[IterableType, ResultType](
     fn: Callable[[IterableType], ResultType],
     *iterables: Iterable[IterableType],
     chunksize: int = 1,
+    max_workers: int | None = None,
     **progresskwargs: t.Any,
 ) -> list[ResultType]:
     """Execute a parallel map with a progress bar, with threads on a free-threaded build and processes otherwise.
 
-    The progress bar takes the keyword arguments other than chunksize, e.g. desc and unit.
+    max_workers limits the number of workers, and None gives the default of the pool. The progress bar takes the
+    other keyword arguments, e.g. desc and unit.
     """
     from concurrent.futures import ProcessPoolExecutor  # ruff:ignore[banned-api]
     from concurrent.futures import ThreadPoolExecutor
@@ -270,10 +272,13 @@ def parallel_map[IterableType, ResultType](
         # well. Spawn is also needed because forking a process that already has polars threads is
         # unsafe. The context applies to this pool alone, and the default of the process stays
         executor = ProcessPoolExecutor(
-            mp_context=mp.get_context("spawn"), initializer=progressclass.set_lock, initargs=(progressclass.get_lock(),)
+            max_workers=max_workers,
+            mp_context=mp.get_context("spawn"),
+            initializer=progressclass.set_lock,
+            initargs=(progressclass.get_lock(),),
         )
     else:
-        executor = ThreadPoolExecutor()
+        executor = ThreadPoolExecutor(max_workers=max_workers)
 
     progresskwargs.setdefault("total", min(length_hint(iterable) for iterable in iterables))
     # the progress bar counts each result in this thread. The done callbacks of tqdm 4.70 process_map count a chunk

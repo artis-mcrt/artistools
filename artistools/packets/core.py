@@ -777,7 +777,7 @@ def get_packets_textfilename(rank: int, virtual: bool) -> str:
 def count_packets_textfiles(modelpath: Path) -> tuple[int, int]:
     """Return the number of packets text files that the reader reads, and the number of the other rank files.
 
-    A run on a cluster writes its packets into a run folder, e.g. 12411848.slurm, and the reader also searches there.
+    A run on a cluster writes its packets into a job folder, e.g. 12411848.slurm, and the reader also searches there.
     The reader reads the ranks of input.toml or input.txt. A restart can use fewer ranks, and the files of the higher
     ranks of an earlier run then stay. The second number counts these files, thus a summary can name them.
     """
@@ -868,7 +868,7 @@ def get_packets_rankbatch_parquetfile(
     if parquetfilepath.is_file():
         parquetstat = parquetfilepath.stat()
         # the stamp is the newest time of all the files of the batch, thus each file counts. The file of a later
-        # rank can change alone, e.g. while a copy of the run folder is not complete. The folder listings give each
+        # rank can change alone, e.g. while a copy of the job folder is not complete. The folder listings give each
         # time with one stat call for each file and no new scan
         textsource_mtimes = get_packets_textsource_mtimes(modelpath, text_filenames, folderlistings)
         allranksfound = len(textsource_mtimes) == len(batch_mpiranks)
