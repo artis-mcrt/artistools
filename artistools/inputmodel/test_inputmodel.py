@@ -1198,6 +1198,44 @@ def test_plotinitialcomposition_rejects_invalid_colorbar_limits(
         )
 
 
+def test_plotinitialcomposition_vmin_masks_only_the_named_plotvar(
+    tmp_path: Path, read_data_file: Callable[[Path], pl.DataFrame]
+) -> None:
+    """-vmin hides a cell of its plotvar below the given velocity, and leaves an unnamed plotvar whole."""
+    minvelocity_c = 0.04
+    at.inputmodel.plotinitialcomposition.main(
+        argsraw=["rho", "Fe", str(modelpath_3d), "-o", str(tmp_path), "-vmin", "rho", str(minvelocity_c)],
+        write_data=True,
+    )
+
+    dftable = read_data_file(tmp_path / "plotcomposition_rho,fe.txt")
+    cellvelocity_c = np.sqrt(dftable["vel_x_on_c"] ** 2 + dftable["vel_y_on_c"] ** 2)
+    isbelowvmin = cellvelocity_c < minvelocity_c
+
+    assert isbelowvmin.any(), "the test needs at least one cell below -vmin, to show that -vmin hides a cell"
+    assert not isbelowvmin.all(), "the test needs at least one cell above -vmin, to show that -vmin keeps a cell"
+    np.testing.assert_array_equal(dftable["rho_g_per_cm3"].is_null().to_numpy(), isbelowvmin)
+    assert dftable["rho_Fe_g_per_cm3"].null_count() == 0
+
+
+@pytest.mark.parametrize(
+    ("extraargs", "match"),
+    [
+        (["-vmin", "Xx", "0.01"], "not one of the plotvars"),
+        (["-vmin", "rho", "0.01", "-vmin", "rho", "0.02"], "more than once"),
+        (["-vmin", "rho", "notanumber"], "finite velocity"),
+        (["-vmin", "rho", "nan"], "non-negative"),
+        (["-vmin", "rho", "-0.01"], "non-negative"),
+        (["-vmin", "rho", "0.01", "--plot3d"], "2D plots only"),
+    ],
+)
+def test_plotinitialcomposition_rejects_invalid_vmin(tmp_path: Path, extraargs: list[str], match: str) -> None:
+    with pytest.raises(ValueError, match=match):
+        at.inputmodel.plotinitialcomposition.main(
+            argsraw=["rho", "Fe", str(modelpath_3d), "-o", str(tmp_path), *extraargs]
+        )
+
+
 @mock.patch.object(mplax.Axes, "plot", side_effect=mplax.Axes.plot, autospec=True)
 def test_plotdensity_write_data_gives_the_plotted_profiles(
     mockplot: mock.MagicMock, tmp_path: Path, read_data_file: Callable[[Path], pl.DataFrame]
