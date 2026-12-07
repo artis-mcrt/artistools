@@ -151,15 +151,22 @@ def plot_slice_modelcolumn(
     t_model_d: float,
     args: argparse.Namespace,
     colorbarlimits: tuple[float | None, float | None] = (None, None),
+    maskbelowvelocity: float | None = None,
 ) -> AxesImage:
     """Draw one model column as a colour image on the axes, and return the image.
 
     colorbarlimits gives the minimum and the maximum of the colour bar. A value of None keeps the default limit.
+    maskbelowvelocity hides a cell whose velocity, from its distance from the origin in the plane of the two plot
+    axes, is below maskbelowvelocity. A value of None keeps every cell. The velocity uses the unit of
+    -velocityunitplot.
     """
     print(f"Plotting {colname}")
     colorscale = (
         (dfmodelslice[colname] * dfmodelslice["rho"]) if colname.startswith("X_") else dfmodelslice[colname]
     ).to_numpy()
+
+    unitfactor = 1.0 / {"c": C_cm_per_s, "kmps": km_to_cm}[args.velocityunitplot]
+    t_model_s = t_model_d * day_to_s
 
     if dfmodelslice["rho"].null_count() > 0:
         # a point of an image of a spherical model that is outside the grid has no cell. The floor of a log scale
@@ -169,6 +176,12 @@ def plot_slice_modelcolumn(
     if args.hideemptycells:
         # Don't plot empty cells:
         colorscale = np.ma.masked_where(colorscale == 0.0, colorscale)
+
+    if maskbelowvelocity is not None:
+        midpos_ax1 = (dfmodelslice[f"pos_{plotaxis1}_min"] + dfmodelslice[f"pos_{plotaxis1}_max"]) / 2.0
+        midpos_ax2 = (dfmodelslice[f"pos_{plotaxis2}_min"] + dfmodelslice[f"pos_{plotaxis2}_max"]) / 2.0
+        cellvelocity = (midpos_ax1.pow(2) + midpos_ax2.pow(2)).sqrt().to_numpy() / t_model_s * unitfactor
+        colorscale = np.ma.masked_where(cellvelocity < maskbelowvelocity, colorscale)
 
     if args.logcolorscale:
         # logscale for colormap
@@ -185,9 +198,6 @@ def plot_slice_modelcolumn(
                 )
         with np.errstate(divide="ignore"):
             colorscale = np.log10(colorscale)
-
-    unitfactor = 1.0 / {"c": C_cm_per_s, "kmps": km_to_cm}[args.velocityunitplot]
-    t_model_s = t_model_d * day_to_s
 
     # turn 1D flattened array back into 2D array
     valuegrid = colorscale.reshape((modelmeta[f"ncoordgrid{plotaxis2}"], modelmeta[f"ncoordgrid{plotaxis1}"]))
@@ -407,6 +417,7 @@ def plot_2d_initial_abundances(modelpath: Path | str, args: argparse.Namespace) 
             modelmeta["t_model_init_days"],
             args,
             (colorbarmins[column], colorbarmaxs[column]),
+            args.vminbyplotvar[column],
         )
         images.append(im)
         cbar = fig.colorbar(im, cax=fig.add_subplot(gs[0, column]), location="top", use_gridspec=True)
@@ -615,6 +626,18 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         help="Set the maximum velocity for a 2D plot. Use same units as -velocityunitplot",
     )
 
+    parser.add_argument(
+        "-vmin",
+        action="append",
+        nargs=2,
+        metavar=("PLOTVAR", "VELOCITY"),
+        help=(
+            "Mask the cells of one plotvar below this velocity, in a 2D plot. Give the plotvar and the velocity, in"
+            " the unit of -velocityunitplot, e.g. -vmin rho 9000. Repeat -vmin for more than one plotvar. A plotvar"
+            " that -vmin does not name keeps every cell"
+        ),
+    )
+
     addarg_sliceaxis(parser, default="+z", helptext="Slice axis for 2D plots")
     for flag, limitname in (("-colorbarmin", "minimum"), ("-colorbarmax", "maximum")):
         parser.add_argument(
@@ -653,6 +676,40 @@ def check_colorbar_limits(args: argparse.Namespace) -> None:
                 raise ValueError(msg)
 
 
+def resolve_vmin_by_plotvar(args: argparse.Namespace) -> list[float | None]:
+    """Return the velocity that -vmin sets for each item of args.plotvars, or None for an item that -vmin omits.
+
+    Raise a ValueError if -vmin:
+
+    - names a plotvar that is not one of args.plotvars;
+    - names one plotvar more than once;
+    - gives a velocity that is not finite, or is negative.
+    """
+    if not args.vmin:
+        return [None] * len(args.plotvars)
+    if args.plot3d:
+        msg = "-vmin applies to 2D plots only. Remove -vmin to use --plot3d"
+        raise ValueError(msg)
+    velocityof: dict[str, float] = {}
+    for plotvar, velocitystr in args.vmin:
+        if plotvar not in args.plotvars:
+            msg = f"-vmin names the plotvar {plotvar!r}, which is not one of the plotvars {args.plotvars}"
+            raise ValueError(msg)
+        if plotvar in velocityof:
+            msg = f"-vmin names the plotvar {plotvar!r} more than once"
+            raise ValueError(msg)
+        try:
+            velocity = float(velocitystr)
+        except ValueError as err:
+            msg = f"-vmin needs a finite velocity for {plotvar!r}, got {velocitystr!r}"
+            raise ValueError(msg) from err
+        if not math.isfinite(velocity) or velocity < 0:
+            msg = f"-vmin needs a finite, non-negative velocity for {plotvar!r}, got {velocity}"
+            raise ValueError(msg)
+        velocityof[plotvar] = velocity
+    return [velocityof.get(plotvar) for plotvar in args.plotvars]
+
+
 def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None = None, **kwargs: t.Any) -> None:
     """Plot ARTIS input model composition."""
     args = parse_cli_args(addargs, __doc__, args, argsraw, kwargs)
@@ -661,6 +718,7 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
 
     resolve_slice_axis(args)
     check_colorbar_limits(args)
+    args.vminbyplotvar = resolve_vmin_by_plotvar(args)
 
     if args.plot3d:
         if args.vmax is not None:
