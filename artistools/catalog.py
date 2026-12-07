@@ -2,7 +2,7 @@
 
 The table gives the cells, the time steps, the main physics options, the ARTIS version, and the peak of the
 bolometric light curve of each model. The command reads model.txt, timesteps.out or the input parameters,
-artisoptions.h, the start of the first log of each run folder, and light_curve.out. It reads no packets, estimators,
+artisoptions.h, the start of the first log of each job folder, and light_curve.out. It reads no packets, estimators,
 or spectra, thus a folder of many models takes a short time.
 """
 
@@ -74,7 +74,7 @@ METHODLINES: t.Final = (
         " INSTANT_PARTICLE_DEPOSITION before June 2024"
     ),
     "  num_packets: NUM_PACKETS of artisoptions.h, or MPKTS times the MPI ranks of input.txt before September 2026",
-    "  artis_version: the git version in the first log (output_0-0.txt) of the last run folder",
+    "  artis_version: the git version in the first log (output_0-0.txt) of the last job folder",
     (
         "  peak_lum_erg_per_s, peak_time_days: the largest point of light_curve.out, the average over all directions,"
         " in the frame of the observer. There is no interpolation between the time steps"
@@ -86,7 +86,7 @@ METHODLINES: t.Final = (
 def find_model_folders(folder: Path) -> list[Path]:
     """Return each model folder at or below a folder, in natural order.
 
-    The search does not look below a model folder, because its subfolders are run folders. It follows a link to a
+    The search does not look below a model folder, because its subfolders are job folders. It follows a link to a
     folder, and it reads each real folder one time, thus a link that makes a loop cannot stop it. It does not read
     a hidden folder, e.g. .git.
     """
@@ -163,7 +163,7 @@ def parse_packet_count(valuetext: str) -> int:
 
 
 def get_version_columns(modelfolder: Path) -> dict[str, t.Any]:
-    """Return the git version of ARTIS in the first log of the last run folder."""
+    """Return the git version of ARTIS in the first log of the last job folder."""
     runversions = list(get_run_versions(modelfolder).values())
     return {"artis_version": runversions[-1].get("git version") if runversions else None}
 

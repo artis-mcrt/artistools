@@ -5483,6 +5483,89 @@ def test_otherstable_columns_give_the_element_mass_fractions() -> None:
     assert df1d["X_Ni_otherstable"].to_list() == pytest.approx([0.25, 0.0])
 
 
+def test_renormalise_composition_divides_both_tables_by_the_element_sum() -> None:
+    """Only a cell with density and a sum above the sn3d limit changes, and its model.txt columns use the same sum.
+
+    The cells of the model table come in a different sequence from the element table. Thus the function must find
+    the sum of each cell by its inputcellid. sn3d ignores the composition of a cell with no density. Thus such a cell
+    keeps its values, also when they sum to more than the limit.
+    """
+    dfmodel = pl.DataFrame({
+        "inputcellid": [3, 1, 2],
+        "rho": [0.0, 1.0, 1.0],
+        "X_Fegroup": [0.9, 0.5, 0.4],
+        "X_Ni56": [0.9, 0.25, 0.2],
+    })
+    dfelabundances = pl.DataFrame({"inputcellid": [1, 2, 3], "X_Fe": [0.6, 0.4, 0.9], "X_Ni": [0.7, 0.6005, 0.9]})
+    dfmodel_out, dfelabundances_out, _ = at.inputmodel.core.renormalise_composition(
+        dfmodel, dfelabundances, formatversion=1, outputfolder=Path("model")
+    )
+
+    expected_model = dfmodel.with_columns(
+        pl.when(pl.col("inputcellid") == 1).then(pl.col("^X_.*$") / 1.3).otherwise(pl.col("^X_.*$")).name.keep()
+    )
+    expected_abundances = dfelabundances.with_columns(
+        pl.when(pl.col("inputcellid") == 1).then(pl.col("^X_.*$") / 1.3).otherwise(pl.col("^X_.*$")).name.keep()
+    )
+    pltest.assert_frame_equal(dfmodel_out, expected_model)
+    pltest.assert_frame_equal(dfelabundances_out, expected_abundances)
+
+
+def test_makeartismodel_divides_the_composition_of_the_cells_that_sn3d_stops_for(tmp_path: Path) -> None:
+    """In a downscaled grid and in a reduced model, makeartismodel divides each X_ column by the sn3d element sum.
+
+    The elements of cell 6 sum to 1.3. The elements of cell 43 sum to 1.0, but its X_Ni56 holds more than its X_Ni.
+    Thus cell 43 sums to 1.005 in format version 2 only, where an element is not less than its nuclide columns. The
+    reduction to version 2 stopped for such a cell, and the version 1 output keeps the values of the cell.
+    """
+    lzdfmodel, modelmeta = get_empty_3d_model(ncoordgrid=4, vmax=1.0e9, t_model_init_days=1.0)
+    # cell 6 and cell 43 are in different coarse cells and in different shells
+    massfracs = {"X_Fe": {6: 0.6, 43: 0.4}, "X_Ni": {6: 0.7, 43: 0.6}, "X_Ni56": {6: 0.35, 43: 0.605}}
+    massfracexprs = {
+        col: pl.col("inputcellid").replace_strict(values, default=0.0, return_dtype=pl.Float64)
+        for col, values in massfracs.items()
+    }
+    dfmodel = lzdfmodel.collect().with_columns(
+        rho=pl.col("inputcellid").replace_strict({6: 1.0e-10, 43: 1.0e-10}, default=0.0, return_dtype=pl.Float64),
+        X_Ni56=massfracexprs["X_Ni56"],
+    )
+    sourcefolder = tmp_path / "source"
+    at.inputmodel.save_modeldata(
+        dfmodel,
+        outpath=sourcefolder,
+        modelmeta=modelmeta,
+        dfelabundances=dfmodel.select("inputcellid", X_Fe=massfracexprs["X_Fe"], X_Ni=massfracexprs["X_Ni"]),
+    )
+
+    smallfolder = tmp_path / "small"
+    at.inputmodel.makeartismodel.main(
+        argsraw=[], modelpath=[sourcefolder], downscale3dgrid=True, outputgridsize=2, outputfile=smallfolder
+    )
+    at.inputmodel.makeartismodel.main(
+        argsraw=[], modelpath=[sourcefolder], dimensionreduce=1, format_version=2, outputfile=tmp_path / "reduced"
+    )
+    reducedfolder = tmp_path / "reduced" / "source_dimreduce_1d"
+
+    # each inner list holds one column, and its values are for the cell from cell 6, then for the cell from cell 43
+    expected = {
+        smallfolder: [[0.6 / 1.3, 0.4], [0.7 / 1.3, 0.6], [0.35 / 1.3, 0.605]],
+        reducedfolder: [[0.6 / 1.3, 0.4 / 1.005], [0.7 / 1.3, 0.605 / 1.005], [0.35 / 1.3, 0.605 / 1.005]],
+    }
+    for folder, (expected_fe, expected_ni, expected_ni56) in expected.items():
+        lzdfmodel_out, modelmeta_out = at.inputmodel.scan_modeldata(folder)
+        dfcells = (
+            lzdfmodel_out
+            .filter(at.inputmodel.core.get_has_density_expr(lzdfmodel_out.collect_schema().names()))
+            .join(at.inputmodel.scan_initelemabundances(folder), on="inputcellid", how="inner")
+            .sort("X_Ni56")
+            .collect()
+        )
+        assert dfcells["X_Fe"].to_list() == pytest.approx(expected_fe, rel=1e-5)
+        assert dfcells["X_Ni"].to_list() == pytest.approx(expected_ni, rel=1e-5)
+        assert dfcells["X_Ni56"].to_list() == pytest.approx(expected_ni56, rel=1e-5)
+        assert sum("divided each X_ column" in line for line in modelmeta_out["headercommentlines"]) == 1
+
+
 def test_conversion_takes_a_folder_name_with_a_different_letter_case_as_the_same_folder(tmp_path: Path) -> None:
     """A file system that ignores the letter case gives one folder to modelA and MODELA.
 

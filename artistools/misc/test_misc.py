@@ -887,8 +887,8 @@ def test_firstexisting_with_an_absolute_path(tmp_path: Path) -> None:
 def test_firstexisting_sends_a_str_remote_folder_to_the_host(tmp_path: Path) -> None:
     """A str folder of the form host:path must go to the host, as a Path folder does.
 
-    on_model_host finds a remote path only in a Path argument. Thus a str folder stayed local, and the search did
-    not find the file on the host. The substitute of the transport runs the reader of the server in this process.
+    on_model_host did not convert a str folder. Thus a str folder stayed local, and the search did not find the file
+    on the host. The substitute of the transport runs the reader of the server in this process.
     """
     (tmp_path / "spec.out").write_text("0\n", encoding="utf-8")
     remotefolder = f"testhost:{tmp_path}"
@@ -908,6 +908,43 @@ def test_firstexisting_sends_a_str_remote_folder_to_the_host(tmp_path: Path) -> 
 
     assert foundpaths == [Path(remotefolder, "spec.out")] * 3
     assert hosts == ["testhost"] * 3
+
+
+def test_readers_send_a_str_remote_modelpath_to_the_host() -> None:
+    """A reader must send a str model path of the form host:path to the host, as it sends a Path.
+
+    on_model_host found a remote path only in a Path argument. Thus the reader ran on the client with the str, and it
+    stopped with an error, e.g. the ValueError of check_local_path.
+    """
+    from artistools.lightcurve import scan_lightcurve_from_packets
+    from artistools.spectra import make_virtual_spectra_summed_file
+    from artistools.spectra import scan_spectra_from_packets
+    from artistools.spectra.core import get_default_radialvelocity_shells
+
+    # the model does not exist, thus a reader that runs on the client cannot write a file
+    remotemodel = "testhost:/nonexistent_model"
+    # a str of a different parameter can be a label of the form name:text, thus it must stay a str
+    readers: list[tuple[t.Any, dict[str, t.Any]]] = [
+        (scan_lightcurve_from_packets, {"escape_type": "name:text"}),
+        (scan_spectra_from_packets, {"timelowdays": 1.0, "timehighdays": 2.0}),
+        (make_virtual_spectra_summed_file, {}),
+        (get_default_radialvelocity_shells, {}),
+    ]
+    reply = object()
+    for reader, otherkwargs in readers:
+        with mock.patch.object(remote, "call_on_host", return_value=reply) as mockcall:
+            for modelpath in (remotemodel, Path(remotemodel)):
+                assert reader(modelpath, **otherkwargs) is reply
+                assert reader(modelpath=modelpath, **otherkwargs) is reply
+
+        strpositional, strkeyword, pathpositional, pathkeyword = (call.args for call in mockcall.call_args_list)
+        assert strpositional == pathpositional
+        assert strkeyword == pathkeyword
+        host, _, qualname, serverargs, serverkwargs = strpositional
+        assert (host, qualname) == ("testhost", reader.__qualname__)
+        assert serverargs == (Path("/nonexistent_model"),)
+        assert serverkwargs == otherkwargs
+        assert strkeyword[4] == {"modelpath": Path("/nonexistent_model"), **otherkwargs}
 
 
 def test_get_file_metadata(tmp_path: Path) -> None:
@@ -1689,7 +1726,7 @@ def test_server_protocol_changes_with_the_readers(package_modules: list[Path]) -
     digest = hashlib.sha256("\n".join(hashedlines).encode()).hexdigest()[:16]
 
     # each release keeps its server protocol, thus give each new digest a new number
-    assert (remote.SERVER_PROTOCOL, digest) == (35, "a48b2c85c0260a0a"), (
+    assert (remote.SERVER_PROTOCOL, digest) == (36, "5bf8bf25d87c834c"), (
         f"The readers on the server have the digest {digest}. Increase SERVER_PROTOCOL in remote.py. Then write the"
         " new number and the digest in this test"
     )
@@ -2614,7 +2651,7 @@ def test_read_rank_outputfiles_names_an_empty_cell(tmp_path: Path, has_allranks_
     from artistools.misc.modelinfo import read_rank_outputfiles
 
     (tmp_path / "modelgridrankassignments.out").write_text("#rank nstart ndo ndo_nonempty\n0 0 1 0\n")
-    # a folder counts as a run folder when it holds an estimators file
+    # a folder counts as a job folder when it holds an estimators file
     # ARTIS ends each cell of an estimator file with an empty line, and a reader takes a cell without it as cut
     (tmp_path / "estimators_0000.out").write_text("timestep 0 modelgridindex 0\n\n")
     (tmp_path / "model.txt").write_text("1\n1.0\n0 0.0 0.0 0.0 0.0\n")
@@ -2627,9 +2664,9 @@ def test_read_rank_outputfiles_names_an_empty_cell(tmp_path: Path, has_allranks_
 
 
 def write_rank_output_model(modelpath: Path, rowsoffolder: dict[str, list[tuple[int, int, float]]]) -> None:
-    """Write a model of five cells whose run folders hold one nlte file each.
+    """Write a model of five cells whose job folders hold one nlte file each.
 
-    rowsoffolder names each run folder, and it gives the timestep, the cell, and the value of each
+    rowsoffolder names each job folder, and it gives the timestep, the cell, and the value of each
     row of the nlte file of that folder. A name of "." puts the files in the model folder itself.
     """
     modelpath.mkdir(parents=True, exist_ok=True)
@@ -2642,7 +2679,7 @@ def write_rank_output_model(modelpath: Path, rowsoffolder: dict[str, list[tuple[
     for foldername, rows in rowsoffolder.items():
         folderpath = modelpath / foldername
         folderpath.mkdir(parents=True, exist_ok=True)
-        # a folder counts as a run folder when it holds an estimators file. ARTIS ends each cell with an empty line
+        # a folder counts as a job folder when it holds an estimators file. ARTIS ends each cell with an empty line
         timesteps = sorted({timestep for timestep, _, _ in rows})
         (folderpath / "estimators_0000.out").write_text(
             "".join(f"timestep {timestep} modelgridindex 0\n\n" for timestep in timesteps), encoding="utf-8"
@@ -2677,7 +2714,7 @@ def test_read_rank_outputfiles_takes_a_cell_list(tmp_path: Path) -> None:
 def test_read_rank_outputfiles_drops_the_repeated_timestep_of_a_restart(tmp_path: Path) -> None:
     """A restarted run writes its first timestep again, thus the rows of the earlier folder stay.
 
-    The code concatenated every run folder, thus each row of the repeated timestep appeared two times.
+    The code concatenated every job folder, thus each row of the repeated timestep appeared two times.
     A plot of that timestep then read two values for one cell.
     """
     from artistools.misc.modelinfo import read_rank_outputfiles
@@ -2722,7 +2759,7 @@ def test_read_rank_outputfiles_of_a_timestep_list_equals_the_filter_of_a_full_re
 
 @pytest.mark.parametrize("timestep", [1, [1]])
 def test_read_nltepops_of_one_timestep_keeps_the_cells_of_a_restart(tmp_path: Path, timestep: int | list[int]) -> None:
-    """A read of one timestep must read each run folder, because a later run folder can hold more cells."""
+    """A read of one timestep must read each job folder, because a later job folder can hold more cells."""
     # the restart stopped after its repeated timestep, thus its folder owns no timestep
     write_rank_output_model(tmp_path, {"job0": [(1, 0, 2.0)], "job1": [(1, 0, 9.0), (1, 4, 8.0)]})
 
@@ -3042,10 +3079,10 @@ def test_read_rank_outputfiles_names_a_cell_outside_the_model_with_a_file_of_all
 
 
 def test_read_rank_outputfiles_keeps_the_numbers_beside_a_file_with_only_the_header(tmp_path: Path) -> None:
-    """A run folder whose file holds only the header line leaves the values of the other run folders as numbers.
+    """A job folder whose file holds only the header line leaves the values of the other job folders as numbers.
 
     ARTIS writes the header at the start of a job, and a job of LTE timesteps writes no NLTE population. The frame of
-    such a file had a String column for each value. The concat of the run folders then made each value a String.
+    such a file had a String column for each value. The concat of the job folders then made each value a String.
     """
     from artistools.misc.modelinfo import read_rank_outputfiles
 
@@ -3056,7 +3093,7 @@ def test_read_rank_outputfiles_keeps_the_numbers_beside_a_file_with_only_the_hea
     assert dfout.schema["nnlevel"] == pl.Float64
     assert dfout["nnlevel"].to_list() == pytest.approx([2.0])
 
-    # a timestep of the run folder with only the header gives no row, thus a caller can read all timesteps instead
+    # a timestep of the job folder with only the header gives no row, thus a caller can read all timesteps instead
     assert read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out", timestep=0).is_empty()
 
 
@@ -4066,7 +4103,7 @@ def test_a_cached_reader_goes_through_pickle_and_to_the_server(tmp_path: Path) -
 def test_get_runfolders_gives_a_repeated_timestep_to_the_earlier_folder(tmp_path: Path) -> None:
     """A restarted run repeats the last timestep of the folder before it, and only the earlier folder keeps it.
 
-    A folder with no earlier folder keeps its first timestep, e.g. a model whose first run folder is gone. The rule of
+    A folder with no earlier folder keeps its first timestep, e.g. a model whose first job folder is gone. The rule of
     a restart dropped that timestep, thus no folder held it, and a plot of that timestep stopped.
     """
     import shutil
@@ -4124,7 +4161,7 @@ def test_replace_outdated_file_locks_a_descriptor_that_can_write(tmp_path: Path)
 
 
 def test_read_rank_outputfiles_names_a_timestep_that_no_run_folder_holds(tmp_path: Path) -> None:
-    """A timestep after the last timestep of a model names the timesteps of the run folders, and not a missing file.
+    """A timestep after the last timestep of a model names the timesteps of the job folders, and not a missing file.
 
     The files were there, and the message "No nlte_*.out files found" sent the user to look for them.
     """

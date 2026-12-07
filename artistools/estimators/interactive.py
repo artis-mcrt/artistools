@@ -661,7 +661,7 @@ def get_batch_caches(modelpath: Path) -> "list[EstimatorBatchCache]":
     # a cache in a cloud folder that is not on the disk can stop the window for minutes with no other output
     runfoldernames = ", ".join(str(runfolder.relative_to(modelpath)) for runfolder in get_runfolders(modelpath))
     print(
-        f"The viewer reads the metadata of the estimator caches in the run folders of {modelpath.resolve()}:"
+        f"The viewer reads the metadata of the estimator caches in the job folders of {modelpath.resolve()}:"
         f" {runfoldernames}"
     )
     states = get_estimator_batch_states(modelpath, None, None)

@@ -206,7 +206,7 @@ Some of these functions had an older name, e.g. `get_modeldata` in place of `sca
 | `at.get_nprocs` | Return the number of MPI processes of the model. |
 | `at.get_timestep_times` | Return the time in days of each timestep (`loc` is `"start"`, `"mid"`, `"end"`, or `"delta"`). |
 | `at.get_timestep_of_timedays` | Return the timestep that holds a time in days. |
-| `at.scan_estimators` | Read the estimators of all the run folders of a model as a LazyFrame, with a row for each timestep and cell. |
+| `at.scan_estimators` | Read the estimators of all the job folders of a model as a LazyFrame, with a row for each timestep and cell. |
 | `at.scan_deposition` | Return `deposition.out` as a LazyFrame. |
 | `at.get_composition_data` | Return the elements and the ion stages of `compositiondata.txt` as a DataFrame. |
 | `at.get_ionstring` | Return a text such as `Fe II` for an atomic number and an ion stage. |

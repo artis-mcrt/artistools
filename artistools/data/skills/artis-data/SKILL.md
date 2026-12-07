@@ -128,8 +128,8 @@ The other readers stop with an error. For these readers, run the script on the h
 ## Terms
 
 - A **model** is one ARTIS simulation. A **model path** names its model folder.
-- A **run** is one job of ARTIS. A run on a cluster writes its files into a run folder, e.g.
-  `12411848.slurm/`. artistools finds and joins the run folders. Give the model path. Do not give a run folder.
+- A **run** is one job of ARTIS. A run on a cluster writes its files into a job folder, e.g.
+  `12411848.slurm/`. artistools finds and joins the job folders. Give the model path. Do not give a job folder.
 - A **cell** has the index `modelgridindex`.
 - A **time step** is an index. `at.get_timestep_times(modelpath, loc="mid")` gives the mid time of each time step
   in days. `loc` can also be `"start"`, `"end"`, or `"delta"`. `at.get_timestep_of_timedays(modelpath, 10)` gives
