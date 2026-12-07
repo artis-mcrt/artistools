@@ -235,27 +235,28 @@ def zopenpl(filename: Path | str) -> t.IO[bytes] | Path:
 
 @cache
 def get_decompress_errors() -> tuple[type[Exception], ...]:
-    """Return the error types that the .xz and .zst modules raise for damaged data. They are not an OSError.
+    """Return the error types that the .gz, .xz, and .zst modules raise for damaged data. They are not an OSError.
 
-    A Python build can lack a module. The caller evaluates this in an except clause, thus an ImportError here would
-    replace the original error. The function leaves out the type of a module that is not available.
+    The gzip module raises zlib.error for damaged data in the stream. It raises an OSError or an EOFError for a damaged
+    header and for a cut file. A Python build can lack a module. The caller evaluates this in an except clause, where
+    an ImportError replaces the original error. The function leaves out the type of a module that is not available.
     """
     errors: list[type[Exception]] = []
-    try:
+    with contextlib.suppress(ImportError):
+        import zlib
+
+        errors.append(zlib.error)
+    with contextlib.suppress(ImportError):
         import lzma
 
         errors.append(lzma.LZMAError)
-    except ImportError:
-        pass
-    try:
+    with contextlib.suppress(ImportError):
         if sys.version_info >= (3, 14):
             from compression.zstd import ZstdError
         else:
             from zstandard import ZstdError
 
         errors.append(ZstdError)
-    except ImportError:
-        pass
     return tuple(errors)
 
 
@@ -588,7 +589,7 @@ def firstexisting(
     names alone does not tell a user what to do next.
     """
     if isinstance(folder, str) and is_remote_path(remotefolder := model_path_from_text(folder)):
-        # on_model_host finds a remote path only in a Path argument, thus a str folder of a different host comes
+        # on_model_host converts a str only for the parameter modelpath, thus a str folder of a different host comes
         # here. This call sends the folder to that host as a Path
         return firstexisting(filelist, remotefolder, tryzipped, search_subfolders, purpose)
 
@@ -671,7 +672,7 @@ def firstexisting_or_none(
 def natural_sort_key(path: Path | str) -> tuple[tuple[int, int, str], ...]:
     """Return a sort key that orders a path by the value of each number that it holds.
 
-    A run folder carries the number of the job, e.g. "9876543.slurm". A lexical order puts
+    A job folder carries the number of the job, e.g. "9876543.slurm". A lexical order puts
     "10000001.slurm" in front of that folder, thus the later run would come first. The key of a
     number holds the text as well, because "job01" and "job1" give the same number.
     """
