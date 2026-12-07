@@ -1526,7 +1526,7 @@ def test_a_position_in_a_spherical_grid_gets_the_cell_of_its_radius_and_angles()
 
 
 def test_packet_search_does_not_read_a_nested_model(tmp_path: Path) -> None:
-    """The packet search takes a run folder, but not a subfolder that holds a different model.
+    """The packet search takes a job folder, but not a subfolder that holds a different model.
 
     The search took each subfolder, thus the conversion read the packets of a copy of a model in lowres_test/.
     """

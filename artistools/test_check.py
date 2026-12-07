@@ -144,7 +144,7 @@ def test_check_restarts_counts_a_run_that_stopped_before_its_estimators(tmp_path
     with mock.patch("artistools.check.get_runfolders", return_value=[tmp_path / "100.slurm"]):
         status, detail = check_restarts(tmp_path)
     assert status == "warning"
-    assert "2 run folders with estimators or logs (100.slurm, 200.slurm)" in detail
+    assert "2 job folders with estimators or logs (100.slurm, 200.slurm)" in detail
     assert "the ARTIS version changes from v1" in detail
 
 
@@ -195,10 +195,10 @@ def test_check_reads_each_log_once_and_finds_the_restarts() -> None:
     detailofcheck = dict(zip(dfresults["check"], dfresults["detail"], strict=True))
     assert statusofcheck["log messages"] == "ok"
     assert (
-        "the rank-0 logs of 2 run folders (job0, job1) hold 0 errors and 7419 warnings" in detailofcheck["log messages"]
+        "the rank-0 logs of 2 job folders (job0, job1) hold 0 errors and 7419 warnings" in detailofcheck["log messages"]
     )
     assert statusofcheck["restarts"] == "ok"
-    assert "2 run folders with estimators or logs (job0, job1)" in detailofcheck["restarts"]
+    assert "2 job folders with estimators or logs (job0, job1)" in detailofcheck["restarts"]
     assert "v2023.10-106-gfcb7e2c" in detailofcheck["restarts"]
     assert statusofcheck["complete time steps"] == "ok"
     assert "30 of 30 time steps as complete" in detailofcheck["complete time steps"]
@@ -341,3 +341,68 @@ def test_check_names_the_missing_input_files_and_the_leftover_files(tmp_path: Pa
     status, detail = check_caches(tmp_path)
     assert status == "warning"
     assert "1 leftover files of conversions that stopped" in detail
+
+
+def test_check_log_messages_reads_the_archived_rank0_logs(
+    tmp_path: Path, write_log_archive: Callable[[Path, dict[str, str]], None]
+) -> None:
+    """The check gave "ok" for the rank-0 logs on disk, but `logsummary --ranks 0` gave an error from the archive.
+
+    A copy of a model can leave out a job folder and keep logfiles.tar.zst.
+    """
+    from artistools.check import check_log_messages
+
+    header = "timestep 0: time before update grid 0.1 (tstart + tdelta/2) 2.0 days\n"
+    modelfolder = tmp_path / "model"
+    (modelfolder / "job_from_ts0000").mkdir(parents=True)
+    (modelfolder / "job_from_ts0000" / "output_0-0.txt").write_text(
+        f"{header}[warning] cell 5 is cold\n", encoding="utf-8"
+    )
+    write_log_archive(
+        modelfolder / "logfiles.tar.zst", {"job_from_ts0010/output_0-0.txt": f"{header}[error] cell 3 has no matter\n"}
+    )
+
+    status, detail = check_log_messages(modelfolder)
+    assert status == "error"
+    assert "the rank-0 logs of 2 job folders (job_from_ts0000, job_from_ts0010) hold 1 errors and 1 warnings" in detail
+
+
+def test_check_log_messages_gives_an_error_for_an_unreadable_rank0_log(tmp_path: Path) -> None:
+    """A damaged rank-0 log gave "ok", because the summary gives a warning and leaves out the messages of that log.
+
+    The check could not read the log, thus it must not certify the model.
+    """
+    from artistools.check import check_log_messages
+
+    modelfolder = tmp_path / "model"
+    (modelfolder / "job_from_ts0000").mkdir(parents=True)
+    (modelfolder / "job_from_ts0000" / "output_0-0.txt.gz").write_bytes(b"not gzip data")
+
+    status, detail = check_log_messages(modelfolder)
+    assert status == "error"
+    assert "1 logs are unreadable, e.g. " in detail
+    assert "output_0-0.txt.gz is unreadable" in detail
+
+
+def test_check_log_messages_gives_a_status_for_an_unreadable_archive(
+    tmp_path: Path, write_log_archive: Callable[[Path, dict[str, str]], None]
+) -> None:
+    """A cut logfiles.tar.zst gave "ok", or "not checked" if the archive held the only rank-0 log.
+
+    The archive can hold the rank-0 log of a job folder that a copy of the model left out.
+    """
+    from artistools.check import check_log_messages
+
+    logtext = "timestep 0: time before update grid 0.1 (tstart + tdelta/2) 2.0 days\n[warning] cell 5 is cold\n"
+    modelfolder = tmp_path / "model"
+    modelfolder.mkdir()
+    archivepath = modelfolder / "logfiles.tar.zst"
+    write_log_archive(archivepath, {"job_from_ts0000/output_0-0.txt": logtext * 1000})
+    archivepath.write_bytes(archivepath.read_bytes()[: archivepath.stat().st_size // 2])
+    assert check_log_messages(modelfolder)[0] == "error"
+
+    (modelfolder / "job_from_ts0010").mkdir()
+    (modelfolder / "job_from_ts0010" / "output_0-0.txt").write_text(logtext, encoding="utf-8")
+    status, detail = check_log_messages(modelfolder)
+    assert status == "warning"
+    assert f"{archivepath} is unreadable" in detail

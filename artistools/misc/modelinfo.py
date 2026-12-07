@@ -1,4 +1,4 @@
-"""ARTIS model folder information: input parameters, run folders, and MPI rank mappings."""
+"""ARTIS model folder information: input parameters, job folders, and MPI rank mappings."""
 
 import contextlib
 import dataclasses as dc
@@ -87,7 +87,8 @@ def get_grid_mapping(modelpath: Path | str) -> tuple[dict[int, list[int]], dict[
     - dict[cellindex] = modelgridindex,
     - bool indicating if the mapping is direct (one-to-one).
 
-    on_model_host finds a remote path only in a Path argument, thus a str path becomes a Path first.
+    read_grid_mapping takes a Path, and on_model_host keeps a local str model path as a str. Thus a str model path
+    becomes a Path first.
     """
     return read_grid_mapping(resolve_modelpath(modelpath))
 
@@ -312,7 +313,8 @@ def parse_artis_options(text: str) -> dict[str, str]:
 def get_artis_options(modelpath: Path | str) -> dict[str, str]:
     """Return each constexpr option of the artisoptions.h of a model and the text of its value, or an empty dict.
 
-    on_model_host finds a remote path only in a Path argument, thus a str path becomes a Path first.
+    read_artis_options takes a Path, and on_model_host keeps a local str model path as a str. Thus a str model path
+    becomes a Path first.
     """
     return read_artis_options(resolve_modelpath(modelpath))
 
@@ -947,11 +949,11 @@ def get_inputparams(modelpath: Path) -> dict[str, t.Any]:
     return params
 
 
-# a window checks every run folder for each plot, and a model with many restarts has more than 16 of them
+# a window checks every job folder for each plot, and a model with many restarts has more than 16 of them
 @clear_at_reload("estimators")
 @modelpath_cache(maxsize=1024)
 def get_runfolder_timesteps(folderpath: Path) -> tuple[int, ...]:
-    """Return the sorted timesteps of the estimator files in an ARTIS run folder.
+    """Return the sorted timesteps of the estimator files in an ARTIS job folder.
 
     A restarted run repeats the last timestep of the folder before it, and the result holds that timestep. Only
     get_runfolders knows the order of the folders, thus it gives such a timestep to the earlier folder.
@@ -960,7 +962,7 @@ def get_runfolder_timesteps(folderpath: Path) -> tuple[int, ...]:
 
 
 def read_runfolder_timesteps(folderpath: Path) -> Sequence[int]:
-    """Return the sorted timesteps of the estimators of a run folder, with the repeated timestep of a restart."""
+    """Return the sorted timesteps of the estimators of a job folder, with the repeated timestep of a restart."""
     # this import runs at call time, because artistools.estimators imports artistools.misc
     from artistools.estimators import estimbatch_parquet_is_current
     from artistools.estimators import get_allranks_timesteps
@@ -994,7 +996,7 @@ def read_runfolder_timesteps(folderpath: Path) -> Sequence[int]:
     )
     if estimfilepath is not None:
         # estimtimesteps reads a compressed file that a stopped job cut, as the parser does. Thus such a file stops no
-        # command that looks for the run folders
+        # command that looks for the job folders
         return estimtimesteps(estimfilepath)
 
     return ()
@@ -1003,7 +1005,7 @@ def read_runfolder_timesteps(folderpath: Path) -> Sequence[int]:
 def get_run_subfolders(modelpath: Path | str) -> tuple[Path, ...]:
     """Return the subfolders of a model folder in the order of the runs, and then the model folder.
 
-    A run folder carries the number of the job, thus a lexical order puts a run of 10000001 in front
+    A job folder carries the number of the job, thus a lexical order puts a run of 10000001 in front
     of a run of 9876543. The natural order gives the folders in the order of the runs. A subfolder with
     an input.txt holds a different model, e.g. a copy in lowres_test/, thus the result does not include it.
     """
@@ -1021,7 +1023,7 @@ def get_runfolders(modelpath: Path | str, timesteps: Sequence[int] | None = None
 
     Without a timestep, the list holds each folder whose estimator files give at least one timestep. A restarted run
     repeats the last timestep of the folder before it, and the earlier folder keeps each timestep that two folders
-    hold, as in scan_estimators. A folder with no earlier folder keeps its first timestep, e.g. a model whose first run
+    hold, as in scan_estimators. A folder with no earlier folder keeps its first timestep, e.g. a model whose first job
     folder is gone.
     """
     ownedtimesteps_of_folder: dict[Path, set[int]] = {}
@@ -1074,7 +1076,7 @@ def get_mpiranklist(
 
 
 def get_rank_outputfiles(folderpath: Path, filenameformat: str) -> dict[int, Path]:
-    """Return the output file of each MPI rank in a run folder, keyed by rank, e.g. nlte_0001.out.zst for rank 1.
+    """Return the output file of each MPI rank in a job folder, keyed by rank, e.g. nlte_0001.out.zst for rank 1.
 
     filenameformat names the file of a rank, e.g. "nlte_{mpirank:04d}.out". One glob gives the names, and the
     precedence of firstexisting then selects one file for each rank: the plain file before a compressed file. A test
@@ -1117,7 +1119,7 @@ RANK_CACHE_ZSTD_LEVEL = 9
 def get_folder_text_files(
     folderpath: Path, filenameformat: str, ranks_with_matter: Sequence[int], selectscells: bool
 ) -> tuple[list[Path], list[int]]:
-    """Return the text files of a read of a run folder, and each rank with no text in it.
+    """Return the text files of a read of a job folder, and each rank with no text in it.
 
     A read of some cells takes the files of their ranks. A read of all cells takes the file of all ranks, unless a
     file of a rank is newer. A missing file of a rank also selects the file of all ranks.
@@ -1168,7 +1170,7 @@ def iter_allranks_text_batches(textfile: Path, partsfolder: Path) -> Iterator[pl
 
 
 def iter_text_batches(textfiles: Sequence[Path], partsfolder: Path) -> Iterator[pl.DataFrame]:
-    """Yield the rows of the text files of a run folder in batches of about TEXT_BATCH_ROWS rows."""
+    """Yield the rows of the text files of a job folder in batches of about TEXT_BATCH_ROWS rows."""
     if len(textfiles) == 1 and "allranks" in textfiles[0].name:
         yield from iter_allranks_text_batches(textfiles[0], partsfolder)
         return
@@ -1251,7 +1253,7 @@ def get_rank_text_state(textfiles: Sequence[Path]) -> tuple[float, int]:
 
 
 def rank_text_cache_is_readable(folderpath: Path, cachefilename: str | None) -> bool:
-    """Return True if a run folder holds a parquet cache of the current format, without a check against the text."""
+    """Return True if a job folder holds a parquet cache of the current format, without a check against the text."""
     if cachefilename is None:
         return False
     return read_parquet_cache_metadata(folderpath / cachefilename, RANK_CACHE_VERSION, None)[1] is None
@@ -1264,7 +1266,7 @@ def scan_rank_text_cache(
     allranks_with_matter: Sequence[int],
     selectedfiles: Sequence[Path],
 ) -> pl.LazyFrame | None:
-    """Return a scan of the parquet cache of a run folder, or None if the read must take the text.
+    """Return a scan of the parquet cache of a job folder, or None if the read must take the text.
 
     A read of some ranks takes the text, because the conversion needs the text of every rank. A read of less text
     than MIN_TEXT_BYTES_FOR_RANK_CACHE also takes the text, if the folder has no cache. A read with no text file, e.g.
@@ -1341,16 +1343,16 @@ def read_rank_outputfiles(
     modelgridindex: int | Sequence[int] | None = None,
     cachefilename: str | None = None,
 ) -> pl.DataFrame:
-    """Read the output files of each MPI rank, e.g. radfield_{mpirank:04d}.out, in the run folders into one DataFrame.
+    """Read the output files of each MPI rank, e.g. radfield_{mpirank:04d}.out, in the job folders into one DataFrame.
 
     Each row of the files starts with the timestep and the cell. One or more timesteps and one or more cells select the
     rows, and a negative value selects all of them.
 
-    cachefilename names a parquet cache in each run folder. A read of the text of all ranks in a run folder converts the
+    cachefilename names a parquet cache in each job folder. A read of the text of all ranks in a job folder converts the
     text one time. A later read selects the rows from the cache. The rows of the cache have the order of the timesteps
     and the cells. Thus the rows of a large read can have a different order from the text.
 
-    With the option WRITE_COMBINED_ALLRANK_OUT_FILES, ARTIS writes the rows of all ranks into one file of a run
+    With the option WRITE_COMBINED_ALLRANK_OUT_FILES, ARTIS writes the rows of all ranks into one file of a job
     folder, e.g. radfield_allranks.out. The script scripts/combine_allrank_out_files.py of ARTIS makes the same file
     from the files of the ranks, and it keeps them by default. A read of some cells takes the files of their ranks,
     because a file of all ranks holds every cell. A read of all cells takes the file of all ranks, unless a file of a
@@ -1390,11 +1392,11 @@ def read_rank_outputfiles(
     if not runfolders and isinstance(timestep, int) and heldtimesteps_of_folder:
         alltimesteps = set().union(*heldtimesteps_of_folder.values())
         msg = (
-            f"No run folder of {modelpath} holds timestep {timestep}. The estimator files of the run folders give "
+            f"No job folder of {modelpath} holds timestep {timestep}. The estimator files of the job folders give "
             f"timesteps {min(alltimesteps)} to {max(alltimesteps)}"
         )
         raise ValueError(msg)
-    # a timestep of a list that no run folder holds gives no row, and the empty result still has the types of the
+    # a timestep of a list that no job folder holds gives no row, and the empty result still has the types of the
     # columns
     runfolders = runfolders or list(heldtimesteps_of_folder)
 
@@ -1586,7 +1588,7 @@ def get_ranks_of_cells_in_layout(
 ) -> npt.NDArray[np.int64]:
     """Return the rank of each cell from modelgridrankassignments.out, or from the blocks of ARTIS for nprocs ranks.
 
-    A restart can use a different number of ranks, thus a run folder can give its own assignments and rank count.
+    A restart can use a different number of ranks, thus a job folder can give its own assignments and rank count.
     """
     if outsidecells := [int(cell) for cell in cells if not 0 <= cell < npts_model]:
         # a model of one cell makes "1 cells" and "0 to 0" read badly, thus name the range alone
