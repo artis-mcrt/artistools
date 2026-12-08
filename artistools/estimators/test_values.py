@@ -173,3 +173,24 @@ def test_values_of_an_unknown_variable_name_the_listing(capsys: pytest.CaptureFi
     assert "'Tee' is not a variable" in stderr
     assert "Did you mean Te?" in stderr
     assert "--listvariables" in stderr
+
+
+def test_values_of_a_codecomparison_model_come_from_the_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], toy_codecomparison_model: str
+) -> None:
+    """The values command gives the velocity and the density of a code comparison file, and names that file.
+
+    The reader joined the rows of the file with the cells of an ARTIS model. Thus a row got the velocity and the
+    density of a different cell.
+    """
+    from artistools.estimators.values import main
+
+    outputfile = tmp_path / "values.txt"
+    main(argsraw=["Te", "rho", "-ts", "0", "-o", str(outputfile), toy_codecomparison_model])
+
+    dfwritten = pl.read_csv(outputfile, separator=" ", comment_prefix="#")
+    assert np.allclose(dfwritten["vel_r_mid_kmps"].to_numpy(), [1000.0, 2000.0, 3000.0], rtol=1e-9, atol=0.0)
+    assert np.allclose(dfwritten["rho[g/cm^3]"].to_numpy(), [1e-13, 2e-13, 3e-13], rtol=1e-9, atol=0.0)
+    output = capsys.readouterr().out + outputfile.read_text(encoding="utf-8")
+    assert "the centre velocity of the shell, from the code comparison file" in output
+    assert "init_rho" not in output
