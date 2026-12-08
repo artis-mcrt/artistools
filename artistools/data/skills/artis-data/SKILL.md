@@ -156,6 +156,134 @@ The other readers stop with an error. For these readers, run the script on the h
 
 <!-- The page docs/data.md shows the text from this line to the heading "Report". -->
 
+## Light curves
+
+`at.lightcurve.find_lightcurve_file(modelpath)` gives the path of `light_curve.out`. Give `gamma=True` for
+`gamma_light_curve.out`, or `directionresolved=True` for `light_curve_res.out`. `at.lightcurve.scan_lightcurve(path)`
+reads the file. Give the same `directionresolved` value to both functions. The result is a dict with one LazyFrame for
+each direction bin, with these columns:
+
+- `time_days` (the mid time of the time step);
+- `luminosity_erg/s` and `luminosity_Lsun` (the bolometric luminosity in the observer frame);
+- `luminosity_cmf_erg/s` and `luminosity_cmf_Lsun` (the luminosity in the comoving frame);
+- `mag` (the absolute bolometric magnitude).
+
+`at.lightcurve.scan_lightcurve_from_packets(modelpath, escape_type="TYPE_RPKT", timedaysmin=..., timedaysmax=...)` makes the light
+curve from the packets files. Use it for a time range or a type of packet that the light curve files do not give. It is
+slower than `scan_lightcurve`.
+
+Possible errors:
+
+- The luminosity is 0 at the early time steps, before packets escape. The magnitude of such a row is `inf`.
+- The light curve of a direction bin has more Monte Carlo noise than the average over all directions.
+- The light curve has values only for the time steps of the model. The true peak can be outside the time range of
+  the model in these cases:
+  - the maximum of the observer-frame luminosity is in the first two or the last two time steps;
+  - the first time step is almost as bright as the maximum;
+  - the maximum of the comoving-frame luminosity is in the last two time steps, thus the light curve still rises at
+    the end.
+
+  Give this warning with the answer.
+- In the last time steps, the luminosity in the observer frame falls, e.g. to 0, but the luminosity in the comoving
+  frame does not. The observer-frame time of a packet includes the travel time of the light across the ejecta. Thus
+  the last time steps do not get the packets that escape after the last time step of the model. Do not report this
+  fall as the decline of the light curve.
+
+Example: the time and the luminosity of the peak, the rows near it, and a test of the edges of the time range.
+
+```python
+import polars as pl
+
+import artistools as at
+
+modelpath = "."
+lcpath = at.lightcurve.find_lightcurve_file(modelpath)
+dflc = at.lightcurve.scan_lightcurve(lcpath)[-1].collect().with_row_index("row")
+print(lcpath)
+# a NaN or an infinite value is not a luminosity, thus each peak takes only the finite rows. "row" keeps the row number
+dffinite = dflc.filter(pl.col("time_days").is_finite() & pl.col("luminosity_erg/s").is_finite())
+dfcmffinite = dflc.filter(pl.col("time_days").is_finite() & pl.col("luminosity_cmf_erg/s").is_finite())
+print(f"{dffinite.height} of {dflc.height} rows have a finite time and luminosity")
+peakrow = dffinite["row"][dffinite["luminosity_erg/s"].arg_max()]
+cmfpeakrow = dfcmffinite["row"][dfcmffinite["luminosity_cmf_erg/s"].arg_max()]
+print(dflc.slice(max(peakrow - 2, 0), 5).select("row", "time_days", "luminosity_erg/s", "luminosity_cmf_erg/s", "mag"))
+peakluminosity = dflc["luminosity_erg/s"][peakrow]
+firstluminosity = dffinite["luminosity_erg/s"][0]
+if peakrow < dffinite["row"][0] + 2 or peakrow > dffinite["row"][-1] - 2:
+    print("The maximum is at an edge of the time range, thus the true peak can be outside the range.")
+# the observer-frame luminosity falls at the end, thus only the comoving frame shows a curve that still rises
+elif cmfpeakrow > dfcmffinite["row"][-1] - 2:
+    print("The comoving-frame luminosity has its maximum at the end, thus the true peak can be after the time range.")
+elif firstluminosity > 0.9 * peakluminosity:
+    print(
+        f"The first luminosity is {firstluminosity / peakluminosity:.0%} of the maximum. The true peak can be earlier."
+    )
+```
+
+## Spectra
+
+`at.spectra.scan_spectra(Path(modelpath), timestepmin, timestepmax, directionbins=[-1])` reads `spec.out`. It gives a
+dict with one LazyFrame for each direction bin. Each spectrum is the mean over the time steps from `timestepmin` to
+`timestepmax`, with the width of each time step as the weight. The columns are:
+
+- `lambda_angstroms` (Å), the wavelength of the bin;
+- `f_lambda` (erg/s/cm^2/Å), the flux per unit wavelength at a distance of 1 Mpc;
+- `nu` (Hz), the frequency of the bin;
+- `f_nu` (erg/s/cm^2/Hz), the flux per unit frequency at a distance of 1 Mpc.
+
+The flux is at a distance of 1 Mpc. Give `gamma=True` for the gamma-ray spectrum. Give only the direction bins that you
+need. For a bin of 0 or more, artistools reads the large file `spec_res.out`.
+
+`at.spectra.scan_spectra_from_packets(modelpath, timelowdays, timehighdays, directionbins=[-1])` makes the spectrum from the
+packets files for a time range in days. It is slower than `scan_spectra`. Each row of a spectrum from packets is a bin.
+It has the columns of `scan_spectra` and these columns:
+
+- `delta_lambda` (Å) and `delta_nu` (Hz), the width of the bin in wavelength and in frequency;
+- `packetcount`, the number of packets in the bin;
+- with `relnoise=True`, `relnoise`, the relative Monte Carlo noise sqrt(sum(e^2)) / sum(e) of the packet energies e in
+  the bin.
+
+`lambda_angstroms` and `nu` are the centres of the bin. Each centre is the mean of the two edges of the bin, thus `nu`
+is not `c / lambda_angstroms`. `f_lambda * delta_lambda` and `f_nu * delta_nu` both give the flux of the bin.
+
+Possible errors:
+
+- `scan_spectra` takes time steps and not days. Change a range of days to time steps with
+  `at.misc.get_time_range(modelpath, timemin=..., timemax=...)`. It keeps the time steps whose mid time is in the range,
+  as `artistools plotspectra --timedays` does. For a range after the end of the model, it gives the time step -1.
+- A maximum in a range of wavelengths can be at an edge of that range. Compare it with the maximum of the full spectrum.
+- Multiply the flux by `4 * math.pi * megaparsec_to_cm**2` to get a luminosity density. Integrate it over the
+  wavelength or the frequency to get a luminosity. `megaparsec_to_cm` is in `artistools.constants`.
+- Integrate with the trapezoidal rule, e.g. `np.trapezoid`, as artistools does. A sum of the flux times the width of
+  each interval takes only one end of each interval. Each row of a spectrum from packets is a bin with the width
+  `delta_lambda`. For such a spectrum, sum `f_lambda` times `delta_lambda`, as artistools does.
+
+Example: the mean spectrum from 10 to 12 days, the wavelength of its maximum in the range from 3000 to 10000 Å, and
+its luminosity.
+
+```python
+import math
+from pathlib import Path
+
+import artistools as at
+import numpy as np
+import polars as pl
+from artistools.constants import megaparsec_to_cm
+
+modelpath = "."
+timestepmin, timestepmax, daysmin, daysmax = at.misc.get_time_range(modelpath, timemin=10, timemax=12)
+dfspec = at.spectra.scan_spectra(Path(modelpath), timestepmin, timestepmax, directionbins=[-1])[-1].collect()
+print(f"time steps {timestepmin} to {timestepmax}, {daysmin:.2f} to {daysmax:.2f} days")
+print(dfspec.filter(pl.col("lambda_angstroms").is_between(3000, 10000)).top_k(1, by="f_lambda"))
+lambdapeak = dfspec.top_k(1, by="f_lambda")["lambda_angstroms"].item()
+if not 3000 <= lambdapeak <= 10000:
+    print(f"The maximum of the full spectrum is at {lambdapeak:.0f} Å, outside the range from 3000 to 10000 Å.")
+dfbyfrequency = dfspec.sort("nu")
+flux = float(np.trapezoid(dfbyfrequency["f_nu"].to_numpy(), x=dfbyfrequency["nu"].to_numpy()))
+luminosity = flux * 4 * math.pi * megaparsec_to_cm**2
+print(f"luminosity in the spectrum: {luminosity:.3e} erg/s")
+```
+
 ## Estimators: the values of each cell at each time step
 
 `at.scan_estimators(modelpath, timestep=..., modelgridindex=..., join_modeldata=False)` gives a LazyFrame with one row
@@ -504,134 +632,6 @@ print(
         (pl.col("gammadep_Lsun") / pl.col("eps_gamma_Lsun")).alias("gamma_deposition_fraction"),
     )
 )
-```
-
-## Light curves
-
-`at.lightcurve.find_lightcurve_file(modelpath)` gives the path of `light_curve.out`. Give `gamma=True` for
-`gamma_light_curve.out`, or `directionresolved=True` for `light_curve_res.out`. `at.lightcurve.scan_lightcurve(path)`
-reads the file. Give the same `directionresolved` value to both functions. The result is a dict with one LazyFrame for
-each direction bin, with these columns:
-
-- `time_days` (the mid time of the time step);
-- `luminosity_erg/s` and `luminosity_Lsun` (the bolometric luminosity in the observer frame);
-- `luminosity_cmf_erg/s` and `luminosity_cmf_Lsun` (the luminosity in the comoving frame);
-- `mag` (the absolute bolometric magnitude).
-
-`at.lightcurve.scan_lightcurve_from_packets(modelpath, escape_type="TYPE_RPKT", timedaysmin=..., timedaysmax=...)` makes the light
-curve from the packets files. Use it for a time range or a type of packet that the light curve files do not give. It is
-slower than `scan_lightcurve`.
-
-Possible errors:
-
-- The luminosity is 0 at the early time steps, before packets escape. The magnitude of such a row is `inf`.
-- The light curve of a direction bin has more Monte Carlo noise than the average over all directions.
-- The light curve has values only for the time steps of the model. The true peak can be outside the time range of
-  the model in these cases:
-  - the maximum of the observer-frame luminosity is in the first two or the last two time steps;
-  - the first time step is almost as bright as the maximum;
-  - the maximum of the comoving-frame luminosity is in the last two time steps, thus the light curve still rises at
-    the end.
-
-  Give this warning with the answer.
-- In the last time steps, the luminosity in the observer frame falls, e.g. to 0, but the luminosity in the comoving
-  frame does not. The observer-frame time of a packet includes the travel time of the light across the ejecta. Thus
-  the last time steps do not get the packets that escape after the last time step of the model. Do not report this
-  fall as the decline of the light curve.
-
-Example: the time and the luminosity of the peak, the rows near it, and a test of the edges of the time range.
-
-```python
-import polars as pl
-
-import artistools as at
-
-modelpath = "."
-lcpath = at.lightcurve.find_lightcurve_file(modelpath)
-dflc = at.lightcurve.scan_lightcurve(lcpath)[-1].collect().with_row_index("row")
-print(lcpath)
-# a NaN or an infinite value is not a luminosity, thus each peak takes only the finite rows. "row" keeps the row number
-dffinite = dflc.filter(pl.col("time_days").is_finite() & pl.col("luminosity_erg/s").is_finite())
-dfcmffinite = dflc.filter(pl.col("time_days").is_finite() & pl.col("luminosity_cmf_erg/s").is_finite())
-print(f"{dffinite.height} of {dflc.height} rows have a finite time and luminosity")
-peakrow = dffinite["row"][dffinite["luminosity_erg/s"].arg_max()]
-cmfpeakrow = dfcmffinite["row"][dfcmffinite["luminosity_cmf_erg/s"].arg_max()]
-print(dflc.slice(max(peakrow - 2, 0), 5).select("row", "time_days", "luminosity_erg/s", "luminosity_cmf_erg/s", "mag"))
-peakluminosity = dflc["luminosity_erg/s"][peakrow]
-firstluminosity = dffinite["luminosity_erg/s"][0]
-if peakrow < dffinite["row"][0] + 2 or peakrow > dffinite["row"][-1] - 2:
-    print("The maximum is at an edge of the time range, thus the true peak can be outside the range.")
-# the observer-frame luminosity falls at the end, thus only the comoving frame shows a curve that still rises
-elif cmfpeakrow > dfcmffinite["row"][-1] - 2:
-    print("The comoving-frame luminosity has its maximum at the end, thus the true peak can be after the time range.")
-elif firstluminosity > 0.9 * peakluminosity:
-    print(
-        f"The first luminosity is {firstluminosity / peakluminosity:.0%} of the maximum. The true peak can be earlier."
-    )
-```
-
-## Spectra
-
-`at.spectra.scan_spectra(Path(modelpath), timestepmin, timestepmax, directionbins=[-1])` reads `spec.out`. It gives a
-dict with one LazyFrame for each direction bin. Each spectrum is the mean over the time steps from `timestepmin` to
-`timestepmax`, with the width of each time step as the weight. The columns are:
-
-- `lambda_angstroms` (Å), the wavelength of the bin;
-- `f_lambda` (erg/s/cm^2/Å), the flux per unit wavelength at a distance of 1 Mpc;
-- `nu` (Hz), the frequency of the bin;
-- `f_nu` (erg/s/cm^2/Hz), the flux per unit frequency at a distance of 1 Mpc.
-
-The flux is at a distance of 1 Mpc. Give `gamma=True` for the gamma-ray spectrum. Give only the direction bins that you
-need. For a bin of 0 or more, artistools reads the large file `spec_res.out`.
-
-`at.spectra.scan_spectra_from_packets(modelpath, timelowdays, timehighdays, directionbins=[-1])` makes the spectrum from the
-packets files for a time range in days. It is slower than `scan_spectra`. Each row of a spectrum from packets is a bin.
-It has the columns of `scan_spectra` and these columns:
-
-- `delta_lambda` (Å) and `delta_nu` (Hz), the width of the bin in wavelength and in frequency;
-- `packetcount`, the number of packets in the bin;
-- with `relnoise=True`, `relnoise`, the relative Monte Carlo noise sqrt(sum(e^2)) / sum(e) of the packet energies e in
-  the bin.
-
-`lambda_angstroms` and `nu` are the centres of the bin. Each centre is the mean of the two edges of the bin, thus `nu`
-is not `c / lambda_angstroms`. `f_lambda * delta_lambda` and `f_nu * delta_nu` both give the flux of the bin.
-
-Possible errors:
-
-- `scan_spectra` takes time steps and not days. Change a range of days to time steps with
-  `at.misc.get_time_range(modelpath, timemin=..., timemax=...)`. It keeps the time steps whose mid time is in the range,
-  as `artistools plotspectra --timedays` does. For a range after the end of the model, it gives the time step -1.
-- A maximum in a range of wavelengths can be at an edge of that range. Compare it with the maximum of the full spectrum.
-- Multiply the flux by `4 * math.pi * megaparsec_to_cm**2` to get a luminosity density. Integrate it over the
-  wavelength or the frequency to get a luminosity. `megaparsec_to_cm` is in `artistools.constants`.
-- Integrate with the trapezoidal rule, e.g. `np.trapezoid`, as artistools does. A sum of the flux times the width of
-  each interval takes only one end of each interval. Each row of a spectrum from packets is a bin with the width
-  `delta_lambda`. For such a spectrum, sum `f_lambda` times `delta_lambda`, as artistools does.
-
-Example: the mean spectrum from 10 to 12 days, the wavelength of its maximum in the range from 3000 to 10000 Å, and
-its luminosity.
-
-```python
-import math
-from pathlib import Path
-
-import artistools as at
-import numpy as np
-import polars as pl
-from artistools.constants import megaparsec_to_cm
-
-modelpath = "."
-timestepmin, timestepmax, daysmin, daysmax = at.misc.get_time_range(modelpath, timemin=10, timemax=12)
-dfspec = at.spectra.scan_spectra(Path(modelpath), timestepmin, timestepmax, directionbins=[-1])[-1].collect()
-print(f"time steps {timestepmin} to {timestepmax}, {daysmin:.2f} to {daysmax:.2f} days")
-print(dfspec.filter(pl.col("lambda_angstroms").is_between(3000, 10000)).top_k(1, by="f_lambda"))
-lambdapeak = dfspec.top_k(1, by="f_lambda")["lambda_angstroms"].item()
-if not 3000 <= lambdapeak <= 10000:
-    print(f"The maximum of the full spectrum is at {lambdapeak:.0f} Å, outside the range from 3000 to 10000 Å.")
-dfbyfrequency = dfspec.sort("nu")
-flux = float(np.trapezoid(dfbyfrequency["f_nu"].to_numpy(), x=dfbyfrequency["nu"].to_numpy()))
-luminosity = flux * 4 * math.pi * megaparsec_to_cm**2
-print(f"luminosity in the spectrum: {luminosity:.3e} erg/s")
 ```
 
 ## Other data
