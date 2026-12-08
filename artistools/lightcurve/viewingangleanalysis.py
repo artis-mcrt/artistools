@@ -19,7 +19,9 @@ from artistools.lightcurve.core import generate_band_lightcurve_data
 from artistools.lightcurve.core import get_band_lightcurve
 from artistools.lightcurve.core import get_filename_part
 from artistools.lightcurve.core import get_phillips_relation_data
+from artistools.lightcurve.core import get_valid_range_days
 from artistools.lightcurve.core import scan_lightcurve
+from artistools.misc import add_help_note
 from artistools.misc import exit_with_error
 from artistools.misc import folder_holds_match
 from artistools.misc import get_costhetabin_phibin_labels
@@ -29,6 +31,7 @@ from artistools.misc import get_model_logname
 from artistools.misc import get_model_name
 from artistools.misc import get_series_label
 from artistools.misc import get_viewingdirection_phibincount
+from artistools.misc import is_in_range
 from artistools.misc import match_closest_time
 from artistools.misc import output_data
 from artistools.misc import path_is_file
@@ -47,20 +50,75 @@ from artistools.plottools import set_legend
 from artistools.plottools import set_plot_title
 
 
+def get_band_time_range_days(
+    modelpath: Path | str, args: argparse.Namespace
+) -> tuple[float | None, float | None] | None:
+    """Print the valid range of the arrival times of a model, and return the time range of its band light curves.
+
+    The range is the part of --timemin to --timemax inside the valid range, as on the plot of the luminosity. Outside
+    the valid range, the light from a part of the ejecta does not reach the observer. --plotinvalidpart gives the
+    range of --timemin and --timemax. None shows that the range holds no time.
+    """
+    validstart_days, validend_days = get_valid_range_days(Path(modelpath))
+    if args.plotinvalidpart:
+        return args.timemin, args.timemax
+
+    if validstart_days is not None and validend_days is not None:
+        timemin = validstart_days if args.timemin is None else max(args.timemin, validstart_days)
+        timemax = validend_days if args.timemax is None else min(args.timemax, validend_days)
+        if timemin <= timemax:
+            return timemin, timemax
+
+    return None
+
+
 def generate_band_lightcurve_data_for_args(
-    modelpath: Path | str, filternames: Sequence[str], dirbin: int, args: argparse.Namespace
+    modelpath: Path | str,
+    filternames: Sequence[str],
+    dirbin: int,
+    args: argparse.Namespace,
+    timerange_days: tuple[float | None, float | None] | None,
 ) -> dict[str, list[tuple[float, float]]]:
-    """Return the band magnitudes of generate_band_lightcurve_data, with the options that the command gives."""
-    return generate_band_lightcurve_data(
-        Path(modelpath),
-        filternames,
-        dirbin=dirbin,
-        vpkt_observers=bool(args.plotvspecpol),
-        timemin=args.timemin,
-        timemax=args.timemax,
-        average_over_phi=args.average_over_phi_angle,
-        average_over_theta=args.average_over_theta_angle,
+    """Return the band magnitudes of generate_band_lightcurve_data in a time range, with the options of the command.
+
+    get_band_time_range_days gives the time range. A range of None holds no time. Without --plotinvalidpart, a range
+    with no time of the model gives a warning and no point, as on the plot of the luminosity.
+    """
+    bandpoints: dict[str, list[tuple[float, float]]] = (
+        generate_band_lightcurve_data(
+            Path(modelpath),
+            filternames,
+            dirbin=dirbin,
+            vpkt_observers=bool(args.plotvspecpol),
+            timemin=timerange_days[0],
+            timemax=timerange_days[1],
+            average_over_phi=args.average_over_phi_angle,
+            average_over_theta=args.average_over_theta_angle,
+        )
+        if timerange_days is not None
+        else {filtername: [] for filtername in filternames}
     )
+    if not args.plotinvalidpart and not any(bandpoints.values()):
+        print_warning(
+            f"The bands of {get_model_logname(modelpath)} have no time in the valid range of the arrival times that is"
+            " also in the time range of the command. --plotinvalidpart also takes the times outside the valid range"
+        )
+    return bandpoints
+
+
+def get_fit_time_range_days(modelpath: Path | str, args: argparse.Namespace) -> tuple[float | None, float | None]:
+    """Return the time range of get_band_time_range_days for a fit.
+
+    A fit needs points, thus a range that holds no time raises ValueError, and the fit does not start.
+    """
+    timerange_days = get_band_time_range_days(modelpath, args)
+    if timerange_days is None:
+        msg = f"The fit of {get_model_logname(modelpath)} has no point in the valid range of the arrival times"
+        raise add_help_note(
+            ValueError(msg),
+            "Give a time range inside the valid range. --plotinvalidpart also fits the times outside the valid range",
+        )
+    return timerange_days
 
 
 def parse_directionbin_args(modelpath: Path | str, args: argparse.Namespace) -> tuple[Sequence[int], dict[int, str]]:
@@ -693,8 +751,9 @@ def second_band_brightness_at_peak_first_band(
     """
     second_band_brightness: list[float] = []
     dirbins_with_peak_outside_fit: list[int] = []
+    timerange_days = get_fit_time_range_days(modelpath, args)
     for dirbin, first_band_peak_time_days in zip(dirbins, first_band_peak_times_days, strict=True):
-        lightcurve_data = generate_band_lightcurve_data_for_args(modelpath, args.filter, dirbin, args)
+        lightcurve_data = generate_band_lightcurve_data_for_args(modelpath, args.filter, dirbin, args, timerange_days)
         time, brightness_in_mag = get_band_lightcurve(
             lightcurve_data, bands[1], timemin=args.timemin, timemax=args.timemax
         )
@@ -759,6 +818,7 @@ def peakmag_risetime_declinerate_init(
             # export keeps the parsed direction bins
             dirbins = [-1]
 
+        timerange_days = get_fit_time_range_days(modelpath, args)
         dfbolo_of_dirbin: dict[int, pl.DataFrame] = {}
         if not args.filter:
             # dirbin -1 is the angle-averaged light curve, which only light_curve.out holds. The
@@ -780,7 +840,7 @@ def peakmag_risetime_declinerate_init(
             # every direction bin, in place of one parse for each bin
             lazyplans = [
                 lcdataframes[dirbin]
-                .filter(pl.col("time_days").is_between(args.timemin, args.timemax))
+                .filter(is_in_range("time_days", *timerange_days))
                 .fill_nan(0.0)
                 # a time with no luminosity has no magnitude, thus drop the zero and the
                 # non-finite values before the fit
@@ -794,7 +854,10 @@ def peakmag_risetime_declinerate_init(
             print(f"Reading spectra: {get_model_logname(modelpath)}")
         # the spectra of a direction bin hold every band, thus read each direction bin one time before the band loop
         lightcurve_data_filters_of_dirbin = (
-            {dirbin: generate_band_lightcurve_data_for_args(modelpath, args.filter, dirbin, args) for dirbin in dirbins}
+            {
+                dirbin: generate_band_lightcurve_data_for_args(modelpath, args.filter, dirbin, args, timerange_days)
+                for dirbin in dirbins
+            }
             if args.filter
             else {}
         )

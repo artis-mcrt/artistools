@@ -11,7 +11,11 @@ import polars.selectors as cs
 
 from artistools.atomic import get_atomic_number
 from artistools.inputmodel.core import add_derived_cols_to_modeldata
+from artistools.inputmodel.core import customcolsortkey
+from artistools.inputmodel.core import OTHERSTABLE_SUFFIX
+from artistools.inputmodel.core import scan_initelemabundances
 from artistools.inputmodel.core import scan_modeldata
+from artistools.inputmodel.core import with_otherstable_columns
 from artistools.misc import addarg_force
 from artistools.misc import addarg_modelpath
 from artistools.misc import addarg_output
@@ -40,7 +44,9 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         help="Output nuclear or elemental abundances",
     )
 
-    parser.add_argument("-maxatomicnumber", type=int, default=92, help="Maximum atomic number for elemental abundances")
+    parser.add_argument(
+        "-maxatomicnumber", type=int, default=92, help="Maximum atomic number of an element column or a nuclide column"
+    )
 
     addarg_output(
         parser,
@@ -51,8 +57,60 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     addarg_force(parser)
 
 
+def get_massfraction_columns(
+    dfmodel: pl.DataFrame, nuclear: bool, maxatomicnumber: int, dfelabundances: pl.DataFrame | None
+) -> pl.DataFrame:
+    """Return the mass fraction columns of the TARDIS file, with the name of the species, e.g. O or Ni56.
+
+    The elemental abundances give one column for each element. The nuclear abundances give each nuclide column and
+    one column for each element. Such an element column holds the mass fraction of the element minus the sum of its
+    nuclide columns. TARDIS reads an element symbol as an element and a different name as a nuclide. It decays the
+    nuclides and adds the result to the elements, thus an element column beside its nuclide columns gives the
+    remainder of that element.
+
+    dfelabundances gives the element mass fractions of a model of format version 1. A model.txt of format version 2
+    holds the remainder of each element in its column X_<element>_otherstable, and dfelabundances is then None.
+    maxatomicnumber removes the columns of the elements above it, if it is above 0.
+    """
+    if nuclear:
+        if dfelabundances is not None:
+            dfmodel = with_otherstable_columns(dfmodel, dfelabundances)
+        # a nuclide column ends with a mass number, e.g. X_Ni56
+        massfraccols = sorted(
+            (
+                col
+                for col in dfmodel.columns
+                if col.startswith("X_")
+                and col.upper() != "X_FEGROUP"
+                and (col[-1].isdigit() or col.endswith(OTHERSTABLE_SUFFIX))
+            ),
+            key=customcolsortkey,
+        )
+        print(
+            "An element column holds the mass fraction of the element minus the sum of its nuclide columns. TARDIS"
+            " decays the nuclide columns from model_isotope_time_0 and adds the result to the elements (TARDIS source:"
+            " parse_csv_mass_fractions in tardis/io/model/csvy/readers.py, and convert_to_nuclide_mass_fractions in"
+            " tardis/io/model/parse_mass_fraction_configuration.py)"
+        )
+    else:
+        massfraccols = [
+            col
+            for col in dfmodel.columns
+            if col.startswith("X_")
+            and col.upper() != "X_FEGROUP"
+            and not col.endswith(OTHERSTABLE_SUFFIX)
+            and not col[-1].isdigit()
+        ]
+
+    return dfmodel.select(
+        pl.col(col).alias(col.removeprefix("X_").removesuffix(OTHERSTABLE_SUFFIX))
+        for col in massfraccols
+        if maxatomicnumber <= 0 or get_atomic_number(col) <= maxatomicnumber
+    )
+
+
 def get_tardis_table(
-    dfmodel: pl.DataFrame, listspecies: Sequence[str], temperature: float, dilution_factor: float
+    dfmodel: pl.DataFrame, dfmassfracs: pl.DataFrame, temperature: float, dilution_factor: float
 ) -> pl.DataFrame:
     """Return the rows of the CSV part of a TARDIS model: the inner edge, then each ARTIS shell.
 
@@ -66,16 +124,16 @@ def get_tardis_table(
     v_inner_boundary. An inner boundary at 0 km/s has the radius 0, thus the function tells the user to add that key.
     """
 
-    def format_scientific(colname: str) -> pl.Series:
+    def format_scientific(column: pl.Series) -> pl.Series:
         """Format a column with four decimal digits in the scientific notation, e.g. 1.2345e-03."""
-        return pl.Series(colname, np.char.mod("%.4e", dfmodel[colname].cast(pl.Float64).to_numpy()))
+        return pl.Series(column.name, np.char.mod("%.4e", column.cast(pl.Float64).to_numpy()))
 
     dfshells = pl.DataFrame([
         dfmodel["vel_r_max_kmps"].cast(pl.Float64).alias("velocity"),
-        format_scientific("rho").alias("density"),
+        format_scientific(dfmodel["rho"]).alias("density"),
         pl.repeat(str(temperature), dfmodel.height, dtype=pl.String, eager=True).alias("t_rad"),
         pl.repeat(str(dilution_factor), dfmodel.height, dtype=pl.String, eager=True).alias("dilution_factor"),
-        *[format_scientific(f"X_{strnuc}").alias(strnuc) for strnuc in listspecies],
+        *[format_scientific(column) for column in dfmassfracs.iter_columns()],
     ])
     inneredge_kmps = float(dfmodel["vel_r_min_kmps"].item(0))
     print(
@@ -115,23 +173,15 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
 
     dfmodel = (
         add_derived_cols_to_modeldata(pldfmodel, modelmeta=modelmeta)
-        .select("vel_r_min_kmps", "vel_r_max_kmps", "rho", cs.starts_with("X_"))
+        .select("inputcellid", "vel_r_min_kmps", "vel_r_max_kmps", "rho", cs.starts_with("X_"))
         .collect()
     )
-
-    # a nuclide column ends with a mass number, e.g. X_Ni56. An elemental column does not
-    wantsnuclides = args.abundtype == "nuclear"
-    listspecies = [
-        col[2:]
-        for col in dfmodel.columns
-        if col.startswith("X_")
-        and col.upper() != "X_FEGROUP"
-        and not col.endswith("_otherstable")
-        and col[-1].isdigit() == wantsnuclides
-    ]
-
-    if args.maxatomicnumber and args.maxatomicnumber > 0:
-        listspecies = [species for species in listspecies if get_atomic_number(f"X_{species}") <= args.maxatomicnumber]
+    nuclear = args.abundtype == "nuclear"
+    # a model.txt of format version 2 has no abundances.txt. Its otherstable columns hold the remainder of each element
+    dfelabundances = (
+        scan_initelemabundances(modelpath).collect() if nuclear and modelmeta.get("formatversion", 1) == 1 else None
+    )
+    dfmassfracs = get_massfraction_columns(dfmodel, nuclear, args.maxatomicnumber or 0, dfelabundances)
 
     modelname = get_model_name(modelpath)
     outputfilepath = Path(args.outputfile, f"{modelname}.csvy")
@@ -154,13 +204,21 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
                 {"name": "density", "unit": "g/cm^3", "desc": "density of shell"},
                 {"name": "t_rad", "unit": "K", "desc": "radiative temperature"},
                 {"name": "dilution_factor", "desc": "dilution factor of shell"},
-                *[{"name": strnuc, "desc": f"fractional {strnuc} abundance"} for strnuc in listspecies],
+                *[
+                    {
+                        "name": species,
+                        "desc": f"mass fraction of {species} minus the sum of its nuclide columns"
+                        if nuclear and species.isalpha()
+                        else f"fractional {species} abundance",
+                    }
+                    for species in dfmassfracs.columns
+                ],
             ]
         },
     }
     from yaml import dump as yamldump
 
-    dfout = get_tardis_table(dfmodel, listspecies, temperature, dilution_factor)
+    dfout = get_tardis_table(dfmodel, dfmassfracs, temperature, dilution_factor)
 
     with outputfilepath.open("w", encoding="utf-8") as fileout:
         fileout.write("---\n")

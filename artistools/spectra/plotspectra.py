@@ -67,6 +67,7 @@ from artistools.misc import get_series_label
 from artistools.misc import get_series_plotkwargs
 from artistools.misc import get_time_range
 from artistools.misc import get_time_range_text
+from artistools.misc import get_timestep_times
 from artistools.misc import get_vpkt_config
 from artistools.misc import get_xunit
 from artistools.misc import is_in_range
@@ -115,7 +116,6 @@ from artistools.plottools import set_legend
 from artistools.plottools import set_plot_title
 from artistools.plottools import set_prop_cycle_unusedcolors
 from artistools.spectra.core import bin_spectrum
-from artistools.spectra.core import check_time_range_overlaps_time_bins
 from artistools.spectra.core import collect_emission_and_absorption
 from artistools.spectra.core import convert_angstroms_to_unit
 from artistools.spectra.core import convert_xlimits_to_lambda_range
@@ -131,7 +131,9 @@ from artistools.spectra.core import get_reference_spectrum
 from artistools.spectra.core import get_shell_labels
 from artistools.spectra.core import get_spatial_scale_deltalogx
 from artistools.spectra.core import get_vspecpol_bins_inside_vpkt_window
-from artistools.spectra.core import get_vspecpol_time_bin_index
+from artistools.spectra.core import get_vspecpol_time_bin_edges
+from artistools.spectra.core import get_vspecpol_time_bins_of_range
+from artistools.spectra.core import get_weighted_mean_spectrum
 from artistools.spectra.core import get_x_quantity_label
 from artistools.spectra.core import get_xy_spectrum
 from artistools.spectra.core import has_gamma_spec_file
@@ -273,7 +275,7 @@ def get_polarisation_spectrum(
         .with_columns(lambda_angstroms=c_ang_per_s / pl.col("nu"))
         .collect()
     )
-    print(f"Method of {args.stokesparam} for the time bin at {timecolumn} days:")
+    print(f"Method of {args.stokesparam} for {timecolumn} days:")
     fluxnames = f"the Stokes fluxes {numerator} and I"
     if (filterfunc := get_filterfunc(args)) is not None:
         print(f"  Apply the filter to each of {fluxnames}")
@@ -304,8 +306,81 @@ def get_polarisation_spectrum(
     )
 
 
+def get_polarisation_time_bins(
+    args: argparse.Namespace, modelpath: Path, timearray: Sequence[str]
+) -> tuple[range, Sequence[float], str]:
+    """Return the time bins of the Stokes fluxes in the time range, the weight of each bin, and the text of the times.
+
+    The rule is the rule of the Stokes I spectrum of the same file. For specpol.out and specpol_res.out, the bins are
+    the timesteps of the range, and the weight of a timestep is its width Δt. For a virtual packet observer, the bins
+    are the logarithmic time bins that overlap the range. The width of such a bin is proportional to its middle time
+    (ARTIS vpkt.cc), thus the middle times are the weights.
+    """
+    # locals, not a write-back onto args: this function runs once for each model, and a range that
+    # one model resolved would then reach the next one. get_time_range refuses a timemin that sits
+    # after the last timestep, thus it dropped a shorter model and printed one line
+    (timestepmin, timestepmax, timemin, timemax) = get_time_range(
+        modelpath, args.timestep, args.timemin, args.timemax, args.timedays
+    )
+    if timestepmin == timestepmax == -1:
+        exit_with_error(f"The time range selects no timestep of {modelpath}")
+    assert timemin is not None
+    assert timemax is not None
+
+    if args.plotvspecpol:
+        filedescription = f"vspecpol_total-{args.plotvspecpol[0]}.out of {modelpath}"
+        timemids = [float(timestr) for timestr in timearray]
+        # the time bins of the virtual packets differ from the timesteps, thus get_time_range does not test them
+        timebins = get_vspecpol_time_bins_of_range(timemids, timemin, timemax, filedescription)
+        insidebins = get_vspecpol_bins_inside_vpkt_window(timemids, get_vpkt_config(modelpath))
+        if outsidetimes := [timearray[timebin] for timebin in timebins if timebin not in insidebins]:
+            bintext = "the time bin at" if len(outsidetimes) == 1 else "the time bins at"
+            exit_with_error(
+                f"The time window of vpkt.txt does not fully hold {bintext} {', '.join(outsidetimes)} days of"
+                f" {filedescription}. ARTIS divides the flux of a bin by the full width of the bin, thus the flux of"
+                " such a bin is too low",
+                "Select a time inside the time window of vpkt.txt",
+            )
+        binedges = get_vspecpol_time_bin_edges(timemids)
+        # one middle time gives no edges, and then the range holds one bin
+        rangestart, rangeend = (
+            (timemin, timemax) if binedges is None else (binedges[timebins[0]], binedges[timebins[-1] + 1])
+        )
+        print(
+            f"{args.stokesparam} of {filedescription}: time bins {timebins[0]} to {timebins[-1]}, from"
+            f" {rangestart:.2f} to {rangeend:.2f} d"
+        )
+        weights: Sequence[float] = timemids
+        weightrule = (
+            "the width of each time bin as the weight. The width is proportional to the middle time (ARTIS vpkt.cc)"
+        )
+    else:
+        # ARTIS writes one column for each timestep that ran, thus the file of a run that stopped early holds fewer
+        # columns
+        if timestepmax >= len(timearray):
+            exit_with_error(
+                f"The Stokes fluxes of {modelpath} hold the timesteps 0 to {len(timearray) - 1}, thus they have no"
+                f" flux of timestep {timestepmax}",
+                f"Select a time range that ends at timestep {len(timearray) - 1} or earlier",
+            )
+        timebins = range(timestepmin, timestepmax + 1)
+        rangestart, rangeend = timemin, timemax
+        print(f"{args.stokesparam} of {modelpath}: {get_time_range_text(timestepmin, timestepmax, timemin, timemax)}")
+        weights = get_timestep_times(modelpath, loc="delta")
+        weightrule = "the width Δt of each timestep as the weight"
+
+    if len(timebins) == 1:
+        return timebins, weights, f"{float(timearray[timebins[0]]):.4f}"
+    print(f"  The mean of each Stokes flux takes {weightrule}")
+    return timebins, weights, f"{rangestart:.2f} to {rangeend:.2f}"
+
+
 def plot_polarisation(args: argparse.Namespace) -> None:
-    """Plot the Stokes parameter selected by args.stokesparam against wavelength."""
+    """Plot the Stokes ratio that args.stokesparam selects against the wavelength.
+
+    Each Stokes flux is the weighted mean over the time bins that get_polarisation_time_bins selects, and the ratio
+    divides these means. Thus the ratio is sum(Q Δt) / sum(I Δt), and not the mean of the ratios of the time bins.
+    """
     if len(args.specpath) != 1 or len(args.plotvspecpol or []) > 1 or len(args.plotviewingangle or []) > 1:
         exit_with_error(
             "A polarisation plot supports one model path and one direction",
@@ -319,60 +394,31 @@ def plot_polarisation(args: argparse.Namespace) -> None:
         angle = args.plotviewingangle[0] if args.plotviewingangle else -1
         stokes_params = scan_specpol_data(dirbin=angle, modelpath=modelpath)
 
-    timearray = stokes_params["I"].collect_schema().names()[1:]
-    # locals, not a write-back onto args: this function runs once for each model, and a range that
-    # one model resolved would then reach the next one. get_time_range refuses a timemin that sits
-    # after the last timestep, thus it dropped a shorter model and printed one line
-    (timestepmin, timestepmax, timemin, timemax) = get_time_range(
-        modelpath, args.timestep, args.timemin, args.timemax, args.timedays
+    timebins, weights, timetext = get_polarisation_time_bins(
+        args, modelpath, stokes_params["I"].collect_schema().names()[1:]
     )
-    if timestepmin == timestepmax == -1:
-        exit_with_error(f"The time range selects no timestep of {modelpath}")
-    assert timemin is not None
-    assert timemax is not None
-
-    timeavg_float = (timemin + timemax) / 2.0
-
-    def timedistance(timestr: str) -> float:
-        return abs(float(timestr) - timeavg_float)
-
-    # select the column by the exact header string, because the file writes the times in its own format
-    if args.plotvspecpol:
-        vspecpoltimemids = [float(timestr) for timestr in timearray]
-        # the time bins of the virtual packets differ from the timesteps, thus get_time_range does not test them
-        check_time_range_overlaps_time_bins(
-            vspecpoltimemids, timeavg_float, timeavg_float, f"vspecpol_total-{angle}.out of {modelpath}"
-        )
-        # the time bins are logarithmic, thus the nearest middle time does not always give the bin that holds the time
-        timebinindex = get_vspecpol_time_bin_index(vspecpoltimemids, timeavg_float, side="right")
-        if timebinindex not in get_vspecpol_bins_inside_vpkt_window(vspecpoltimemids, get_vpkt_config(modelpath)):
-            exit_with_error(
-                f"The time bin at {timearray[timebinindex]} days of vspecpol_total-{angle}.out of {modelpath} is not"
-                " fully inside the time window of vpkt.txt. ARTIS divides the flux of a bin by the full width of"
-                " the bin, thus the flux of this bin is too low",
-                "Select a time inside the time window of vpkt.txt",
-            )
-        timecolname = timearray[timebinindex]
-    else:
-        # specpol.out gives the middle time of each timestep, and timeavg is such a middle time
-        timecolname = min(timearray, key=timedistance)
-    timeavg = f"{float(timecolname):.4f}"
-
-    dfdrawn = get_polarisation_spectrum(stokes_params, timecolname, args)
+    numerator = args.stokesparam.split("/")[0]
+    meanfluxes = {
+        stokesparam: get_weighted_mean_spectrum(
+            stokes_params[stokesparam], timebins, weights, None, sortcolumn="nu"
+        ).select("nu", pl.col("f_nu").alias(timetext))
+        for stokesparam in ("I", numerator)
+    }
+    dfdrawn = get_polarisation_spectrum(meanfluxes, timetext, args)
 
     if args.plotvspecpol:
         # the vpkt configuration is only necessary for the observer angle in the label
         vpkt_config = get_vpkt_config(modelpath)
         linelabel = (
-            f"{timeavg} days, cos($\\theta$) = {vpkt_config['cos_theta'][angle // vpkt_config['nspectraperobs']]}"
+            f"{timetext} days, cos($\\theta$) = {vpkt_config['cos_theta'][angle // vpkt_config['nspectraperobs']]}"
         )
     else:
-        linelabel = f"{timeavg} days"
+        linelabel = f"{timetext} days"
 
     fig, axesgrid = make_frame_figure(args)
     axis = axesgrid[0][0]
 
-    axis.plot(dfdrawn["x"], dfdrawn[timecolname], label=None if args.binflux else linelabel)
+    axis.plot(dfdrawn["x"], dfdrawn[timetext], label=None if args.binflux else linelabel)
 
     if args.ymax is None:
         args.ymax = 0.5
@@ -387,16 +433,14 @@ def plot_polarisation(args: argparse.Namespace) -> None:
     xlabel, _ylabel = get_axis_labels(args)
     axis.set_ylabel(str(args.stokesparam))
     axis.set_xlabel(xlabel)
-    figname = f"plotpol_{timeavg}_days_{args.stokesparam.split('/')[0]}_{args.stokesparam.split('/')[1]}.pdf"
+    # a file name with no space is easier to type
+    filetimetext = timetext.replace(" to ", "-")
+    figname = f"plotpol_{filetimetext}_days_{args.stokesparam.split('/')[0]}_{args.stokesparam.split('/')[1]}.pdf"
     outpath = resolve_outputfile(args.outputfile, figname)
     dfvisible = dfdrawn.filter(is_in_range("x", args.xmin, args.xmax))
     output_data(
         args,
-        {
-            "": dfvisible.select(
-                pl.col("x").alias(f"x_plotted_{args.xunit}"), pl.col(timecolname).alias(args.stokesparam)
-            )
-        },
+        {"": dfvisible.select(pl.col("x").alias(f"x_plotted_{args.xunit}"), pl.col(timetext).alias(args.stokesparam))},
         outpath,
     )
     save_figure(fig, outpath, args=args)
@@ -2780,6 +2824,22 @@ def check_yvariable_args(args: argparse.Namespace) -> None:
             " --plotvspecpol or it reads the packets",
             "Give --plotvspecpol, e.g. --plotvspecpol 0, and remove the options that need the packets",
         )
+
+    # the plot of a ratio reads one direction bin over one time range. It did not read these options, thus it drew the
+    # bin of --plotviewingangle alone, or the first time of --timedayslist alone
+    if "/" in args.stokesparam:
+        directionhelp = "Give one direction bin with --plotviewingangle"
+        for option, given, helptext in (
+            ("--average-over-phi-angle", args.average_over_phi_angle, directionhelp),
+            ("--average-over-theta-angle", args.average_over_theta_angle, directionhelp),
+            ("--timedayslist", args.timedayslist, "Give one time or one time range with --timedays, e.g. -t 15-20"),
+        ):
+            if given:
+                exit_with_error(
+                    f"--stokesparam {args.stokesparam} draws one direction bin over one time range, thus it does not"
+                    f" accept {option}",
+                    f"Remove {option}. {helptext}",
+                )
 
     if args.yvariable == "packetcount" and len(args.modelspecpaths) < len(args.specpath):
         exit_with_error(
