@@ -4,9 +4,12 @@ import typing as t
 from functools import lru_cache
 from pathlib import Path
 
+import polars as pl
+
 from artistools.atomic import get_elsymbol
 from artistools.atomic import get_ionstages_from_outputfile
 from artistools.atomic import get_ionstring
+from artistools.inputmodel import scan_modeldata
 from artistools.misc import clear_at_reload
 from artistools.misc import COMPRESSED_EXTENSIONS
 from artistools.misc import firstexisting
@@ -37,7 +40,7 @@ def parse_ion_row_classic(row: list[str], outdict: dict[str, t.Any], atomic_comp
 
 
 def get_first_ts_in_run_directory(modelpath: str | Path) -> dict[str, int]:
-    """Return the first timestep contained in each run folder, since classic estimator files restart their numbering."""
+    """Return the first timestep contained in each job folder, since classic estimator files restart their numbering."""
     first_timesteps_in_dir = {}
 
     for folder in get_run_subfolders(modelpath):
@@ -57,8 +60,20 @@ def get_first_ts_in_run_directory(modelpath: str | Path) -> dict[str, int]:
     return first_timesteps_in_dir
 
 
+def get_modelgridindex_of_classic_index(modelpath: Path) -> list[int] | None:
+    """Return the modelgridindex of each cell index of the classic code, or None when the two indices are the same.
+
+    The classic code reads the rows of model.txt in order. Its 3D reader gives an index only to a cell with matter.
+    Its 1D and 2D readers give an index to each cell.
+    """
+    lzmodel, modelmeta = scan_modeldata(modelpath, printwarningsonly=True)
+    if modelmeta["dimensions"] != 3:
+        return None
+    return lzmodel.sort("inputcellid").filter(pl.col("rho") > 0.0).collect()["modelgridindex"].to_list()
+
+
 def get_classic_estimator_files(modelpath: Path) -> list[Path]:
-    """Return one file for each rank, from the model folder and its run subfolders.
+    """Return one file for each rank, from the model folder and its job folders.
 
     The trailing wildcard accepts a compressed file, and also a sibling such as .bak, thus only zopen's
     own formats take part. Two forms of one rank file share a stem, and firstexisting picks between
@@ -79,7 +94,7 @@ def get_classic_estimator_files(modelpath: Path) -> list[Path]:
 def has_classic_estimator_format(modelpath: Path) -> bool:
     """Return True if the estimator files of the model hold the format of the classic ARTIS code.
 
-    A classic file starts each row with the cell number, and a modern file starts with "timestep". A run folder of a
+    A classic file starts each row with the cell number, and a modern file starts with "timestep". A job folder of a
     modern run gives timesteps, thus this function opens no file for a modern model.
     """
     if is_remote_path(modelpath) or path_is_codecomparison(modelpath) or get_runfolders(modelpath):
@@ -124,6 +139,7 @@ def read_classic_estimators_cached(modelpath: Path) -> dict[tuple[int, int], t.A
     # the row of a cell holds one population for each ion line of the log. A count from the lowest and the highest
     # ion stage is wrong for an element with a gap or with no ion line, and it moves every later population
     atomic_composition = get_ionstages_from_outputfile(modelpath)
+    modelgridindex_of_classic_index = get_modelgridindex_of_classic_index(modelpath)
 
     estimators: dict[tuple[int, int], t.Any] = {}
     # a classic estimator file numbers its timesteps from zero, thus a folder of a restarted run needs
@@ -140,7 +156,7 @@ def read_classic_estimators_cached(modelpath: Path) -> dict[tuple[int, int], t.A
             print_warning(f"No first timestep found for {estfilepath.parent}, assuming the run starts at timestep 0")
             timestep = 0
         with zopen(estfilepath) as estfile:
-            modelgridindex = -1
+            previousclassicindex = -1
             for line in estfile:
                 row = line.split()
                 # a restart, or the concatenation of two rank files, can leave a blank line
@@ -160,9 +176,21 @@ def read_classic_estimators_cached(modelpath: Path) -> dict[tuple[int, int], t.A
                     )
                     raise ValueError(msg)
 
-                if int(row[0]) <= modelgridindex:
+                classicindex = int(row[0])
+                if classicindex <= previousclassicindex:
                     timestep += 1
-                modelgridindex = int(row[0])
+                previousclassicindex = classicindex
+                if modelgridindex_of_classic_index is None:
+                    modelgridindex = classicindex
+                elif classicindex < len(modelgridindex_of_classic_index):
+                    modelgridindex = modelgridindex_of_classic_index[classicindex]
+                else:
+                    msg = (
+                        f"{estfilepath} gives the cell index {classicindex}, but model.txt has only "
+                        f"{len(modelgridindex_of_classic_index)} cells with matter. The classic code gives an index "
+                        "only to these cells of a 3D model, thus the estimator file does not belong to this model"
+                    )
+                    raise ValueError(msg)
 
                 estimcell: dict[str, t.Any] = {}
                 previousfolder = folderofkey.get((timestep, modelgridindex))

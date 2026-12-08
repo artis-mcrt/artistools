@@ -777,10 +777,52 @@ def test_interactive_unexpected_error_keeps_the_old_plot(
 def test_interactive_codecomparison_model(
     toy_codecomparison_model: str, make_viewer: Callable[[str, list[str]], interactive.EstimatorViewer]
 ) -> None:
-    """The viewer opens a codecomparison model, which has no run folders, as the command does."""
+    """The viewer opens a codecomparison model, which has no job folders, as the command does."""
     viewer = make_viewer("estimators", ["Te", toy_codecomparison_model, "-timestep", "0", "--interactive"])
     assert viewer.modeldata.validtimesteps == [0]
     assert viewer.fig.axes[0].get_lines()
+
+
+def test_interactive_codecomparison_cells_come_from_the_file(
+    tmp_path: Path, toy_codecomparison_model: str, make_viewer: Callable[[str, list[str]], interactive.EstimatorViewer]
+) -> None:
+    """The viewer takes the cells and their velocities from the code comparison file and not from model.txt.
+
+    The file of a code can hold a different grid from the ARTIS model of the comparison. The viewer listed the three
+    cells of model.txt. Thus it did not step to the fourth shell of the file, and each cell showed a velocity of
+    model.txt. The second timestep of the file has one more shell, and each of its shells has a different velocity.
+    """
+    (tmp_path / "ccdata" / "toymodel" / "phys_toymodel_toycode.txt").write_text(
+        "#NTIMES: 2\n"
+        "#TIMES[d]: 12.0 14.0\n"
+        "#TIME: 12.0\n"
+        "#NVEL: 4\n"
+        "#vel_mid Te rho nne nntot\n"
+        "1100.0 5000.0 4e-14 1e6 1e6\n"
+        "1700.0 5100.0 5e-14 2e6 2e6\n"
+        "2600.0 5200.0 6e-14 3e6 3e6\n"
+        "3900.0 5300.0 7e-14 4e6 4e6\n"
+        "#TIME: 14.0\n"
+        "#NVEL: 5\n"
+        "#vel_mid Te rho nne nntot\n"
+        "1200.0 4000.0 3e-14 1e6 1e6\n"
+        "1800.0 4100.0 4e-14 2e6 2e6\n"
+        "2700.0 4200.0 5e-14 3e6 3e6\n"
+        "4000.0 4300.0 6e-14 4e6 4e6\n"
+        "5500.0 4400.0 7e-15 5e6 5e6\n"
+    )
+    viewer = make_viewer("estimators", ["Te", toy_codecomparison_model, "-timestep", "0", "--interactive"])
+
+    assert viewer.modeldata.cells == [0, 1, 2, 3, 4]
+    # a cell has the velocity of the first timestep that holds it
+    assert list(viewer.modeldata.cellvelocities) == viewer.modeldata.cells
+    assert np.allclose(
+        list(viewer.modeldata.cellvelocities.values()), [1100e5, 1700e5, 2600e5, 3900e5, 5500e5], rtol=1e-12, atol=0.0
+    )
+
+    assert apply_values(viewer, dc.replace(viewer.values, cells="3")) is None
+    assert viewer.get_cell_text() == "Cell 3 at v_r = 0.013c (3900 km/s)"
+    assert interactive.get_nearest_cell(viewer, 3800.0) == 3
 
 
 def test_interactive_time_field_keeps_the_range(

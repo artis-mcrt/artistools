@@ -36,6 +36,7 @@ from artistools.misc import COMPRESSED_EXTENSIONS
 from artistools.misc import drop_trailing_null_column
 from artistools.misc import firstexisting
 from artistools.misc import firstexisting_or_none
+from artistools.misc import folder_is_artis_model
 from artistools.misc import format_mtime
 from artistools.misc import get_artis_option
 from artistools.misc import get_bin_index_expr
@@ -742,6 +743,19 @@ def get_folder_listing(
     return folderlistings[folder]
 
 
+def get_packets_run_subfolders(modelpath: Path, folderlistings: dict[Path, dict[str, os.DirEntry[str]]]) -> list[Path]:
+    """Return the subfolders of a model folder that can hold the packet files of a run of this model.
+
+    A subfolder with an input.txt holds a different model, e.g. a copy in lowres_test/, thus the result does not
+    include it. get_run_subfolders applies the same rule to the other output files.
+    """
+    return [
+        Path(entry.path)
+        for entry in get_folder_listing(modelpath, folderlistings).values()
+        if entry_is_dir(entry) and not folder_is_artis_model(entry.path)
+    ]
+
+
 def select_packets_textfolder(
     modelpath: Path, nranks: int, virtual: bool, folderlistings: dict[Path, dict[str, os.DirEntry[str]]]
 ) -> tuple[Path | None, dict[Path, int]]:
@@ -758,10 +772,7 @@ def select_packets_textfolder(
     time the code read packets.
     """
     filenames = [get_packets_textfilename(rank, virtual) for rank in range(nranks)]
-    subfolders = sorted(
-        (Path(entry.path) for entry in get_folder_listing(modelpath, folderlistings).values() if entry_is_dir(entry)),
-        key=natural_sort_key,
-    )
+    subfolders = sorted(get_packets_run_subfolders(modelpath, folderlistings), key=natural_sort_key)
     rankcounts: dict[Path, int] = {}
     for folder in (modelpath, *subfolders):
         entries = get_folder_listing(folder, folderlistings)
@@ -966,7 +977,7 @@ def get_packets_cache_missing_ranks(
     """Return the ranks of a batch cache with an absent text file, and the folder of its text files.
 
     No conversion can make a cache with such a rank again. The name of the cache gives its kind and its ranks, e.g.
-    vpacketsbatch00_0000_0099.out.parquet. The record of the cache gives the text file of each rank. A different run
+    vpacketsbatch00_0000_0099.out.parquet. The record of the cache gives the text file of each rank. A different job
     folder can hold the files of the same ranks. These files do not hold the packets of the cache.
 
     The check examines only whether each file exists. A file that changed at the same path is the usual cause of a
@@ -1080,11 +1091,7 @@ def find_packets_runfolder_caches(
     """
     cachefoldername = "vpackets" if cachename.startswith("vpackets") else "packets"
     subfolders = sorted(
-        (
-            Path(entry.path)
-            for entry in get_folder_listing(modelpath, folderlistings).values()
-            if entry_is_dir(entry) and entry.name != cachefoldername
-        ),
+        (folder for folder in get_packets_run_subfolders(modelpath, folderlistings) if folder.name != cachefoldername),
         key=natural_sort_key,
     )
     return [
@@ -1229,7 +1236,7 @@ def get_packets_textfilename(rank: int, virtual: bool) -> str:
 def count_packets_textfiles(modelpath: Path) -> tuple[int, int]:
     """Return the number of packets text files that the reader reads, and the number of the other rank files.
 
-    A run on a cluster writes its packets into a run folder, e.g. 12411848.slurm, and the reader also searches there.
+    A run on a cluster writes its packets into a job folder, e.g. 12411848.slurm, and the reader also searches there.
     The reader reads the ranks of input.txt. A restart can use fewer ranks, and the files of the higher ranks of an
     earlier run then stay. The second number counts these files, thus a summary can name them.
     """
@@ -1238,7 +1245,7 @@ def count_packets_textfiles(modelpath: Path) -> tuple[int, int]:
     filenames = [get_packets_textfilename(rank, virtual=False) for rank in range(nprocs)]
     textfolder, _ = select_packets_textfolder(modelpath, nprocs, virtual=False, folderlistings=folderlistings)
     readcount = len(find_packets_textsources(textfolder, filenames, folderlistings))
-    subfolders = [Path(entry.path) for entry in folderlistings[modelpath].values() if entry_is_dir(entry)]
+    subfolders = get_packets_run_subfolders(modelpath, folderlistings)
     # two earlier runs can each leave a file of one rank, thus the count takes each pair of folder and rank
     otherrankfiles = {
         (folder, int(namematch.group(1)))
@@ -1337,7 +1344,7 @@ def get_packets_rankbatch_parquetfile(
     outdatedparquet: tuple[int, int] | None = None
     if parquetfilepath.is_file():
         parquetstat = parquetfilepath.stat()
-        # the file of one rank can change alone, e.g. while a copy of the run folder is not complete. Thus the check
+        # the file of one rank can change alone, e.g. while a copy of the job folder is not complete. Thus the check
         # uses each file of the batch. The folder listings give each state with one stat call and no new scan
         textsources = find_packets_textsources(textfolder, text_filenames, folderlistings)
         textstates = [

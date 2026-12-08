@@ -15,7 +15,6 @@ import numpy.typing as npt
 import polars as pl
 import polars.selectors as cs
 
-from artistools.atomic import get_atomic_number
 from artistools.atomic import get_elsymbol
 from artistools.constants import C_cm_per_s as CLIGHT
 from artistools.constants import day_to_s
@@ -24,7 +23,9 @@ from artistools.constants import Msun_to_g as msol
 from artistools.inputmodel.core import add_derived_cols_to_modeldata
 from artistools.inputmodel.core import CELL_ID_FILE_NAMES
 from artistools.inputmodel.core import dimension_reduce_model
+from artistools.inputmodel.core import get_gridcontributions_folder
 from artistools.inputmodel.core import MODEL_FILE_NAMES
+from artistools.inputmodel.core import OTHERSTABLE_SUFFIX
 from artistools.inputmodel.core import remap_gridcontributions
 from artistools.inputmodel.core import require_no_ye_file_of_earlier_model
 from artistools.inputmodel.core import save_initelemabundances
@@ -38,6 +39,8 @@ from artistools.inputmodel.maptogrid import get_ncoordgrid
 from artistools.inputmodel.maptogrid import get_spherical_cell_volumes
 from artistools.inputmodel.maptogrid import get_spherical_grid_edges
 from artistools.inputmodel.maptogrid import NCOORDGRID_DEFAULTS
+from artistools.inputmodel.rprocess_from_trajectory import delete_gridparticlecontributions
+from artistools.inputmodel.rprocess_from_trajectory import get_gridparticlecontributions_or_none
 from artistools.inputmodel.rprocess_from_trajectory import save_gridparticlecontributions
 from artistools.misc import addarg_force
 from artistools.misc import addarg_output
@@ -115,6 +118,49 @@ def check_tracer_ids(idx: npt.NDArray[np.integer], dyncond: npt.NDArray[np.bool_
         raise ValueError(msg)
 
 
+def integrate_heating_to_model_time(
+    time_s: npt.NDArray[np.floating], qdot: npt.NDArray[np.floating], t_model_s: float
+) -> npt.NDArray[np.float64]:
+    """Return the integral of qdot(t) t / t_model_s over t from the first network time to t_model_s [erg/g].
+
+    The last axis of qdot holds a specific heating rate [erg/g/s] at each network time. The factor t / t_model_s gives
+    the adiabatic loss of a radiation-dominated gas in a homologous flow, thus the energy is proportional to 1 / t.
+    sn3d applies the same factor to q. The trapezoid rule takes the integrand as linear between two network times.
+    Thus the integrand at t_model_s is the linear interpolation between the network times on the two sides of
+    t_model_s.
+    """
+    if not time_s[0] <= t_model_s <= time_s[-1]:
+        msg = (
+            f"The first network time is {time_s[0]:g} s and the last network time is {time_s[-1]:g} s. Thus the"
+            f" integral of the heating to the model time {t_model_s:g} s has an interval with no data"
+        )
+        raise ValueError(msg)
+    if t_model_s == time_s[0]:
+        # the interpolation below needs a network time before t_model_s, and an interval of zero width gives zero
+        return np.zeros(qdot.shape[:-1])
+    integrand = qdot * (time_s / t_model_s)
+    nbefore = int(np.searchsorted(time_s, t_model_s, side="left"))
+    fracofinterval = (t_model_s - time_s[nbefore - 1]) / (time_s[nbefore] - time_s[nbefore - 1])
+    integrand_at_tmodel = integrand[..., nbefore - 1] + fracofinterval * (
+        integrand[..., nbefore] - integrand[..., nbefore - 1]
+    )
+    print(
+        "The q of each tracer is the integral of the specific heating rate times t / T. The integral starts at the"
+        f" network time {time_s[0]:g} s and stops at the model time T = {t_model_s:g} s. The trapezoid rule gives the"
+        f" integral. The integrand at T is the linear interpolation between the network times {time_s[nbefore - 1]:g}"
+        f" s and {time_s[nbefore]:g} s. The factor t / T gives the adiabatic loss of a radiation-dominated gas in a"
+        " homologous flow. sn3d applies the same factor to q"
+    )
+    return np.asarray(
+        np.trapezoid(
+            np.concatenate([integrand[..., :nbefore], integrand_at_tmodel[..., np.newaxis]], axis=-1),
+            np.append(time_s[:nbefore], t_model_s),
+            axis=-1,
+        ),
+        dtype=np.float64,
+    )
+
+
 def get_grid(
     dat_path: Path,
     iso_path: Path,
@@ -182,30 +228,43 @@ def get_grid(
     time_s = dat.f.time
     tot_Q_rel = 0
 
-    # an excluded ejecta type keeps no mass and no energy release. The exclusion must also remove its neutrino loss
-    mass_arr = dat.f.mass.copy()
-    qdot_arr = dat.f.qdot.copy()
-    hnuloss_arr = dat.f.hnuloss.copy() if no_nu_trapping else np.zeros_like(qdot_arr, dtype=np.float64)
-    excludedstates = [
-        ejectastate for ejectastate, isexcluded in ((0, nohmns), (1, notorus), (-1, nodynej)) if isexcluded
+    exclusions = [
+        (flag, ejectastate)
+        for flag, ejectastate, isexcluded in (
+            ("--nohmns", 0, nohmns),
+            ("--notorus", 1, notorus),
+            ("--nodyn", -1, nodynej),
+        )
+        if isexcluded
     ]
-    isexcludedtraj = np.isin(state, excludedstates)
-    for arr in (mass_arr, qdot_arr, hnuloss_arr):
-        arr[isexcludedtraj] = 1e-30
+    isexcludedrow = np.isin(state, [ejectastate for _, ejectastate in exclusions])
+    # the interpolation gives an excluded tracer no weight. Its mass is 1e-30 Msun and not 0, because the smoothing
+    # length of each tracer needs a density above 0
+    mass_arr = dat.f.mass.copy()
+    mass_arr[isexcludedrow] = 1e-30
+    # True for each excluded tracer, in the sequence of trajids
+    isexcludedtraj = np.isin(trajids, idx[isexcludedrow] % 10000)
+    if exclusions:
+        print(
+            f"With {' and '.join(flag for flag, _ in exclusions)}, the interpolation gives no weight to"
+            f" {np.count_nonzero(isexcludedtraj)} of {ntraj} tracers"
+        )
 
-    # no multiplication with mass to keep it a specific energy release
-    time_by_t_snap = time_s / t_model_init_s
-
-    # the slice ends one row after the row of the snapshot time
-    tosnapshot = slice(0, (np.abs(time_s - t_model_init_s)).argmin() + 1)
+    print(
+        "The specific heating rate is qdot + hnuloss of the tracer files, because --nonutrapping is on"
+        if no_nu_trapping
+        else "The specific heating rate is qdot of the tracer files without hnuloss, because --nonutrapping is off"
+    )
+    # the specific energy release [erg/g] of each row of the tracer files
+    q_of_row = integrate_heating_to_model_time(
+        time_s, dat.f.qdot + dat.f.hnuloss if no_nu_trapping else dat.f.qdot, t_model_init_s
+    )
 
     # nodid comes first in trajids, then dynid
     for i, i1 in enumerate(nodid):  # i1 is the id of Oli's original list
         i2 = firstindex_of_id[i1]  # index in Zeweis extended list of trajs.
         mtraj[i] = mass_arr[i2] * msol
-        qtraj[i] = np.trapezoid(
-            time_by_t_snap[tosnapshot] * (qdot_arr[i2] + hnuloss_arr[i2])[tosnapshot], time_s[tosnapshot]
-        )
+        qtraj[i] = q_of_row[i2]
         tot_Q_rel += mtraj[i] * qtraj[i]
         xtraj[i, :] = xiso0[i2, :]
         yetraj[i] = dat.f.t5out[i2, 4]
@@ -216,9 +275,8 @@ def get_grid(
     for i, i1 in enumerate(dynid, start=nnod):
         i3 = np.where(dynidall == i1)[0]  # indices in Zeweis extended list of trajs.
         mtraj[i] = np.sum(mass_arr[i3]) * msol
-        # qdot is a specific rate [erg/g/s], thus the merged pieces take the mass-weighted mean and not the sum
-        qdot_merged = np.average(qdot_arr[i3] + hnuloss_arr[i3], axis=0, weights=mass_arr[i3])
-        qtraj[i] = np.trapezoid(time_by_t_snap[tosnapshot] * qdot_merged[tosnapshot], time_s[tosnapshot])
+        # q is a specific energy [erg/g], thus the merged pieces take the mass-weighted mean and not the sum
+        qtraj[i] = np.average(q_of_row[i3], weights=mass_arr[i3])
         tot_Q_rel += mtraj[i] * qtraj[i]
         # the composition and the position take the weights of the masses before the exclusion of an ejecta type
         weights = dat.f.mass[i3] * msol / (np.sum(dat.f.mass[i3]) * msol)
@@ -343,18 +401,27 @@ def get_grid(
     # 2D density rho_2D = rho_3D/(2 \pi R) = \sum_i m_i W_2D
     # with particle masses m_i and 2D interpolation kernel W_2D
     print("Computing particle densities...")
+    if eqsymfac == 2:
+        print(
+            "The tracers are above the plane z = 0, thus the model has equatorial symmetry. Each kernel sum also takes"
+            " the mirror image (rcyl, -z) of each tracer"
+        )
+    # the neighbours of a tracer are the tracers, and the mirror images of the tracers for equatorial symmetry
+    neighbourrcyl = np.tile(rcyltraj, eqsymfac)
+    neighbourz = np.concatenate([zcyltraj, -zcyltraj]) if eqsymfac == 2 else zcyltraj
+    neighbourmass = np.tile(mtraj, eqsymfac)
     rho2dtraj = np.zeros(ntraj)  # this is the 2D density!!!
     hsmooth = np.zeros(ntraj)
     for i in range(ntraj):
         cont = True
         hl, hr = 0.00001 * CLIGHT * t_model_init_s, 1.0 * CLIGHT * t_model_init_s
-        dist = np.sqrt((rcyltraj[i] - rcyltraj) ** 2 + (zcyltraj[i] - zcyltraj) ** 2)
+        dist = np.sqrt((rcyltraj[i] - neighbourrcyl) ** 2 + (zcyltraj[i] - neighbourz) ** 2)
         ic = 0
         while cont:
             ic += 1
             h1 = 0.5 * (hl + hr)
             wsph = sphkernel(dist, h1, nu)
-            rhos = np.sum(wsph * mtraj)
+            rhos = np.sum(wsph * neighbourmass)
             fun = (mtraj[i] / ((h1 / hsmeta) ** nu) - rhos) / rhos
             if fun > 0.0:
                 hl = h1
@@ -364,7 +431,7 @@ def get_grid(
                 cont = False
                 hsmooth[i] = 0.5 * (hl + hr)
                 wsph = sphkernel(dist, 0.5 * (hl + hr), nu)
-                rho2dtraj[i] = np.sum(wsph * mtraj)
+                rho2dtraj[i] = np.sum(wsph * neighbourmass)
             if ic > 50:
                 print("Not good:", ic, hl, hr, fun)
                 if ic > 60:
@@ -375,10 +442,12 @@ def get_grid(
     rho2dhat = rho2dtraj * f1corr(rcyltraj, hsmooth)
 
     # cross check: count the number of neighbours within the smoothing length
+    neighbourhsmooth = np.tile(hsmooth, eqsymfac)
+    neighbouriskept = np.tile(~isexcludedtraj, eqsymfac)
     neinum = np.zeros(ntraj)
     for i in range(ntraj):
-        dist = np.sqrt((rcyltraj[i] - rcyltraj) ** 2 + (zcyltraj[i] - zcyltraj) ** 2)
-        neinum[i] = np.sum(np.where(dist / hsmooth < 2.0, 1.0, 0.0))
+        dist = np.sqrt((rcyltraj[i] - neighbourrcyl) ** 2 + (zcyltraj[i] - neighbourz) ** 2)
+        neinum[i] = np.count_nonzero((dist / neighbourhsmooth < 2.0) & neighbouriskept)
     neinumavg = np.sum(neinum * mtraj) / np.sum(mtraj)
     print("Average number of neighbours:", neinumavg)
 
@@ -389,7 +458,15 @@ def get_grid(
     distall = np.sqrt(oa(gridrcyl, -rcyltraj) ** 2 + oa(gridz, -zcyltraj) ** 2)
     hall = np.multiply.outer(np.ones(gridrcyl.shape), hsmooth)
     wall = sphkernel(distall, hall, nu)
+    if eqsymfac == 2:
+        # the kernel of the mirror image (rcyl, -z) of each tracer
+        wall += sphkernel(np.sqrt(oa(gridrcyl, -rcyltraj) ** 2 + oa(gridz, zcyltraj) ** 2), hall, nu)
     weight = wall * (mtraj / rho2dhat)
+    # --replacedyn reads bin_state to find the cells of the dynamical ejecta, also for --nodyn. Thus bin_state takes
+    # the weights of the excluded tracers
+    bsinterpol = np.sum(weight * bstraj, axis=interpol_axis) / (np.sum(weight, axis=interpol_axis) + 1.0e-100)
+    wall[..., isexcludedtraj] = 0.0
+    weight[..., isexcludedtraj] = 0.0
     weinor = (weight.T / (np.sum(weight, axis=interpol_axis) + 1.0e-100).T).T
     hint = np.sum(weinor * hsmooth, axis=interpol_axis)
 
@@ -408,7 +485,6 @@ def get_grid(
     # ... temperature
     qinterpol = np.sum(weinor * qtraj, axis=interpol_axis)
     yeinterpol = np.sum(weinor * yetraj, axis=interpol_axis)
-    bsinterpol = np.sum(weinor * bstraj, axis=interpol_axis)
 
     # the 2D cylindrical grid holds one half of an equatorially symmetric model. The 3D grid and each spherical grid
     # hold both halves
@@ -569,6 +645,160 @@ def align_composition_columns(dfmain: pl.DataFrame, dfother: pl.DataFrame) -> tu
     return aligned[0], aligned[1]
 
 
+def mix_composition(
+    dfmodel: pl.DataFrame, dfelabundances: pl.DataFrame, dyn_model: pl.DataFrame, dyn_abunds: pl.DataFrame
+) -> tuple[pl.DataFrame, pl.DataFrame]:
+    """Return the cells and the element abundances with the mass fractions of the two models mixed by the weights.
+
+    dfmodel holds the cells of this model and the weights beta_2D and beta_3D of get_model_interpolation_weights. The
+    mixed mass fraction of a nuclide or an element is beta_3D X_dyn + beta_2D X. X_dyn is the value of the dynamical
+    ejecta, and X is the value of this model.
+
+    dyn_abunds gives the full element mass fractions of the dynamical ejecta, which include the stable isotopes that
+    have no nuclide column. Thus the mixture keeps that mass. The function does not normalise the nuclide columns to
+    the sum 1, because such a normalisation gives that mass to the other nuclides.
+    """
+    print(
+        "  A nuclide or an element gets the mass fraction beta_3D X_dyn + beta_2D X. X_dyn is the value of the"
+        " dynamical ejecta, and X is the value of this model. beta_3D and beta_2D are the shares of the cell density"
+        " of the two models. The element mass fractions of the dynamical ejecta come from its element abundances, thus"
+        " they include the stable isotopes that have no nuclide column"
+    )
+    # the element abundances of a version 2 model hold the mass of its otherstable columns
+    dyn_model = dyn_model.drop(cs.ends_with(OTHERSTABLE_SUFFIX))
+    # each model can hold a mass fraction column that the other does not. Both frames take the
+    # union of those columns, thus the interpolation below finds each one in both frames
+    X_union = {col for col in (*dfmodel.columns, *dyn_model.columns) if col.startswith("X_")}
+    dfmodel = dfmodel.with_columns(**{col: pl.lit(0.0) for col in X_union - set(dfmodel.columns)})
+    dyn_model = dyn_model.with_columns(**{col: pl.lit(0.0) for col in X_union - set(dyn_model.columns)})
+    # X_Fegroup is a sum of the other columns, thus the interpolation leaves it out
+    X_list = [col for col in dfmodel.columns if col.startswith("X_") and col != "X_Fegroup"]
+    # an empty cell holds no material, thus a value in its mass fraction columns has no meaning
+    dfmodel = dfmodel.with_columns([
+        pl.when(pl.col("rho") == 0.0).then(0.0).otherwise(pl.col(col)).alias(col) for col in X_list
+    ])
+    dyn_model = dyn_model.with_columns([
+        pl.when(pl.col("rho") == 0.0).then(0.0).otherwise(pl.col(col)).alias(col) for col in X_list
+    ])
+
+    dyn_model = dyn_model.rename({col: f"{col}_dyn" for col in X_list})
+
+    dfmodel = dfmodel.join(
+        dyn_model.select(["inputcellid"] + [f"{col}_dyn" for col in X_list]),
+        on="inputcellid",
+        how="left",
+        maintain_order="left",
+    )
+
+    dfmodel = dfmodel.with_columns([
+        (pl.col(f"{col}_dyn") * pl.col("beta_3D") + pl.col(col) * pl.col("beta_2D")).alias(col) for col in X_list
+    ]).drop(f"{col}_dyn" for col in X_list)
+
+    dfmodel = dfmodel.with_columns([
+        pl.when(pl.col(col) < 1e-10).then(0.0).otherwise(pl.col(col)).alias(col) for col in X_list
+    ])
+
+    # each table has one row for each cell, thus each join keeps the number of cells
+    dfelabundances_aligned, dyn_abunds_aligned = (
+        df.with_columns(pl.col("inputcellid").cast(pl.Int32))
+        for df in align_composition_columns(dfelabundances, dyn_abunds)
+    )
+    elementcols = [col for col in dfelabundances_aligned.columns if col != "inputcellid"]
+    dfabundances = (
+        dfelabundances_aligned
+        .join(dyn_abunds_aligned, on="inputcellid", how="left", suffix="_dyn", validate="1:1", maintain_order="left")
+        .join(
+            dfmodel.select(pl.col("inputcellid").cast(pl.Int32), "beta_3D", "beta_2D"),
+            on="inputcellid",
+            how="left",
+            validate="1:1",
+            maintain_order="left",
+        )
+        # an empty cell of the dynamical ejecta can have a null value, and a null times a weight of 0 is a null
+        .select(
+            "inputcellid",
+            *[
+                (
+                    pl.when(pl.col("beta_3D") > 0.0).then(pl.col(f"{col}_dyn") * pl.col("beta_3D")).otherwise(0.0)
+                    + pl.col(col) * pl.col("beta_2D")
+                ).alias(col)
+                for col in elementcols
+            ],
+        )
+    )
+    return dfmodel, dfabundances
+
+
+def mix_gridcontributions(
+    dfgridcontributions: pl.DataFrame, dyn_gridcontributions: pl.DataFrame, dfcellmasses: pl.DataFrame
+) -> pl.DataFrame:
+    """Return the particle contributions of the cells that hold the material of this model and of the dynamical ejecta.
+
+    dfcellmasses gives the mass_g of this model and the dyn_mass_g of the dynamical ejecta in each cell. The
+    fraction of a particle in a cell is the mean of its fractions in the particle contributions of the two models. The
+    weights are these masses, thus the weight of each model is its share of the material in the cell. A replaced cell
+    has a mass_g of 0.
+
+    The composition of a cell from its particles is the sum of the particle mass fractions times frac_of_cellmass.
+    Thus the mean of frac_of_cellmass gives the mixed composition of mix_composition. If no particle of one model in a
+    cell has abundance data, the sum of frac_of_cellmass in the cell is less than 1. The sum of the mixed mass
+    fractions in that cell is then also less than 1.
+    """
+    nsharedids = (
+        dfgridcontributions
+        .select(pl.col("particleid").cast(pl.Int32))
+        .unique()
+        .join(dyn_gridcontributions.select(pl.col("particleid").cast(pl.Int32)).unique(), on="particleid", how="semi")
+        .height
+    )
+    print(
+        "  gridcontributions.txt: the fraction of a particle in a cell is the mean of its fractions in the particle"
+        " contributions of the two models. The weight of each model is its mass in the cell. The composition of a cell"
+        " from its particles uses frac_of_cellmass as the weights, thus the mean agrees with the mixed composition."
+        f" The two models name the particles by id, thus an id in both models is one particle. {nsharedids} ids are in"
+        " both models"
+    )
+    # remap_gridcontributions takes each pair of a model and a cell as one source cell. The source cells of the
+    # dynamical ejecta get ids after the ids of this model, thus each source cell has a different id
+    firstcellid = dfcellmasses["inputcellid"].min()
+    lastcellid = dfcellmasses["inputcellid"].max()
+    assert isinstance(firstcellid, int)
+    assert isinstance(lastcellid, int)
+    dynidoffset = lastcellid - firstcellid + 1
+    dfsourcecontributions = pl.concat([
+        dfcontribs.lazy().select(
+            pl.col("particleid").cast(pl.Int32),
+            (pl.col("cellindex") + idoffset).cast(pl.Int32),
+            pl.col("frac_of_cellmass").cast(pl.Float64),
+            # particle contributions with no frac_of_cellmass_includemissing column have no missing particles
+            pl
+            .col(
+                "frac_of_cellmass_includemissing"
+                if "frac_of_cellmass_includemissing" in dfcontribs.columns
+                else "frac_of_cellmass"
+            )
+            .cast(pl.Float64)
+            .alias("frac_of_cellmass_includemissing"),
+        )
+        for dfcontribs, idoffset in ((dfgridcontributions, 0), (dyn_gridcontributions, dynidoffset))
+    ])
+    # a source cell with no mass gives no contribution, thus the remap drops each particle of a replaced cell
+    dfsourcecells = (
+        pl
+        .concat([
+            dfcellmasses.select(
+                inputcellid=(pl.col("inputcellid") + idoffset).cast(pl.Int32),
+                out_inputcellid=pl.col("inputcellid").cast(pl.Int32),
+                mass_g=pl.col(masscol).cast(pl.Float64),
+            )
+            for masscol, idoffset in (("mass_g", 0), ("dyn_mass_g", dynidoffset))
+        ])
+        .with_columns(out_mass_g=pl.col("mass_g").sum().over("out_inputcellid"))
+        .filter(pl.col("mass_g") > 0.0)
+    )
+    return remap_gridcontributions(dfsourcecontributions, dfsourcecells).collect()
+
+
 def z_reflect(arr: npt.NDArray[np.floating], sign: int = 1) -> npt.NDArray[np.floating]:
     """Flatten an array and add a reflection in z."""
     reflected = np.concatenate([sign * np.flip(arr[:, :], axis=1), arr[:, :]], axis=1)
@@ -721,11 +951,20 @@ def map_to_artis(
     interpolate: bool = False,
     M_2Ddyn: float | None = None,
     outputfolder: Path = Path(),
-) -> tuple[pl.DataFrame, pl.DataFrame, dict[str, t.Any]]:
-    """Assemble the interpolated grid into an ARTIS model, returning the model, the abundances, and the metadata.
+    dfgridcontributions: pl.DataFrame | None = None,
+) -> tuple[pl.DataFrame, pl.DataFrame, dict[str, t.Any], pl.DataFrame | None]:
+    """Assemble the interpolated grid into an ARTIS model.
 
-    When equatorial symmetry was assumed, the upper half space is reflected to fill the lower half. The interpolation
-    with the dynamical ejecta writes its files for a consistency check to outputfolder.
+    The function returns:
+    - the model;
+    - the abundances;
+    - the metadata;
+    - the particle contributions.
+
+    If the tracers have equatorial symmetry, the function reflects the upper half space to fill the lower half. The
+    interpolation with the dynamical ejecta writes its files for a consistency check to outputfolder. The material of
+    the dynamical ejecta also gives the particles of its gridcontributions.txt to a cell. If the dynamical ejecta have
+    no gridcontributions.txt and a cell gets their material, the result has no particle contributions.
     """
     dfmodel: pl.DataFrame
     if model_dim == 2:
@@ -851,6 +1090,14 @@ def map_to_artis(
         dyn_abunds = scan_initelemabundances(modelpath=Path(replacedyn)).with_columns(
             pl.col("inputcellid") - firstdynid + 1
         )
+        # the cell ids of gridcontributions.txt are the ids of model.txt
+        dyn_gridcontributions = (
+            None
+            if dfgridcontributions is None
+            else get_gridparticlecontributions_or_none(get_gridcontributions_folder(Path(replacedyn)))
+        )
+        if dyn_gridcontributions is not None:
+            dyn_gridcontributions = dyn_gridcontributions.with_columns(pl.col("cellindex") - firstdynid + 1)
         # scan_modeldata adds tracercount only for a model.txt that holds it
         dyn_model = dyn_model.drop(["tracercount", "modelgridindex"], strict=False)
 
@@ -925,63 +1172,14 @@ def map_to_artis(
                 extracols=dyn_extracols,
             )
 
-            # each model can hold a mass fraction column that the other does not. Both frames take the
-            # union of those columns, thus the interpolation below finds each one in both frames
-            X_union = {col for col in (*dfmodel.columns, *dyn_model.columns) if col.startswith("X_")}
-            dfmodel = dfmodel.with_columns(**{col: pl.lit(0.0) for col in X_union - set(dfmodel.columns)})
-            dyn_model = dyn_model.with_columns(**{col: pl.lit(0.0) for col in X_union - set(dyn_model.columns)})
-            # X_Fegroup is a sum of the other columns, thus the interpolation leaves it out
-            X_list = [col for col in dfmodel.columns if col.startswith("X_") and col != "X_Fegroup"]
-            # properly set mass fractions to zero in empty cells
-            dfmodel = dfmodel.with_columns([
-                pl.when(pl.col("rho") == 0.0).then(0.0).otherwise(pl.col(col)).alias(col) for col in X_list
-            ])
-            dyn_model = dyn_model.with_columns([
-                pl.when(pl.col("rho") == 0.0).then(0.0).otherwise(pl.col(col)).alias(col) for col in X_list
-            ])
-
-            dyn_model = dyn_model.rename({col: f"{col}_dyn" for col in X_list})
-
-            dfmodel = dfmodel.join(
-                dyn_model.select(["inputcellid"] + [f"{col}_dyn" for col in X_list]),
-                on="inputcellid",
-                how="left",
-                maintain_order="left",
-            )
-
-            dfmodel = dfmodel.with_columns([
-                (pl.col(f"{col}_dyn") * pl.col("beta_3D") + pl.col(col) * pl.col("beta_2D")).alias(col)
-                for col in X_list
-            ])
-
-            # threshold small values
-            dfmodel = dfmodel.with_columns([
-                pl.when(pl.col(col) < 1e-10).then(0.0).otherwise(pl.col(col)).alias(col) for col in X_list
-            ])
-
-            # calculate elemental mass fractions and scaling factors
-            dfmodel = dfmodel.with_columns([pl.sum_horizontal(*X_list).alias("X_el")])
-
-            dfmodel = dfmodel.with_columns([
-                (1.0 / pl.col("X_el")).replace([float("inf"), float("-inf")], 0.0).alias("X_scale")
-            ])
-
-            # scale all mass fractions with scaling factor
-            dfmodel = dfmodel.with_columns([(pl.col(col) * pl.col("X_scale")).alias(col) for col in X_list])
-            # determine elemental abundances for abundances.txt as before again (no interpolation)
-            dictelabunds = {"inputcellid": np.array(range(1, numb_cells + 1))}
-            for isot_str in X_list:
-                interpol_X_iso = dfmodel[isot_str].to_numpy()
-                elem_str = f"X_{get_elsymbol(get_atomic_number(isot_str))}"
-                dictelabunds[elem_str] = (
-                    dictelabunds[elem_str] + interpol_X_iso if elem_str in dictelabunds else interpol_X_iso
-                )
-            dfabundances = pl.DataFrame(dictelabunds).fill_null(0.0)
+            dfmodel, dfabundances = mix_composition(dfmodel, dfelabundances, dyn_model, dyn_abunds.collect())
+            dyn_share_of_cellmass = pl.col("beta_3D")
         else:
             # replace above threshold
             print(f"Replace dynamical ejecta above dynamical ejecta fraction threshold using model {replacedyn}...")
             # get cell list from original model which shall be replaced
             id_list = dfmodel.filter(pl.col("bin_state") > bs_thr).select("inputcellid").to_series().to_list()
+            dyn_share_of_cellmass = pl.col("inputcellid").is_in(id_list).cast(pl.Float64)
 
             # do replacement in dfelabundances...
             # obtain dfelabundances from the dyn model first again
@@ -1062,16 +1260,39 @@ def map_to_artis(
                 print(f"  New ejecta mass after replacing and rescaling: {M_rescaled} Msun")
                 dfmodel = dfmodel.drop("vel_r_mid_on_c")
 
-        superfluous_cols = [
-            "bin_state",
-            "vel_r_mid_on_c",
-            "volume",
-            "beta_3D",
-            "beta_2D",
-            "modelgridindex",
-            "X_el",
-            "X_scale",
-        ]
+        if dfgridcontributions is not None:
+            cellmass_g = pl.col("rho").cast(pl.Float64) * pl.col("volume")
+            dfcellmasses = dfmodel.select(
+                "inputcellid",
+                mass_g=(1.0 - dyn_share_of_cellmass) * cellmass_g,
+                dyn_mass_g=dyn_share_of_cellmass * cellmass_g,
+            )
+            ncellswithdynmass = dfcellmasses.select((pl.col("dyn_mass_g") > 0.0).sum()).item()
+            if dyn_gridcontributions is not None:
+                dfgridcontributions = mix_gridcontributions(dfgridcontributions, dyn_gridcontributions, dfcellmasses)
+            elif ncellswithdynmass > 0:
+                print_warning(
+                    f"{ncellswithdynmass} cells get material of the model of --replacedyn in {replacedyn}. That model"
+                    " has no gridcontributions.txt, thus no file gives the particles of its material. The output has"
+                    " no gridcontributions.txt"
+                )
+                dfgridcontributions = None
+            else:
+                print(
+                    "  No cell gets material of the model of --replacedyn, thus gridcontributions.txt keeps the"
+                    " particles of this model in each cell that holds its material"
+                )
+                # a replaced cell where the model of --replacedyn is empty holds no material
+                dfgridcontributions = dfgridcontributions.join(
+                    dfcellmasses.filter(pl.col("mass_g") > 0.0).select(
+                        pl.col("inputcellid").cast(dfgridcontributions.schema["cellindex"]).alias("cellindex")
+                    ),
+                    on="cellindex",
+                    how="semi",
+                    maintain_order="left",
+                )
+
+        superfluous_cols = ["bin_state", "vel_r_mid_on_c", "volume", "beta_3D", "beta_2D", "modelgridindex"]
         dfmodel = dfmodel.drop(superfluous_cols, strict=False).drop(cs.contains("_dyn"))
         print("Done!")
 
@@ -1104,7 +1325,7 @@ def map_to_artis(
             "vmax_cmps": vmax_on_c * CLIGHT,
         }
 
-    return dfmodel, dfelabundances, modelmeta
+    return dfmodel, dfelabundances, modelmeta, dfgridcontributions
 
 
 def coarse_grid_blocks(
@@ -1545,7 +1766,7 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
             no_nu_trapping=args.nonutrapping,
         )
 
-        dfmodel, dfelabundances, modelmeta = map_to_artis(
+        dfmodel, dfelabundances, modelmeta, dfgridcontributions = map_to_artis(
             model_dim,
             np.array([ngrid_rcyl, ngrid_z]),
             float(args.vmax_on_c),
@@ -1557,6 +1778,7 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
             eqsymfac,
             pos_t_s_grid_rad=pos_t_s_grid_rad,
             pos_t_s_grid_z=pos_t_s_grid_z,
+            dfgridcontributions=dfgridcontributions,
         )
 
         if args.mergecells is not None:
@@ -1593,7 +1815,7 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
             no_nu_trapping=args.nonutrapping,
         )
 
-        dfmodel, dfelabundances, modelmeta = map_to_artis(
+        dfmodel, dfelabundances, modelmeta, dfgridcontributions = map_to_artis(
             model_dim,
             np.array(args.ncoordgrid),
             float(args.vmax_on_c),
@@ -1614,6 +1836,7 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
             interpolate=args.interpolate,
             M_2Ddyn=args.interpolrescale,
             outputfolder=Path(args.outputfile),
+            dfgridcontributions=dfgridcontributions,
         )
 
         if args.perturb3Dmodel:
@@ -1645,3 +1868,5 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
     )
     if dfgridcontributions is not None:
         save_gridparticlecontributions(dfgridcontributions, args.outputfile)
+    else:
+        delete_gridparticlecontributions(Path(args.outputfile))

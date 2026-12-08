@@ -573,7 +573,7 @@ def test_get_composition_data_from_outputfile_of_the_test_models() -> None:
 
 
 def test_get_ionstages_from_outputfile_finds_a_log_in_a_run_folder(tmp_path: Path) -> None:
-    """A run on a cluster writes its log into a run folder. A read of classic estimators then stopped."""
+    """A run on a cluster writes its log into a job folder. A read of classic estimators then stopped."""
     (tmp_path / "123.slurm").mkdir()
     (tmp_path / "123.slurm" / "output_0-0.txt").write_text(
         "[input.c]   element Z = 26\n[input.c]     ion 2 with 3 levels\nend of the list\n", encoding="utf-8"
@@ -687,7 +687,7 @@ def test_scan_linelist_reads_a_wavelength_after_many_integer_wavelengths(tmp_pat
 
 
 def test_scan_linelist_reads_only_the_model_folder(tmp_path: Path) -> None:
-    """ARTIS writes linelist.out and linestat.out into the model folder only, thus a copy in a run folder is ignored."""
+    """ARTIS writes linelist.out and linestat.out into the model folder only, thus a copy in a job folder is ignored."""
     (tmp_path / "123.slurm").mkdir()
     write_linelistfile(tmp_path / "123.slurm" / "linelist.out", TEST_LINES)
     with pytest.raises(FileNotFoundError, match="in the model folder"):

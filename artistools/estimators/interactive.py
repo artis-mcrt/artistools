@@ -416,6 +416,35 @@ class ModelData(t.NamedTuple):
     skippeddefaults: tuple[str, ...]
 
 
+def read_cell_velocities(modelpath: Path, estimators: pl.LazyFrame) -> dict[int, float]:
+    """Return the radial velocity [cm/s] of the middle of each cell that the viewer lists, sorted by cell.
+
+    The cells of an ARTIS model come from model.txt. The file of a code comparison path holds its own shells, which
+    can differ from the cells of the ARTIS model of the comparison. Thus these cells come from the estimators, which
+    hold vel_r_mid of each shell. The shells can also differ between the timesteps of the file. The result holds the
+    shells of all the timesteps, and a shell has the velocity of the first timestep that holds it.
+    """
+    if path_is_codecomparison(modelpath):
+        dfcells = (
+            estimators
+            .group_by("modelgridindex")
+            .agg(pl.col("vel_r_mid").sort_by("timestep").first())
+            .sort("modelgridindex")
+            .collect()
+        )
+    else:
+        # ARTIS writes the estimators of each cell that holds matter
+        lzmodel, modelmeta = scan_modeldata(modelpath)
+        dfcells = (
+            add_derived_cols_to_modeldata(lzmodel, modelmeta=modelmeta)
+            .filter(pl.col("rho") > 0.0)
+            .select("modelgridindex", "vel_r_mid")
+            .sort("modelgridindex")
+            .collect()
+        )
+    return dict(zip(dfcells["modelgridindex"].to_list(), dfcells["vel_r_mid"].to_list(), strict=True))
+
+
 @on_model_host
 def read_remote_model_data(modelpath: Path, args: argparse.Namespace, ntimesteps: int) -> ModelData:
     """Read the data of a remote model on its host, which also converts the stale estimator caches there.
@@ -445,16 +474,7 @@ def read_model_data(modelpath: Path, args: argparse.Namespace, ntimesteps: int) 
     _, estimatorschema = add_plot_columns(args, estimators, modelmeta)
     # a run that stopped early has no estimators for the last timesteps, and a plot of those timesteps fails
     validtimesteps = get_estimator_timesteps(modelpath, estimators) or list(range(ntimesteps))
-    # ARTIS writes the estimators of each cell that holds matter
-    lzmodel, modelmeta = scan_modeldata(modelpath)
-    dfcells = (
-        add_derived_cols_to_modeldata(lzmodel, modelmeta=modelmeta)
-        .filter(pl.col("rho") > 0.0)
-        .select("modelgridindex", "vel_r_mid")
-        .sort("modelgridindex")
-        .collect()
-    )
-    cells: list[int] = dfcells["modelgridindex"].to_list()
+    cellvelocities = read_cell_velocities(modelpath, estimators)
     modeldefaultplotlist, skippedplotlist = get_model_default_plotlist(estimatorschema, modelpath)
     # the window gives each subplot to the command as --plot tokens, and --plot has no syntax for a polars expression
     defaultplotlist: list[t.Any] = []
@@ -468,8 +488,8 @@ def read_model_data(modelpath: Path, args: argparse.Namespace, ntimesteps: int) 
         estimatorcolumns=tuple(estimatorschema),
         emptyestimatorframe=pl.DataFrame(schema=estimatorschema),
         validtimesteps=validtimesteps,
-        cells=cells,
-        cellvelocities=dict(zip(cells, dfcells["vel_r_mid"].to_list(), strict=True)),
+        cells=list(cellvelocities),
+        cellvelocities=cellvelocities,
         # the subplots of plotestimators for a command with no -plot, which the window shows first
         defaultsubplots=tuple(get_plotitem_tokens(plotitems) for plotitems in defaultplotlist),
         # the window hides the output of the command, which names each default subplot that the model cannot show
@@ -661,7 +681,7 @@ def get_batch_caches(modelpath: Path) -> "list[EstimatorBatchCache]":
     # a cache in a cloud folder that is not on the disk can stop the window for minutes with no other output
     runfoldernames = ", ".join(str(runfolder.relative_to(modelpath)) for runfolder in get_runfolders(modelpath))
     print(
-        f"The viewer reads the metadata of the estimator caches in the run folders of {modelpath.resolve()}:"
+        f"The viewer reads the metadata of the estimator caches in the job folders of {modelpath.resolve()}:"
         f" {runfoldernames}"
     )
     states = get_estimator_batch_states(modelpath, None, None)

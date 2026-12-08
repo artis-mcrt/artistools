@@ -263,7 +263,7 @@ def model_has_direction_data(
         if vpktpattern and folder_holds_match(modelfolder, vpktpattern):
             return True
         virtualfile = firstexisting_or_none(get_packets_textfilename(0, virtual=True), folder=modelfolder)
-        # the reader can keep a cache beside the text files that a model had, e.g. in a run folder
+        # the reader can keep a cache beside the text files that a model had, e.g. in a job folder
         return frompackets and (
             virtualfile is not None
             or any(

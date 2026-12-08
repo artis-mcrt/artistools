@@ -186,7 +186,7 @@ def add_lte_pops(
     )
 
 
-# the parquet cache of the NLTE text of a run folder. This name does not match the glob nlte_*.out* of the text files
+# the parquet cache of the NLTE text of a job folder. This name does not match the glob nlte_*.out* of the text files
 NLTE_CACHE_FILENAME = "nltepops_allranks.out.parquet"
 
 NLTE_RANK_FILENAME_FORMAT = "nlte_{mpirank:04d}.out"
@@ -223,7 +223,7 @@ def read_nltepops(
     if timestep is None:
         timesteps = None
     elif isinstance(timestep, Sequence):
-        # a list of one timestep stays a list, because only a list reads the cells of each run folder that holds it
+        # a list of one timestep stays a list, because only a list reads the cells of each job folder that holds it
         timesteps = tuple(sorted({int(ts) for ts in timestep}))
     else:
         timesteps = int(timestep)
@@ -267,7 +267,7 @@ def has_nlte_populations(modelpath: Path | str) -> bool:
     """Return True if the model holds NLTE populations, e.g. nlte_0001.out or nlte_allranks.out.zst.
 
     A rank whose cells all hold no matter writes no file, thus the file of any rank counts. The search also reads the
-    run folders of the model, e.g. job_from_ts0000. The host of a remote model gives the answer.
+    job folders of the model, e.g. job_from_ts0000. The host of a remote model gives the answer.
     """
     return folder_holds_match(Path(modelpath), "**/nlte_*.out*") or folder_holds_match(
         Path(modelpath), f"**/{NLTE_CACHE_FILENAME}"

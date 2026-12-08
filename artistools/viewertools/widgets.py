@@ -647,11 +647,9 @@ def get_reorder_list_class() -> "type[QtWidgets.QListWidget]":
             if element != QtWidgets.QStyle.PrimitiveElement.PE_IndicatorItemViewItemDrop:
                 super().drawPrimitive(element, option, painter, widget)
                 return
-            # the list gives a rectangle with no height at the top or the bottom of a row. The stubs of PySide give
-            # the fields of an option with no type
-            rect = t.cast("QtCore.QRect", option.rect)  # pyrefly: ignore[invalid-cast]
-            palette = t.cast("QtGui.QPalette", option.palette)  # pyrefly: ignore[invalid-cast]
-            painter.fillRect(QtCore.QRect(rect.left(), rect.top() - 1, rect.width(), 2), palette.highlight())
+            # the list gives a rectangle with no height at the top or the bottom of a row
+            rect = option.rect
+            painter.fillRect(QtCore.QRect(rect.left(), rect.top() - 1, rect.width(), 2), option.palette.highlight())
 
     class ReorderList(QtWidgets.QListWidget):
         """A list that gives Alt-Up and Alt-Down to its on_move callback."""

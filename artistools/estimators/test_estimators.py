@@ -1711,8 +1711,8 @@ def test_runfolder_timesteps_of_a_compressed_rank_file_that_a_job_cut(
 ) -> None:
     """A job that stops during a write can leave a file of a rank that ends inside a zstd frame.
 
-    The timesteps of the run folder then come from the complete frames, as the parser reads them. The cut file must
-    not stop the commands that look for the run folders.
+    The timesteps of the job folder then come from the complete frames, as the parser reads them. The cut file must
+    not stop the commands that look for the job folders.
     """
     from artistools.misc import get_runfolder_timesteps
 
@@ -1786,9 +1786,9 @@ def test_scan_estimators_reads_the_file_of_all_ranks(
     write_zstd_frames: Callable[[Path, Sequence[str]], None],
     copy_model_inputs: Callable[[Path, Path, Sequence[str]], None],
 ) -> None:
-    """A run folder with the estimator file of all ranks gives the same rows as the files of the ranks.
+    """A job folder with the estimator file of all ranks gives the same rows as the files of the ranks.
 
-    Each folder gets one parquet cache and no batch caches, from either form of text. An archived run folder keeps the
+    Each folder gets one parquet cache and no batch caches, from either form of text. An archived job folder keeps the
     cache and drops the text file, and the cache then stays in use.
     """
     from artistools.misc import get_runfolder_timesteps
@@ -2048,7 +2048,7 @@ def test_averageexcitation_plotitem_needs_nlte_files(tmp_path: Path) -> None:
     (tmp_path / "emptyrank0" / "job_from_ts0000" / "nlte_0001.out.zst").touch()
     assert get_default_plotitem_skip_reason(plotitem, estimatorcolumns, tmp_path / "emptyrank0") is None
 
-    # with the option WRITE_COMBINED_ALLRANK_OUT_FILES, a run folder holds the NLTE populations of all ranks in one file
+    # with the option WRITE_COMBINED_ALLRANK_OUT_FILES, a job folder holds the NLTE populations of all ranks in one file
     (tmp_path / "allranks" / "job_from_ts0000").mkdir(parents=True)
     (tmp_path / "allranks" / "job_from_ts0000" / "nlte_allranks.out.zst").touch()
     assert get_default_plotitem_skip_reason(plotitem, estimatorcolumns, tmp_path / "allranks") is None
@@ -2243,7 +2243,8 @@ def test_plot_codecomparison_single_epoch(
     arr_xvalue, arr_yvalue = mockplot.call_args_list[0].args[1:3]
     # the first point repeats the innermost cell at the axis origin, thus the three cells follow it
     assert np.allclose(arr_yvalue[-3:], [5000.0, 5100.0, 5200.0])
-    assert np.allclose(arr_xvalue[-3:], [500.0, 1500.0, 2500.0])
+    # the file gives the centre velocity of each shell
+    assert np.allclose(arr_xvalue[-3:], [1000.0, 2000.0, 3000.0])
 
 
 @mock.patch.object(mplax.Axes, "plot", side_effect=mplax.Axes.plot, autospec=True)
@@ -2259,8 +2260,68 @@ def test_plot_codecomparison_single_epoch_weights_the_cells_by_volume(
     )
 
     arr_yvalue = mockplot.call_args_list[0].args[2]
-    # the shells end at 1000, 2000, and 3000 km/s, thus their volumes have the ratio 1 : 7 : 19
-    assert np.allclose(arr_yvalue, (5000.0 * 1 + 5100.0 * 7 + 5200.0 * 19) / 27)
+    # the shells have their centres at 1000, 2000, and 3000 km/s, thus their edges are 0, 1500, 2500, and 3500 km/s.
+    # Their volumes then have the ratio 27 : 98 : 218
+    assert np.allclose(arr_yvalue, (5000.0 * 27 + 5100.0 * 98 + 5200.0 * 218) / 343)
+
+
+def test_image_of_a_codecomparison_model_gives_each_point_its_shell(
+    tmp_path: Path, toy_codecomparison_model: str
+) -> None:
+    """A code comparison path has no model.txt, thus its estimators give the count of its shells."""
+    ((_, _, _, tegrid),) = get_image_panel_calls(
+        {"modelpath": toy_codecomparison_model, "timestep": "0", "plotlist": [["Te"]], "dimensionreduce": 2}, tmp_path
+    )
+    assert tegrid.shape == (400, 200)
+    assert np.unique(tegrid.compressed()).tolist() == [5000.0, 5100.0, 5200.0]
+
+
+@mock.patch.object(mplax.Axes, "plot", side_effect=mplax.Axes.plot, autospec=True)
+def test_codecomparison_estimators_keep_the_shells_of_the_file(
+    mockplot: mock.MagicMock, tmp_path: Path, toy_codecomparison_model: str
+) -> None:
+    """The velocity and the density of each shell come from the code comparison file and not from model.txt.
+
+    The join took the row number of the file as a cell of the ARTIS model. Thus each value got the velocity of a
+    different cell, and the density of the model replaced the density of the file. The join also removed each shell
+    after the three cells of the model.
+    """
+    (tmp_path / "ccdata" / "toymodel" / "phys_toymodel_toycode.txt").write_text(
+        "#NTIMES: 1\n"
+        "#TIMES[d]: 12.0\n"
+        "#TIME: 12.0\n"
+        "#NVEL: 4\n"
+        "#vel_mid Te rho nne nntot\n"
+        "1100.0 5000.0 4e-14 1e6 1e6\n"
+        "1700.0 5100.0 5e-14 2e6 2e6\n"
+        "2600.0 5200.0 6e-14 3e6 3e6\n"
+        "3900.0 5300.0 7e-14 4e6 4e6\n"
+    )
+
+    dfestimators = at.estimators.scan_estimators(toy_codecomparison_model, join_modeldata=True).collect()
+
+    assert dfestimators["modelgridindex"].to_list() == [0, 1, 2, 3]
+    assert np.allclose(dfestimators["vel_r_mid"], [1100e5, 1700e5, 2600e5, 3900e5], rtol=1e-12, atol=0)
+    assert np.allclose(dfestimators["rho"], [4e-14, 5e-14, 6e-14, 7e-14], rtol=1e-12, atol=0)
+    # the edges of the last shell are the midpoint 3250 km/s, and its centre plus half of the distance to the previous
+    # centre, 4550 km/s
+    lastshellvolume = 4 / 3 * math.pi * ((4550e5) ** 3 - (3250e5) ** 3) * (12.0 * 86400.0) ** 3
+    assert np.isclose(dfestimators["volume"][-1], lastshellvolume, rtol=1e-12, atol=0)
+    # the edges of a shell come from its neighbours, thus a selection of one shell keeps them
+    dflastshell = at.estimators.scan_estimators(toy_codecomparison_model, modelgridindex=3, join_modeldata=True)
+    assert np.isclose(dflastshell.collect()["volume"].item(), lastshellvolume, rtol=1e-12, atol=0)
+
+    at.estimators.plot(
+        argsraw=[],
+        modelpath=toy_codecomparison_model,
+        plotlist=[["Te"]],
+        x="velocity",
+        timestep="0",
+        outputfile=tmp_path / "est.pdf",
+    )
+    arr_xvalue, arr_yvalue = mockplot.call_args_list[0].args[1:3]
+    assert np.allclose(arr_xvalue[-4:], [1100.0, 1700.0, 2600.0, 3900.0])
+    assert np.allclose(arr_yvalue[-4:], [5000.0, 5100.0, 5200.0, 5300.0])
 
 
 def test_exportmassfractions(tmp_path: Path) -> None:
@@ -2668,7 +2729,7 @@ def build_classic_restart_model(
     *,
     secondfolderfirsttimestep: int | None,
 ) -> Path:
-    """Write a classic model of two run folders, as a restarted run leaves behind."""
+    """Write a classic model of two job folders, as a restarted run leaves behind."""
     source = at.get_path("testdata") / "test-classicmode_3d"
     copy_model_inputs(source, tmp_path, [])
     # a classic log of one element and no ion, thus a row of the estimators holds no ion population
@@ -2691,7 +2752,7 @@ def build_classic_restart_model(
 def test_classic_restart_without_an_offset_is_refused(
     tmp_path: Path, copy_model_inputs: Callable[[Path, Path, Sequence[str]], None]
 ) -> None:
-    """Two run folders that both start at timestep zero write the same keys.
+    """Two job folders that both start at timestep zero write the same keys.
 
     The later folder took the place of the earlier one in the dictionary, thus a plot showed the wrong
     data and said nothing.
@@ -2700,7 +2761,8 @@ def test_classic_restart_without_an_offset_is_refused(
 
     modelpath = build_classic_restart_model(tmp_path, copy_model_inputs, secondfolderfirsttimestep=None)
 
-    with pytest.raises(ValueError, match="both give timestep 0 of cell 0"):
+    # the classic code gives the index 0 to cell 14, the first cell of model.txt with matter
+    with pytest.raises(ValueError, match="both give timestep 0 of cell 14"):
         read_classic_estimators(modelpath)
 
 
@@ -2714,7 +2776,74 @@ def test_classic_restart_with_an_offset_reads_both_folders(
 
     estimators = read_classic_estimators(modelpath)
     assert estimators is not None
-    assert sorted(estimators) == [(0, 0), (0, 1), (2, 0), (2, 1)]
+    # the classic indices 0 and 1 are cells 14 and 15, the first two cells of model.txt with matter
+    assert sorted(estimators) == [(0, 14), (0, 15), (2, 14), (2, 15)]
+
+
+def write_classic_3d_estimators(
+    folder: Path, copy_model_inputs: Callable[[Path, Path, Sequence[str]], None], te_of_classicindex: Sequence[float]
+) -> Path:
+    """Write a classic 3D model with one row of estimators for each classic cell index, and return its folder.
+
+    model.txt holds 1000 cells, and only 695 of them have matter. The first of these is cell 14.
+    """
+    folder.mkdir()
+    copy_model_inputs(at.get_path("testdata") / "test-classicmode_3d", folder, [])
+    # a classic log of one element and no ion, thus a row of the estimators holds no ion population
+    (folder / "output_0-0.txt").write_text("[input.c]   element Z = 26\n", encoding="utf-8")
+    (folder / "job0").mkdir()
+    (folder / "job0" / "output_0-0.txt").write_text("[debug] update_packets: updating packet 0 for timestep 0\n")
+    # each row gives a cell index, TR, Te, W, TJ, and then the nine rates that the reader takes from the end
+    (folder / "job0" / "estimators_0000.out").write_text(
+        "".join(
+            " ".join([str(classicindex), "5000", str(te), "0.5", "4500", *["0.0"] * 9]) + "\n"
+            for classicindex, te in enumerate(te_of_classicindex)
+        )
+    )
+    return folder
+
+
+def test_classic_3d_estimators_go_to_the_cells_with_matter(
+    tmp_path: Path, copy_model_inputs: Callable[[Path, Path, Sequence[str]], None]
+) -> None:
+    """The classic code gives an index only to the 3D cells with matter, in the order of model.txt.
+
+    The reader took the classic index as the index of model.txt, thus 0 of the 695 rows went to the correct cell.
+    """
+    lzmodel, _ = at.scan_modeldata(at.get_path("testdata") / "test-classicmode_3d", printwarningsonly=True)
+    cellswithmatter = np.flatnonzero(lzmodel.sort("inputcellid").collect()["rho"].to_numpy() > 0)
+    assert len(cellswithmatter) == 695
+    # the Te of each row is 10000 K plus the index of its cell in model.txt
+    modelpath = write_classic_3d_estimators(
+        tmp_path / "model", copy_model_inputs, [10000.0 + cell for cell in cellswithmatter.tolist()]
+    )
+    dfestimators = (
+        at.estimators
+        .scan_estimators(modelpath, classicartis=True, join_modeldata=True)
+        .sort("modelgridindex")
+        .collect()
+    )
+
+    assert dfestimators.height == 695
+    assert (dfestimators["modelgridindex"] == dfestimators["Te"].round().cast(pl.Int32) - 10000).all()
+    assert (dfestimators["init_rho"] > 0.0).all()
+    firstcell = dfestimators.row(0, named=True)
+    assert firstcell["modelgridindex"] == 14
+    assert np.isclose(firstcell["Te"], 10014.0)
+    # cell 0 is a corner of the grid at 4.51e9 cm/s, and cell 14 is at 3.31e9 cm/s
+    assert np.isclose(firstcell["vel_r_mid"], 3.310070528e9, rtol=1e-6)
+
+
+def test_classic_3d_index_beyond_the_cells_with_matter_is_refused(
+    tmp_path: Path, copy_model_inputs: Callable[[Path, Path, Sequence[str]], None]
+) -> None:
+    """A classic index of a 3D model must name one of the cells with matter, or the file is not of this model."""
+    from artistools.estimators.estimators_classic import read_classic_estimators
+
+    modelpath = write_classic_3d_estimators(tmp_path / "model", copy_model_inputs, [4000.0] * 696)
+
+    with pytest.raises(ValueError, match="only 695 cells with matter"):
+        read_classic_estimators(modelpath)
 
 
 CLASSIC1DPATH = at.get_path("testdata") / "test-classicmode_1d"
@@ -2723,9 +2852,9 @@ CLASSIC1DPATH = at.get_path("testdata") / "test-classicmode_1d"
 def test_classic_estimators_read_a_real_model() -> None:
     """Read the estimators of a classic ARTIS model of one dimension.
 
-    The 3D classic model of the test data does not parse with this reader, thus this model covers the
-    classic code path: the ion counts of output_0-0.txt, the rows of the estimator files, and the run
-    folder that holds them.
+    The 3D classic model of the test data does not parse with this reader. Thus this model covers the
+    classic code path: the ion counts of output_0-0.txt, the rows of the estimator files, and their job
+    folder.
     """
     from artistools.estimators.estimators_classic import read_classic_estimators
 
@@ -3089,9 +3218,10 @@ def test_image_frames_take_the_aggregation_of_their_timestep(tmp_path: Path) -> 
 
 
 def test_image_aggregation_takes_the_cells_inside_the_x_range(tmp_path: Path) -> None:
-    """An aggregation of an image takes the cells inside --xmax, as a line does, and not the cells that the crop hides.
+    """An aggregation of an image takes the cells of the pixels that --xmax shows, and not the hidden cells.
 
-    The image took the mean of each cell, thus pl.col("Te") - pl.col("Te").mean() differed from the line.
+    The mean in pl.col("Te") - pl.col("Te").mean() took each cell, also the hidden cells. The axis shows a part of
+    the ring at the limit, thus that ring keeps all of its cells.
     """
     xmax_kmps = 15000.0
     ((_, _, _, tegrid),) = get_image_panel_calls(
@@ -3104,21 +3234,55 @@ def test_image_aggregation_takes_the_cells_inside_the_x_range(tmp_path: Path) ->
     lzmodel, modelmeta = at.scan_modeldata(modelpath_classic_3d)
     lzmodel = at.inputmodel.add_derived_cols_to_modeldata(lzmodel, modelmeta=modelmeta)
     vel_rcyl_mid = (pl.col("vel_x_mid") ** 2 + pl.col("vel_y_mid") ** 2).sqrt()
-    insidemean = (
+    # the image has 5 rings from 0 to vmax, and --xmax is inside the ring with the index lastring
+    ringwidth = modelmeta["vmax_cmps"] / 5
+    lastring = math.floor(xmax_kmps * km_to_cm / ringwidth)
+    shownmean = (
         at
         .scan_estimators(modelpath_classic_3d, timestep=8)
         .select("modelgridindex", "Te")
         .join(lzmodel.select("modelgridindex", "vel_x_mid", "vel_y_mid"), on="modelgridindex", how="inner")
-        .filter(vel_rcyl_mid < modelmeta["vmax_cmps"], vel_rcyl_mid <= xmax_kmps * km_to_cm)
+        .filter(vel_rcyl_mid < modelmeta["vmax_cmps"], (vel_rcyl_mid / ringwidth).floor() <= lastring)
         .select(pl.col("Te").mean())
         .collect()
         .item()
     )
-    assert np.allclose(offsets, insidemean, rtol=1e-6, atol=0)
+    assert np.allclose(offsets, shownmean, rtol=1e-6, atol=0)
+
+
+@pytest.mark.parametrize(
+    ("imagekwargs", "limitname", "limit_kmps"),
+    [
+        ({"dimensionreduce": 2}, "xmax", 15000.0),
+        ({"dimensionreduce": 2}, "xmax", 20000.0),
+        # the limit is between the lower edge of a layer of cells and its centre
+        ({"slice": "xy"}, "xmax", 13000.0),
+        ({"modelpath": CLASSIC1DPATH, "timestep": "24", "classicartis": True, "dimensionreduce": 2}, "xmin", 1600.0),
+    ],
+)
+def test_image_pixels_at_the_x_limit_keep_all_their_cells(
+    tmp_path: Path, imagekwargs: dict[str, t.Any], limitname: str, limit_kmps: float
+) -> None:
+    """Each pixel that the axis shows takes all its cells, thus --xmin and --xmax do not change its value.
+
+    The image kept only the cells with a centre inside the x range. Thus a pixel at the limit lost some of its cells,
+    or all of them. A pixel of a 1D image at the limit lost its shell.
+    """
+    imagekwargs = {"plotlist": [["Te"]]} | imagekwargs
+    ((_, _, _, fullgrid),) = get_image_panel_calls(imagekwargs, tmp_path)
+    ((_, edges1, _, cutgrid),) = get_image_panel_calls(imagekwargs | {limitname: limit_kmps}, tmp_path)
+    limit_on_c = limit_kmps * km_to_cm / at.constants.C_cm_per_s
+    isshown = edges1[1:] > limit_on_c if limitname == "xmin" else edges1[:-1] < limit_on_c
+    limitcolumn = np.flatnonzero(isshown)[0 if limitname == "xmin" else -1]
+    assert edges1[limitcolumn] < limit_on_c < edges1[limitcolumn + 1]
+    assert np.isfinite(fullgrid.filled(np.nan)[:, limitcolumn]).any()
+    assert np.allclose(
+        cutgrid.filled(np.nan)[:, isshown], fullgrid.filled(np.nan)[:, isshown], rtol=1e-12, atol=0, equal_nan=True
+    )
 
 
 def test_image_of_a_1d_model_takes_the_shells_inside_the_x_range(tmp_path: Path) -> None:
-    """An image of a 1D model keeps each shell that gives a point at or beyond --xmin, before an aggregation.
+    """A 1D image keeps each shell that gives a point of a pixel column that --xmin shows, before an aggregation.
 
     The image of a 1D model applied no x range before an aggregation, thus the mean took the hidden inner shells.
     """
@@ -3143,7 +3307,13 @@ def test_image_of_a_1d_model_takes_the_shells_inside_the_x_range(tmp_path: Path)
         {"plotlist": [['pl.col("Te") - pl.col("Te").mean()']], "xmin": xmin_kmps} | imagekwargs, tmp_path
     )
     offsets = (tegrid - deviationgrid).compressed()
-    shownmean = float(np.mean(dfshells.filter(pl.col("vel_r_max") > xmin_kmps * km_to_cm)["Te"].to_numpy()))
+    # a model of 100 shells or fewer gives 200 columns of points from 0 to vmax. The axis shows a part of the column
+    # that holds xmin, and the points of that column next to z = 0 have the smallest radius
+    assert modelmeta["npts_model"] <= 100
+    pointwidth = modelmeta["vmax_cmps"] / 200
+    firstcolumn = math.floor(xmin_kmps * km_to_cm / pointwidth)
+    smallestradius = math.hypot((firstcolumn + 0.5) * pointwidth, pointwidth / 2)
+    shownmean = float(np.mean(dfshells.filter(pl.col("vel_r_max") > smallestradius)["Te"].to_numpy()))
     assert np.allclose(offsets, shownmean, rtol=1e-6, atol=0)
     assert not np.isclose(shownmean, float(np.mean(dfshells["Te"].to_numpy())), rtol=1e-6, atol=0)
 
@@ -3242,7 +3412,9 @@ def test_image_values_leave_out_a_nan_and_take_an_empty_frame() -> None:
     assert np.allclose(grid, [[1000.0, 2000.0], [3000.0, 4000.0]])
 
     estimators1d = estimators.with_columns(vel_r_min=pl.lit(0.0), vel_r_max=pl.lit(vmax_cmps))
-    (emptygrid,) = plotestimators.get_shell_values_on_rz_grid(estimators1d, panels, vmax_cmps, [999])
+    (emptygrid,) = plotestimators.get_shell_values_on_rz_grid(
+        estimators1d, panels, {"vmax_cmps": vmax_cmps, "npts_model": 1}, [999]
+    )
     assert np.isnan(emptygrid).all()
 
 
@@ -3952,6 +4124,66 @@ def test_stable_nickel_in_lower_case_reads_the_nickel_column() -> None:
     assert plan.dfseries.select("yvalue").collect().item() == pytest.approx(0.3)
 
 
+def test_a_species_with_a_suffix_takes_its_own_column(capsys: pytest.CaptureFixture[str]) -> None:
+    """A species with a suffix, e.g. Ni_otherstable, takes its own column. A suffix with no column stops the command.
+
+    The name lost its suffix, thus Ni_otherstable, Co_stable, and Fe_II gave the column of the element.
+    """
+    estimators = pl.LazyFrame({
+        "timestep": [0],
+        "twidth_days": [1.0],
+        "xvalue": [1.0],
+        "xvalue_binned": [1.0],
+        "rho": [1.0],
+        "deltavol_deltat": [1.0],
+        "mass_g": [at.constants.Msun_to_g],
+        "init_X_Co": [0.1],
+        "init_X_Ni": [0.9],
+        "init_X_Ni56": [0.8],
+        "init_X_Ni_otherstable": [0.05],
+    })
+    settings: plotestimators.SubplotSettings = {}
+    for seriestype in ("initabundances", "initmasses"):
+        (plan,) = plotestimators.get_init_abundance_plans(settings, ["Ni_otherstable"], estimators, seriestype)
+        assert plan.dfseries.select("yvalue").collect().item() == pytest.approx(0.05, rel=1e-12)
+
+    with pytest.raises(SystemExit):
+        plotestimators.get_init_abundance_plans(settings, ["Co_stable"], estimators, "initabundances")
+    assert "Co_stable" in capsys.readouterr().err
+
+
+def test_initmasses_gives_the_mass_of_the_cells_of_each_x_point(
+    tmp_path: Path, read_data_file: Callable[[Path | io.StringIO], pl.DataFrame]
+) -> None:
+    """The value of initmasses at each x point is the sum of the masses of its cells, as the axis label says.
+
+    The line gave the mean mass of one cell, with the cell masses as the weights. The initial mass does not change
+    with time, thus a range of two timesteps must not double the mass.
+    """
+    at.estimators.plot(
+        argsraw=[],
+        modelpath=modelpath_classic_3d,
+        outputfile=tmp_path,
+        timestep="8-9",
+        plotlist=[[["initmasses", ["Ni56"]]]],
+        write_data=True,
+    )
+    (tablepath,) = (path for path in tmp_path.glob("plotestimators_*.txt") if not path.stem.endswith("_summary"))
+    dfbins = read_data_file(tablepath).filter(pl.col("bin_centre"))
+
+    lzmodel, modelmeta = at.inputmodel.scan_modeldata(modelpath_classic_3d, get_elemabundances=True)
+    modelmass_ni56_msun = (
+        at.inputmodel
+        .add_derived_cols_to_modeldata(lzmodel, modelmeta=modelmeta)
+        .select((pl.col("mass_g") * pl.col("X_Ni56")).sum() / at.constants.Msun_to_g)
+        .collect()
+        .item()
+    )
+    assert dfbins.height > 1
+    # the cells that the plot leaves out, e.g. in the corners of the grid, hold no Ni56
+    assert np.isclose(dfbins["value"].to_numpy().sum(), modelmass_ni56_msun, rtol=1e-5, atol=0)
+
+
 def test_a_series_of_tellurium_is_no_electron_temperature() -> None:
     """In an ionisation plot, "Te" is tellurium. Its summary gave the unit K and the number of points at MINTEMP."""
     estimators = pl.LazyFrame({
@@ -3967,7 +4199,7 @@ def test_a_series_of_tellurium_is_no_electron_temperature() -> None:
 
 
 def test_an_archived_run_folder_keeps_a_cache_of_an_old_version(tmp_path: Path) -> None:
-    """A run folder that holds no text file must keep its cache, whatever the cache format version.
+    """A job folder that holds no text file must keep its cache, whatever the cache format version.
 
     No conversion can replace such a cache. A rejection made get_runfolder_timesteps() find no
     timesteps, thus get_runfolders() dropped the folder and the reader saw a model that holds no data.
@@ -4011,7 +4243,7 @@ def test_an_archived_run_folder_keeps_a_cache_of_an_old_version(tmp_path: Path) 
 
 @pytest.mark.parametrize("metadata", [None, {"cacheversion": "0", "textsource_mtime": "1000.0"}])
 def test_an_archived_run_folder_keeps_its_timesteps(tmp_path: Path, metadata: dict[str, str] | None) -> None:
-    """get_runfolder_timesteps() must read the cache of a run folder whose text files are incomplete.
+    """get_runfolder_timesteps() must read the cache of a job folder whose text files are incomplete.
 
     A batch of three ranks keeps the file of rank 0 alone, thus no conversion can replace the cache.
     A rejection made get_runfolder_timesteps() find no timesteps, and the folder then held no data.
@@ -4459,7 +4691,7 @@ def test_ionpoptype_changes_populations_alone(mockplot: mock.MagicMock, tmp_path
 def test_an_empty_selection_of_cells_gives_no_rows() -> None:
     """A selection of no cells, e.g. an empty -readonlymgi cone, gives no rows and no error.
 
-    The search for the caches found no rank for no cells. The scan then said that no run folder held the timestep.
+    The search for the caches found no rank for no cells. The scan then said that no job folder held the timestep.
     """
     estimators = at.scan_estimators(modelpath_classic_3d, modelgridindex=(), timestep=5).collect()
     assert estimators.is_empty()
@@ -4661,6 +4893,15 @@ def test_image_of_a_spherical_model_takes_the_cells_inside_the_x_range() -> None
     # i_r + 2 * (i_costheta + 3 * i_phi), thus the outer shell holds the odd indices
     selected = pl.DataFrame({"modelgridindex": list(range(24))}).filter(selection)["modelgridindex"].to_list()
     assert selected == list(range(1, 24, 2))
+
+    # the axis shows a part of the column of points from 9900 to 10000 km/s. Near z = 0, the points of that column
+    # are in the inner shell and the polar cell 1, which give the ring index 2. The image took only the columns with
+    # a centre inside the x range
+    args.xmin = 9980.0
+    selection = plotestimators.get_image_xrange_selection(args, modelmeta)
+    assert selection is not None
+    selected = pl.DataFrame({"modelgridindex": list(range(24))}).filter(selection)["modelgridindex"].to_list()
+    assert selected == [cellindex for cellindex in range(24) if cellindex % 6 in {1, 2, 3, 5}]
 
 
 def test_image_of_a_spherical_model_gives_each_point_the_value_of_its_cell(tmp_path: Path) -> None:
@@ -5151,9 +5392,10 @@ def test_classic_restart_repeats_its_first_timestep(
 
     estimators = read_classic_estimators(modelpath)
     assert estimators is not None
-    assert sorted(estimators) == [(timestep, mgi) for timestep in range(3) for mgi in (0, 1)]
-    assert np.isclose(estimators[1, 0]["Te"], 4000.0)
-    assert np.isclose(estimators[2, 0]["Te"], 9000.0)
+    # the classic indices 0 and 1 are cells 14 and 15, the first two cells of model.txt with matter
+    assert sorted(estimators) == [(timestep, mgi) for timestep in range(3) for mgi in (14, 15)]
+    assert np.isclose(estimators[1, 14]["Te"], 4000.0)
+    assert np.isclose(estimators[2, 14]["Te"], 9000.0)
 
 
 @mock.patch.object(mplax.Axes, "plot", side_effect=mplax.Axes.plot, autospec=True)
@@ -5769,6 +6011,105 @@ def test_averageexcitation_spreads_the_superlevel_over_the_kept_levels(monkeypat
     ].sum()
     # the ground level has an energy of zero, and the two populations are equal
     assert avgexc == pytest.approx(0.5 * (ionlevels["energy_ev"][0] + meanenergy_superlevel), rel=1e-9, abs=0.0)
+
+
+def patch_ion_levels(monkeypatch: pytest.MonkeyPatch, energies_ev: Sequence[float], g: Sequence[float]) -> None:
+    """Give Fe II of each model the levels with energies_ev and g, and let ARTIS keep all of them."""
+
+    def get_ion_levels(_modelpath: Path, _atomic_number: int, _ion_stage: int) -> pl.DataFrame:
+        return pl.DataFrame({"levelindex": range(len(energies_ev)), "energy_ev": energies_ev, "g": g})
+
+    def get_kept_level_counts(_modelpath: Path | str) -> dict[int, int | None]:
+        return {26: None}
+
+    monkeypatch.setattr(at.estimators.core, "get_ion_levels", get_ion_levels)
+    monkeypatch.setattr(at.estimators.core, "get_kept_level_counts", get_kept_level_counts)
+
+
+@pytest.mark.parametrize("excitationusestj", [None, "false", "true"])
+def test_averageexcitation_takes_the_excitation_temperature_of_artis(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], excitationusestj: str | None
+) -> None:
+    """The superlevel takes the Boltzmann factors at TJ if artisoptions.h sets LTEPOP_EXCITATION_USE_TJ = true.
+
+    The plot always took Te. A model with no such option keeps Te. The warning names no option, because plotestimators
+    has no --exctemperature option.
+    """
+    energies_ev, g = [0.0, 1.0, 2.0], [1.0, 1.0, 3.0]
+    patch_ion_levels(monkeypatch, energies_ev, g)
+    dfnltepops = pl.DataFrame({
+        "Z": 26,
+        "ion_stage": 2,
+        "timestep": 0,
+        "modelgridindex": 0,
+        "level": [0, -1],
+        "n_NLTE": [1.0, 1.0],
+    })
+
+    def read_nltepops(*_args: t.Any, **_kwargs: t.Any) -> pl.DataFrame:
+        return dfnltepops
+
+    monkeypatch.setattr(plotestimators, "read_nltepops", read_nltepops)
+    if excitationusestj is not None:
+        (tmp_path / "artisoptions.h").write_text(
+            f"constexpr bool LTEPOP_EXCITATION_USE_TJ = {excitationusestj};\n", encoding="utf-8"
+        )
+    temperatures = {"Te": 5000.0, "TJ": 20000.0}
+    estimators = pl.LazyFrame({
+        "timestep": [0],
+        "modelgridindex": [0],
+        **{column: [value] for column, value in temperatures.items()},
+        "deltavol_deltat": [1.0],
+        "nnion_Fe_II": [1.0],
+    })
+
+    capsys.readouterr()
+    temperaturecolumn = plotestimators.get_averageexcitation_temperature_column(
+        tmp_path, [["Te"], [["averageexcitation", ["Fe II"]]]]
+    )
+    assert temperaturecolumn == ("TJ" if excitationusestj == "true" else "Te")
+    settings: plotestimators.SubplotSettings = {}
+    (plan,) = plotestimators.get_average_excitation_plans(
+        settings, ["Fe II"], [0], [0], estimators, tmp_path, temperaturecolumn
+    )
+    avgexc = plan.dfseries.collect()["yvalue"].item()
+
+    superlevelfactors = np.array(g[1:]) * np.exp(
+        -(np.array(energies_ev[1:]) - energies_ev[1]) / at.constants.K_B_ev_per_K / temperatures[temperaturecolumn]
+    )
+    superlevelenergy_ev = float((np.array(energies_ev[1:]) * superlevelfactors).sum() / superlevelfactors.sum())
+    # the ground level has an energy of zero, and it holds one half of the ion
+    assert avgexc == pytest.approx(0.5 * superlevelenergy_ev, rel=1e-12, abs=0.0)
+
+    output = capsys.readouterr()
+    assert f"T_exc = {temperaturecolumn}," in output.out
+    assert ("gives no LTEPOP_EXCITATION_USE_TJ" in output.err) == (excitationusestj is None)
+    assert "--exctemperature" not in output.err
+
+
+def test_averageexcitation_of_a_high_superlevel_at_a_low_temperature_is_finite(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The Boltzmann factors took the absolute energies, thus each was zero at 10 eV and 100 K, and the mean was NaN.
+
+    The ground level holds no population, thus the superlevel holds the full ion.
+    """
+    patch_ion_levels(monkeypatch, [0.0, 10.0, 11.0], [1.0, 2.0, 2.0])
+    dfnltepops = pl.LazyFrame({
+        "Z": 26,
+        "ion_stage": 2,
+        "timestep": 0,
+        "modelgridindex": 0,
+        "level": [0, -1],
+        "n_NLTE": [0.0, 1.0],
+    })
+    dftexc = pl.LazyFrame({"timestep": [0], "modelgridindex": [0], "T_exc": [100.0]})
+    avgexc = (
+        at.estimators
+        .get_averageexcitation(modelpath, 26, 2, dftexc, dfnltepops=dfnltepops)
+        .collect()["averageexcitation"]
+        .item()
+    )
+    # the Boltzmann factor of the level at 11 eV is exp(-1 eV / k 100 K) of the factor at 10 eV, which is below 1e-50
+    assert avgexc == pytest.approx(10.0, rel=1e-12, abs=0.0)
 
 
 def test_cumulative_population_does_not_change_with_the_x_range() -> None:

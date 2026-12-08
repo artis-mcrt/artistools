@@ -520,8 +520,8 @@ def test_packets_source_index_matches_the_reader(tmp_path: Path) -> None:
 def test_packets_folder_selection_omits_a_link_to_an_absent_file(tmp_path: Path) -> None:
     """Select the folder of the text files that exist.
 
-    The reader does not read a link to an absent file. The selection counted the names. Thus an earlier run folder of
-    such links came before a later run folder with all the files. The reader then found no text file. A subfolder
+    The reader does not read a link to an absent file. The selection counted the names. Thus an earlier job folder of
+    such links came before a later job folder with all the files. The reader then found no text file. A subfolder
     that the user cannot read also stopped the selection, and so did a link into such a folder.
     """
     from artistools.packets.core import find_packets_textsources
@@ -554,7 +554,7 @@ def test_packets_reader_takes_the_text_files_of_one_run(
 ) -> None:
     """Read the packets text files of all the ranks from one folder. A cache then holds the packets of one run.
 
-    The search took the first file of each rank. A rank that the first run folder did not hold thus came from a later
+    The search took the first file of each rank. A rank that the first job folder did not hold thus came from a later
     run, and two complete sets gave no message. The packets of each run here have a different energy.
     """
     write_packets_runfolder(tmp_path, "100.slurm", 1e40)
@@ -575,7 +575,7 @@ def test_packets_reader_takes_the_text_files_of_one_run(
 def test_packets_reader_and_filter_keep_the_only_cache_of_an_earlier_run(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], write_packets_runfolder: Callable[[Path, str, float], None]
 ) -> None:
-    """Keep a packets cache with absent text files when a later run folder holds files of the same ranks.
+    """Keep a packets cache with absent text files when a later job folder holds files of the same ranks.
 
     The reader put the cache of the later run at the same path, and filterpackets removed the cache at that path.
     Thus no file then held the packets of the earlier run. The cache of the later run is now beside its text files.
@@ -625,7 +625,7 @@ def test_packets_reader_and_filter_keep_the_only_cache_of_an_earlier_run(
 def test_packets_reader_takes_the_caches_of_one_folder_for_a_model_with_no_text_files(
     tmp_path: Path, write_packets_runfolder: Callable[[Path, str, float], None]
 ) -> None:
-    """Read all the batches from one folder when a later run folder holds the cache of only some batches.
+    """Read all the batches from one folder when a later job folder holds the cache of only some batches.
 
     A read of the first batch alone wrote that cache beside the text files of the later run. With no text files, a
     read of all the batches took that cache and the cache of the earlier run for the other batch. A second read of
@@ -691,7 +691,7 @@ def test_packets_reader_with_no_text_files_takes_the_run_of_the_newest_text_file
 ) -> None:
     """Read the caches of the newest run when no text files remain, also when the folder names sort differently.
 
-    The selection took the last folder in the natural order of the paths. packets/ comes after a numbered run folder
+    The selection took the last folder in the natural order of the paths. packets/ comes after a numbered job folder
     in that order, thus the read took the earlier run. A subfolder that the user cannot read also stopped the read.
     """
     write_packets_runfolder(tmp_path, "packets", 1e40)
@@ -772,7 +772,7 @@ def test_packets_reader_keeps_the_cache_of_text_files_that_a_user_moves(
     """Read the cache of the text files after a user moves them, e.g. into packets/ for exspec.
 
     The record of a cache names the path of each text file. The reader took a move as a different run. A move into
-    packets/ stopped each read with an error, and a rename of the run folder converted the text files again.
+    packets/ stopped each read with an error, and a rename of the job folder converted the text files again.
     """
     from artistools.cache import main as cachemain
 
@@ -1924,3 +1924,36 @@ def test_a_position_in_a_spherical_grid_gets_the_cell_of_its_radius_and_angles()
     # cos(theta) = 0 is in the cell with the index 1. phi = 2 pi is the angle 0, thus it is in the first cell of phi,
     # and an angle below it is in the last cell. The centre is in the first cell of each axis
     assert cells[ncells:] == [1 + 3 * (0 + 3 * 0), 1 + 3 * (1 + 3 * 0), 1 + 3 * (1 + 3 * 3), 0, None, None]
+
+
+def test_packet_search_does_not_read_a_nested_model(tmp_path: Path) -> None:
+    """The packet search takes a job folder, but not a subfolder that holds a different model.
+
+    The search took each subfolder, thus the conversion read the packets of a copy of a model in lowres_test/.
+    """
+    from artistools.cache import has_packet_files
+    from artistools.packets.core import find_packets_runfolder_caches
+    from artistools.packets.core import find_packets_textsources
+    from artistools.packets.core import select_packets_textfolder
+
+    modelfolder = tmp_path / "model"
+    nestedmodel = modelfolder / "lowres_test"
+    jobfolder = modelfolder / "12345.slurm"
+    for folder in (nestedmodel, jobfolder):
+        folder.mkdir(parents=True)
+    for modelinput in (modelfolder / "input.txt", nestedmodel / "input.txt"):
+        modelinput.write_text("")
+    cachename = "packetsbatch00_0000_0000.out.parquet"
+    for filename in ("packets00_0000.out", cachename):
+        (nestedmodel / filename).write_text("")
+
+    assert select_packets_textfolder(modelfolder, 1, virtual=False, folderlistings={}) == (None, {})
+    assert not find_packets_runfolder_caches(modelfolder, cachename, {})
+    assert not has_packet_files(modelfolder, virtual=False)
+
+    (jobfolder / "packets00_0000.out").write_text("")
+    textfolder, _ = select_packets_textfolder(modelfolder, 1, virtual=False, folderlistings={})
+    assert textfolder == jobfolder
+    found = find_packets_textsources(textfolder, ["packets00_0000.out"])
+    assert Path(found["packets00_0000.out"].path) == jobfolder / "packets00_0000.out"
+    assert has_packet_files(modelfolder, virtual=False)

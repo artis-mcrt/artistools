@@ -95,9 +95,18 @@ def savgol_coeffs(window_length: int, polyorder: int) -> npt.NDArray[np.float64]
 
 
 def moving_average_filter(ylist: npt.ArrayLike, n: int) -> npt.NDArray[np.float64]:
-    """Return the moving average over n points. The edge values repeat to fill the windows at the ends."""
-    arr_padded = np.pad(ylist, (n // 2, n - 1 - n // 2), mode="edge")
-    return np.asarray(np.convolve(arr_padded, np.ones((n,)) / n, mode="valid"), dtype=np.float64)
+    """Return the moving average over n points. The edge values repeat to fill the windows at the ends.
+
+    For an even n, the window holds n + 1 points. The two end points have the weight 1/(2n), and the other points
+    have the weight 1/n. Thus the centre of the window is on a point, and the filter does not move a peak by half a
+    bin. For an odd n, each of the n points has the weight 1/n.
+    """
+    halfwidth = n // 2
+    weights = np.full(2 * halfwidth + 1, 1.0 / n)
+    if n % 2 == 0:
+        weights[[0, -1]] = 0.5 / n
+    arr_padded = np.pad(ylist, halfwidth, mode="edge")
+    return np.asarray(np.convolve(arr_padded, weights, mode="valid"), dtype=np.float64)
 
 
 def savgol_filter(ylist: npt.ArrayLike, window_length: int, polyorder: int) -> npt.NDArray[np.float64]:
@@ -249,11 +258,13 @@ def parallel_map[IterableType, ResultType](
     fn: Callable[[IterableType], ResultType],
     *iterables: Iterable[IterableType],
     chunksize: int = 1,
+    max_workers: int | None = None,
     **progresskwargs: t.Any,
 ) -> list[ResultType]:
     """Execute a parallel map with a progress bar, with threads on a free-threaded build and processes otherwise.
 
-    The progress bar takes the keyword arguments other than chunksize, e.g. desc and unit.
+    max_workers limits the number of workers, and None gives the default of the pool. The progress bar takes the
+    other keyword arguments, e.g. desc and unit.
     """
     from concurrent.futures import ProcessPoolExecutor  # ruff:ignore[banned-api]
     from concurrent.futures import ThreadPoolExecutor
@@ -270,10 +281,13 @@ def parallel_map[IterableType, ResultType](
         # well. Spawn is also needed because forking a process that already has polars threads is
         # unsafe. The context applies to this pool alone, and the default of the process stays
         executor = ProcessPoolExecutor(
-            mp_context=mp.get_context("spawn"), initializer=progressclass.set_lock, initargs=(progressclass.get_lock(),)
+            max_workers=max_workers,
+            mp_context=mp.get_context("spawn"),
+            initializer=progressclass.set_lock,
+            initargs=(progressclass.get_lock(),),
         )
     else:
-        executor = ThreadPoolExecutor()
+        executor = ThreadPoolExecutor(max_workers=max_workers)
 
     progresskwargs.setdefault("total", min(length_hint(iterable) for iterable in iterables))
     # the progress bar counts each result in this thread. The done callbacks of tqdm 4.70 process_map count a chunk

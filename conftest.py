@@ -140,9 +140,9 @@ def copy_model_inputs() -> "Callable[[Path, Path, Sequence[str]], None]":
 
 @pytest.fixture
 def write_packets_runfolder() -> "Callable[[Path, str, float], None]":
-    """Return a function that writes the packets text files of two ranks into a run folder.
+    """Return a function that writes the packets text files of two ranks into a job folder.
 
-    The caller gives the model folder, the name of the run folder, and the e_rf value of each packet. A different
+    The caller gives the model folder, the name of the job folder, and the e_rf value of each packet. A different
     value for each run shows which run a cache holds. The function also copies an input.txt of two ranks to a model
     folder that has none.
     """
@@ -271,6 +271,38 @@ def write_trajectory_archive() -> "Callable[[Path, int, dict[str, str], str], Pa
         return archivepath
 
     return write_trajectory_archive
+
+
+@pytest.fixture
+def write_log_archive() -> "Callable[[Path, dict[str, str]], None]":
+    """Return a function that writes a log archive as tar_rm_logs.sh does, with the text of each log.
+
+    A name of a log is relative to the model folder, e.g. job_from_ts0000/output_1-0.txt. A name that ends with .zst
+    gets the zstd data of its text, because exspec-after.sh compresses a large log first.
+    """
+    import io
+    import tarfile
+
+    from artistools.misc import get_decompress_open
+    from artistools.misc import write_zstd_lines
+
+    def write_log_archive(archivepath: Path, logtexts: dict[str, str]) -> None:
+        tarbytes = io.BytesIO()
+        with tarfile.open(fileobj=tarbytes, mode="w") as archive:
+            for logname, logtext in logtexts.items():
+                memberbytes = io.BytesIO()
+                if logname.endswith(".zst"):
+                    write_zstd_lines(memberbytes, logtext.splitlines())
+                else:
+                    memberbytes.write(logtext.encode("utf-8"))
+                tarinfo = tarfile.TarInfo(name=f"./{logname}")
+                tarinfo.size = memberbytes.tell()
+                memberbytes.seek(0)
+                archive.addfile(tarinfo, memberbytes)
+        with get_decompress_open(".zst")(archivepath, "wb") as farchive:
+            farchive.write(tarbytes.getvalue())
+
+    return write_log_archive
 
 
 @pytest.fixture
