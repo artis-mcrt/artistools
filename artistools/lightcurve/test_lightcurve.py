@@ -321,6 +321,138 @@ def test_band_magnitude_selection_and_colour() -> None:
     ])
 
 
+@pytest.mark.parametrize("plotinvalidpart", [False, True])
+def test_band_and_colour_light_curves_take_the_valid_range(
+    tmp_path: Path, plotinvalidpart: bool, read_data_file: Callable[[Path], pl.DataFrame]
+) -> None:
+    """The band light curves and the colour evolution take the valid range of the arrival times, as the luminosity does.
+
+    The bands and the colours took each time of spec.out. Thus they showed a false rise and a false fall of several
+    magnitudes at the ends of the simulation. The peak summary and the table also held these times. With
+    --plotinvalidpart, the bands and the colours still take each time of spec.out.
+    """
+    midtimes = at.get_timestep_times(modelpath, loc="mid")
+    _, validstart_days, validend_days = at.misc.get_escaped_arrivalrange(modelpath)
+    assert validstart_days is not None
+    assert validend_days is not None
+    validtimes = [time for time in midtimes if validstart_days <= time <= validend_days]
+    # the times outside the valid range must exist, or the test shows nothing
+    assert midtimes[0] < validtimes[0]
+    assert validtimes[-1] < midtimes[-1]
+
+    at.lightcurve.plot(
+        argsraw=[],
+        modelpath=[modelpath],
+        filter=["bol", "V"],
+        plotinvalidpart=plotinvalidpart,
+        write_data=True,
+        outputfile=tmp_path / "band.pdf",
+    )
+    at.lightcurve.plot(
+        argsraw=[],
+        modelpath=[modelpath],
+        colour_evolution=["B-V"],
+        plotinvalidpart=plotinvalidpart,
+        write_data=True,
+        outputfile=tmp_path / "colour.pdf",
+    )
+
+    dfband = read_data_file(tmp_path / "band.txt")
+    dfsummary = read_data_file(tmp_path / "band_summary.txt")
+    dfcolour = read_data_file(tmp_path / "colour.txt")
+    # spec.out gives the times with three decimals, thus the comparisons take rtol=1e-5
+    for band in ("bol", "V"):
+        bandtimes = dfband.filter(pl.col("band") == band)["time_days"].to_list()
+        if plotinvalidpart:
+            assert np.isclose(bandtimes[0], midtimes[0], rtol=1e-5)
+        else:
+            assert np.allclose(bandtimes, validtimes, rtol=1e-5)
+    if plotinvalidpart:
+        assert np.isclose(dfcolour["time_days"].to_numpy().min(), midtimes[0], rtol=1e-5)
+    else:
+        assert (dfsummary["point_count"] == len(validtimes)).all()
+        assert np.isclose(dfsummary["time_min_days"].to_numpy().min(), validtimes[0], rtol=1e-5)
+        assert np.isclose(dfsummary["time_max_days"].to_numpy().max(), validtimes[-1], rtol=1e-5)
+        assert np.allclose(dfcolour["time_days"].to_list(), validtimes, rtol=1e-5)
+
+
+def test_band_light_curves_of_a_valid_range_with_no_time_give_no_point(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], read_data_file: Callable[[Path], pl.DataFrame]
+) -> None:
+    """A valid range that holds no time gives no point and a warning, as on the plot of the luminosity.
+
+    The filter of -filtermovingavg takes no empty curve, thus the plot leaves out the filter. The fit of the peak needs
+    a point, thus it stops with a message that names --plotinvalidpart.
+    """
+    commonoptions: dict[str, t.Any] = {"argsraw": [], "modelpath": [modelpath], "write_data": True}
+    with mock.patch.object(at.lightcurve.core, "get_escaped_arrivalrange", return_value=(99, None, None)):
+        at.lightcurve.plot(filter=["B"], filtermovingavg=3, outputfile=tmp_path / "band.pdf", **commonoptions)
+        at.lightcurve.plot(
+            colour_evolution=["B-V"], filtermovingavg=3, outputfile=tmp_path / "colour.pdf", **commonoptions
+        )
+        assert "have no time in the valid range" in capsys.readouterr().err
+        with pytest.raises(ValueError, match="no point in the valid range") as excinfo:
+            at.lightcurve.plot(
+                filter=["B"],
+                timemin=250.0,
+                timemax=300.0,
+                save_viewing_angle_peakmag_risetime_delta_m15_to_file=True,
+                outputfile=tmp_path,
+                **commonoptions,
+            )
+
+    assert "--plotinvalidpart" in "".join(at.misc.get_help_notes(excinfo.value))
+    assert read_data_file(tmp_path / "band_summary.txt")["point_count"].to_list() == [0]
+
+    # the valid range ends at 333.82 d, and no time of spec.out is between 333.5 d and that end
+    at.lightcurve.plot(
+        filter=["V"], filtermovingavg=3, timemin=333.5, outputfile=tmp_path / "clip.pdf", **commonoptions
+    )
+    assert "have no time in the valid range" in capsys.readouterr().err
+    assert read_data_file(tmp_path / "clip_summary.txt")["point_count"].to_list() == [0]
+    for tablename in ("band", "colour"):
+        assert not (tmp_path / f"{tablename}.txt").is_file() or read_data_file(tmp_path / f"{tablename}.txt").is_empty()
+
+
+@pytest.mark.parametrize("bands", [["B"], []])
+def test_viewing_angle_fit_takes_the_valid_range(tmp_path: Path, bands: list[str]) -> None:
+    """The fit of the peak takes the times from --timemin to --timemax inside the valid range of the arrival times.
+
+    The fit of a band and the fit of light_curve.out took each time from --timemin to --timemax. Thus they fitted the
+    false rise before the valid range.
+    """
+    _, validstart_days, _ = at.misc.get_escaped_arrivalrange(modelpath)
+    assert validstart_days is not None
+    timemin = 250.0
+    # the times before the valid range must be in the range of the fit, or the test shows nothing
+    assert at.get_timestep_times(modelpath, loc="mid")[0] < validstart_days
+    assert timemin < validstart_days
+
+    fittedtimes: list[list[float]] = []
+
+    def fit_that_keeps_the_magnitudes(
+        time: Sequence[float], magnitude: npt.NDArray[np.floating]
+    ) -> tuple[npt.NDArray[np.floating], npt.NDArray[np.float64]]:
+        fittedtimes.append(list(time))
+        return magnitude, np.asarray(time, dtype=np.float64)
+
+    with mock.patch.object(viewingangleanalysis, "lightcurve_polyfit", side_effect=fit_that_keeps_the_magnitudes):
+        at.lightcurve.plot(
+            argsraw=[],
+            modelpath=[modelpath],
+            filter=bands,
+            timemin=timemin,
+            timemax=300.0,
+            save_viewing_angle_peakmag_risetime_delta_m15_to_file=True,
+            outputfile=tmp_path,
+        )
+
+    assert fittedtimes
+    for times in fittedtimes:
+        assert min(times) >= validstart_days
+        assert max(times) <= 300.0
+
+
 def test_band_lightcurve_peakmag_risetime_plot(tmp_path: Path) -> None:
     """The export writes one file for each band, with the fit values of the angle average and delta m40."""
     at.lightcurve.plot(
@@ -593,13 +725,16 @@ def test_colour_evolution_plot_single_dirbin_colour(mockplot: mock.MagicMock, tm
 
 @mock.patch.object(mplax.Axes, "plot", side_effect=mplax.Axes.plot, autospec=True)
 def test_colour_evolution_subplots(mockplot: mock.MagicMock, tmp_path: Path) -> None:
-    """Two colours give two panels, and each panel takes the colour of its pair of bands."""
+    """Two colours give two panels, and each panel takes the colour of its pair of bands in the valid range."""
     at.lightcurve.plot(argsraw=[], modelpath=modelpath, colour_evolution=["U-B", "B-V"], outputfile=tmp_path)
 
     assert (tmp_path / "plotcolorevolutionU-B_B-V.pdf").is_file()
     assert len(mockplot.call_args_list) == 2
     assert mockplot.call_args_list[0].args[0] is not mockplot.call_args_list[1].args[0]
-    bandmags = at.lightcurve.generate_band_lightcurve_data(modelpath, ["U", "B", "V"])
+    _, validstart_days, validend_days = at.misc.get_escaped_arrivalrange(modelpath)
+    bandmags = at.lightcurve.generate_band_lightcurve_data(
+        modelpath, ["U", "B", "V"], timemin=validstart_days, timemax=validend_days
+    )
     for callargs, bands in zip(mockplot.call_args_list, (["U", "B"], ["B", "V"]), strict=True):
         _, expectedcolours = at.lightcurve.get_colour_delta_mag(bandmags, bands)
         assert np.allclose(callargs.args[2], expectedcolours)
@@ -2620,17 +2755,69 @@ def test_average_of_a_light_curve_with_more_direction_bins_stops(tmp_path: Path)
         at.lightcurve.scan_lightcurve(lcpath, directionresolved=True, average_over_phi=True)
 
 
-def test_named_light_curve_file_must_agree_with_the_direction_bins(tmp_path: Path) -> None:
-    """A user can name light_curve_res.out with no -plotviewingangle. The command then stops with a message.
+@pytest.mark.parametrize(
+    ("filename", "options", "selectedfilename", "helptext"),
+    [
+        ("light_curve_res.out", {}, "light_curve.out", "Give --plotviewingangle with light_curve_res.out"),
+        ("light_curve.out", {"gamma": True}, "gamma_light_curve.out", "Give no --gamma with light_curve.out"),
+        ("gamma_light_curve.out", {}, "light_curve.out", "Give --gamma with gamma_light_curve.out"),
+        (
+            "light_curve.out",
+            {"plotviewingangle": [0]},
+            "light_curve_res.out",
+            "Give no --plotviewingangle with light_curve.out",
+        ),
+    ],
+)
+def test_named_light_curve_file_must_agree_with_the_options(
+    tmp_path: Path, filename: str, options: dict[str, t.Any], selectedfilename: str, helptext: str
+) -> None:
+    """A model path can name a light curve file. If the options select a different file, the command stops.
 
-    The command read the 100 tables of the file as one table of the angle average, and plotted half of them.
-    read_artis_lightcurve raises ValueError and not SystemExit, because a script can call it.
+    The reader opened the named file, and the options gave the type of the light curve. Thus light_curve.out --gamma
+    drew the UVOIR light curve with the gamma-ray label, and light_curve.out --plotviewingangle 0 drew the angle
+    average as direction bin 0. read_artis_lightcurve raises ValueError and not SystemExit, because a script can
+    call it.
     """
-    with pytest.raises(ValueError, match="direction-resolved light curve") as excinfo:
+    with pytest.raises(
+        ValueError, match=re.escape(f"names {filename}, and the options select {selectedfilename}")
+    ) as excinfo:
         at.lightcurve.plot(
-            argsraw=[], modelpath=[modelpath_classic_3d / "light_curve_res.out"], outputfile=tmp_path / "lc.pdf"
+            argsraw=[], modelpath=[modelpath_classic_3d / filename], outputfile=tmp_path / "lc.pdf", **options
         )
-    assert "--plotviewingangle" in "".join(at.misc.get_help_notes(excinfo.value))
+    assert helptext in "".join(at.misc.get_help_notes(excinfo.value))
+
+
+def test_named_compressed_light_curve_file_takes_the_name_without_the_extension(
+    tmp_path: Path,
+    copy_model_inputs: Callable[[Path, Path, Sequence[str]], None],
+    read_data_file: Callable[[Path], pl.DataFrame],
+) -> None:
+    """The check of a named light curve file compares the names without the compression extension.
+
+    light_curve.out.xz --gamma must stop, and gamma_light_curve.out.xz --gamma must give the gamma-ray light curve of
+    the model folder. The reader gave the UVOIR light curve with the gamma-ray label for light_curve.out.xz --gamma.
+    """
+    modelfolder = tmp_path / "model"
+    modelfolder.mkdir()
+    copy_model_inputs(modelpath_classic_3d, modelfolder, ["deposition.out"])
+    for filename in ("light_curve.out", "gamma_light_curve.out"):
+        (modelfolder / f"{filename}.xz").write_bytes(lzma.compress((modelpath_classic_3d / filename).read_bytes()))
+
+    with pytest.raises(
+        ValueError, match=re.escape("names light_curve.out.xz, and the options select gamma_light_curve.out")
+    ):
+        at.lightcurve.plot(
+            argsraw=[], modelpath=[modelfolder / "light_curve.out.xz"], gamma=True, outputfile=tmp_path / "rpkt.pdf"
+        )
+
+    for name, path in (("named", modelfolder / "gamma_light_curve.out.xz"), ("folder", modelpath_classic_3d)):
+        at.lightcurve.plot(
+            argsraw=[], modelpath=[path], gamma=True, write_data=True, outputfile=tmp_path / f"{name}.pdf"
+        )
+    namedcurve, foldercurve = (read_data_file(tmp_path / f"{name}.txt") for name in ("named", "folder"))
+    assert namedcurve.height > 10
+    assert np.allclose(namedcurve["luminosity_erg/s"], foldercurve["luminosity_erg/s"], rtol=1e-12, atol=0.0)
 
 
 def test_colour_at_peak_stops_before_the_fits_without_the_phillips_data(
@@ -3227,6 +3414,22 @@ def test_band_outside_a_virtual_packet_spectrum_gives_a_warning(capsys: pytest.C
     assert "the uvw1 filter" in stderr
 
 
+def test_virtual_packet_bands_of_a_range_with_no_bin_centre_are_empty() -> None:
+    """A time range between two bin centres gives empty bands, as for the other spectra.
+
+    The valid range of the arrival times can give such a range. The virtual packet observers raised ValueError, thus
+    one model stopped the plot of all the models.
+    """
+    from artistools.lightcurve.core import generate_band_lightcurve_data
+
+    vspecpolmodel = at.get_path("testdata") / "vspecpolmodel"
+    # the bin centres near this range are 10.102 and 11.373 days, and both are inside the window of vpkt.txt
+    bandmags = generate_band_lightcurve_data(
+        vspecpolmodel, ["bol", "B"], dirbin=0, vpkt_observers=True, timemin=10.5, timemax=11.0
+    )
+    assert bandmags == {"bol": [], "B": []}
+
+
 def test_band_light_curve_of_a_model_with_only_specpol_out() -> None:
     """A model with POL_ON can hold specpol.out and no spec.out. Its Stokes I spectrum gives the angle average.
 
@@ -3449,7 +3652,11 @@ def run_colour_at_peak_plot(folder: Path, bands: list[str], dirbins: Sequence[in
     times_days = [5.0 + 0.1 * timeindex for timeindex in range(101)]
 
     def get_band_magnitudes_of_dirbin(
-        _modelpath: Path, filternames: Sequence[str], dirbin: int, _args: argparse.Namespace
+        _modelpath: Path,
+        filternames: Sequence[str],
+        dirbin: int,
+        _args: argparse.Namespace,
+        _timerange_days: tuple[float | None, float | None],
     ) -> dict[str, list[tuple[float, float]]]:
         return {
             band: [(time_days, -18.0 - 0.01 * dirbin + 0.001 * time_days) for time_days in times_days]

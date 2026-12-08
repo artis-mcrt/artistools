@@ -645,10 +645,38 @@ def draw_subplot(
     finish_subplot(ax, args, settings)
 
 
+def get_mass_of_each_x_point(estimators: pl.LazyFrame, cellmass: pl.Expr) -> pl.LazyFrame:
+    """Return the series of the mass of each x point, which is the sum of the masses of its cells.
+
+    Each sum takes the cells with a finite mass in one timestep. The value of the x point is the mean of these sums
+    over its timesteps, with the duration of each timestep as the weight. A sum over the timesteps adds the same cells
+    again, e.g. a velocity bin holds each of its cells at every timestep.
+    """
+    edgeexprs = (
+        [pl.col("xbin_lower").min(), pl.col("xbin_upper").max()]
+        if "xbin_lower" in estimators.collect_schema().names()
+        else []
+    )
+    hasmass = cellmass.cast(pl.Float64).is_finite().fill_null(value=False)
+    return (
+        estimators
+        .group_by("xvalue_binned", "timestep")
+        .agg(*edgeexprs, pl.col("twidth_days").first(), timestepmass=cellmass.filter(hasmass).sum())
+        .group_by("xvalue_binned")
+        .agg(*edgeexprs, yvalue=(pl.col("timestepmass") * pl.col("twidth_days")).sum() / pl.col("twidth_days").sum())
+        .with_columns(xvalue=pl.col("xvalue_binned"), celltsweight=pl.lit(1.0))
+        .sort("xvalue_binned")
+    )
+
+
 def get_init_abundance_plans(
     settings: SubplotSettings, specieslist: list[str], estimators: pl.LazyFrame, seriestype: str, **plotkwargs: t.Any
 ) -> list[SeriesPlan]:
-    """Return the series of the initial abundance or mass of each species in specieslist."""
+    """Return the series of the initial abundance or mass of each species in specieslist.
+
+    A species is an element (e.g. Ni), a nuclide (e.g. Ni56), or a column of the model (e.g. Ni_otherstable). A model
+    of format version 2 can hold Ni_otherstable. get_mass_of_each_x_point gives the value of each x point of initmasses.
+    """
     if seriestype == "initmasses":
         estimators = estimators.with_columns(
             (pl.col(massfraccol) * pl.col("mass_g") / Msun_to_g).alias(
@@ -659,6 +687,10 @@ def get_init_abundance_plans(
         )
         settings["ylabel"] = r"Initial mass per x point [M$_\odot$]"
         valuetype = "init_mass_"
+        print_detail(
+            "The value of initmasses at each x point is the sum of the initial masses of its cells. For a range of"
+            " timesteps, the value is the mean of these sums, with the duration of each timestep as the weight"
+        )
     else:
         assert seriestype == "initabundances"
         settings["ylim"] = (1e-20, 1.0)
@@ -692,14 +724,29 @@ def get_init_abundance_plans(
             # symbol. An isotope with no column must not take the column of its element under the label of the isotope
             massnumber = "".join(char for char in speciesstr if char.isdigit())
             speciescolumn = f"{valuetype}{elsymbol}{massnumber}"
-            if speciescolumn not in columnnames:
+            suffix = speciesstr.partition("_")[2]
+            if f"{valuetype}{speciesstr}" in columnnames:
+                speciescolumn = f"{valuetype}{speciesstr}"
+            elif suffix and not suffix.isdigit():
+                # the column of the element without the suffix holds a different quantity, e.g. all the nickel
+                exit_with_error(
+                    f"artistools cannot plot {seriestype} for '{speciesstr}', because the model holds no column"
+                    f" init_X_{speciesstr}",
+                    "Give an element (e.g. Ni), a nuclide (e.g. Ni56), or a column of the model (e.g. Ni_otherstable)."
+                    " A model of format version 2 can hold Ni_otherstable",
+                )
+            elif speciescolumn not in columnnames:
                 print_warning(
                     f"artistools cannot plot {seriestype} for {speciesstr}, because the model holds no {speciescolumn}"
                 )
                 continue
             expr_yvalue = pl.col(speciescolumn)
 
-        series = estimators.with_columns(celltsweight=pl.col("rho") * pl.col("deltavol_deltat"), yvalue=expr_yvalue)
+        series = (
+            get_mass_of_each_x_point(estimators, expr_yvalue)
+            if seriestype == "initmasses"
+            else estimators.with_columns(celltsweight=pl.col("rho") * pl.col("deltavol_deltat"), yvalue=expr_yvalue)
+        )
 
         # each species takes its own copy of the arguments. A shared copy gave the dashed style of
         # Ni56 to every species after it. The caller still sets the style of every species
@@ -712,7 +759,11 @@ def get_init_abundance_plans(
                 dfseries=series,
                 plotkwargs=speciesplotkwargs,
                 seriesname=speciesstr,
-                weightname="cell mass times time step duration",
+                weightname=(
+                    "equal weights for each x point"
+                    if seriestype == "initmasses"
+                    else "cell mass times time step duration"
+                ),
             )
         )
 
@@ -2417,8 +2468,23 @@ def get_panel_means(panels: Sequence[ImagePanel]) -> list[pl.Expr]:
     return means
 
 
+def get_shell_image_point_radii_cmps(modelmeta: dict[str, t.Any]) -> "npt.NDArray[np.float64]":
+    """Return the radius [cm/s] of each point of the image of a 1D model, with one row for each value of z.
+
+    The points have equal steps from 0 to vmax on the cylindrical radius and from -vmax to vmax on z. The model gives
+    the count of the points, thus a selection of the shells, e.g. --xmin, does not move the points.
+    """
+    vmax_cmps = float(modelmeta["vmax_cmps"])
+    # two points across the thinnest shell of a model with equal shells, and 200 for a smooth circle
+    nradialpoints = max(200, 2 * int(modelmeta["npts_model"]))
+    pointwidth = vmax_cmps / nradialpoints
+    vel_rcyl = (np.arange(nradialpoints) + 0.5) * pointwidth
+    vel_z = (np.arange(2 * nradialpoints) + 0.5) * pointwidth - vmax_cmps
+    return np.hypot(vel_rcyl, vel_z[:, np.newaxis])
+
+
 def get_shell_values_on_rz_grid(
-    estimators: pl.LazyFrame, panels: Sequence[ImagePanel], vmax_cmps: float, timesteps: Collection[int]
+    estimators: pl.LazyFrame, panels: Sequence[ImagePanel], modelmeta: dict[str, t.Any], timesteps: Collection[int]
 ) -> "list[npt.NDArray[np.float64]]":
     """Return the grid of values of each panel for a 1D model, which gives each point the value of its shell."""
     shellquery = (
@@ -2429,12 +2495,7 @@ def get_shell_values_on_rz_grid(
         .sort("vel_r_min")
     )
     dfshells = shellquery.collect()
-    # two points across the thinnest shell of a model with equal shells, and 200 for a smooth circle
-    nradialpoints = max(200, 2 * dfshells.height)
-    pointwidth = vmax_cmps / nradialpoints
-    vel_rcyl = (np.arange(nradialpoints) + 0.5) * pointwidth
-    vel_z = (np.arange(2 * nradialpoints) + 0.5) * pointwidth - vmax_cmps
-    pointradius = np.hypot(vel_rcyl, vel_z[:, np.newaxis])
+    pointradius = get_shell_image_point_radii_cmps(modelmeta)
     if dfshells.is_empty():
         # a timestep of a set of frames can have no estimators, and its frame stays empty
         return [np.full(pointradius.shape, np.nan) for _ in panels]
@@ -2496,6 +2557,59 @@ def get_spherical_image_values(
     return grids, (plotaxes[0], plotaxes[1])
 
 
+def get_image_layer_index_expr(axisname: str, modelmeta: dict[str, t.Any]) -> pl.Expr:
+    """Return the index of the layer of each cell on an axis of a grid with straight edges, from -vmax to vmax.
+
+    A mirrored 2D model holds the cells with z >= 0, and each cell also fills its mirror cell. Thus its z layers start
+    after the layers of the mirror cells.
+    """
+    vmax_cmps = float(modelmeta["vmax_cmps"])
+    ncells = int(modelmeta[f"ncoordgrid{axisname}"])
+    if axisname == "z" and has_mirror_plane(modelmeta) and modelmeta["dimensions"] == 2:
+        return ncells + (pl.col("vel_z_mid") / (vmax_cmps / ncells)).floor().cast(pl.Int32)
+    return ((pl.col(f"vel_{axisname}_mid") + vmax_cmps) / (2.0 * vmax_cmps / ncells)).floor().cast(pl.Int32)
+
+
+def get_image_column_index_expr(modelmeta: dict[str, t.Any], sliceaxis: str | None) -> tuple[pl.Expr, int]:
+    """Return the index of the pixel column of each cell of a grid with straight edges, and the count of the columns.
+
+    With no sliceaxis, a pixel column is one ring of cylindrical radius, and the rings go from 0 to vmax. With a
+    sliceaxis, a pixel column is a layer of the first axis of the plane. get_image_column_edges_on_c gives the edges
+    of the pixel columns.
+    """
+    if sliceaxis is not None:
+        plotaxis1 = next(axisname for axisname in "xyz" if axisname != sliceaxis)
+        return get_image_layer_index_expr(plotaxis1, modelmeta), int(modelmeta[f"ncoordgrid{plotaxis1}"])
+    vmax_cmps = float(modelmeta["vmax_cmps"])
+    is3d = modelmeta["dimensions"] == 3
+    ncolumns = int(modelmeta["ncoordgridx"]) // 2 if is3d else int(modelmeta["ncoordgridrcyl"])
+    vel_rcyl_mid = (pl.col("vel_x_mid") ** 2 + pl.col("vel_y_mid") ** 2).sqrt() if is3d else pl.col("vel_rcyl_mid")
+    return (vel_rcyl_mid / (vmax_cmps / ncolumns)).floor().cast(pl.Int32), ncolumns
+
+
+def get_image_column_edges_on_c(vmax_cmps: float, ncolumns: int, *, isplane: bool) -> "npt.NDArray[np.float64]":
+    """Return the edges of the pixels on one axis of an image, in units of c.
+
+    The axis of the cylindrical radius goes from 0 to vmax. Each other axis goes from -vmax to vmax.
+    """
+    vmax_on_c = vmax_cmps / C_cm_per_s
+    return np.linspace(-vmax_on_c if isplane else 0.0, vmax_on_c, ncolumns + 1)
+
+
+def get_columns_in_xrange(
+    columnedges_on_c: "npt.NDArray[np.float64]", args: argparse.Namespace
+) -> "npt.NDArray[np.bool_]":
+    """Return True for each pixel column of an image that has a part inside --xmin and --xmax.
+
+    The axis shows a part of the pixel column that holds a limit. Thus the image keeps all the cells of that pixel
+    column.
+    """
+    xmin_on_c, xmax_on_c = get_image_xlimits_on_c(args)
+    return (columnedges_on_c[1:] > (-np.inf if xmin_on_c is None else xmin_on_c)) & (
+        columnedges_on_c[:-1] < (np.inf if xmax_on_c is None else xmax_on_c)
+    )
+
+
 def get_image_values(
     estimators: pl.LazyFrame,
     panels: Sequence[ImagePanel],
@@ -2521,37 +2635,24 @@ def get_image_values(
     get_spherical_image_values gives its grid. slicevelocity_cmps is the position of the plane of such a model on
     the sliceaxis.
     """
-    vmax_cmps = float(modelmeta["vmax_cmps"])
     if get_model_coordinates(modelmeta) in SPHERICAL_EDGE_COORDINATES:
         return get_spherical_image_values(estimators, panels, modelmeta, sliceaxis, slicevelocity_cmps, timesteps)
     if modelmeta["dimensions"] == 1:
-        return get_shell_values_on_rz_grid(estimators, panels, vmax_cmps, timesteps), ("rcyl", "z")
+        return get_shell_values_on_rz_grid(estimators, panels, modelmeta, timesteps), ("rcyl", "z")
 
-    # A mirrored model holds the cells with z >= 0, and each cell also fills its mirror cell. The image has the rows
-    # of both halves, and the rows with z < 0 copy the rows of their mirror cells
+    # the image of a mirrored model has the rows of both halves, and the rows with z < 0 copy the rows of their mirror
+    # cells
     ismirrored = has_mirror_plane(modelmeta) and modelmeta["dimensions"] == 2
-
-    def cellindex(axisname: str) -> pl.Expr:
-        ncells = int(modelmeta[f"ncoordgrid{axisname}"])
-        if ismirrored and axisname == "z":
-            return ncells + (pl.col("vel_z_mid") / (vmax_cmps / ncells)).floor().cast(pl.Int32)
-        return ((pl.col(f"vel_{axisname}_mid") + vmax_cmps) / (2.0 * vmax_cmps / ncells)).floor().cast(pl.Int32)
-
     if sliceaxis is None:
         plotaxis1, plotaxis2 = "rcyl", "z"
-        is3d = modelmeta["dimensions"] == 3
-        ncells1 = int(modelmeta["ncoordgridx"]) // 2 if is3d else int(modelmeta["ncoordgridrcyl"])
-        vel_rcyl_mid = (pl.col("vel_x_mid") ** 2 + pl.col("vel_y_mid") ** 2).sqrt() if is3d else pl.col("vel_rcyl_mid")
-        cellindex1 = (vel_rcyl_mid / (vmax_cmps / ncells1)).floor().cast(pl.Int32)
     else:
         plotaxis1, plotaxis2 = (axisname for axisname in "xyz" if axisname != sliceaxis)
-        ncells1 = int(modelmeta[f"ncoordgrid{plotaxis1}"])
-        cellindex1 = cellindex(plotaxis1)
+    cellindex1, ncells1 = get_image_column_index_expr(modelmeta, sliceaxis)
 
     cellquery = (
         estimators
         .filter(pl.col("timestep").is_in(list(timesteps)))
-        .with_columns(cellindex1=cellindex1, cellindex2=cellindex(plotaxis2))
+        .with_columns(cellindex1=cellindex1, cellindex2=get_image_layer_index_expr(plotaxis2, modelmeta))
         # a cell in a corner of the cube lies outside the largest cylinder
         .filter(pl.col("cellindex1") < ncells1)
         .group_by("cellindex1", "cellindex2")
@@ -2609,44 +2710,42 @@ def get_colour_norm(panel: PanelStyle, grid: "npt.NDArray[np.float64]") -> mc.No
 
 
 def get_image_xrange_selection(args: argparse.Namespace, modelmeta: dict[str, t.Any]) -> pl.Expr | None:
-    """Return the selection of the cells that the image shows inside --xmin and --xmax, or None with no x range.
+    """Return the selection of the cells of the pixels that the image shows inside --xmin and --xmax.
 
-    A line keeps the rows inside the x range before it evaluates an expression, and an image does the same. Thus an
-    aggregation, e.g. pl.col("Te").mean(), takes the same cells. A cell of a grid with straight edges takes the centre
-    of the cell on the horizontal axis of the image. The other models take each cell that gives a point of the image
-    inside the x range.
+    The function returns None if the user gives no --xmin and no --xmax. A line keeps the rows inside the x range before
+    it evaluates an expression, and an image does the same. Thus an aggregation, e.g. pl.col("Te").mean(), takes the
+    cells of the pixels that the image shows. The axis shows a part of each pixel column at a limit. Thus that pixel
+    column keeps all of its cells, and its pixels keep their values. The pixel columns have the edges of
+    get_image_column_edges_on_c, and get_columns_in_xrange gives the rule.
     """
-    xmin_on_c, xmax_on_c = get_image_xlimits_on_c(args)
-    if xmin_on_c is None and xmax_on_c is None:
+    if args.xmin is None and args.xmax is None:
         return None
     vmax_cmps = float(modelmeta["vmax_cmps"])
-    xmin_cmps = -math.inf if xmin_on_c is None else xmin_on_c * C_cm_per_s
-    xmax_cmps = math.inf if xmax_on_c is None else xmax_on_c * C_cm_per_s
+    isplane = args.sliceaxis is not None
     if modelmeta["dimensions"] == 1:
-        # a point at the cylindrical radius R takes the shell at a radius of R or more, and z reaches vmax
-        return pl.col("vel_r_max") > xmin_cmps
-    if get_model_coordinates(modelmeta) in SPHERICAL_EDGE_COORDINATES:
-        slicevelocity_cmps = (
-            0.0 if args.sliceaxis is None else get_spherical_slice_velocity_cmps(args.slicevelocity_cmps, vmax_cmps)
+        pointradius = get_shell_image_point_radii_cmps(modelmeta)
+        isshown = get_columns_in_xrange(
+            get_image_column_edges_on_c(vmax_cmps, pointradius.shape[1], isplane=False), args
         )
+        if not isshown.any():
+            return pl.lit(value=False)
+        # a point takes the shell that holds its radius, and z reaches vmax. Thus the points of the shown pixel columns
+        # take each shell outside their smallest radius
+        return pl.col("vel_r_max").cast(pl.Float64) > float(pointradius[:, isshown].min())
+    if get_model_coordinates(modelmeta) in SPHERICAL_EDGE_COORDINATES:
+        slicevelocity_cmps = get_spherical_slice_velocity_cmps(args.slicevelocity_cmps, vmax_cmps) if isplane else 0.0
         cellindices = get_spherical_image_cell_indices(modelmeta, args.sliceaxis, slicevelocity_cmps)
-        # the points have equal steps, from 0 to vmax for the cylindrical radius and from -vmax to vmax otherwise
-        pointcount = cellindices.shape[1]
-        axisstart, axiswidth = (0.0, vmax_cmps) if args.sliceaxis is None else (-vmax_cmps, 2 * vmax_cmps)
-        pointvelocity = axisstart + (np.arange(pointcount) + 0.5) * axiswidth / pointcount
-        shownindices = cellindices[:, (pointvelocity >= xmin_cmps) & (pointvelocity <= xmax_cmps)]
+        isshown = get_columns_in_xrange(
+            get_image_column_edges_on_c(vmax_cmps, cellindices.shape[1], isplane=isplane), args
+        )
+        shownindices = cellindices[:, isshown]
         shownindices = np.unique(shownindices[shownindices >= 0])
         ringcount = (len(modelmeta["vel_r_edges_kmps"]) - 1) * (len(modelmeta["costheta_edges"]) - 1)
-        imagecell = pl.col("modelgridindex") % ringcount if args.sliceaxis is None else pl.col("modelgridindex")
+        imagecell = pl.col("modelgridindex") if isplane else pl.col("modelgridindex") % ringcount
         return imagecell.is_in(shownindices.tolist())
-    if args.sliceaxis is not None:
-        axis1 = next(axisname for axisname in "xyz" if axisname != args.sliceaxis)
-        velocity = pl.col(f"vel_{axis1}_mid")
-    elif modelmeta["dimensions"] == 3:
-        velocity = (pl.col("vel_x_mid") ** 2 + pl.col("vel_y_mid") ** 2).sqrt()
-    else:
-        velocity = pl.col("vel_rcyl_mid")
-    return (velocity >= xmin_cmps) & (velocity <= xmax_cmps)
+    columnindex, ncolumns = get_image_column_index_expr(modelmeta, args.sliceaxis)
+    isshown = get_columns_in_xrange(get_image_column_edges_on_c(vmax_cmps, ncolumns, isplane=isplane), args)
+    return columnindex.is_in(np.flatnonzero(isshown).tolist())
 
 
 def get_image_figure_data(
@@ -2673,6 +2772,10 @@ def get_image_figure_data(
     ):
         vel_rcyl_mid = (pl.col("vel_x_mid") ** 2 + pl.col("vel_y_mid") ** 2).sqrt()
         estimators = estimators.filter(vel_rcyl_mid < float(modelmeta["vmax_cmps"]))
+    if "npts_model" not in modelmeta:
+        # a code comparison path has no model.txt, thus the shells of its estimators give the count of the points of
+        # its image, see get_shell_image_point_radii_cmps
+        modelmeta = {**modelmeta, "npts_model": estimators.select(pl.col("modelgridindex").n_unique()).collect().item()}
     if (xrangeselection := get_image_xrange_selection(args, modelmeta)) is not None:
         estimators = estimators.filter(xrangeselection)
     estimators = estimators.with_columns(
@@ -2718,10 +2821,9 @@ def get_image_edges(
     figuredata: ImageFigureData, grid: "npt.NDArray[np.float64]"
 ) -> "tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]":
     """Return the edges of the cells of an image on its two axes, in units of c."""
-    vmax_on_c = figuredata.vmax_cmps / C_cm_per_s
     isplane = figuredata.plotaxes[0] != "rcyl"
-    edges1 = np.linspace(-vmax_on_c if isplane else 0.0, vmax_on_c, grid.shape[1] + 1)
-    edges2 = np.linspace(-vmax_on_c, vmax_on_c, grid.shape[0] + 1)
+    edges1 = get_image_column_edges_on_c(figuredata.vmax_cmps, grid.shape[1], isplane=isplane)
+    edges2 = get_image_column_edges_on_c(figuredata.vmax_cmps, grid.shape[0], isplane=True)
     return edges1, edges2
 
 
@@ -2745,17 +2847,11 @@ def get_image_figure_table(figuredata: ImageFigureData, args: argparse.Namespace
     the table.
     """
     plotaxis1, plotaxis2 = figuredata.plotaxes
-    xmin_on_c, xmax_on_c = get_image_xlimits_on_c(args)
     dfpanels: list[pl.DataFrame] = []
     for panelindex, (style, grid) in enumerate(zip(figuredata.styles, figuredata.grids, strict=True)):
         edges1, edges2 = get_image_edges(figuredata, grid)
         centres2, centres1 = np.meshgrid((edges2[:-1] + edges2[1:]) / 2, (edges1[:-1] + edges1[1:]) / 2, indexing="ij")
-        # a cell is in the image if a part of it is inside the x range
-        lower1 = np.broadcast_to(edges1[:-1], grid.shape)
-        upper1 = np.broadcast_to(edges1[1:], grid.shape)
-        isinxrange = (upper1 > (-np.inf if xmin_on_c is None else xmin_on_c)) & (
-            lower1 < (np.inf if xmax_on_c is None else xmax_on_c)
-        )
+        isinxrange = np.broadcast_to(get_columns_in_xrange(edges1, args), grid.shape)
         isdrawn = isinxrange & ~np.ma.getmaskarray(
             get_drawn_image_values(grid, logscale=panel_has_log_colourscale(style, grid))
         )
@@ -3518,6 +3614,12 @@ def prepare_snapshot(
         estimators = estimators.select(
             cs.by_name("timestep", "modelgridindex", "deltavol_deltat", *sorted(panelcolumns)) | cs.starts_with("vel_")
         )
+        if args.xmin is not None or args.xmax is not None:
+            print_detail(
+                "--xmin and --xmax keep each pixel column with a part inside the x range, with all of its cells. Thus"
+                " a pixel at a limit keeps its value, and an aggregation in an expression takes the cells of the"
+                " pixels that the image shows"
+            )
 
     return estimators, panels
 

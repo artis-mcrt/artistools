@@ -17,6 +17,8 @@ import polars as pl
 from artistools.atomic import get_elsymbol
 from artistools.atomic import get_ion_tuple
 from artistools.atomic import get_ionstring
+from artistools.constants import km_to_cm
+from artistools.misc import print_detail
 from artistools.misc import read_wsv
 from artistools.paths import get_path
 
@@ -110,8 +112,7 @@ def read_reference_estimators(modelpath: str | Path) -> dict[tuple[int, int], t.
 
                 key = (cur_timestep, cur_modelgridindex)
 
-                # the name must not be vel_r_mid, which the model data gives in cm/s. This velocity
-                # is in km/s, and the join of the estimators with the model data drops the model column
+                # vel_mid keeps the unit of the file, km/s. add_shell_velocities gives vel_r_mid in cm/s
                 estimators[key] = {
                     "vel_mid": float(row[0]),
                     "Te": float(row[1]),
@@ -199,6 +200,32 @@ def read_reference_estimators(modelpath: str | Path) -> dict[tuple[int, int], t.
                     assert estimators[tsmgi]["vel_mid"]
 
     return estimators
+
+
+def add_shell_velocities(estimators: pl.LazyFrame) -> pl.LazyFrame:
+    """Add vel_r_min, vel_r_mid, and vel_r_max [cm/s], the velocities of each shell of each timestep.
+
+    estimators holds the rows of read_reference_estimators. The file gives only the centre velocity vel_mid [km/s] of
+    each shell, thus the edges come from the centres of the shells of the same timestep.
+    """
+    print_detail(
+        "The code comparison file gives only the centre velocity of each shell. Thus the edge between two shells is"
+        " the midpoint of their centre velocities, and the inner edge of the first shell is 0. The outer edge of the"
+        " last shell is its centre plus half of the distance to the previous centre. If the file has only one shell,"
+        " its outer edge is two times its centre."
+    )
+    vel_r_mid = pl.col("vel_mid").cast(pl.Float64) * km_to_cm
+    return estimators.with_columns(
+        vel_r_mid=vel_r_mid,
+        vel_r_min=((vel_r_mid + vel_r_mid.shift(1)) / 2).fill_null(0.0).over("timestep", order_by="modelgridindex"),
+    ).with_columns(
+        # the last shell has its centre at the middle of its edges
+        vel_r_max=pl
+        .col("vel_r_min")
+        .shift(-1)
+        .over("timestep", order_by="modelgridindex")
+        .fill_null(2 * pl.col("vel_r_mid") - pl.col("vel_r_min"))
+    )
 
 
 def read_reference_spectra(modelpath: str | Path) -> tuple[pl.DataFrame, npt.NDArray[np.floating]]:

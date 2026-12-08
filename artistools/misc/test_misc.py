@@ -1726,7 +1726,7 @@ def test_server_protocol_changes_with_the_readers(package_modules: list[Path]) -
     digest = hashlib.sha256("\n".join(hashedlines).encode()).hexdigest()[:16]
 
     # each release keeps its server protocol, thus give each new digest a new number
-    assert (remote.SERVER_PROTOCOL, digest) == (37, "5bf8bf25d87c834c"), (
+    assert (remote.SERVER_PROTOCOL, digest) == (38, "5bf8bf25d87c834c"), (
         f"The readers on the server have the digest {digest}. Increase SERVER_PROTOCOL in remote.py. Then write the"
         " new number and the digest in this test"
     )
@@ -2091,6 +2091,25 @@ def test_get_filterfunc() -> None:
         3.9107049789170700e-01,
     ]
     assert np.allclose(filterfunc(yvalues), expected, rtol=1e-10, atol=1e-12)
+
+
+def test_moving_average_of_an_even_window_keeps_the_centre_of_a_peak() -> None:
+    """An even window had one more point on one side, thus the filter moved each line of a spectrum by half a bin.
+
+    For an even n, the window holds n + 1 points, and the two end points have half the weight of the other points.
+    """
+    assert np.allclose(
+        at.misc.moving_average_filter([1.0, 2.0, 3.0, 4.0, 5.0], 2), [1.25, 2.0, 3.0, 4.0, 4.75], rtol=1e-12, atol=0
+    )
+
+    xindex = np.arange(41, dtype=np.float64)
+    peak = np.exp(-0.5 * ((xindex - 20.0) / 3.0) ** 2)
+    ramp = 3.0 * xindex + 1.0
+    for n in (2, 4, 6):
+        smoothedpeak = at.misc.moving_average_filter(peak, n)
+        assert np.isclose(np.sum(xindex * smoothedpeak) / np.sum(smoothedpeak), 20.0, rtol=1e-12, atol=0), n
+        # the edge values fill the windows at the ends, thus the ramp is unchanged only away from the ends
+        assert np.allclose(at.misc.moving_average_filter(ramp, n)[n:-n], ramp[n:-n], rtol=1e-12, atol=0), n
 
 
 def test_gaussian_filter_wrap() -> None:
@@ -3409,6 +3428,37 @@ def test_get_runfolder_timesteps_of_a_classic_estimator_file_gives_no_timesteps(
     modelfolder = at.get_path("testdata") / "test-classicmode_1d" / "32086771.slurm"
 
     assert get_runfolder_timesteps(modelfolder) == ()
+
+
+def test_a_nested_model_is_not_a_run_folder(tmp_path: Path) -> None:
+    """A subfolder with an input.txt holds a different model, thus its output is not the output of this model.
+
+    A copy of a different model in lowres_test/ came before the model folder in the order of the runs. Thus Te of
+    the copy replaced Te of this model, and firstexisting gave the files of the copy.
+    """
+    modelfolder = tmp_path / "model"
+    nestedmodelfolder = modelfolder / "lowres_test"
+    jobfolder = modelfolder / "12345.slurm"
+    for folder in (nestedmodelfolder, jobfolder):
+        folder.mkdir(parents=True)
+    for filename in ("input.txt", "model.txt", "abundances.txt", "compositiondata.txt"):
+        for folder in (modelfolder, nestedmodelfolder):
+            (folder / filename).write_bytes((modelpath / filename).read_bytes())
+    estimatortext = (modelpath / "estimators_0000.out").read_text(encoding="utf-8")
+    (modelfolder / "estimators_0000.out").write_text(estimatortext, encoding="utf-8")
+    (nestedmodelfolder / "estimators_0000.out").write_text(
+        estimatortext.replace(" Te 5856.71 ", " Te 1234.5 "), encoding="utf-8"
+    )
+    (nestedmodelfolder / "light_curve.out").write_text("0.0 1.0 1.0\n", encoding="utf-8")
+    # the folder of a cluster job holds no input.txt, thus it stays a job folder
+    (jobfolder / "output_0-0.txt").write_text("log\n", encoding="utf-8")
+
+    assert at.misc.get_run_subfolders(modelfolder) == (jobfolder, modelfolder)
+    assert at.misc.firstexisting_or_none("light_curve.out", folder=modelfolder) is None
+    assert at.firstexisting("output_0-0.txt", folder=modelfolder) == jobfolder / "output_0-0.txt"
+
+    dfestimators = at.scan_estimators(modelfolder, timestep=40).select("Te").collect()
+    assert np.isclose(dfestimators["Te"].item(), 5856.71, rtol=1e-6, atol=0)
 
 
 def test_get_runfolder_timesteps_tries_every_rank_stem(tmp_path: Path) -> None:

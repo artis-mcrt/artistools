@@ -171,6 +171,20 @@ def get_method_lines(
         f"{len(cells)} cells with estimators: modelgridindex {cellstext}",
         "each row gives the values of one cell at one timestep, with no average over cells or timesteps",
         "time_days is the mid time of the timestep",
+    ])
+    if path_is_codecomparison(modelpath):
+        # a code comparison file holds the velocity and the density of each shell, and the path has no model.txt
+        lines.extend([
+            "vel_r_mid_kmps is the centre velocity of the shell, from the code comparison file",
+            "rho, Te, nne, and nntot come from the code comparison file at the time of the row",
+            "the edge between two shells is the midpoint of their centre velocities. The first shell starts at 0",
+            "the last shell ends at its centre plus half of the distance to the previous centre",
+            "if the file has only one shell, its outer edge is two times its centre",
+            "volume = 4π/3 (v_out³ - v_in³) t³",
+            "a column name gives the units in square brackets, e.g. Te[K]",
+        ])
+        return lines
+    lines.extend([
         "vel_r_mid_kmps is the radial velocity at the middle of the cell, from the model file",
         "a column name gives the units in square brackets, e.g. Te[K]",
     ])
