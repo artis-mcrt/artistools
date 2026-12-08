@@ -866,7 +866,8 @@ def test_plot_summaries_give_the_statistics_of_each_series(capsys: pytest.Captur
 
     at.lightcurve.plot(argsraw=[], modelpath=[modelpath], filter=["B"], timemin=250, timemax=300, outputfile=tmp_path)
     assert re.search(
-        r"B TEST MODEL: 54 points .*, peak -13\.1\d mag at 267\.9 d \(brightest point in the time range\),"
+        r"B TEST MODEL: 41 points from 261\.6 to 299\.3 d, peak -13\.1\d mag at 267\.9 d"
+        r" \(brightest point in the time range\),"
         r" Δm15 0\.2\d+ mag \(linear interpolation",
         capsys.readouterr().out,
     )

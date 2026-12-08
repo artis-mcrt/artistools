@@ -33,6 +33,7 @@ from artistools.lightcurve.core import get_filename_part
 from artistools.lightcurve.core import get_filter_data
 from artistools.lightcurve.core import get_katz_integral
 from artistools.lightcurve.core import get_top_nuclides
+from artistools.lightcurve.core import get_valid_range_days
 from artistools.lightcurve.core import lum_lsun_to_mag
 from artistools.lightcurve.core import path_is_reference_lightcurve
 from artistools.lightcurve.core import read_artis_lightcurve
@@ -41,6 +42,7 @@ from artistools.lightcurve.core import read_hesma_lightcurve
 from artistools.lightcurve.core import read_reflightcurve_band_data
 from artistools.lightcurve.core import split_at_valid_range
 from artistools.lightcurve.viewingangleanalysis import generate_band_lightcurve_data_for_args
+from artistools.lightcurve.viewingangleanalysis import get_band_time_range_days
 from artistools.lightcurve.viewingangleanalysis import make_peak_colour_viewing_angle_plot
 from artistools.lightcurve.viewingangleanalysis import parse_directionbin_args
 from artistools.lightcurve.viewingangleanalysis import peakmag_risetime_declinerate_init
@@ -73,7 +75,6 @@ from artistools.misc import color_arg
 from artistools.misc import df_filter_minmax_bracketed
 from artistools.misc import exit_with_error
 from artistools.misc import get_dirbins
-from artistools.misc import get_escaped_arrivalrange
 from artistools.misc import get_filterfunc
 from artistools.misc import get_metadata_label
 from artistools.misc import get_model_folder
@@ -888,17 +889,7 @@ def draw_artis_lightcurve(
     assert isinstance(lctimemax, float)
 
     print_detail(f"Range of the light curve: {lctimemin:.2f} to {lctimemax:.2f} days")
-    try:
-        nts_last, validrange_start_days, validrange_end_days = get_escaped_arrivalrange(modelpath)
-    except FileNotFoundError:
-        print(" Range of validity: not available, because input.toml (or input.txt) or model.txt is missing")
-        nts_last, validrange_start_days, validrange_end_days = None, -math.inf, math.inf
-    else:
-        if validrange_start_days is not None and validrange_end_days is not None:
-            str_valid_range = f"{validrange_start_days:.2f} to {validrange_end_days:.2f} days"
-        else:
-            str_valid_range = f"{validrange_start_days} to {validrange_end_days} days"
-        print_detail(f"Range of validity (last timestep {nts_last}): {str_valid_range}")
+    validrange_start_days, validrange_end_days = get_valid_range_days(modelpath)
 
     if any(dirbin != -1 for dirbin in dirbins):
         print_theta_phi_definitions()
@@ -1422,20 +1413,27 @@ def make_band_lightcurves_plot(modelpaths: Sequence[str | Path], args: argparse.
     for modelnumber, modelpath in enumerate(Path(m) for m in modelpaths):
         # check if doing viewing angle stuff, and if so define which data to use
         dirbins, dirbin_definition = parse_directionbin_args(modelpath, args)
+        timerange_days = get_band_time_range_days(modelpath, args)
 
         for dirbin in dirbins:
             modelname = get_model_name(modelpath)
             linelabel_is_custom = get_series_label(args.label, modelnumber, modelname) != modelname
             if args.verbose:
                 print(f"Reading spectra: {get_model_logname(modelpath)} (angle {dirbin})")
-            band_lightcurve_data = generate_band_lightcurve_data_for_args(modelpath, bandnames, dirbin, args)
+            band_lightcurve_data = generate_band_lightcurve_data_for_args(
+                modelpath, bandnames, dirbin, args, timerange_days
+            )
 
             for plotnumber, band_name in enumerate(band_lightcurve_data):
                 axis = axes[plotnumber]
-                time, brightness_in_mag = get_band_lightcurve(
-                    band_lightcurve_data, band_name, timemin=args.timemin, timemax=args.timemax
+                # with no time in the valid range, the band has no point and the summary gives no peak, as for the
+                # luminosity
+                time, brightness_in_mag = (
+                    get_band_lightcurve(band_lightcurve_data, band_name, timemin=args.timemin, timemax=args.timemax)
+                    if band_lightcurve_data[band_name] or args.plotinvalidpart
+                    else ([], np.array([]))
                 )
-                if filterfunc is not None:
+                if filterfunc is not None and len(time) > 0:
                     brightness_in_mag = filterfunc(brightness_in_mag)
 
                 linelabel = get_linelabel(modelname, modelnumber, dirbin, dirbin_definition, args)
@@ -1620,6 +1618,7 @@ def colour_evolution_plot(modelpaths: Sequence[str | Path], args: argparse.Names
             print(f"Reading spectra: {get_model_logname(modelpath)}")
 
         dirbins, dirbin_definition = parse_directionbin_args(modelpath, args)
+        timerange_days = get_band_time_range_days(modelpath, args)
 
         for dirbin in dirbins:
             if len(dirbins) > 1:
@@ -1631,13 +1630,15 @@ def colour_evolution_plot(modelpaths: Sequence[str | Path], args: argparse.Names
             else:
                 dirbincolor = args.color[modelnumber]
 
-            band_lightcurve_data = generate_band_lightcurve_data_for_args(modelpath, bandnames, dirbin, args)
+            band_lightcurve_data = generate_band_lightcurve_data_for_args(
+                modelpath, bandnames, dirbin, args, timerange_days
+            )
 
             for plotnumber, filters in enumerate(args.colour_evolution):
                 filter_names = filters.split("-")
                 plot_times, colour_delta_mag = get_colour_delta_mag(band_lightcurve_data, filter_names)
 
-                if filterfunc is not None:
+                if filterfunc is not None and plot_times:
                     colour_delta_mag = filterfunc(colour_delta_mag)
                 linelabel = get_linelabel(modelname, modelnumber, dirbin, dirbin_definition, args)
                 dfcolours.append(
