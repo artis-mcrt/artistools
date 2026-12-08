@@ -328,10 +328,12 @@ def test_band_and_colour_light_curves_take_the_valid_range(
     """The band light curves and the colour evolution take the valid range of the arrival times, as the luminosity does.
 
     The bands and the colours took each time of spec.out. Thus they showed a false rise and a false fall of several
-    magnitudes at the ends of the simulation. The peak summary and the table also held these times. With
-    --plotinvalidpart, the bands and the colours still take each time of spec.out. The peak summary of a band then
+    magnitudes at the ends of the simulation. The peak summary and the table also held these times.
+
+    With --plotinvalidpart, the bands and the colours still take each time of spec.out. The peak summary of a band then
     takes the valid points alone, as the summary of the luminosity does. A column of the table names these points.
-    The summary took each point, thus a false rise at an end of the simulation gave the peak of a band.
+    Before this correction, the peak summary of a band took each point. Thus a false rise at an end of the simulation
+    gave the peak of a band.
     """
     midtimes = at.get_timestep_times(modelpath, loc="mid")
     _, validstart_days, validend_days = at.misc.get_escaped_arrivalrange(modelpath)
@@ -2809,7 +2811,7 @@ def test_named_light_curve_file_with_the_packets_stops(
         at.lightcurve.plot(
             argsraw=[], modelpath=[modelpath / "light_curve.out"], outputfile=tmp_path / "lc.pdf", **options
         )
-    assert f"Give the model folder with {packetsflag}" in "".join(at.misc.get_help_notes(excinfo.value))
+    assert "remove --frompackets and --topnucs" in "".join(at.misc.get_help_notes(excinfo.value))
 
 
 def test_named_compressed_light_curve_file_takes_the_name_without_the_extension(

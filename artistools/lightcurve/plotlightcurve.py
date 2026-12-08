@@ -1097,6 +1097,14 @@ def draw_plot(
 
     set_prop_cycle_unusedcolors([axis], [*args.color, *args.refspeccolors])
 
+    if args.frompackets:
+        # check each model path first, because the loop reads the packets files of a model before the next check
+        for modelpath in modelpaths:
+            if not path_is_reference_lightcurve(modelpath) and get_model_folder(modelpath) != Path(modelpath):
+                raise get_named_file_with_packets_error(
+                    Path(modelpath).name, "--topnucs" if args.topnucs > 0 else "--frompackets"
+                )
+
     plottedsomething = False
     plotteddeposition = False
     dflightcurves: list[pl.DataFrame] = []
@@ -1124,11 +1132,6 @@ def draw_plot(
             plottedsomething = True
 
         else:
-            # --topnucs reads the packets files before the reader of the light curve makes this check
-            if args.frompackets and get_model_folder(modelpath) != Path(modelpath):
-                raise get_named_file_with_packets_error(
-                    Path(modelpath).name, "--topnucs" if args.topnucs > 0 else "--frompackets"
-                )
             plottedthismodel = False
             escape_types: list[str] = ["TYPE_RPKT"] if showuvoir else []
             if showgamma:
@@ -1446,7 +1449,7 @@ def make_band_lightcurves_plot(modelpaths: Sequence[str | Path], args: argparse.
                     brightness_in_mag = filterfunc(brightness_in_mag)
 
                 linelabel = get_linelabel(modelname, modelnumber, dirbin, dirbin_definition, args)
-                # --plotinvalidpart also gives the points outside the valid range, and a column names the valid points
+                # --plotinvalidpart also gives the points outside the valid range, thus a column names the valid points
                 dfband = get_magnitude_table(
                     modelname, str(modelpath), linelabel, dirbin, ("band", band_name), time, brightness_in_mag
                 ).with_columns(in_valid_range=is_in_valid_range(*validrange_days))

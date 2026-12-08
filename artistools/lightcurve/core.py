@@ -897,12 +897,10 @@ def get_named_file_with_packets_error(lcfilename: str, packetsflag: str = "--fro
     """Return the error for a model path that names a light curve file when packetsflag reads the packets files.
 
     The packets files of the model folder give the light curve, thus the command reads no named file. --topnucs also
-    reads the packets files.
+    reads the packets files, and it sets --frompackets. Thus the help text names the two flags.
     """
     msg = f"The model path names {lcfilename}, and {packetsflag} reads the packets files"
-    return add_help_note(
-        ValueError(msg), f"Give the model folder with {packetsflag}, or remove {packetsflag} to read {lcfilename}"
-    )
+    return add_help_note(ValueError(msg), "Give the model folder, or remove --frompackets and --topnucs")
 
 
 def path_is_reference_lightcurve(filepath: str | Path) -> bool:
