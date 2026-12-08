@@ -329,7 +329,9 @@ def test_band_and_colour_light_curves_take_the_valid_range(
 
     The bands and the colours took each time of spec.out. Thus they showed a false rise and a false fall of several
     magnitudes at the ends of the simulation. The peak summary and the table also held these times. With
-    --plotinvalidpart, the bands and the colours still take each time of spec.out.
+    --plotinvalidpart, the bands and the colours still take each time of spec.out. The peak summary of a band then
+    takes the valid points alone, as the summary of the luminosity does. A column of the table names these points.
+    The summary took each point, thus a false rise at an end of the simulation gave the peak of a band.
     """
     midtimes = at.get_timestep_times(modelpath, loc="mid")
     _, validstart_days, validend_days = at.misc.get_escaped_arrivalrange(modelpath)
@@ -361,18 +363,20 @@ def test_band_and_colour_light_curves_take_the_valid_range(
     dfsummary = read_data_file(tmp_path / "band_summary.txt")
     dfcolour = read_data_file(tmp_path / "colour.txt")
     # spec.out gives the times with three decimals, thus the comparisons take rtol=1e-5
+    assert (dfsummary["point_count"] == len(validtimes)).all()
+    assert np.allclose(dfsummary["time_min_days"].to_numpy(), validtimes[0], rtol=1e-5)
+    assert np.allclose(dfsummary["time_max_days"].to_numpy(), validtimes[-1], rtol=1e-5)
     for band in ("bol", "V"):
-        bandtimes = dfband.filter(pl.col("band") == band)["time_days"].to_list()
+        dfbandrows = dfband.filter(pl.col("band") == band)
+        bandtimes = dfbandrows["time_days"].to_list()
         if plotinvalidpart:
             assert np.isclose(bandtimes[0], midtimes[0], rtol=1e-5)
         else:
             assert np.allclose(bandtimes, validtimes, rtol=1e-5)
+        assert np.allclose(dfbandrows.filter(pl.col("in_valid_range"))["time_days"].to_list(), validtimes, rtol=1e-5)
     if plotinvalidpart:
         assert np.isclose(dfcolour["time_days"].to_numpy().min(), midtimes[0], rtol=1e-5)
     else:
-        assert (dfsummary["point_count"] == len(validtimes)).all()
-        assert np.isclose(dfsummary["time_min_days"].to_numpy().min(), validtimes[0], rtol=1e-5)
-        assert np.isclose(dfsummary["time_max_days"].to_numpy().max(), validtimes[-1], rtol=1e-5)
         assert np.allclose(dfcolour["time_days"].to_list(), validtimes, rtol=1e-5)
 
 
@@ -2786,6 +2790,26 @@ def test_named_light_curve_file_must_agree_with_the_options(
             argsraw=[], modelpath=[modelpath_classic_3d / filename], outputfile=tmp_path / "lc.pdf", **options
         )
     assert helptext in "".join(at.misc.get_help_notes(excinfo.value))
+
+
+@pytest.mark.parametrize(
+    ("options", "packetsflag"), [({"frompackets": True}, "--frompackets"), ({"topnucs": 2}, "--topnucs")]
+)
+def test_named_light_curve_file_with_the_packets_stops(
+    tmp_path: Path, options: dict[str, t.Any], packetsflag: str
+) -> None:
+    """A model path that names a light curve file stops a command that reads the packets files.
+
+    --frompackets and --topnucs read the packets files of the model folder. The reader ignored the named file, thus
+    light_curve.out --frompackets drew the light curve of the packets with no message.
+    """
+    with pytest.raises(
+        ValueError, match=re.escape(f"names light_curve.out, and {packetsflag} reads the packets files")
+    ) as excinfo:
+        at.lightcurve.plot(
+            argsraw=[], modelpath=[modelpath / "light_curve.out"], outputfile=tmp_path / "lc.pdf", **options
+        )
+    assert f"Give the model folder with {packetsflag}" in "".join(at.misc.get_help_notes(excinfo.value))
 
 
 def test_named_compressed_light_curve_file_takes_the_name_without_the_extension(

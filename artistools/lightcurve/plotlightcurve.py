@@ -32,8 +32,10 @@ from artistools.lightcurve.core import get_colour_delta_mag
 from artistools.lightcurve.core import get_filename_part
 from artistools.lightcurve.core import get_filter_data
 from artistools.lightcurve.core import get_katz_integral
+from artistools.lightcurve.core import get_named_file_with_packets_error
 from artistools.lightcurve.core import get_top_nuclides
 from artistools.lightcurve.core import get_valid_range_days
+from artistools.lightcurve.core import is_in_valid_range
 from artistools.lightcurve.core import lum_lsun_to_mag
 from artistools.lightcurve.core import path_is_reference_lightcurve
 from artistools.lightcurve.core import read_artis_lightcurve
@@ -947,10 +949,7 @@ def draw_artis_lightcurve(
         # a direction bin of a colour bar has no legend entry, thus its name holds the number of the bin
         summaryname = label_with_tags or f"{linelabel or get_model_name(modelpath)} direction bin {dirbin}"
         dfplotted = lcdata.with_columns(
-            label=pl.lit(summaryname),
-            in_valid_range=pl.lit(value=False)
-            if validrange_start_days is None or validrange_end_days is None
-            else pl.col("time_days").is_between(validrange_start_days, validrange_end_days),
+            label=pl.lit(summaryname), in_valid_range=is_in_valid_range(validrange_start_days, validrange_end_days)
         )
         plotteddataframes[dirbin] = dfplotted if showseachrow else dfplotted.filter(pl.col("in_valid_range"))
 
@@ -1125,6 +1124,11 @@ def draw_plot(
             plottedsomething = True
 
         else:
+            # --topnucs reads the packets files before the reader of the light curve makes this check
+            if args.frompackets and get_model_folder(modelpath) != Path(modelpath):
+                raise get_named_file_with_packets_error(
+                    Path(modelpath).name, "--topnucs" if args.topnucs > 0 else "--frompackets"
+                )
             plottedthismodel = False
             escape_types: list[str] = ["TYPE_RPKT"] if showuvoir else []
             if showgamma:
@@ -1384,7 +1388,11 @@ def set_lightcurve_plot_labels(
 
 
 def make_band_lightcurves_plot(modelpaths: Sequence[str | Path], args: argparse.Namespace) -> None:
-    """Plot the light curves of the band magnitudes for each model, give the plotted data, and save the figure."""
+    """Plot the light curves of the band magnitudes for each model, give the plotted data, and save the figure.
+
+    A line shows the valid range of the arrival times, and its summary takes the points of that range.
+    --plotinvalidpart also draws the rest with transparency.
+    """
     residualaxis = None
     residualseries: list[ResidualSeries] | None = None
     if args.residualbaselineseries is not None:
@@ -1413,7 +1421,8 @@ def make_band_lightcurves_plot(modelpaths: Sequence[str | Path], args: argparse.
     for modelnumber, modelpath in enumerate(Path(m) for m in modelpaths):
         # check if doing viewing angle stuff, and if so define which data to use
         dirbins, dirbin_definition = parse_directionbin_args(modelpath, args)
-        timerange_days = get_band_time_range_days(modelpath, args)
+        validrange_days = get_valid_range_days(modelpath)
+        timerange_days = get_band_time_range_days(validrange_days, args)
 
         for dirbin in dirbins:
             modelname = get_model_name(modelpath)
@@ -1437,11 +1446,12 @@ def make_band_lightcurves_plot(modelpaths: Sequence[str | Path], args: argparse.
                     brightness_in_mag = filterfunc(brightness_in_mag)
 
                 linelabel = get_linelabel(modelname, modelnumber, dirbin, dirbin_definition, args)
-                dfbands.append(
-                    get_magnitude_table(
-                        modelname, str(modelpath), linelabel, dirbin, ("band", band_name), time, brightness_in_mag
-                    )
-                )
+                # --plotinvalidpart also gives the points outside the valid range, and a column names the valid points
+                dfband = get_magnitude_table(
+                    modelname, str(modelpath), linelabel, dirbin, ("band", band_name), time, brightness_in_mag
+                ).with_columns(in_valid_range=is_in_valid_range(*validrange_days))
+                dfbands.append(dfband)
+                dfband_before_valid, dfband_valid, dfband_after_valid = split_at_valid_range(dfband, *validrange_days)
 
                 plotkwargs = get_series_plotkwargs(args, modelnumber, defaultlinewidth=4 if args.subplots else 3.5)
                 plotkwargs["label"] = linelabel
@@ -1476,10 +1486,22 @@ def make_band_lightcurves_plot(modelpaths: Sequence[str | Path], args: argparse.
                     plotkwargs, _ = get_viewinganglecolor_for_colorbar(dirbin, scaledmap, plotkwargs, args)
 
                 summaryname = f"{band_name} {plotkwargs['label'] or modelname}"
-                (modelline,) = axis.plot(time, brightness_in_mag, gid=summaryname, **plotkwargs)
+                # the line, the summary, and the residuals take the valid points alone, as on the plot of the luminosity
+                (modelline,) = axis.plot(
+                    dfband_valid["time_days"], dfband_valid["magnitude"], gid=summaryname, **plotkwargs
+                )
+                if args.plotinvalidpart:
+                    # a direction bin can take its colour from the cycle, thus each part takes the colour of the line
+                    plotkwargs_invalidrange: dict[str, t.Any] = plotkwargs | {
+                        "label": None,
+                        "alpha": 0.5,
+                        "color": modelline.get_color(),
+                    }
+                    for dfband_invalid in (dfband_before_valid, dfband_after_valid):
+                        axis.plot(dfband_invalid["time_days"], dfband_invalid["magnitude"], **plotkwargs_invalidrange)
                 summaryfields, summaryparts, summarywarnings = get_peak_summary(
-                    time,
-                    brightness_in_mag,
+                    dfband_valid["time_days"],
+                    dfband_valid["magnitude"],
                     "mag",
                     ismagnitude=True,
                     isband=True,
@@ -1489,7 +1511,11 @@ def make_band_lightcurves_plot(modelpaths: Sequence[str | Path], args: argparse.
                     summaryname, summaryparts, summarywarnings, fields=summaryfields, summaryrows=summaryrows
                 )
                 add_residual_series(
-                    residualseries, plotkwargs["label"] or f"direction bin {dirbin}", modelline, time, brightness_in_mag
+                    residualseries,
+                    plotkwargs["label"] or f"direction bin {dirbin}",
+                    modelline,
+                    dfband_valid["time_days"].to_numpy(),
+                    dfband_valid["magnitude"].to_numpy(),
                 )
 
     # once for the whole figure: the helper draws every band of a reference file onto its own panel, so
@@ -1618,7 +1644,7 @@ def colour_evolution_plot(modelpaths: Sequence[str | Path], args: argparse.Names
             print(f"Reading spectra: {get_model_logname(modelpath)}")
 
         dirbins, dirbin_definition = parse_directionbin_args(modelpath, args)
-        timerange_days = get_band_time_range_days(modelpath, args)
+        timerange_days = get_band_time_range_days(get_valid_range_days(Path(modelpath)), args)
 
         for dirbin in dirbins:
             if len(dirbins) > 1:

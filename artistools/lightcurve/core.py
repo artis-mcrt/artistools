@@ -893,6 +893,18 @@ def check_named_lightcurve_file(lcfilename: str, *, directionresolved: bool, gam
     raise add_help_note(ValueError(msg), helptext)
 
 
+def get_named_file_with_packets_error(lcfilename: str, packetsflag: str = "--frompackets") -> ValueError:
+    """Return the error for a model path that names a light curve file when packetsflag reads the packets files.
+
+    The packets files of the model folder give the light curve, thus the command reads no named file. --topnucs also
+    reads the packets files.
+    """
+    msg = f"The model path names {lcfilename}, and {packetsflag} reads the packets files"
+    return add_help_note(
+        ValueError(msg), f"Give the model folder with {packetsflag}, or remove {packetsflag} to read {lcfilename}"
+    )
+
+
 def path_is_reference_lightcurve(filepath: str | Path) -> bool:
     """Return whether the path is a bolometric reference light curve file and not an ARTIS model."""
     return path_is_reference_data(filepath, "data/lightcurves/bollightcurves")
@@ -956,14 +968,16 @@ def read_artis_lightcurve(
     """Return the light curve of each direction bin between timemin and timemax, or None if the file does not exist.
 
     Each frame keeps the nearest timestep beyond each end of the time range. With frompackets, the function reads the
-    packets files. Otherwise it reads lcfilename, or light_curve.out for bin -1 and light_curve_res.out for the other
-    bins. lcfilename must be the file of the direction bins and the escape type. Only the packets give the nuclide and
-    the decay time of a pellet.
+    packets files, and an lcfilename that is not None raises ValueError. Otherwise it reads lcfilename, or
+    light_curve.out for bin -1 and light_curve_res.out for the other bins. lcfilename must be the file of the direction
+    bins and the escape type. Only the packets give the nuclide and the decay time of a pellet.
     """
     # bin -1 is the angle average, which only light_curve.out holds
     directionresolved = list(dirbins) != [-1]
 
     if frompackets:
+        if lcfilename is not None:
+            raise get_named_file_with_packets_error(lcfilename)
         lcdataframes = scan_lightcurve_from_packets(
             modelpath,
             escape_type=escape_type,
@@ -1049,6 +1063,16 @@ def get_valid_range_days(modelpath: Path) -> tuple[float | None, float | None]:
     return validrange_start_days, validrange_end_days
 
 
+def is_in_valid_range(validrange_start_days: float | None, validrange_end_days: float | None) -> pl.Expr:
+    """Return the expression that is true for a time_days value in the valid range of the arrival times.
+
+    The range includes its two ends. A range of None holds no time.
+    """
+    if validrange_start_days is None or validrange_end_days is None:
+        return pl.lit(value=False)
+    return pl.col("time_days").is_between(validrange_start_days, validrange_end_days)
+
+
 def split_at_valid_range(
     lcdata: pl.DataFrame, validrange_start_days: float | None, validrange_end_days: float | None
 ) -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame]:
@@ -1058,12 +1082,9 @@ def split_at_valid_range(
     line of the valid range. A range of None, or a range that holds no row, gives all the rows to the part before.
     """
     emptylcdata = pl.DataFrame(schema=lcdata.schema)
-    if validrange_start_days is None or validrange_end_days is None:
-        return lcdata, emptylcdata, emptylcdata
-
-    lcdata_valid = lcdata.filter(pl.col("time_days").is_between(validrange_start_days, validrange_end_days))
+    lcdata_valid = lcdata.filter(is_in_valid_range(validrange_start_days, validrange_end_days))
     if lcdata_valid.is_empty():
-        return lcdata, lcdata_valid, emptylcdata
+        return lcdata, emptylcdata, emptylcdata
 
     return (
         lcdata.filter(pl.col("time_days") <= lcdata_valid["time_days"].min()),
