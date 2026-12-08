@@ -51,15 +51,16 @@ from artistools.plottools import set_plot_title
 
 
 def get_band_time_range_days(
-    modelpath: Path | str, args: argparse.Namespace
+    validrange_days: tuple[float | None, float | None], args: argparse.Namespace
 ) -> tuple[float | None, float | None] | None:
-    """Print the valid range of the arrival times of a model, and return the time range of its band light curves.
+    """Return the time range of the band light curves of a model with the valid range validrange_days.
 
-    The range is the part of --timemin to --timemax inside the valid range, as on the plot of the luminosity. Outside
-    the valid range, the light from a part of the ejecta does not reach the observer. --plotinvalidpart gives the
-    range of --timemin and --timemax. None shows that the range holds no time.
+    get_valid_range_days gives the valid range of the arrival times. The time range is the part of --timemin to
+    --timemax inside the valid range, as on the plot of the luminosity. Outside the valid range, the light from a part
+    of the ejecta does not reach the observer. --plotinvalidpart gives the range of --timemin and --timemax. None shows
+    that the range holds no time.
     """
-    validstart_days, validend_days = get_valid_range_days(Path(modelpath))
+    validstart_days, validend_days = validrange_days
     if args.plotinvalidpart:
         return args.timemin, args.timemax
 
@@ -111,7 +112,7 @@ def get_fit_time_range_days(modelpath: Path | str, args: argparse.Namespace) -> 
 
     A fit needs points, thus a range that holds no time raises ValueError, and the fit does not start.
     """
-    timerange_days = get_band_time_range_days(modelpath, args)
+    timerange_days = get_band_time_range_days(get_valid_range_days(Path(modelpath)), args)
     if timerange_days is None:
         msg = f"The fit of {get_model_logname(modelpath)} has no point in the valid range of the arrival times"
         raise add_help_note(
