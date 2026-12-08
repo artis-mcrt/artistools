@@ -35,6 +35,7 @@ from artistools.misc import df_filter_minmax_bracketed
 from artistools.misc import find_reference_data_file
 from artistools.misc import firstexisting
 from artistools.misc import firstexisting_or_none
+from artistools.misc import get_escaped_arrivalrange
 from artistools.misc import get_file_metadata
 from artistools.misc import get_metadata_label
 from artistools.misc import get_metadata_path
@@ -45,6 +46,7 @@ from artistools.misc import on_model_host
 from artistools.misc import parse_metadata_redshift
 from artistools.misc import path_is_reference_data
 from artistools.misc import polars_error_note
+from artistools.misc import print_detail
 from artistools.misc import print_warning
 from artistools.misc import read_complete_lines
 from artistools.misc import read_wsv
@@ -52,6 +54,7 @@ from artistools.misc import require_reference_data_file
 from artistools.misc import scan_timesteps
 from artistools.misc import split_multitable_dataframe
 from artistools.misc import warn_direction_bin_noise
+from artistools.misc import without_compressed_extension
 from artistools.misc import zopen
 from artistools.packets import get_escape_time_cmf_days_expr
 from artistools.packets import scan_packets
@@ -459,7 +462,8 @@ def generate_band_lightcurve_data(
         vpkt_config = get_vpkt_config(Path(modelpath))
         insidebins = set(get_vspecpol_bins_inside_vpkt_window([float(time) for time in timearray], vpkt_config))
         insidetimes = [(timestep, time) for timestep, time in selectedtimes if timestep in insidebins]
-        if not insidetimes:
+        # a time range with no bin centre gives empty bands, as for the other spectra, thus the caller gives a warning
+        if selectedtimes and not insidetimes:
             msg = (
                 f"No selected time bin of the virtual packets lies fully inside the time window"
                 f" {vpkt_config['initial_time']} to {vpkt_config['final_time']} days of vpkt.txt"
@@ -828,8 +832,8 @@ def find_bol_reflightcurve_file(lightcurvefilename: str | Path) -> Path | None:
     return find_reference_data_file(lightcurvefilename, "data/lightcurves/bollightcurves")
 
 
-def find_lightcurve_file(modelpath: Path | str, *, directionresolved: bool = False, gamma: bool = False) -> Path:
-    """Return the path of the ARTIS light curve output file, accepting a compressed file.
+def get_lightcurve_filename(*, directionresolved: bool, gamma: bool) -> str:
+    """Return the name of the ARTIS light curve file of the direction bins and the escape type.
 
     One owner of the file name, so that every command reads the same file for the same request and
     reports the same message when it is absent.
@@ -842,13 +846,51 @@ def find_lightcurve_file(modelpath: Path | str, *, directionresolved: bool = Fal
         raise FileNotFoundError(msg)
 
     if directionresolved:
-        lcfilename = "light_curve_res.out"
-    elif gamma:
-        lcfilename = "gamma_light_curve.out"
-    else:
-        lcfilename = "light_curve.out"
+        return "light_curve_res.out"
 
-    return firstexisting(lcfilename, folder=modelpath, tryzipped=True)
+    return "gamma_light_curve.out" if gamma else "light_curve.out"
+
+
+def find_lightcurve_file(modelpath: Path | str, *, directionresolved: bool = False, gamma: bool = False) -> Path:
+    """Return the path of the ARTIS light curve output file, accepting a compressed file."""
+    return firstexisting(
+        get_lightcurve_filename(directionresolved=directionresolved, gamma=gamma), folder=modelpath, tryzipped=True
+    )
+
+
+def check_named_lightcurve_file(lcfilename: str, *, directionresolved: bool, gamma: bool) -> None:
+    """Raise ValueError if the direction bins and the escape type select a different file from the named file.
+
+    The reader opens the named file, and the options give the type of the light curve. Thus a different file gives a
+    curve with an incorrect label, e.g. the UVOIR light curve with the gamma-ray label. The check ignores a compression
+    extension, e.g. .zst.
+    """
+    selectedfilename = get_lightcurve_filename(directionresolved=directionresolved, gamma=gamma)
+    namedfilename = without_compressed_extension(Path(lcfilename)).name
+    if namedfilename == selectedfilename:
+        return
+
+    # the direction bins and the escape type of each light curve file of ARTIS
+    filekinds = {
+        get_lightcurve_filename(directionresolved=isresolved, gamma=isgamma): (isresolved, isgamma)
+        for isresolved, isgamma in ((False, False), (False, True), (True, False))
+    }
+    if namedfilename in filekinds:
+        namedisresolved, namedisgamma = filekinds[namedfilename]
+        flagchanges = [
+            f"{'' if isneeded else 'no '}{flag}"
+            for flag, isneeded, isgiven in (
+                ("--gamma", namedisgamma, gamma),
+                ("--plotviewingangle", namedisresolved, directionresolved),
+            )
+            if isneeded != isgiven
+        ]
+        helptext = f"Give {' and give '.join(flagchanges)} with {namedfilename}, or give the model folder"
+    else:
+        helptext = f"Give the model folder, or name one of these files: {', '.join(filekinds)}"
+
+    msg = f"The model path names {lcfilename}, and the options select {selectedfilename}"
+    raise add_help_note(ValueError(msg), helptext)
 
 
 def path_is_reference_lightcurve(filepath: str | Path) -> bool:
@@ -915,7 +957,8 @@ def read_artis_lightcurve(
 
     Each frame keeps the nearest timestep beyond each end of the time range. With frompackets, the function reads the
     packets files. Otherwise it reads lcfilename, or light_curve.out for bin -1 and light_curve_res.out for the other
-    bins. Only the packets give the nuclide and the decay time of a pellet.
+    bins. lcfilename must be the file of the direction bins and the escape type. Only the packets give the nuclide and
+    the decay time of a pellet.
     """
     # bin -1 is the angle average, which only light_curve.out holds
     directionresolved = list(dirbins) != [-1]
@@ -943,14 +986,13 @@ def read_artis_lightcurve(
             raise add_help_note(
                 ValueError(msg), "Give --frompackets to make the light curve of each virtual observer from the packets."
             )
+        isgamma = escape_type == "TYPE_GAMMA"
         try:
-            lcpath = (
-                firstexisting(lcfilename, folder=modelpath, tryzipped=True)
-                if lcfilename is not None
-                else find_lightcurve_file(
-                    modelpath, directionresolved=directionresolved, gamma=escape_type == "TYPE_GAMMA"
-                )
-            )
+            if lcfilename is None:
+                lcpath = find_lightcurve_file(modelpath, directionresolved=directionresolved, gamma=isgamma)
+            else:
+                check_named_lightcurve_file(lcfilename, directionresolved=directionresolved, gamma=isgamma)
+                lcpath = firstexisting(lcfilename, folder=modelpath, tryzipped=True)
         except FileNotFoundError as exc:
             print_warning(f"Skipping {modelpath}: {exc}")
             return None
@@ -963,11 +1005,8 @@ def read_artis_lightcurve(
                 average_over_theta=average_over_theta,
             )
         except ValueError as exc:
-            add_help_note(
-                exc,
-                "Give --plotviewingangle with light_curve_res.out, give no --plotviewingangle with light_curve.out, and"
-                " give a file that ARTIS wrote in full",
-            )
+            # the name of the file agrees with the options here, thus the error comes from the content of the file
+            add_help_note(exc, "Give a light curve file that ARTIS wrote in full")
             raise
         if directionresolved:
             warn_direction_bin_noise(
@@ -975,9 +1014,8 @@ def read_artis_lightcurve(
             )
         # light_curve_res.out holds the bins 0 to 99, thus the angle average of bin -1 comes from light_curve.out
         if -1 in dirbins and -1 not in lcdataframes:
-            lcdataframes[-1] = scan_lightcurve(
-                find_lightcurve_file(modelpath, directionresolved=False, gamma=escape_type == "TYPE_GAMMA")
-            )[-1]
+            angleaveragepath = find_lightcurve_file(modelpath, directionresolved=False, gamma=isgamma)
+            lcdataframes[-1] = scan_lightcurve(angleaveragepath)[-1]
 
     return dict(
         zip(
@@ -989,6 +1027,26 @@ def read_artis_lightcurve(
             strict=True,
         )
     )
+
+
+def get_valid_range_days(modelpath: Path) -> tuple[float | None, float | None]:
+    """Print the valid range of the arrival times of a model, and return it in days.
+
+    A start and an end of None show that no time is valid, see get_escaped_arrivalrange. If input.txt or model.txt
+    is missing, the function returns -inf and inf, thus the range holds each time.
+    """
+    try:
+        nts_last, validrange_start_days, validrange_end_days = get_escaped_arrivalrange(modelpath)
+    except FileNotFoundError:
+        print(" Range of validity: not available, because input.txt or model.txt is missing")
+        return -math.inf, math.inf
+
+    if validrange_start_days is not None and validrange_end_days is not None:
+        str_valid_range = f"{validrange_start_days:.2f} to {validrange_end_days:.2f} days"
+    else:
+        str_valid_range = f"{validrange_start_days} to {validrange_end_days} days"
+    print_detail(f"Range of validity (last timestep {nts_last}): {str_valid_range}")
+    return validrange_start_days, validrange_end_days
 
 
 def split_at_valid_range(

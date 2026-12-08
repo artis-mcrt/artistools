@@ -30,6 +30,7 @@ from artistools.misc import exit_with_error
 from artistools.misc import firstexisting_or_none
 from artistools.misc import folder_is_artis_model
 from artistools.misc import get_model_folder
+from artistools.misc import get_run_subfolders
 from artistools.misc import get_runfolders
 from artistools.misc import parse_cli_args
 from artistools.misc import path_is_dir
@@ -151,7 +152,7 @@ def has_packet_files(modelfolder: Path, virtual: bool) -> bool:
     textpattern, strpacket = ("vpackets_*.out*", "vpackets") if virtual else ("packets00_*.out*", "packets")
     return any(
         any(folder.glob(pattern))
-        for folder in (modelfolder, *(subfolder for subfolder in modelfolder.iterdir() if subfolder.is_dir()))
+        for folder in get_run_subfolders(modelfolder)
         for pattern in (textpattern, f"{strpacket}batch*.parquet*")
     )
 

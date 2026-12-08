@@ -4,9 +4,12 @@ import typing as t
 from functools import lru_cache
 from pathlib import Path
 
+import polars as pl
+
 from artistools.atomic import get_elsymbol
 from artistools.atomic import get_ionstages_from_outputfile
 from artistools.atomic import get_ionstring
+from artistools.inputmodel import scan_modeldata
 from artistools.misc import clear_at_reload
 from artistools.misc import COMPRESSED_EXTENSIONS
 from artistools.misc import firstexisting
@@ -55,6 +58,18 @@ def get_first_ts_in_run_directory(modelpath: str | Path) -> dict[str, int]:
                 first_timesteps_in_dir[str(folder)] = int(timesteps_in_dir[0])
 
     return first_timesteps_in_dir
+
+
+def get_modelgridindex_of_classic_index(modelpath: Path) -> list[int] | None:
+    """Return the modelgridindex of each cell index of the classic code, or None when the two indices are the same.
+
+    The classic code reads the rows of model.txt in order. Its 3D reader gives an index only to a cell with matter.
+    Its 1D and 2D readers give an index to each cell.
+    """
+    lzmodel, modelmeta = scan_modeldata(modelpath, printwarningsonly=True)
+    if modelmeta["dimensions"] != 3:
+        return None
+    return lzmodel.sort("inputcellid").filter(pl.col("rho") > 0.0).collect()["modelgridindex"].to_list()
 
 
 def get_classic_estimator_files(modelpath: Path) -> list[Path]:
@@ -124,6 +139,7 @@ def read_classic_estimators_cached(modelpath: Path) -> dict[tuple[int, int], t.A
     # the row of a cell holds one population for each ion line of the log. A count from the lowest and the highest
     # ion stage is wrong for an element with a gap or with no ion line, and it moves every later population
     atomic_composition = get_ionstages_from_outputfile(modelpath)
+    modelgridindex_of_classic_index = get_modelgridindex_of_classic_index(modelpath)
 
     estimators: dict[tuple[int, int], t.Any] = {}
     # a classic estimator file numbers its timesteps from zero, thus a folder of a restarted run needs
@@ -140,7 +156,7 @@ def read_classic_estimators_cached(modelpath: Path) -> dict[tuple[int, int], t.A
             print_warning(f"No first timestep found for {estfilepath.parent}, assuming the run starts at timestep 0")
             timestep = 0
         with zopen(estfilepath) as estfile:
-            modelgridindex = -1
+            previousclassicindex = -1
             for line in estfile:
                 row = line.split()
                 # a restart, or the concatenation of two rank files, can leave a blank line
@@ -160,9 +176,21 @@ def read_classic_estimators_cached(modelpath: Path) -> dict[tuple[int, int], t.A
                     )
                     raise ValueError(msg)
 
-                if int(row[0]) <= modelgridindex:
+                classicindex = int(row[0])
+                if classicindex <= previousclassicindex:
                     timestep += 1
-                modelgridindex = int(row[0])
+                previousclassicindex = classicindex
+                if modelgridindex_of_classic_index is None:
+                    modelgridindex = classicindex
+                elif classicindex < len(modelgridindex_of_classic_index):
+                    modelgridindex = modelgridindex_of_classic_index[classicindex]
+                else:
+                    msg = (
+                        f"{estfilepath} gives the cell index {classicindex}, but model.txt has only "
+                        f"{len(modelgridindex_of_classic_index)} cells with matter. The classic code gives an index "
+                        "only to these cells of a 3D model, thus the estimator file does not belong to this model"
+                    )
+                    raise ValueError(msg)
 
                 estimcell: dict[str, t.Any] = {}
                 previousfolder = folderofkey.get((timestep, modelgridindex))

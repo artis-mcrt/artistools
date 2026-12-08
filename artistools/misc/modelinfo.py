@@ -37,6 +37,7 @@ from artistools.misc.fileio import readnoncommentline
 from artistools.misc.fileio import without_compressed_extension
 from artistools.misc.fileio import zopen
 from artistools.misc.modelpaths import clear_at_reload
+from artistools.misc.modelpaths import folder_is_artis_model
 from artistools.misc.modelpaths import modelpath_cache
 from artistools.misc.modelpaths import path_is_codecomparison
 from artistools.misc.modelpaths import resolve_modelpath
@@ -1005,10 +1006,14 @@ def get_run_subfolders(modelpath: Path | str) -> tuple[Path, ...]:
     """Return the subfolders of a model folder in the order of the runs, and then the model folder.
 
     A job folder carries the number of the job, thus a lexical order puts a run of 10000001 in front
-    of a run of 9876543. The natural order gives the folders in the order of the runs.
+    of a run of 9876543. The natural order gives the folders in the order of the runs. A subfolder with
+    an input.txt holds a different model, e.g. a copy in lowres_test/, thus the result does not include it.
     """
     return (
-        *sorted((child for child in Path(modelpath).iterdir() if child.is_dir()), key=natural_sort_key),
+        *sorted(
+            (child for child in Path(modelpath).iterdir() if child.is_dir() and not folder_is_artis_model(child)),
+            key=natural_sort_key,
+        ),
         Path(modelpath),
     )
 

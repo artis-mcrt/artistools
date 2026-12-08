@@ -2289,6 +2289,58 @@ def test_tardis_model_holds_the_inner_edge_and_each_artis_shell(
     pltest.assert_frame_equal(dfcsv.drop("velocity").head(1), dfcsv.drop("velocity").slice(1, 1))
 
 
+@pytest.mark.parametrize("formatversion", [1, 2])
+def test_tardis_nuclear_abundances_keep_the_mass_of_each_element(tmp_path: Path, formatversion: int) -> None:
+    """--abundtype nuclear gives each nuclide column, and an element column for the rest of each element.
+
+    The file held the nuclide columns alone: Ni56, Co56, Fe52, and Cr48 for test-classicmode_1d. These hold 53 % of
+    the mass. TARDIS normalises each shell to 1, thus an outer shell of 44 % O and 22 % C became 99.8 % Cr48.
+    """
+    classicmodelpath = testdatapath / "test-classicmode_1d"
+    lzmodel, modelmeta = at.inputmodel.scan_modeldata(classicmodelpath)
+    dfmodel = at.inputmodel.add_derived_cols_to_modeldata(lzmodel, modelmeta=modelmeta).collect()
+    dfelabundances = at.inputmodel.scan_initelemabundances(classicmodelpath).collect()
+    elementsums = dfelabundances.select(pl.sum_horizontal(cs.starts_with("X_"))).to_series().to_numpy()
+    if formatversion == 1:
+        tardismodelpath = classicmodelpath
+    else:
+        # the same model in format version 2, which holds the remainder of each element in its otherstable columns
+        tardismodelpath = tmp_path / "formatversion2"
+        at.inputmodel.save_modeldata(
+            lzmodel.drop("modelgridindex").with_columns(pl.col("inputcellid") - 1),
+            outpath=tardismodelpath,
+            modelmeta=modelmeta | {"formatversion": 2},
+            dfelabundances=dfelabundances.with_columns(pl.col("inputcellid") - 1),
+        )
+        lzmodel, modelmeta = at.inputmodel.scan_modeldata(tardismodelpath)
+        assert modelmeta["formatversion"] == 2
+        dfmodel = at.inputmodel.add_derived_cols_to_modeldata(lzmodel, modelmeta=modelmeta).collect()
+
+    at.inputmodel.to_tardis.main(argsraw=[str(tardismodelpath), "-o", str(tmp_path), "--abundtype", "nuclear", "-f"])
+    csvytext = (tmp_path / f"{at.get_model_name(tardismodelpath)}.csvy").read_text(encoding="utf-8")
+    # the first row of the CSV part is a copy of the innermost shell
+    dfcsv = pl.read_csv(csvytext.split("---\n")[2].encode()).slice(1)
+    filesums = dfcsv.select(pl.sum_horizontal(pl.all().exclude("velocity", "density", "t_rad", "dilution_factor")))
+    # the file gives each value with 5 significant digits
+    np.testing.assert_allclose(filesums.to_series(), elementsums, rtol=1e-4)
+    np.testing.assert_allclose(dfcsv["Ni56"], dfmodel["X_Ni56"], rtol=1e-4, atol=0.0)
+
+    from artistools.inputmodel.to_tardis import get_massfraction_columns
+
+    dfmassfracs = get_massfraction_columns(
+        dfmodel, nuclear=True, maxatomicnumber=92, dfelabundances=dfelabundances if formatversion == 1 else None
+    )
+    np.testing.assert_allclose(dfmassfracs.select(pl.sum_horizontal(pl.all())).to_series(), elementsums, rtol=1e-6)
+    assert {"Ni56", "Co56", "Fe52", "Cr48", "O", "C", "Ni"} <= set(dfmassfracs.columns)
+
+    # the maximum atomic number applies to the element columns and to the nuclide columns
+    ironcolumns = get_massfraction_columns(
+        dfmodel, nuclear=True, maxatomicnumber=26, dfelabundances=dfelabundances if formatversion == 1 else None
+    ).columns
+    assert {"Fe52", "Fe"} <= set(ironcolumns)
+    assert not {"Co56", "Co", "Ni56", "Ni"} & set(ironcolumns)
+
+
 def test_an_unreadable_model_cache_is_not_deleted(tmp_path: Path) -> None:
     """A rejected cache must stay in place, because a rival process possibly replaced it.
 
@@ -3604,6 +3656,176 @@ def test_from_e2e_model_integrates_the_heating_to_the_model_time(
     # which did not exist
     write_dat(datpath, [1.0])
     np.testing.assert_allclose(get_q(datpath), 0.0)
+
+
+def write_e2e_tracers(datpath: Path, dftracers: pl.DataFrame) -> None:
+    """Write a tracer file of an end-to-end model, and the nuclide table of He4 and W190 in the same folder.
+
+    dftracers has one row for each tracer, with the columns idx, state, vel_on_c, theta, mass_msun, ye, qdot0, and
+    X_W190. The mass fraction of He4 is 1 - X_W190. The specific heating rate is qdot0 at the first network time, and
+    it decreases as t^-1.3. hnuloss is 0.1 of the heating rate.
+    """
+    time_s = np.geomspace(1e-2, 2e4, 40)
+    qdot = np.outer(dftracers["qdot0"].to_numpy(), (time_s / time_s[0]) ** -1.3)
+    massfracs = np.column_stack([1.0 - dftracers["X_W190"].to_numpy(), dftracers["X_W190"].to_numpy()])
+    np.savez(
+        datpath,
+        pos=dftracers.select("vel_on_c", "theta").to_numpy(),
+        idx=dftracers["idx"].cast(pl.Float64).to_numpy(),
+        state=dftracers["state"].cast(pl.Float64).to_numpy(),
+        mass=dftracers["mass_msun"].to_numpy(),
+        qdot=qdot,
+        hnuloss=0.1 * qdot,
+        time=time_s,
+        # the tracer file gives number fractions, which are the mass fractions divided by the mass numbers
+        nz=massfracs / np.array([4.0, 190.0]),
+        t5out=np.column_stack([np.zeros((dftracers.height, 4)), dftracers["ye"].to_numpy()]),
+    )
+    # the neutron number and the atomic number of He4 and W190
+    np.save(datpath.parent / "iso_table.npy", np.array([[2, 2], [116, 74]]))
+
+
+@pytest.mark.parametrize("excludedstates", [(-1,), (0, 1)], ids=["nodyn", "nohmns-notorus"])
+def test_from_e2e_model_excluded_tracers_give_the_model_of_the_other_tracers(
+    tmp_path: Path, excludedstates: tuple[int, ...]
+) -> None:
+    """The model with excluded tracers is the model of a tracer file without these tracers.
+
+    --nodyn, --nohmns, and --notorus gave each excluded tracer a mass of 1e-30 Msun, but its kernel weight stayed
+    almost the same. Thus the excluded tracers gave their Ye to the cells and decreased the heating. A cell with
+    excluded tracers alone got a small density and not zero.
+    """
+    from artistools.inputmodel.from_e2e_model import get_grid
+
+    rng = np.random.default_rng(seed=5)
+    ndyn, nsecular = 100, 200
+    ntraj = ndyn + nsecular
+    state = np.concatenate([np.full(ndyn, -1), rng.choice([0, 1], size=nsecular)])
+    isdyn = state == -1
+    # the dynamical ejecta are faster than the secular ejecta, and the two types overlap from 0.1c to 0.2c
+    dftracers = pl.DataFrame({
+        "idx": np.arange(1, ntraj + 1),
+        "state": state,
+        "vel_on_c": np.where(isdyn, rng.uniform(0.1, 0.45, ntraj), rng.uniform(0.02, 0.2, ntraj)),
+        "theta": np.arccos(rng.uniform(-1.0, 1.0, ntraj)),
+        "mass_msun": np.where(isdyn, 6e-3 / ndyn, 3e-2 / nsecular),
+        "ye": np.where(isdyn, 0.2, 0.4),
+        "qdot0": np.where(isdyn, 2e18, 1e18),
+        "X_W190": np.where(isdyn, 0.9, 0.1),
+    })
+    write_e2e_tracers(tmp_path / "all.npz", dftracers)
+    # the kept tracers keep their ids
+    write_e2e_tracers(tmp_path / "kept.npz", dftracers.filter(~pl.col("state").is_in(excludedstates)))
+
+    for model_dim, grid_dims in ((2, (16, 32)), (3, (10, 10, 10))):
+        withexclusion, withdeletion = (
+            get_grid(
+                tmp_path / filename,
+                tmp_path / "iso_table.npy",
+                0.5,
+                model_dim,
+                np.array(grid_dims),
+                nodynej=isexcluded and -1 in excludedstates,
+                nohmns=isexcluded and 0 in excludedstates,
+                notorus=isexcluded and 1 in excludedstates,
+                no_nu_trapping=True,
+            )
+            for filename, isexcluded in (("all.npz", True), ("kept.npz", False))
+        )
+        # the result gives the grid positions, then rho, the mass fractions, the nuclides, q, and Ye
+        rhoindex = model_dim
+        np.testing.assert_array_equal(withexclusion[rhoindex] > 0.0, withdeletion[rhoindex] > 0.0)
+        for offset, name in ((0, "rho"), (1, "X"), (3, "q"), (4, "Ye")):
+            np.testing.assert_allclose(
+                withexclusion[rhoindex + offset],
+                withdeletion[rhoindex + offset],
+                rtol=1e-10,
+                atol=0.0,
+                err_msg=f"{model_dim}D {name}",
+            )
+        pltest.assert_frame_equal(
+            withexclusion[-1].sort("cellindex", "particleid"),
+            withdeletion[-1].sort("cellindex", "particleid"),
+            rel_tol=1e-10,
+        )
+
+
+@pytest.mark.parametrize("coordinates", ["cylindrical2d", "spherical2d", "cartesian3d"])
+def test_from_e2e_model_equatorial_symmetry_gives_the_model_of_the_mirrored_tracers(
+    tmp_path: Path, coordinates: str
+) -> None:
+    """The tracers above the equator give the model of these tracers and their mirror images below the equator.
+
+    The kernel sums of a model with equatorial symmetry left out the mirror image (rcyl, -z) of each tracer. Thus
+    the cells next to the equator got too little density. The normalisation of the total mass then gave too much
+    density to the other cells.
+    """
+    from artistools.constants import C_cm_per_s
+    from artistools.inputmodel.from_e2e_model import get_grid
+    from artistools.inputmodel.from_e2e_model import t_model_init_s
+    from artistools.inputmodel.maptogrid import get_spherical_grid_edges
+
+    rng = np.random.default_rng(seed=3)
+    ntraj = 200
+    vmax_on_c = 0.5
+    costheta = rng.uniform(0.01, 1.0, ntraj)
+    dfupper = pl.DataFrame({
+        "idx": np.arange(1, ntraj + 1),
+        "state": np.zeros(ntraj, dtype=np.int64),
+        # dm/dv is proportional to v^-2 from 0.03c to 0.45c
+        "vel_on_c": 1.0 / (1.0 / 0.03 - rng.uniform(size=ntraj) * (1.0 / 0.03 - 1.0 / 0.45)),
+        "theta": np.arccos(costheta),
+        "mass_msun": np.full(ntraj, 1e-2 / ntraj),
+        "ye": 0.1 + 0.3 * costheta**2,
+        "qdot0": 1e18 * (1.0 + costheta),
+        "X_W190": 0.9 * (1.0 - costheta**2),
+    })
+    write_e2e_tracers(tmp_path / "upper.npz", dfupper)
+    write_e2e_tracers(
+        tmp_path / "mirrored.npz",
+        pl.concat([dfupper, dfupper.with_columns(idx=pl.col("idx") + ntraj, theta=np.pi - pl.col("theta"))]),
+    )
+
+    model_dim = 3 if coordinates == "cartesian3d" else 2
+    grid_dims = {"cylindrical2d": (16, 32), "spherical2d": (16, 20), "cartesian3d": (12, 12, 12)}[coordinates]
+    sphericaledges_cm = (
+        get_spherical_grid_edges(vmax_on_c * C_cm_per_s * t_model_init_s, grid_dims[0], grid_dims[1], 1)
+        if coordinates == "spherical2d"
+        else None
+    )
+    upperresult, mirroredresult = (
+        get_grid(
+            tmp_path / filename,
+            tmp_path / "iso_table.npy",
+            vmax_on_c,
+            model_dim,
+            np.array(grid_dims),
+            nodynej=False,
+            nohmns=False,
+            notorus=False,
+            no_nu_trapping=False,
+            sphericaledges_cm=sphericaledges_cm,
+        )
+        for filename in ("upper.npz", "mirrored.npz")
+    )
+    assert (upperresult[-2], mirroredresult[-2]) == (2, 1)
+
+    # the result gives the grid positions, then rho, the mass fractions, the nuclides, q, and Ye. The cylindrical grid
+    # of a model with equatorial symmetry holds the upper half alone
+    rhoindex = {"cylindrical2d": 2, "spherical2d": 0, "cartesian3d": 3}[coordinates]
+    firstupperrow = grid_dims[1] // 2 if coordinates == "cylindrical2d" else 0
+    rho_mirrored = mirroredresult[rhoindex][..., firstupperrow:]
+    # the rounding of the positions of the mirror tracers changes a kernel value near its edge by more than 1e-12. Over
+    # 30 seeds, the cells above 1e-9 of the largest density agreed to 1.3e-13
+    hasmass = rho_mirrored > 1e-9 * rho_mirrored.max()
+    for offset, name in ((0, "rho"), (1, "X"), (3, "q"), (4, "Ye")):
+        np.testing.assert_allclose(
+            upperresult[rhoindex + offset][..., hasmass],
+            mirroredresult[rhoindex + offset][..., firstupperrow:][..., hasmass],
+            rtol=1e-12,
+            atol=0.0,
+            err_msg=name,
+        )
 
 
 def test_maptogrid_keeps_the_mirror_symmetry_of_the_particles(tmp_path: Path) -> None:
