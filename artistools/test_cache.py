@@ -41,6 +41,34 @@ def test_cache_delete_keeps_the_lock_files_and_other_parquet_files(tmp_path: Pat
     assert sorted(str(path.relative_to(tmp_path)) for path in tmp_path.rglob("*") if path.is_file()) == sorted(kept)
 
 
+def test_find_cache_files_skips_a_subfolder_that_holds_a_different_model(tmp_path: Path) -> None:
+    """Return the caches of the model alone, and not the caches of a model in a subfolder, e.g. lowres_test/.
+
+    A subfolder with an input.txt holds a different model. The command `artistools cache delete` in the model folder
+    must keep the caches of that model. find_cache_files still reads a data/ folder with an input.txt, because sn3d
+    reads the input files of the model there.
+    """
+    from artistools.cache import find_cache_files
+
+    owncaches = [
+        "12411848.slurm/estimbatch00_0000_0003.out.parquet",
+        "artis/data/abundances.txt.parquet",
+        "data/model.txt.parquet",
+        "linelist.out.parquet",
+        "packets/packetsbatch00_0000_0003.out.parquet",
+    ]
+    ownleftovers = ["packets/.packetsbatch01_0004_0007.out.parquet.partialab12.partial"]
+    nestedmodelfiles = ["lowres_test/model.txt.parquet", "lowres_test/.linelist.out.parquet.partialcd34.partial"]
+    for name in [*owncaches, *ownleftovers, *nestedmodelfiles, "input.txt", "data/input.txt", "lowres_test/input.txt"]:
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text("x")
+
+    caches, leftovers = find_cache_files(tmp_path)
+
+    assert sorted(str(path.relative_to(tmp_path)) for path in caches) == owncaches
+    assert [str(path.relative_to(tmp_path)) for path in leftovers] == ownleftovers
+
+
 def test_cache_make_reads_the_input_files_that_the_readers_take(tmp_path: Path) -> None:
     """The readers take a model.txt in data/ and an abundances.txt that sn3d reads, e.g. in artis/data/.
 

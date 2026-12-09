@@ -58,7 +58,7 @@ def test_spectraplot(mockplot: mock.MagicMock, tmp_path: Path) -> None:
     arr_lambda = np.array(mockplot.call_args[0][1])
     arr_f_lambda = np.array(mockplot.call_args[0][2])
 
-    # the de-redshift of the reference spectrum at z = 0.0056 multiplies f_lambda by (1 + z)
+    # the de-redshift of the reference spectrum at z = 0.000804 multiplies f_lambda by (1 + z)
     integral = np.trapezoid(y=arr_f_lambda, x=arr_lambda)
     assert np.isclose(integral, 5.903606996256828e-11, rtol=1e-6, atol=0.0)
 
@@ -1322,6 +1322,68 @@ def test_spectra_thermal_emission_contributions_sum_to_the_spectrum() -> None:
     assert "NOT SET" in {contribution.linelabel for contribution in contributions}
     assert np.allclose(flambda_total[::-1], dfspectrum["f_lambda"].to_numpy(), rtol=1e-6, atol=1e-30)
     assert np.allclose(arraylambda[::-1], dfspectrum["lambda_angstroms"].to_numpy(), rtol=1e-6, atol=0.0)
+
+
+def test_emission_contributions_keep_free_free_when_the_first_element_has_no_ion(tmp_path: Path) -> None:
+    """The free-free series must not depend on the ions of the first element of compositiondata.txt.
+
+    The free-free series followed the first ion of the first element. Each kilonova test model starts with helium,
+    and its compositiondata.txt gives no ion to helium. Thus such a model gave no free-free series, and the sum of
+    the series was below spec.out. With --use-thermalemissiontype, the series NOT SET took the free-free flux.
+    """
+    timestepmin, timestepmax = 8, 14
+    for filename in ("input.txt", "spec.out", "timesteps.out"):
+        (tmp_path / filename).write_bytes((modelpath_classic_3d / filename).read_bytes())
+    compositionlines = (modelpath_classic_3d / "compositiondata.txt").read_text(encoding="utf-8").splitlines()
+    nelements = int(compositionlines[0])
+    noionelement = "2 0 0 0 1 0.0 4.0026"
+    (tmp_path / "compositiondata.txt").write_text(
+        "\n".join([str(nelements + 1), *compositionlines[1:3], noionelement, *compositionlines[3:]]) + "\n",
+        encoding="utf-8",
+    )
+
+    # emissiontrue.out of this model has no free-free flux, thus the copy also takes emission.out for emissiontrue.out
+    copynames = {"emission.out": ["emission.out", "emissiontrue.out"], "absorption.out": ["absorption.out"]}
+    for sourcename, filenames in copynames.items():
+        sourcefile = at.firstexisting(sourcename, folder=modelpath_classic_3d, tryzipped=True)
+        with at.misc.polars_source_open(sourcefile) as fsource:
+            dfcolumns = pl.read_csv(fsource, separator=" ", has_header=False, infer_schema=False).get_columns()
+        isemission = sourcename == "emission.out"
+        # an emission file holds the bound-bound columns, the bound-free columns, and the free-free column
+        maxion = (len(dfcolumns) - 1) // (2 * nelements) if isemission else len(dfcolumns) // nelements
+        # the new element gets maxion zero columns in each group of ion columns. Each column needs its own name
+        zeros = [pl.repeat("0", len(dfcolumns[0]), eager=True).alias(f"zero{index}") for index in range(2 * maxion)]
+        boundbound = dfcolumns[: nelements * maxion]
+        newcolumns = (
+            [*zeros[:maxion], *boundbound, *zeros[maxion:], *dfcolumns[nelements * maxion :]]
+            if isemission
+            else [*zeros[:maxion], *boundbound]
+        )
+        for filename in filenames:
+            pl.DataFrame(newcolumns).write_csv(tmp_path / filename, separator=" ", include_header=False)
+
+    contributions_model, flambda_total_model, _ = at.spectra.get_flux_contributions(
+        modelpath_classic_3d, timestepmin, timestepmax
+    )
+    dfspectrum = at.spectra.scan_spectra(modelpath_classic_3d, timestepmin, timestepmax, directionbins=[-1])[
+        -1
+    ].collect()
+    flux_specout = np.trapezoid(dfspectrum["f_lambda"], x=dfspectrum["lambda_angstroms"])
+    for use_lastemissiontype in (True, False):
+        contributions, flambda_total, arraylambda = at.spectra.get_flux_contributions(
+            tmp_path, timestepmin, timestepmax, use_lastemissiontype=use_lastemissiontype
+        )
+
+        labels = [c.linelabel for c in contributions]
+        assert "free-free" in labels
+        assert "NOT SET" not in labels
+        assert labels == [c.linelabel for c in contributions_model]
+        assert np.allclose(
+            [c.fluxcontrib for c in contributions], [c.fluxcontrib for c in contributions_model], rtol=1e-6, atol=0.0
+        )
+        assert np.allclose(flambda_total, flambda_total_model, rtol=1e-6, atol=0.0)
+        # the sum of the series was 25 percent below the flux of spec.out
+        assert np.isclose(-np.trapezoid(flambda_total, x=arraylambda), flux_specout, rtol=1e-4, atol=0.0)
 
 
 def test_spectra_get_flux_contributions_reads_a_compressed_compositiondata(tmp_path: Path) -> None:
@@ -2999,6 +3061,9 @@ def test_scan_spec_of_a_cut_or_empty_file(tmp_path: Path, capsys: pytest.Capture
         (["--showemission", "-timedayslist", "290", "320"], "draws one time"),
         (["--showemission", "-yvariable", "packetcount"], "has no count of packets"),
         (["--multispecplot"], "no such list was given"),
+        (["-stokesparam", "Q/I", "--average-over-phi-angle"], "does not accept --average-over-phi-angle"),
+        (["-stokesparam", "U/I", "--average-over-theta-angle"], "does not accept --average-over-theta-angle"),
+        (["-stokesparam", "Q/I", "-timedayslist", "290", "320"], "does not accept --timedayslist"),
     ],
 )
 def test_plotspectra_refuses_a_quantity_that_the_series_lacks(
@@ -3082,6 +3147,60 @@ def test_polarisation_plot_writes_the_drawn_ratio(
     wavelengths = read_data_file(tablepath)["x_plotted_angstrom"]
     assert wavelengths.is_between(4000.0, 6000.0).all()
     assert wavelengths.len() > 0
+
+
+@pytest.mark.parametrize("plotvspecpol", [None, [0]])
+@mock.patch.object(mplax.Axes, "plot", side_effect=mplax.Axes.plot, autospec=True)
+def test_polarisation_ratio_of_a_time_range_takes_the_mean_fluxes(
+    mockplot: mock.MagicMock, plotvspecpol: list[int] | None, tmp_path: Path
+) -> None:
+    """A Stokes ratio over a time range divides the mean Stokes fluxes. The width of each time bin is its weight.
+
+    The plot took the time bin nearest to the middle of the range. Thus -t 15-20 drew the timestep 127 of specpol.out
+    alone, and the label and the file name gave the middle time.
+    """
+    vspecpolmodel = at.get_path("testdata") / "vspecpolmodel"
+    at.spectra.plot(
+        argsraw=[],
+        specpath=[vspecpolmodel],
+        timedays="15-20",
+        stokesparam="Q/I",
+        plotvspecpol=plotvspecpol,
+        write_data=True,
+        outputfile=tmp_path,
+    )
+
+    if plotvspecpol is None:
+        # the timesteps 123 to 131 have a middle time from 15 to 20 d, and they cover 14.86 to 19.77 d
+        timesteps = np.arange(123, 132)
+        weights = np.asarray(at.get_timestep_times(vspecpolmodel, loc="delta"))[timesteps]
+        stokestable = np.loadtxt(vspecpolmodel / "specpol.out")
+        expectedtext = "14.86 to 19.77 days"
+    else:
+        # the logarithmic time bins 22 to 25 cover 13.56 to 21.79 d, which holds the timesteps of the range. The width
+        # of a logarithmic time bin is proportional to its middle time
+        timesteps = np.arange(22, 26)
+        stokestable = np.loadtxt(vspecpolmodel / "vspecpol_total-0.out")
+        weights = stokestable[0, 1 + timesteps]
+        expectedtext = "13.56 to 21.79 days"
+
+    # a table has a row of the times, and then one row for each frequency: nu, then each time of I, Q, and U
+    ntimes = (stokestable.shape[1] - 1) // 3
+    stokesrows = stokestable[1:]
+    meanintensity = stokesrows[:, 1 + timesteps] @ weights
+    meanstokesq = stokesrows[:, 1 + ntimes + timesteps] @ weights
+    with np.errstate(divide="ignore", invalid="ignore"):
+        expectedratio = np.where(meanintensity > 0.0, meanstokesq / meanintensity, np.nan)
+    expectedlambda = at.constants.c_ang_per_s / stokesrows[:, 0]
+
+    _, drawnx, drawny = mockplot.call_args.args
+    drawnx, drawny = np.asarray(drawnx, dtype=np.float64), np.asarray(drawny, dtype=np.float64)
+    drawnorder, expectedorder = np.argsort(drawnx), np.argsort(expectedlambda)
+    assert np.allclose(drawnx[drawnorder], expectedlambda[expectedorder], rtol=1e-9, atol=0.0)
+    assert np.allclose(drawny[drawnorder], expectedratio[expectedorder], rtol=1e-6, atol=0.0, equal_nan=True)
+    assert mockplot.call_args.kwargs["label"].startswith(expectedtext)
+    (tablepath,) = tmp_path.glob("plotpol_*.txt")
+    assert tablepath.name == f"plotpol_{expectedtext.replace(' to ', '-').replace(' ', '_')}_Q_I.txt"
 
 
 def test_emission_plot_takes_a_list_of_one_time(tmp_path: Path) -> None:

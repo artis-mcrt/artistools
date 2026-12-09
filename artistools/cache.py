@@ -28,7 +28,9 @@ from artistools.misc import check_local_path
 from artistools.misc import confirm_deletion
 from artistools.misc import exit_with_error
 from artistools.misc import firstexisting_or_none
+from artistools.misc import folder_is_artis_model
 from artistools.misc import get_model_folder
+from artistools.misc import get_run_subfolders
 from artistools.misc import get_runfolders
 from artistools.misc import parse_cli_args
 from artistools.misc import path_is_dir
@@ -62,9 +64,11 @@ def get_cache_folders(modelfolder: Path) -> list[Path]:
     """Return the model folder and its subfolders, e.g. packets and the job folders, where the readers put caches.
 
     The reader of abundances.txt takes the file that sn3d reads, which can be in artis/data/. The reader puts the
-    cache beside that file.
+    cache beside that file. A subfolder with an input.txt holds a different model, e.g. a copy in lowres_test/, thus
+    the result does not include it. The result always includes a data/ folder, because sn3d reads the input files of
+    the model there.
     """
-    subfolders = [child for child in modelfolder.iterdir() if child.is_dir()]
+    subfolders = [child for child in modelfolder.iterdir() if child.is_dir() and not folder_is_artis_model(child)]
     sn3dfolders = [modelfolder / folder for folder in SN3D_INPUT_FOLDERS[1:] if (modelfolder / folder).is_dir()]
     return [modelfolder, *sorted(dict.fromkeys([*subfolders, *sn3dfolders]))]
 
@@ -148,7 +152,7 @@ def has_packet_files(modelfolder: Path, virtual: bool) -> bool:
     textpattern, strpacket = ("vpackets_*.out*", "vpackets") if virtual else ("packets00_*.out*", "packets")
     return any(
         any(folder.glob(pattern))
-        for folder in (modelfolder, *(subfolder for subfolder in modelfolder.iterdir() if subfolder.is_dir()))
+        for folder in get_run_subfolders(modelfolder)
         for pattern in (textpattern, f"{strpacket}batch*.parquet*")
     )
 
