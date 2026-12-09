@@ -85,6 +85,12 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     )
 
     parser.add_argument(
+        "--random-point-in-cell",
+        action="store_true",
+        help="Sample a random point in each 3D Cartesian cell when you reduce the model to 2D",
+    )
+
+    parser.add_argument(
         "--make-2d-model-from-slice-axis",
         dest="make2dmodelfromsliceaxis",
         choices=["x", "y", "z"],
@@ -449,6 +455,7 @@ def reduce_model_dimensions(
     outputformatversion: int,
     sliceaxis: str | None = None,
     radialaxis: str | None = None,
+    random_point_in_cell: bool = False,
 ) -> None:
     """Write the model of a model path with ndim_out dimensions into outdir, with its abundances and contributions.
 
@@ -459,6 +466,10 @@ def reduce_model_dimensions(
     if ndim_in <= ndim_out:
         msg = f"Cannot reduce {ndim_in}D model to {ndim_out}D"
         raise ValueError(msg)
+    if random_point_in_cell and (
+        ndim_in != 3 or ndim_out != 2 or get_model_coordinates(modelmeta) != "cartesian3d" or sliceaxis is not None
+    ):
+        exit_with_error("Use --random-point-in-cell only to reduce a 3D Cartesian model to 2D without a slice")
 
     dfelabundances = scan_initelemabundances(modelpath)
     dfgridcontributions = get_gridparticlecontributions_or_none(get_gridcontributions_folder(modelpath))
@@ -477,6 +488,7 @@ def reduce_model_dimensions(
             dfelabundances=dfelabundances,
             dfgridcontributions=dfgridcontributions,
             modelmeta=modelmeta,
+            random_point_in_cell=random_point_in_cell,
         )
     outdir.mkdir(exist_ok=True, parents=True)
     modelmeta_out["headercommentlines"] = [
@@ -532,6 +544,9 @@ def reduce_model_dimensions(
 def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None = None, **kwargs: t.Any) -> None:
     """Tools to create an ARTIS input model."""
     args = parse_cli_args(addargs, __doc__, args, argsraw, kwargs)
+
+    if args.random_point_in_cell and args.dimensionreduce != 2:
+        exit_with_error("Use --random-point-in-cell only with --dimensionreduce 2")
 
     if args.make2dmodelfromsliceaxis is not None or args.modelrcoordaxis2d is not None:
         if (
@@ -602,6 +617,7 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
                 get_output_format_version(args, modelpath),
                 args.make2dmodelfromsliceaxis,
                 args.modelrcoordaxis2d,
+                random_point_in_cell=args.random_point_in_cell,
             )
 
     for modelpath, outdir in zip(args.modelpath, outputfolders.get("convertformat", []), strict=False):

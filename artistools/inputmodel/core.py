@@ -3144,11 +3144,13 @@ def dimension_reduce_model(
     dfgridcontributions: pl.DataFrame | None = None,
     *,
     modelmeta: dict[str, t.Any],
+    random_point_in_cell: bool = False,
     **kwargs: t.Any,
 ) -> tuple[pl.DataFrame, pl.DataFrame | None, pl.DataFrame | None, dict[str, t.Any]]:
     """Convert a model to fewer dimensions: to a 2D model, a 1D spherical model, or a model with one zone.
 
-    A 3D Cartesian model gives a 2D cylindrical model. Each cell goes to the output cell that holds its mid-point.
+    A 3D Cartesian model gives a 2D cylindrical model. Each cell goes to the output cell that holds its mid-point,
+    unless random_point_in_cell is true. In that case, the function samples one point uniformly from each input cell.
     A model with spherical2d or spherical3d coordinates gives a spherical2d model or a 1D model with the same
     radial edges. Each output cell is then a sum of complete cells, thus the mass of each output cell is exact.
 
@@ -3159,7 +3161,13 @@ def dimension_reduce_model(
 
     dfmodel = dfmodel.lazy()
 
-    hassphericaledges = get_model_coordinates(modelmeta) in SPHERICAL_EDGE_COORDINATES
+    coordinates = get_model_coordinates(modelmeta)
+    ndim_in = modelmeta["dimensions"]
+    if random_point_in_cell and (outputdimensions != 2 or ndim_in != 3 or coordinates != "cartesian3d"):
+        msg = "Use --random-point-in-cell only when you reduce a 3D Cartesian model to 2D"
+        raise ValueError(msg)
+
+    hassphericaledges = coordinates in SPHERICAL_EDGE_COORDINATES
     # the output has different coordinates, thus it gets the default format version of those coordinates
     edgekeys = (*ALL_MODEL_EDGE_KEYS, "firstinputcellid", "formatversion")
     modelmeta_out = {
@@ -3176,7 +3184,6 @@ def dimension_reduce_model(
     vmax = modelmeta["vmax_cmps"]
     xmax = vmax * t_model_init_seconds
 
-    ndim_in = modelmeta["dimensions"]
     assert ndim_in > outputdimensions
     modelmeta_out["dimensions"] = max(outputdimensions, 1)
     if outputdimensions < 2:
@@ -3206,6 +3213,25 @@ def dimension_reduce_model(
     dfmodel_out = add_derived_cols_to_modeldata(dfmodel, modelmeta=modelmeta).select(
         cs.by_name(inputcols) | cs.starts_with("vel_") | cs.by_name("mass_g")
     )
+    if random_point_in_cell:
+        random_offsets = np.random.default_rng().uniform(-0.5, 0.5, size=(in_ngridpoints, 3))
+        dfmodel_out = (
+            dfmodel_out
+            .with_columns([
+                pl.Series("random_offset_x", random_offsets[:, 0]),
+                pl.Series("random_offset_y", random_offsets[:, 1]),
+                pl.Series("random_offset_z", random_offsets[:, 2]),
+            ])
+            .with_columns(
+                vel_x_mid=pl.col("vel_x_mid")
+                + pl.col("random_offset_x") * modelmeta["wid_init_x"] / t_model_init_seconds,
+                vel_y_mid=pl.col("vel_y_mid")
+                + pl.col("random_offset_y") * modelmeta["wid_init_y"] / t_model_init_seconds,
+                vel_z_mid=pl.col("vel_z_mid")
+                + pl.col("random_offset_z") * modelmeta["wid_init_z"] / t_model_init_seconds,
+            )
+            .drop("random_offset_x", "random_offset_y", "random_offset_z")
+        )
 
     # the second axis of a 2D output is z for cylindrical coordinates and cos(theta) for spherical coordinates
     if hassphericaledges:
