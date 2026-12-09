@@ -87,7 +87,8 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--random-point-in-cell",
         action="store_true",
-        help="Sample a random point in each 3D Cartesian cell when you reduce the model to 2D",
+        help="Sample a random point in each 3D Cartesian cell when you reduce the model to 2D"
+        "the default is to use the cell midpoints",
     )
 
     parser.add_argument(
