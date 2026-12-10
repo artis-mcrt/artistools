@@ -766,6 +766,93 @@ def test_makemodel_dimensionreduce_writes_the_gridcontributions(tmp_path: Path) 
     assert dfcontribs["cellindex"].max() <= modelmeta["npts_model"]
 
 
+def test_makemodel_dimensionreduce_random_point_moves_whole_cells(tmp_path: Path) -> None:
+    """--random-point-in-cell gives each 3D cell to the 2D cell that holds the point, in each output file.
+
+    Each particle has the number of its 3D cell, thus the particles of a 2D cell name the 3D cells that it holds.
+    Without an offset, a z layer of a 4^3 grid gives 4 cells to ring 0 and 8 cells to ring 1, and it drops 4 corners.
+    """
+    dfmodel, modelmeta = get_empty_3d_model(4, 1e9, 1.0, includenico57=True)
+    dfmodel = dfmodel.with_columns(rho=pl.col("inputcellid").cast(pl.Float32))
+    abundances = dfmodel.select("inputcellid").with_columns(
+        X_Fe=1.0 - pl.col("inputcellid") / 100, X_Ni=pl.col("inputcellid") / 100
+    )
+    modelfolder = tmp_path / "model3d"
+    modelfolder.mkdir()
+    at.inputmodel.save_modeldata(dfmodel, outpath=modelfolder, modelmeta=modelmeta)
+    at.inputmodel.save_initelemabundances(abundances, outpath=modelfolder)
+    (modelfolder / "gridcontributions.txt").write_text(
+        "particleid cellindex frac_of_cellmass\n" + "".join(f"{cellid} {cellid} 1.0\n" for cellid in range(1, 65)),
+        encoding="utf-8",
+    )
+
+    innercellid = 1 + 2 + 4 * 2 + 16 * 0
+    cornercellid = 1 + 3 + 4 * 3 + 16 * 3
+
+    def get_fixed_offsets(low: float, high: float, size: tuple[int, int]) -> np.ndarray[t.Any, np.dtype[np.float64]]:
+        """Return offsets in x and y that move the inner cell out of ring 0 and the corner cell into ring 1."""
+        assert (low, high) == (-0.5, 0.5)
+        offsets = np.zeros(size)
+        offsets[innercellid - 1, :2] = 0.4
+        offsets[cornercellid - 1, :2] = -0.4
+        return offsets
+
+    with mock.patch.object(np.random, "default_rng") as mockrng:
+        mockrng.return_value.uniform.side_effect = get_fixed_offsets
+        at.inputmodel.makeartismodel.main(
+            argsraw=[
+                "-modelpath",
+                str(modelfolder),
+                "-dimensionreduce",
+                "2",
+                "--random-point-in-cell",
+                "--format-version",
+                "1",
+                "-o",
+                str(tmp_path / "out"),
+            ]
+        )
+
+    expectedcellids: dict[int, set[int]] = {outcellid: set() for outcellid in range(1, 9)}
+    for n_x, n_y, n_z in itertools.product(range(4), repeat=3):
+        ring = (n_x in {0, 3}) + (n_y in {0, 3})
+        if ring < 2:
+            expectedcellids[1 + ring + 2 * n_z].add(1 + n_x + 4 * n_y + 16 * n_z)
+    expectedcellids[1].remove(innercellid)
+    expectedcellids[2].add(innercellid)
+    expectedcellids[8].add(cornercellid)
+
+    outfolder = tmp_path / "out" / "model3d_dimreduce_2d"
+    dfcontribs = at.inputmodel.rprocess_from_trajectory.get_gridparticlecontributions(outfolder)
+    dfparticles = dfcontribs.group_by("cellindex").agg(pl.col("particleid"))
+    particleids = dict(zip(dfparticles["cellindex"], dfparticles["particleid"].to_list(), strict=True))
+    assert {outcellid: set(cellids) for outcellid, cellids in particleids.items()} == expectedcellids
+    np.testing.assert_allclose(
+        dfcontribs["frac_of_cellmass"],
+        [
+            cellid / sum(expectedcellids[outcellid])
+            for outcellid, cellid in zip(dfcontribs["cellindex"], dfcontribs["particleid"], strict=True)
+        ],
+        rtol=1e-5,
+        atol=0,
+    )
+
+    dfmodel_out = get_derived_modeldata(outfolder)[0].sort("inputcellid").collect()
+    np.testing.assert_allclose(
+        dfmodel_out["mass_g"],
+        [sum(cellids) * modelmeta["wid_init"] ** 3 for cellids in expectedcellids.values()],
+        rtol=1e-5,
+        atol=0,
+    )
+    dfabundances_out = at.inputmodel.scan_initelemabundances(outfolder).sort("inputcellid").collect()
+    np.testing.assert_allclose(
+        dfabundances_out["X_Ni"],
+        [sum(cellid**2 for cellid in cellids) / (100 * sum(cellids)) for cellids in expectedcellids.values()],
+        rtol=1e-5,
+        atol=0,
+    )
+
+
 @pytest.mark.parametrize(("sliceaxis", "radialaxis"), [("x", "+y"), ("x", "-y"), ("y", "+x"), ("z", "-x")])
 def test_make_cylindrical_slice_preserves_selected_cells(sliceaxis: str, radialaxis: str) -> None:
     from artistools.inputmodel.makeartismodel import make_cylindrical_slice
