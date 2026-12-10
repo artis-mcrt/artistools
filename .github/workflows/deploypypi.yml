@@ -45,16 +45,16 @@ jobs:
         env:
             CIBW_BUILD: ${{ matrix.cibwbuild }}-${{ matrix.target.os_arch }}
         steps:
-            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+            - uses: actions/checkout@v7.0.1
               with:
                   persist-credentials: false
 
-            - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+            - uses: astral-sh/setup-uv@v10.4.2
               with:
                   enable-cache: false
 
             - name: Build wheels
-              uses: pypa/cibuildwheel@f9b966cfadf4109556cadc5bb39ddb72d0ce664e # v4.3.5
+              uses: pypa/cibuildwheel@v4.4.0
               with:
                   output-dir: wheelhouse
 
@@ -86,7 +86,7 @@ jobs:
                       done
                   done
 
-            - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+            - uses: actions/upload-artifact@v7.0.2
               with:
                   name: cibw-wheels-${{ matrix.target.os_arch }}-${{ strategy.job-index }}
                   path: ./wheelhouse/*.whl
@@ -96,18 +96,18 @@ jobs:
         name: Build source distribution
         runs-on: ubuntu-26.04-arm
         steps:
-            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+            - uses: actions/checkout@v7.0.1
               with:
                   persist-credentials: false
 
-            - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+            - uses: astral-sh/setup-uv@v10.4.2
               with:
                   enable-cache: false
 
             - name: Build sdist
               run: uv build --sdist
 
-            - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+            - uses: actions/upload-artifact@v7.0.2
               with:
                   name: cibw-sdist
                   path: dist/*.tar.gz
@@ -127,14 +127,14 @@ jobs:
         # but it cannot upload them
         if: github.event.pull_request.head.repo.fork != true
         steps:
-            - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+            - uses: actions/download-artifact@v8.0.2
               with:
                   pattern: cibw-*
                   path: dist
                   merge-multiple: true
 
             - name: Publish package to TestPyPI
-              uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+              uses: pypa/gh-action-pypi-publish@v1.14.3
               with:
                   skip-existing: true
                   verbose: true
@@ -155,14 +155,14 @@ jobs:
             github.event.inputs.deploy-to-pypi == 'true'
             || (github.event_name == 'release' && !github.event.release.prerelease)
         steps:
-            - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+            - uses: actions/download-artifact@v8.0.2
               with:
                   pattern: cibw-*
                   path: dist
                   merge-multiple: true
 
             - name: Publish package to PyPI
-              uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+              uses: pypa/gh-action-pypi-publish@v1.14.3
               with:
                   # a second run for one version can happen, e.g. two dispatches of this workflow.
                   # The upload of a file that PyPI already has is then not an error

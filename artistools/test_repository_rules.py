@@ -144,7 +144,7 @@ def test_help_shows_the_top_level_names_and_the_readers() -> None:
 
     # a star import takes __all__, thus __all__ also keeps the deprecated aliases and the modules that it gave before
     namespace: dict[str, t.Any] = {}
-    exec("from artistools import *", namespace)  # ruff:ignore[exec-builtin]
+    exec("from artistools import *", namespace)  # ruff:ignore[exec]
     deprecatedaliases = {"get_deposition", "get_modeldata"}
     assert TOPLEVEL_API | deprecatedaliases | {"inputmodel", "misc", "paths", "spectra"} <= namespace.keys()
     othernames = set(at.__all__) - TOPLEVEL_API - deprecatedaliases
@@ -183,7 +183,7 @@ def test_readme_python_examples_run_on_the_test_model(tmp_path: Path, monkeypatc
     namespace: dict[str, t.Any] = {}
     for block in blocks:
         assert 'Path("mymodel")' in block or "modelpath" in block, block
-        exec(block.replace('Path("mymodel")', f"Path({str(modelpath)!r})"), namespace)  # ruff:ignore[exec-builtin]
+        exec(block.replace('Path("mymodel")', f"Path({str(modelpath)!r})"), namespace)  # ruff:ignore[exec]
 
     assert namespace["dfspectrum"].height > 0
     # a time range outside the model gave the timestep -1 and an infinite flux on every row

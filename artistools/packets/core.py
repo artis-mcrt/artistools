@@ -1616,7 +1616,7 @@ def check_packets_batch_parquet_paths(
     modelpath: Path,
     maxpacketfiles: int | None,
     virtual: bool,
-    fingerprint: tuple[tuple[tuple[Path, int], ...], tuple[tuple[int, int, int, int] | None, ...]],  # ruff:ignore[unused-function-argument]
+    fingerprint: tuple[tuple[tuple[Path, int], ...], tuple[tuple[int, int, int, int] | None, ...]],  # ruff:ignore[unused-function-parameter]
 ) -> tuple[int, tuple[Path, ...]]:
     """Return the number of ranks and the parquet caches of the batches, and make each outdated cache.
 

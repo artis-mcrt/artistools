@@ -730,10 +730,10 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
     plot_2d_initial_abundances(args.modelpath, args)
 
 
-# the names before the rule invalid-function-name. Each alias gives a DeprecationWarning that names the new
+# the names before the rule non-lowercase-function-name. Each alias gives a DeprecationWarning that names the new
 # function
 @warnings.deprecated("get_2D_slice_through_3d_model is deprecated. Use get_2d_slice_through_3d_model.")
-def get_2D_slice_through_3d_model(  # ruff:ignore[invalid-function-name]
+def get_2D_slice_through_3d_model(  # ruff:ignore[non-lowercase-function-name]
     dfmodel: pl.DataFrame,
     sliceaxis: AxisType,
     modelmeta: dict[str, t.Any] | None = None,

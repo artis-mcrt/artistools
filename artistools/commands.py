@@ -998,12 +998,12 @@ class VersionAction(argparse.Action):
         parser.exit()
 
 
-def show_version(args: argparse.Namespace | None = None, **kwargs: t.Any) -> None:  # ruff:ignore[unused-function-argument]
+def show_version(args: argparse.Namespace | None = None, **kwargs: t.Any) -> None:  # ruff:ignore[unused-function-parameter]
     """Print the artistools version. The version is the product of the command, thus --quiet keeps it."""
     print_product(args or argparse.Namespace(), get_version_text())
 
 
-def show_python(args: argparse.Namespace | None = None, **kwargs: t.Any) -> None:  # ruff:ignore[unused-function-argument]
+def show_python(args: argparse.Namespace | None = None, **kwargs: t.Any) -> None:  # ruff:ignore[unused-function-parameter]
     """Print the path of the Python interpreter that runs artistools. The path is the product, thus --quiet keeps it.
 
     The command of artistools can be in a different folder from its interpreter, e.g. ~/.local/bin for pip install
@@ -1012,7 +1012,7 @@ def show_python(args: argparse.Namespace | None = None, **kwargs: t.Any) -> None
     print_product(args or argparse.Namespace(), sys.executable)
 
 
-def get_artistools_path(args: argparse.Namespace | None = None, **kwargs: t.Any) -> None:  # ruff:ignore[unused-function-argument]
+def get_artistools_path(args: argparse.Namespace | None = None, **kwargs: t.Any) -> None:  # ruff:ignore[unused-function-parameter]
     """Print the installed artistools package directory. The path is the product, thus --quiet keeps it."""
     print_product(args or argparse.Namespace(), get_path("artistools_dir"))
 
