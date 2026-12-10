@@ -766,14 +766,15 @@ def test_makemodel_dimensionreduce_writes_the_gridcontributions(tmp_path: Path) 
     assert dfcontribs["cellindex"].max() <= modelmeta["npts_model"]
 
 
-def test_makemodel_dimensionreduce_random_point_moves_whole_cells(tmp_path: Path) -> None:
-    """--random-point-in-cell gives each 3D cell to the 2D cell that holds the point, in each output file.
+def test_makemodel_dimensionreduce_subcells_divide_the_cells(tmp_path: Path) -> None:
+    """--subcells-per-axis 2 gives each quarter of a 3D cell to the 2D cell that holds it, in each output file.
 
     Each particle has the number of its 3D cell, thus the particles of a 2D cell name the 3D cells that it holds.
-    Without an offset, a z layer of a 4^3 grid gives 4 cells to ring 0 and 8 cells to ring 1, and it drops 4 corners.
+    In each z layer of a 4^3 grid, an inner cell gives 3/4 of its mass to ring 0 and 1/4 to ring 1. An edge cell
+    gives all its mass to ring 1. A corner cell gives 1/4 to ring 1, and the other 3/4 is outside the 2D grid.
     """
     dfmodel, modelmeta = get_empty_3d_model(4, 1e9, 1.0, includenico57=True)
-    dfmodel = dfmodel.with_columns(rho=pl.col("inputcellid").cast(pl.Float32))
+    dfmodel = dfmodel.with_columns(rho=pl.col("inputcellid").cast(pl.Float32), tracercount=pl.lit(4))
     abundances = dfmodel.select("inputcellid").with_columns(
         X_Fe=1.0 - pl.col("inputcellid") / 100, X_Ni=pl.col("inputcellid") / 100
     )
@@ -786,68 +787,74 @@ def test_makemodel_dimensionreduce_random_point_moves_whole_cells(tmp_path: Path
         encoding="utf-8",
     )
 
-    innercellid = 1 + 2 + 4 * 2 + 16 * 0
-    cornercellid = 1 + 3 + 4 * 3 + 16 * 3
+    at.inputmodel.makeartismodel.main(
+        argsraw=[
+            "-modelpath",
+            str(modelfolder),
+            "-dimensionreduce",
+            "2",
+            "--subcells-per-axis",
+            "2",
+            "--format-version",
+            "1",
+            "-o",
+            str(tmp_path / "out"),
+        ]
+    )
 
-    def get_fixed_offsets(low: float, high: float, size: tuple[int, int]) -> np.ndarray[t.Any, np.dtype[np.float64]]:
-        """Return offsets in x and y that move the inner cell out of ring 0 and the corner cell into ring 1."""
-        assert (low, high) == (-0.5, 0.5)
-        offsets = np.zeros(size)
-        offsets[innercellid - 1, :2] = 0.4
-        offsets[cornercellid - 1, :2] = -0.4
-        return offsets
-
-    with mock.patch.object(np.random, "default_rng") as mockrng:
-        mockrng.return_value.uniform.side_effect = get_fixed_offsets
-        at.inputmodel.makeartismodel.main(
-            argsraw=[
-                "-modelpath",
-                str(modelfolder),
-                "-dimensionreduce",
-                "2",
-                "--random-point-in-cell",
-                "--format-version",
-                "1",
-                "-o",
-                str(tmp_path / "out"),
-            ]
-        )
-
-    expectedcellids: dict[int, set[int]] = {outcellid: set() for outcellid in range(1, 9)}
+    massfractions: dict[int, dict[int, float]] = {outcellid: {} for outcellid in range(1, 9)}
     for n_x, n_y, n_z in itertools.product(range(4), repeat=3):
-        ring = (n_x in {0, 3}) + (n_y in {0, 3})
-        if ring < 2:
-            expectedcellids[1 + ring + 2 * n_z].add(1 + n_x + 4 * n_y + 16 * n_z)
-    expectedcellids[1].remove(innercellid)
-    expectedcellids[2].add(innercellid)
-    expectedcellids[8].add(cornercellid)
+        cellid = 1 + n_x + 4 * n_y + 16 * n_z
+        ring0cellid = 1 + 2 * n_z
+        match (n_x in {0, 3}) + (n_y in {0, 3}):
+            case 0:
+                massfractions[ring0cellid][cellid] = 0.75
+                massfractions[ring0cellid + 1][cellid] = 0.25
+            case 1:
+                massfractions[ring0cellid + 1][cellid] = 1.0
+            case _:
+                massfractions[ring0cellid + 1][cellid] = 0.25
+    # rho is the number of the 3D cell, and each 3D cell has the same volume
+    cellmasses = {
+        outcellid: sum(cellid * fraction for cellid, fraction in fractions.items())
+        for outcellid, fractions in massfractions.items()
+    }
 
     outfolder = tmp_path / "out" / "model3d_dimreduce_2d"
     dfcontribs = at.inputmodel.rprocess_from_trajectory.get_gridparticlecontributions(outfolder)
     dfparticles = dfcontribs.group_by("cellindex").agg(pl.col("particleid"))
     particleids = dict(zip(dfparticles["cellindex"], dfparticles["particleid"].to_list(), strict=True))
-    assert {outcellid: set(cellids) for outcellid, cellids in particleids.items()} == expectedcellids
+    assert {outcellid: set(cellids) for outcellid, cellids in particleids.items()} == {
+        outcellid: set(fractions) for outcellid, fractions in massfractions.items()
+    }
     np.testing.assert_allclose(
         dfcontribs["frac_of_cellmass"],
         [
-            cellid / sum(expectedcellids[outcellid])
+            cellid * massfractions[outcellid][cellid] / cellmasses[outcellid]
             for outcellid, cellid in zip(dfcontribs["cellindex"], dfcontribs["particleid"], strict=True)
         ],
         rtol=1e-5,
         atol=0,
     )
 
-    dfmodel_out = get_derived_modeldata(outfolder)[0].sort("inputcellid").collect()
+    lzdfmodel_out, modelmeta_out = get_derived_modeldata(outfolder)
+    dfmodel_out = lzdfmodel_out.sort("inputcellid").collect()
     np.testing.assert_allclose(
         dfmodel_out["mass_g"],
-        [sum(cellids) * modelmeta["wid_init"] ** 3 for cellids in expectedcellids.values()],
+        [cellmass * modelmeta["wid_init"] ** 3 for cellmass in cellmasses.values()],
         rtol=1e-5,
         atol=0,
     )
+    assert dfmodel_out["tracercount"].to_list() == [4 * 3, 4 * 8 + 4 + 4] * 4
+    assert any("2 x 2 sub-cells" in line for line in modelmeta_out["headercommentlines"])
     dfabundances_out = at.inputmodel.scan_initelemabundances(outfolder).sort("inputcellid").collect()
     np.testing.assert_allclose(
         dfabundances_out["X_Ni"],
-        [sum(cellid**2 for cellid in cellids) / (100 * sum(cellids)) for cellids in expectedcellids.values()],
+        [
+            sum(cellid**2 * fraction for cellid, fraction in massfractions[outcellid].items())
+            / (100 * cellmasses[outcellid])
+            for outcellid in massfractions
+        ],
         rtol=1e-5,
         atol=0,
     )

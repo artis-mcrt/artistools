@@ -56,6 +56,7 @@ from artistools.misc import on_model_host
 from artistools.misc import parse_npts_line
 from artistools.misc import path_is_codecomparison
 from artistools.misc import polars_source
+from artistools.misc import positive_int_arg
 from artistools.misc import print_detail
 from artistools.misc import print_saved
 from artistools.misc import print_warning
@@ -3137,6 +3138,53 @@ def remap_gridcontributions(
     )
 
 
+def addarg_subcells_per_axis(parser: argparse.ArgumentParser, reduceoption: str) -> None:
+    """Add --subcells-per-axis, which gives subcells_per_axis of dimension_reduce_model for the option reduceoption."""
+    parser.add_argument(
+        "--subcells-per-axis",
+        type=positive_int_arg,
+        default=1,
+        metavar="N",
+        help=(
+            f"With {reduceoption}, divide each cell of a 3D Cartesian model into N x N sub-cells of equal mass in x"
+            " and y. Each sub-cell gives its mass to the 2D cell that holds its mid-point. A value such as 4"
+            " decreases the density error of the 2D cells, which is largest near the axis. The default of 1 gives"
+            " all the mass of a cell to the 2D cell that holds the mid-point of the cell"
+        ),
+    )
+
+
+def get_xycolumn_ring_massfractions(
+    modelmeta: dict[str, t.Any], ncoordgridr: int, subcells_per_axis: int
+) -> pl.DataFrame:
+    """Return the fraction of its mass that each x-y column of a 3D Cartesian grid gives to each cylindrical ring.
+
+    Each cell has subcells_per_axis^2 sub-cells of equal mass in x and y, and a sub-cell goes to the ring that holds
+    its mid-point. The cell at the grid indices n_x and n_y has xycolumn = n_x + ncoordgridx * n_y. The ring
+    out_n_r = ncoordgridr holds the sub-cells outside the 2D grid, thus the fractions of each xycolumn have a sum of 1.
+    """
+    ncoordgridx, ncoordgridy = modelmeta["ncoordgridx"], modelmeta["ncoordgridy"]
+    subcellindex_x = np.arange(ncoordgridx * subcells_per_axis)
+    subcellindex_y = np.arange(ncoordgridy * subcells_per_axis)
+    pos_x_mid = ((subcellindex_x + 0.5) / subcells_per_axis - ncoordgridx / 2) * modelmeta["wid_init_x"]
+    pos_y_mid = ((subcellindex_y + 0.5) / subcells_per_axis - ncoordgridy / 2) * modelmeta["wid_init_y"]
+    wid_init_rcyl = modelmeta["vmax_cmps"] * modelmeta["t_model_init_days"] * day_to_s / ncoordgridr
+    out_n_r = np.minimum(np.hypot(pos_x_mid[:, np.newaxis], pos_y_mid[np.newaxis, :]) // wid_init_rcyl, ncoordgridr)
+    xycolumn = (subcellindex_x // subcells_per_axis)[:, np.newaxis] + ncoordgridx * (
+        subcellindex_y // subcells_per_axis
+    )[np.newaxis, :]
+    return (
+        pl
+        .DataFrame(
+            {"xycolumn": xycolumn.ravel(), "out_n_r": out_n_r.ravel()},
+            schema={"xycolumn": pl.Int32, "out_n_r": pl.Int32},
+        )
+        .group_by("xycolumn", "out_n_r")
+        .agg(massfraction=pl.len() / subcells_per_axis**2)
+        .sort("xycolumn", "out_n_r")
+    )
+
+
 def dimension_reduce_model(
     dfmodel: pl.DataFrame | pl.LazyFrame,
     outputdimensions: int,
@@ -3144,13 +3192,15 @@ def dimension_reduce_model(
     dfgridcontributions: pl.DataFrame | None = None,
     *,
     modelmeta: dict[str, t.Any],
-    random_point_in_cell: bool = False,
+    subcells_per_axis: int = 1,
     **kwargs: t.Any,
 ) -> tuple[pl.DataFrame, pl.DataFrame | None, pl.DataFrame | None, dict[str, t.Any]]:
     """Convert a model to fewer dimensions: to a 2D model, a 1D spherical model, or a model with one zone.
 
-    A 3D Cartesian model gives a 2D cylindrical model. Each cell goes to the output cell that holds its mid-point,
-    unless random_point_in_cell is true. In that case, the function samples one point uniformly from each input cell.
+    A 3D Cartesian model gives a 2D cylindrical model. Each cell goes to the output cell that holds its mid-point.
+    With subcells_per_axis above 1, the function divides each cell into subcells_per_axis^2 sub-cells of equal mass
+    in x and y, and each sub-cell goes to the output cell that holds its mid-point. The mass of a cell is then in
+    more than one output cell, and tracercount is the sum of its parts to the nearest whole number.
     A model with spherical2d or spherical3d coordinates gives a spherical2d model or a 1D model with the same
     radial edges. Each output cell is then a sum of complete cells, thus the mass of each output cell is exact.
 
@@ -3163,8 +3213,14 @@ def dimension_reduce_model(
 
     coordinates = get_model_coordinates(modelmeta)
     ndim_in = modelmeta["dimensions"]
-    if random_point_in_cell and (outputdimensions != 2 or ndim_in != 3 or coordinates != "cartesian3d"):
-        msg = "Use --random-point-in-cell only when you reduce a 3D Cartesian model to 2D"
+    if subcells_per_axis < 1:
+        msg = f"subcells_per_axis must be 1 or more, but it is {subcells_per_axis}"
+        raise ValueError(msg)
+    if subcells_per_axis > 1 and (outputdimensions != 2 or coordinates != "cartesian3d"):
+        msg = (
+            f"subcells_per_axis = {subcells_per_axis} applies only to a reduction of a 3D Cartesian model to 2D, but"
+            f" the model has {coordinates} coordinates and outputdimensions is {outputdimensions}"
+        )
         raise ValueError(msg)
 
     hassphericaledges = coordinates in SPHERICAL_EDGE_COORDINATES
@@ -3205,6 +3261,18 @@ def dimension_reduce_model(
     assert in_ngridpoints > 0
 
     print(f"Resampling {ndim_in:d}D model with {in_ngridpoints} cells to {outputdimensions}D...")
+    if subcells_per_axis > 1:
+        subcellcomment = (
+            f"The reduction to 2D divides each 3D cell into {subcells_per_axis} x {subcells_per_axis} sub-cells of"
+            " equal mass in x and y. Each sub-cell gives its mass to the 2D cell that holds its mid-point"
+        )
+        print_detail(subcellcomment)
+        if "tracercount" in dfmodel.collect_schema().names():
+            print_detail(
+                "Each sub-cell has an equal part of the tracercount of its 3D cell. The tracercount of a 2D cell is"
+                " the sum of these parts, to the nearest whole number"
+            )
+        modelmeta_out["headercommentlines"] = [*modelmeta.get("headercommentlines", []), subcellcomment]
     timestart = time.perf_counter()
 
     # the aggregation below makes a list from each column of an unknown kind. Thus, only the velocities and the mass
@@ -3213,26 +3281,6 @@ def dimension_reduce_model(
     dfmodel_out = add_derived_cols_to_modeldata(dfmodel, modelmeta=modelmeta).select(
         cs.by_name(inputcols) | cs.starts_with("vel_") | cs.by_name("mass_g")
     )
-    if random_point_in_cell:
-        random_offsets = np.random.default_rng().uniform(-0.5, 0.5, size=(in_ngridpoints, 3))
-        dfmodel_out = (
-            dfmodel_out
-            .with_columns([
-                pl.Series("random_offset_x", random_offsets[:, 0]),
-                pl.Series("random_offset_y", random_offsets[:, 1]),
-                pl.Series("random_offset_z", random_offsets[:, 2]),
-            ])
-            .with_columns(
-                vel_x_mid=pl.col("vel_x_mid")
-                + pl.col("random_offset_x") * modelmeta["wid_init_x"] / t_model_init_seconds,
-                vel_y_mid=pl.col("vel_y_mid")
-                + pl.col("random_offset_y") * modelmeta["wid_init_y"] / t_model_init_seconds,
-                vel_z_mid=pl.col("vel_z_mid")
-                + pl.col("random_offset_z") * modelmeta["wid_init_z"] / t_model_init_seconds,
-            )
-            .drop("random_offset_x", "random_offset_y", "random_offset_z")
-        )
-
     # the second axis of a 2D output is z for cylindrical coordinates and cos(theta) for spherical coordinates
     if hassphericaledges:
         in_n_r, in_n_costheta, _ = get_spherical_cell_indices(inputcols, modelmeta)
@@ -3279,13 +3327,37 @@ def dimension_reduce_model(
     # "r" is the cylindrical radius in 2D, or the spherical radius in 1D
     vel_r_bins = [vmax * n / ncoordgridr for n in range(ncoordgridr + 1)]
 
-    if not hassphericaledges:
+    if subcells_per_axis > 1:
+        # the value before the floor is the grid index + 0.5, thus the rounding of a Float32 position has no effect
+        n_x, n_y = (
+            (
+                pl.col(f"vel_{axis}_mid") * t_model_init_seconds / modelmeta[f"wid_init_{axis}"]
+                + modelmeta[f"ncoordgrid{axis}"] / 2
+            )
+            .floor()
+            .cast(pl.Int32)
+            for axis in ("x", "y")
+        )
+        dfmodel_out = (
+            dfmodel_out
+            .with_columns(xycolumn=n_x + modelmeta["ncoordgridx"] * n_y)
+            .join(
+                get_xycolumn_ring_massfractions(modelmeta, ncoordgridr, subcells_per_axis).lazy(),
+                on="xycolumn",
+                how="left",
+            )
+            .with_columns(
+                (cs.by_name("mass_g") | cs.by_name("tracercount", require_all=False)) * pl.col("massfraction")
+            )
+            .drop("xycolumn", "massfraction")
+        )
+    elif not hassphericaledges:
         col_vel_r = pl.col("vel_rcyl_mid") if outputdimensions == 2 else pl.col("vel_r_mid")
         # the bins are closed on the left, because the centre cell of an odd grid has a mid-point velocity of zero.
         # A bin that is closed on the right puts that cell below the first bin, and the filter then drops its mass
         dfmodel_out = dfmodel_out.with_columns(get_bin_index_expr(col_vel_r, vel_r_bins).alias("out_n_r"))
-        if outputdimensions == 2:
-            dfmodel_out = dfmodel_out.with_columns(get_bin_index_expr(pl.col("vel_z_mid"), vel_z_bins).alias("out_n_z"))
+    if not hassphericaledges and outputdimensions == 2:
+        dfmodel_out = dfmodel_out.with_columns(get_bin_index_expr(pl.col("vel_z_mid"), vel_z_bins).alias("out_n_z"))
     isinoutputgrid = pl.col("out_n_r").is_between(0, ncoordgridr - 1)
     if outputdimensions == 2:
         isinoutputgrid &= pl.col("out_n_z").is_between(0, ncoordgridz - 1)
@@ -3299,10 +3371,11 @@ def dimension_reduce_model(
         .row(0)
     )
     if mass_g_outside > 0:
+        cellterm = "sub-cells" if subcells_per_axis > 1 else "cells"
         print_detail(
-            f"The {outputdimensions}D grid ends at vmax = {vmax / km_to_cm:.0f} km/s. The cells of the input model"
-            f" outside this grid hold {mass_g_outside / Msun_to_g:.3e} Msun, which is"
-            f" {mass_g_outside / mass_g_total * 100:.3g}% of the mass. The output model leaves these cells out"
+            f"The {outputdimensions}D grid ends at vmax = {vmax / km_to_cm:.0f} km/s. The {cellterm} of the input"
+            f" model outside this grid hold {mass_g_outside / Msun_to_g:.3e} Msun, which is"
+            f" {mass_g_outside / mass_g_total * 100:.3g}% of the mass. The output model leaves these {cellterm} out"
         )
     dfmodel_out = dfmodel_out.filter(isinoutputgrid)
 
@@ -3311,6 +3384,11 @@ def dimension_reduce_model(
     else:
         assert outputdimensions in {0, 1}
         dfmodel_out = dfmodel_out.with_columns(mgiout=pl.col("out_n_r"))
+
+    tracercount_sum = cs.by_name("tracercount", require_all=False).sum()
+    if subcells_per_axis > 1:
+        # a part of a cell gives a fraction of its count, and tracercount is a whole number in model.txt
+        tracercount_sum = tracercount_sum.round().cast(pl.Int64)
 
     dfmodel_out = (
         dfmodel_out
@@ -3323,7 +3401,7 @@ def dimension_reduce_model(
                 / pl.col("mass_g").sum()
             )
             .otherwise(0.0),
-            cs.by_name("tracercount", require_all=False).sum(),
+            tracercount_sum,
             pl
             .when(pl.col("mass_g").sum() > 0)
             .then((cs.by_name(["q"], require_all=False)).dot(pl.col("mass_g")) / pl.col("mass_g").sum())

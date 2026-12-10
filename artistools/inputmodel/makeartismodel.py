@@ -11,6 +11,7 @@ import polars as pl
 from artistools.constants import day_to_s
 from artistools.constants import Msun_to_g
 from artistools.inputmodel.core import add_derived_cols_to_modeldata
+from artistools.inputmodel.core import addarg_subcells_per_axis
 from artistools.inputmodel.core import CELL_ID_FILE_NAMES
 from artistools.inputmodel.core import dimension_reduce_model
 from artistools.inputmodel.core import find_abundance_file
@@ -84,12 +85,7 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         " model gives a 2D cylindrical model, and a 3D spherical model gives a 2D spherical model",
     )
 
-    parser.add_argument(
-        "--random-point-in-cell",
-        action="store_true",
-        help="Sample a random point in each 3D Cartesian cell when you reduce the model to 2D; "
-        "the default is to use the cell midpoints",
-    )
+    addarg_subcells_per_axis(parser, "--dimensionreduce 2")
 
     parser.add_argument(
         "--make-2d-model-from-slice-axis",
@@ -456,7 +452,7 @@ def reduce_model_dimensions(
     outputformatversion: int,
     sliceaxis: str | None = None,
     radialaxis: str | None = None,
-    random_point_in_cell: bool = False,
+    subcells_per_axis: int = 1,
 ) -> None:
     """Write the model of a model path with ndim_out dimensions into outdir, with its abundances and contributions.
 
@@ -467,10 +463,6 @@ def reduce_model_dimensions(
     if ndim_in <= ndim_out:
         msg = f"Cannot reduce {ndim_in}D model to {ndim_out}D"
         raise ValueError(msg)
-    if random_point_in_cell and (
-        ndim_in != 3 or ndim_out != 2 or get_model_coordinates(modelmeta) != "cartesian3d" or sliceaxis is not None
-    ):
-        exit_with_error("Use --random-point-in-cell only to reduce a 3D Cartesian model to 2D without a slice")
 
     dfelabundances = scan_initelemabundances(modelpath)
     dfgridcontributions = get_gridparticlecontributions_or_none(get_gridcontributions_folder(modelpath))
@@ -489,12 +481,15 @@ def reduce_model_dimensions(
             dfelabundances=dfelabundances,
             dfgridcontributions=dfgridcontributions,
             modelmeta=modelmeta,
-            random_point_in_cell=random_point_in_cell,
+            subcells_per_axis=subcells_per_axis,
         )
     outdir.mkdir(exist_ok=True, parents=True)
+    sourcecommentlines = modelmeta.get("headercommentlines", [])
+    # dimension_reduce_model puts the line of its sub-cell rule after the lines of the source model
     modelmeta_out["headercommentlines"] = [
-        *modelmeta.get("headercommentlines", []),
+        *sourcecommentlines,
         f"Dimension reduced from {ndim_in}-dimensional model",
+        *modelmeta_out.get("headercommentlines", [])[len(sourcecommentlines) :],
     ]
     if sliceaxis is not None and radialaxis is not None:
         modelmeta_out["headercommentlines"].append(
@@ -546,8 +541,16 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
     """Tools to create an ARTIS input model."""
     args = parse_cli_args(addargs, __doc__, args, argsraw, kwargs)
 
-    if args.random_point_in_cell and args.dimensionreduce != 2:
-        exit_with_error("Use --random-point-in-cell only with --dimensionreduce 2")
+    if args.subcells_per_axis > 1 and (
+        args.dimensionreduce != 2
+        or args.downscale3dgrid
+        or args.make2dmodelfromsliceaxis is not None
+        or args.modelrcoordaxis2d is not None
+    ):
+        exit_with_error(
+            "--subcells-per-axis applies only to --dimensionreduce 2 of a 3D Cartesian model",
+            "Give it without --downscale3dgrid and without the options of a cylindrical slice",
+        )
 
     if args.make2dmodelfromsliceaxis is not None or args.modelrcoordaxis2d is not None:
         if (
@@ -565,6 +568,14 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
 
     modelpath_given = bool(args.modelpath)
     args.modelpath = normalize_path_list(args.modelpath)
+    if args.subcells_per_axis > 1:
+        # the test comes before the first reduction, thus no model of the list has its output when the command stops
+        for modelpath in args.modelpath:
+            if (coordinates := get_model_coordinates(get_modelmeta(modelpath))) != "cartesian3d":
+                exit_with_error(
+                    f"--subcells-per-axis applies only to a 3D Cartesian model, but {modelpath} has {coordinates}"
+                    " coordinates"
+                )
 
     actions = (
         args.downscale3dgrid,
@@ -618,7 +629,7 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
                 get_output_format_version(args, modelpath),
                 args.make2dmodelfromsliceaxis,
                 args.modelrcoordaxis2d,
-                random_point_in_cell=args.random_point_in_cell,
+                subcells_per_axis=args.subcells_per_axis,
             )
 
     for modelpath, outdir in zip(args.modelpath, outputfolders.get("convertformat", []), strict=False):
