@@ -56,6 +56,8 @@ from artistools.misc import print_or_write_table
 from artistools.misc import print_warning
 from artistools.misc import read_input_toml
 from artistools.misc import resolve_table_outputfile
+from artistools.misc import without_compressed_extension
+from artistools.misc import zopen
 from artistools.nltepops import has_nlte_populations
 from artistools.nltepops import read_nltepops
 from artistools.plottools import get_velocity_bin_index_expr
@@ -513,9 +515,10 @@ def get_num_lte_timesteps(modelpath: Path) -> int:
     This is num_lte_timesteps of input.toml, or the 19th value line of input.txt.
     """
     inputfilepath = get_inputfilepath(modelpath)
-    if inputfilepath.suffix == ".toml":
+    if without_compressed_extension(inputfilepath).suffix == ".toml":
         return int(read_input_toml(inputfilepath, {"num_lte_timesteps": int})["num_lte_timesteps"])
-    lines = inputfilepath.read_text(encoding="utf-8").splitlines()
+    with zopen(inputfilepath, encoding="utf-8") as inputfile:
+        lines = inputfile.read().splitlines()
     valuelines = [line for line in lines if line.strip() and not line.lstrip().startswith("#")]
     return int(valuelines[18].split("#")[0])
 
