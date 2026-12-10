@@ -3155,7 +3155,7 @@ def addarg_subcells_per_axis(parser: argparse.ArgumentParser, reduceoption: str)
 
 
 def get_xycolumn_ring_massfractions(
-    modelmeta: dict[str, t.Any], ncoordgridr: int, subcells_per_axis: int
+    modelmeta: dict[str, t.Any], ncoordgridx: int, ncoordgridy: int, ncoordgridr: int, subcells_per_axis: int
 ) -> pl.DataFrame:
     """Return the fraction of its mass that each x-y column of a 3D Cartesian grid gives to each cylindrical ring.
 
@@ -3163,24 +3163,29 @@ def get_xycolumn_ring_massfractions(
     its mid-point. The cell at the grid indices n_x and n_y has xycolumn = n_x + ncoordgridx * n_y. The ring
     out_n_r = ncoordgridr holds the sub-cells outside the 2D grid, thus the fractions of each xycolumn have a sum of 1.
     """
-    ncoordgridx, ncoordgridy = modelmeta["ncoordgridx"], modelmeta["ncoordgridy"]
-    subcellindex_x = np.arange(ncoordgridx * subcells_per_axis)
+    n_x = np.arange(ncoordgridx)
     subcellindex_y = np.arange(ncoordgridy * subcells_per_axis)
-    pos_x_mid = ((subcellindex_x + 0.5) / subcells_per_axis - ncoordgridx / 2) * modelmeta["wid_init_x"]
     pos_y_mid = ((subcellindex_y + 0.5) / subcells_per_axis - ncoordgridy / 2) * modelmeta["wid_init_y"]
     wid_init_rcyl = modelmeta["vmax_cmps"] * modelmeta["t_model_init_days"] * day_to_s / ncoordgridr
-    out_n_r = np.minimum(np.hypot(pos_x_mid[:, np.newaxis], pos_y_mid[np.newaxis, :]) // wid_init_rcyl, ncoordgridr)
-    xycolumn = (subcellindex_x // subcells_per_axis)[:, np.newaxis] + ncoordgridx * (
-        subcellindex_y // subcells_per_axis
-    )[np.newaxis, :]
+    xycolumn = (n_x[:, np.newaxis] + ncoordgridx * (subcellindex_y // subcells_per_axis)[np.newaxis, :]).ravel()
+    subcellcounts: list[pl.DataFrame] = []
+    # each step takes one sub-cell of each cell in x, thus an array is smaller by the factor subcells_per_axis
+    for subcellindex_x in range(subcells_per_axis):
+        pos_x_mid = (n_x + (subcellindex_x + 0.5) / subcells_per_axis - ncoordgridx / 2) * modelmeta["wid_init_x"]
+        out_n_r = np.minimum(np.hypot(pos_x_mid[:, np.newaxis], pos_y_mid[np.newaxis, :]) // wid_init_rcyl, ncoordgridr)
+        subcellcounts.append(
+            pl
+            .DataFrame(
+                {"xycolumn": xycolumn, "out_n_r": out_n_r.ravel()}, schema={"xycolumn": pl.Int32, "out_n_r": pl.Int32}
+            )
+            .group_by("xycolumn", "out_n_r")
+            .agg(subcellcount=pl.len())
+        )
     return (
         pl
-        .DataFrame(
-            {"xycolumn": xycolumn.ravel(), "out_n_r": out_n_r.ravel()},
-            schema={"xycolumn": pl.Int32, "out_n_r": pl.Int32},
-        )
+        .concat(subcellcounts)
         .group_by("xycolumn", "out_n_r")
-        .agg(massfraction=pl.len() / subcells_per_axis**2)
+        .agg(massfraction=pl.col("subcellcount").sum() / subcells_per_axis**2)
         .sort("xycolumn", "out_n_r")
     )
 
@@ -3272,7 +3277,7 @@ def dimension_reduce_model(
                 "Each sub-cell has an equal part of the tracercount of its 3D cell. The tracercount of a 2D cell is"
                 " the sum of these parts, to the nearest whole number"
             )
-        modelmeta_out["headercommentlines"] = [*modelmeta.get("headercommentlines", []), subcellcomment]
+        modelmeta_out["headercommentlines"] = [*modelmeta_out.get("headercommentlines", []), subcellcomment]
     timestart = time.perf_counter()
 
     # the aggregation below makes a list from each column of an unknown kind. Thus, only the velocities and the mass
@@ -3328,26 +3333,26 @@ def dimension_reduce_model(
     vel_r_bins = [vmax * n / ncoordgridr for n in range(ncoordgridr + 1)]
 
     if subcells_per_axis > 1:
+        # the 2D grid has the cell count of the x axis along z
+        ncoordgridxy = {"x": ncoordgridz, "y": int(modelmeta.get("ncoordgridy", ncoordgridz))}
         # the value before the floor is the grid index + 0.5, thus the rounding of a Float32 position has no effect
         n_x, n_y = (
-            (
-                pl.col(f"vel_{axis}_mid") * t_model_init_seconds / modelmeta[f"wid_init_{axis}"]
-                + modelmeta[f"ncoordgrid{axis}"] / 2
-            )
+            (pl.col(f"vel_{axis}_mid") * t_model_init_seconds / modelmeta[f"wid_init_{axis}"] + ncoordgridxy[axis] / 2)
             .floor()
             .cast(pl.Int32)
             for axis in ("x", "y")
         )
+        dfmassfractions = get_xycolumn_ring_massfractions(
+            modelmeta, ncoordgridxy["x"], ncoordgridxy["y"], ncoordgridr, subcells_per_axis
+        )
         dfmodel_out = (
             dfmodel_out
-            .with_columns(xycolumn=n_x + modelmeta["ncoordgridx"] * n_y)
-            .join(
-                get_xycolumn_ring_massfractions(modelmeta, ncoordgridr, subcells_per_axis).lazy(),
-                on="xycolumn",
-                how="left",
-            )
+            .with_columns(xycolumn=n_x + ncoordgridxy["x"] * n_y)
+            .join(dfmassfractions.lazy(), on="xycolumn", how="left")
+            # a cell with no row in the table keeps its mass, and the line about the mass outside the grid counts it
             .with_columns(
-                (cs.by_name("mass_g") | cs.by_name("tracercount", require_all=False)) * pl.col("massfraction")
+                (cs.by_name("mass_g") | cs.by_name("tracercount", require_all=False))
+                * pl.col("massfraction").fill_null(1.0)
             )
             .drop("xycolumn", "massfraction")
         )

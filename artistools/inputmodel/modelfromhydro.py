@@ -466,11 +466,11 @@ def makemodelfromgriddata(
     dfmodel, t_model_days, t_mergertime_s, _vmax, modelmeta = read_griddat_file(
         pathtogriddata=gridfolderpath, targetmodeltime_days=targetmodeltime_days
     )
-    if subcells_per_axis > 1 and (coordinates := get_model_coordinates(modelmeta)) != "cartesian3d":
+    if subcells_per_axis > 1 and (dimensions != 2 or get_model_coordinates(modelmeta) != "cartesian3d"):
         # the test comes before the abundances, which can take minutes to read
         exit_with_error(
-            f"--subcells-per-axis applies only to the grid.dat of a 3D Cartesian map, but the map has {coordinates}"
-            " coordinates"
+            "--subcells-per-axis applies only to --dimensions 2 and the grid.dat of a 3D Cartesian map, but the map"
+            f" has {get_model_coordinates(modelmeta)} coordinates and --dimensions is {dimensions}"
         )
 
     if getcellopacityfromYe and dimensions >= 2 and get_model_coordinates(modelmeta) in SPHERICAL_EDGE_COORDINATES:
@@ -611,7 +611,7 @@ def addargs(parser: argparse.ArgumentParser) -> None:
             " a spherical2d model with the same edges in r and cos(theta), or a spherical3d model"
         ),
     )
-    addarg_subcells_per_axis(parser, "-dimensions 2")
+    addarg_subcells_per_axis(parser, "--dimensions 2")
     # -t means -timedays on every command, thus the time of the snapshot takes that name
     addarg_timedays(parser, kind="float", helptext="Time in days for the output model snapshot")
     parser.set_defaults(timedays=0.1)
@@ -647,7 +647,7 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
         raise FileNotFoundError(msg)
 
     if args.subcells_per_axis > 1 and args.dimensions != 2:
-        exit_with_error("--subcells-per-axis applies only to -dimensions 2")
+        exit_with_error("--subcells-per-axis applies only to --dimensions 2")
 
     outputpath = Path(f"artismodel_{args.dimensions}d") if args.outputfile is None else Path(args.outputfile)
     confirm_overwrite(
