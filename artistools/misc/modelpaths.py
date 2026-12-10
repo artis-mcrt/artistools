@@ -137,13 +137,18 @@ def folder_is_artis_model(folder: Path | str) -> bool:
     """Return whether this folder is a model folder.
 
     A model folder holds input.toml or input.txt beside the output files. Every reader of a model needs that file,
-    thus this function tests for it. The host of a remote path gives the answer.
+    thus this function tests for it. The host of a remote path gives the answer. A folder that the user cannot
+    search gives False, because no reader can read a model there.
     """
     folder = Path(folder)
     if is_remote_path(folder):
         return get_remote_path_kind(folder)[2]
 
-    return folder.is_dir() and any((folder / name).is_file() for name in INPUT_FILENAMES)
+    try:
+        return folder.is_dir() and any((folder / name).is_file() for name in INPUT_FILENAMES)
+    except PermissionError:
+        # Path.is_file raises for a file in such a folder on Python 3.13, and it gives False on a later version
+        return False
 
 
 def get_artis_model_folders(modelpaths: Sequence[Path | str]) -> list[Path]:
