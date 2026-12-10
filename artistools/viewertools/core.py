@@ -392,7 +392,7 @@ def run_command_step_with_warning(
         if echo:
             print_error(str(exc) or type(exc).__name__, "\n".join(get_help_notes(exc)))
         message = get_first_line(str(exc))
-    except Exception as exc:  # ruff:ignore[blind-except]
+    except Exception as exc:  # ruff:ignore[catch-exception-or-base-exception]
         errors.write(traceback.format_exc())
         message = f"{type(exc).__name__}: {get_first_line(str(exc))}"
     finally:

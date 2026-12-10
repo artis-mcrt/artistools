@@ -533,7 +533,7 @@ def test_interactive_python_code_reproduces_plot(
 
     outputfile = tmp_path / "estimators.pdf"
     with mock.patch.object(plotestimators, "save_figure", side_effect=keep_figure):
-        exec(code.replace("main(\n", f"main(\n    outputfile={str(outputfile)!r},\n", 1), {})  # ruff:ignore[exec-builtin]
+        exec(code.replace("main(\n", f"main(\n    outputfile={str(outputfile)!r},\n", 1), {})  # ruff:ignore[exec]
     [savedfigure] = savedfigures
     assert_same_lines(viewer.fig, savedfigure)
 

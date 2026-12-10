@@ -461,7 +461,7 @@ def evaluate_expression_text(text: str) -> pl.Expr:
             expr = pl.sql_expr(text.removeprefix(SQL_EXPRESSION_MARK))
         else:
             # the user typed the text, thus it runs with the rights of the user. The name pl alone is in scope
-            expr = eval(text, {"__builtins__": {}, "pl": pl})  # ruff:ignore[suspicious-eval-usage]
+            expr = eval(text, {"__builtins__": {}, "pl": pl})  # ruff:ignore[eval]
     # the text can raise any exception, e.g. IndexError for pl.col(["Te"][1])
     except Exception as exc:
         # a polars SQL error holds the text again on more lines, with a mark under the problem
