@@ -4,9 +4,13 @@ A reader of artistools converts a text file to a parquet cache when it first rea
 cache. "make" does all the conversions at one time, e.g. in the job script after a run of ARTIS. Each later command
 then reads its data quickly. "list" gives the caches and their sizes. "delete" deletes the caches and the leftover
 files, which are the temporary files and folders of a conversion that stopped.
+
+A cache whose text files are absent, or older than the text of the cache, is the only copy of its data. "delete"
+keeps it unless the user gives --include-only-copies.
 """
 
 import argparse
+import os
 import re
 import shutil
 import typing as t
@@ -16,6 +20,7 @@ from pathlib import Path
 import polars as pl
 
 from artistools.atomic import scan_linelist
+from artistools.estimators import get_estimator_cache_only_copy_state
 from artistools.estimators import scan_estimators
 from artistools.inputmodel import find_abundance_file
 from artistools.inputmodel import get_model_file_path
@@ -28,6 +33,8 @@ from artistools.misc import check_local_path
 from artistools.misc import confirm_deletion
 from artistools.misc import exit_with_error
 from artistools.misc import firstexisting_or_none
+from artistools.misc import folder_is_artis_model
+from artistools.misc import format_range_list
 from artistools.misc import get_model_folder
 from artistools.misc import get_run_subfolders
 from artistools.misc import get_runfolders
@@ -39,10 +46,15 @@ from artistools.misc import print_warning
 from artistools.misc import require_action
 from artistools.misc import resolve_table_outputfile
 from artistools.misc import SN3D_INPUT_FOLDERS
+from artistools.nltepops import get_nltepops_cache_only_copy_state
+from artistools.nltepops import NLTE_CACHE_FILENAME
 from artistools.packets import get_packets_batch_parquet_paths
+from artistools.packets import get_packets_cache_missing_ranks
 
 if t.TYPE_CHECKING:
     from collections.abc import Callable
+
+    from artistools.estimators import RankFileStat
 
 # the names of the caches that the readers write: the input model, the line list, the estimators, and the batches of
 # the packets and the virtual packets. A file of a different name, e.g. science.out.parquet, belongs to the user
@@ -63,9 +75,11 @@ def get_cache_folders(modelfolder: Path) -> list[Path]:
     """Return the model folder and its subfolders, e.g. packets and the job folders, where the readers put caches.
 
     The reader of abundances.txt takes the file that sn3d reads, which can be in artis/data/. The reader puts the
-    cache beside that file.
+    cache beside that file. A subfolder with an input.toml or an input.txt holds a different model, e.g. a copy in
+    lowres_test/, thus the result does not include it. The result always includes a data/ folder, because sn3d reads
+    the input files of the model there.
     """
-    subfolders = [child for child in modelfolder.iterdir() if child.is_dir()]
+    subfolders = [child for child in modelfolder.iterdir() if child.is_dir() and not folder_is_artis_model(child)]
     sn3dfolders = [modelfolder / folder for folder in SN3D_INPUT_FOLDERS[1:] if (modelfolder / folder).is_dir()]
     return [modelfolder, *sorted(dict.fromkeys([*subfolders, *sn3dfolders]))]
 
@@ -79,7 +93,13 @@ def find_cache_files(modelfolder: Path) -> tuple[list[Path], list[Path]]:
     caches: list[Path] = []
     leftovers: list[Path] = []
     for folder in get_cache_folders(modelfolder):
-        for path in sorted(folder.iterdir()):
+        try:
+            paths = sorted(folder.iterdir())
+        except PermissionError:
+            # e.g. a job folder of a different user in a shared model folder. The readers also skip such a folder
+            print_warning(f"The user cannot read the folder {folder}, thus artistools does not examine its caches")
+            continue
+        for path in paths:
             if CACHE_NAME_PATTERN.fullmatch(path.name) and path.is_file():
                 caches.append(path)
             elif LEFTOVER_NAME_PATTERN.fullmatch(path.name):
@@ -203,12 +223,112 @@ def make_caches(modelfolder: Path) -> pl.DataFrame:
     return pl.DataFrame(rows, schema={"data": pl.String, "status": pl.String, "detail": pl.String}, orient="row")
 
 
-def delete_caches(modelfolder: Path, force: bool) -> None:
-    """Delete the caches and the leftover files of the model after the user agrees."""
+class CacheOnlyCopyState(t.NamedTuple):
+    """The state of the text files of a cache, which shows if a conversion can make the cache again."""
+
+    missingranks: list[int]
+    # None when no folder holds the text files of the cache
+    textfolder: Path | None
+    # the reader then keeps the cache, because older text cannot hold newer data
+    text_is_older: bool
+
+
+def get_cache_only_copy_state(
+    modelfolder: Path,
+    cachepath: Path,
+    folderlistings: dict[Path, dict[str, os.DirEntry[str]]],
+    rankfilestats: "dict[Path, dict[int, RankFileStat]]",
+) -> CacheOnlyCopyState:
+    """Return each rank whose text file is absent, the folder of the text files, and whether the text is older.
+
+    No conversion can make a cache with an absent rank or with older text again. The readers of the packets, the
+    estimators, and the NLTE populations read their caches with no text files, e.g. in an archived model folder. The
+    readers of the other caches need the text file, thus such a cache gives no rank and no folder.
+    """
+    if cachepath.name.startswith(("packetsbatch", "vpacketsbatch")):
+        missingranks, textfolder = get_packets_cache_missing_ranks(modelfolder, cachepath, folderlistings)
+        return CacheOnlyCopyState(missingranks, textfolder, text_is_older=False)
+    if cachepath.name.startswith(("estimbatch", "estimators_allranks")):
+        missingranks, text_is_older = get_estimator_cache_only_copy_state(modelfolder, cachepath, rankfilestats)
+        return CacheOnlyCopyState(missingranks, cachepath.parent, text_is_older)
+    if cachepath.name == NLTE_CACHE_FILENAME:
+        missingranks, text_is_older = get_nltepops_cache_only_copy_state(modelfolder, cachepath.parent)
+        return CacheOnlyCopyState(missingranks, cachepath.parent, text_is_older)
+    return CacheOnlyCopyState([], None, text_is_older=False)
+
+
+def get_only_copies(modelfolder: Path, caches: Sequence[Path]) -> dict[Path, str]:
+    """Return each cache that is the only copy of its data, with the reason.
+
+    The text files of such a cache are absent, or they are older than the text of the cache. A cache that polars
+    cannot read holds no data. If artistools cannot identify the text files of a cache, e.g. because input.toml and
+    input.txt are absent, the cache is also an only copy. A user can have the permission to delete a cache that the
+    user cannot read, e.g. in a shared model folder. Such a cache is also an only copy, because artistools cannot
+    examine it. The deletion must not lose data.
+    """
+    folderlistings: dict[Path, dict[str, os.DirEntry[str]]] = {}
+    rankfilestats: dict[Path, dict[int, RankFileStat]] = {}
+    onlycopies: dict[Path, str] = {}
+    for cachepath in caches:
+        try:
+            pl.read_parquet_metadata(cachepath)
+        except FileNotFoundError:
+            continue
+        except PermissionError:
+            onlycopies[cachepath] = "the user cannot read it, thus artistools cannot examine it"
+            continue
+        except pl.exceptions.PolarsError:
+            # polars gives ComputeError for a damaged file. Such a file holds no data
+            continue
+        except OSError as exc:
+            # e.g. a timeout of a network drive. The file can hold data
+            onlycopies[cachepath] = f"artistools cannot read it. {type(exc).__name__}: {exc}"
+            continue
+        try:
+            missingranks, textfolder, text_is_older = get_cache_only_copy_state(
+                modelfolder, cachepath, folderlistings, rankfilestats
+            )
+        except (OSError, ValueError, EOFError, IndexError, pl.exceptions.PolarsError) as exc:
+            # e.g. an input.toml with an absent key, an input.txt with too few lines, or an empty model.txt
+            onlycopies[cachepath] = f"artistools cannot identify its text files. {type(exc).__name__}: {exc}"
+            continue
+        if missingranks:
+            ranktext = (
+                f"rank {missingranks[0]}" if len(missingranks) == 1 else f"ranks {format_range_list(missingranks)}"
+            )
+            # the folder shows that a different folder with files of the same ranks is not the source of the cache
+            if textfolder is None:
+                foldertext = ""
+            elif textfolder == modelfolder:
+                foldertext = " from the model folder"
+            elif textfolder.is_relative_to(modelfolder):
+                foldertext = f" from {textfolder.relative_to(modelfolder)}"
+            else:
+                foldertext = f" from {textfolder}"
+            onlycopies[cachepath] = f"the text files of {ranktext} are absent{foldertext}"
+        elif text_is_older:
+            onlycopies[cachepath] = "its text files are older than the text of the cache and cannot hold newer data"
+    return onlycopies
+
+
+def delete_caches(modelfolder: Path, force: bool, include_only_copies: bool) -> None:
+    """Delete the caches and the leftover files of the model after the user agrees.
+
+    A cache that is the only copy of its data stays, unless include_only_copies is True, as git clean keeps an ignored
+    file without -x. force skips only the question, as rm -f does.
+    """
     caches, leftovers = find_cache_files(modelfolder)
-    paths = [*caches, *leftovers]
+    onlycopies = get_only_copies(modelfolder, caches)
+    for cachepath, reason in onlycopies.items():
+        print_warning(f"{cachepath} is the only copy of its data, because {reason}")
+    if onlycopies and not include_only_copies:
+        print_warning(
+            "artistools does not delete an only copy. Give --include-only-copies to delete the only copies too. Their"
+            " data is then lost"
+        )
+    paths = [*(path for path in caches if include_only_copies or path not in onlycopies), *leftovers]
     if not paths:
-        print(f"{modelfolder} holds no cache")
+        print(f"{modelfolder} holds no other cache" if onlycopies else f"{modelfolder} holds no cache")
         return
     confirm_deletion(paths, force)
     for path in paths:
@@ -217,6 +337,8 @@ def delete_caches(modelfolder: Path, force: bool) -> None:
         else:
             path.unlink(missing_ok=True)
     print(f"Deleted {len(paths)} files. The next command that reads each kind of data converts the text files again")
+    if include_only_copies and onlycopies:
+        print_warning(f"{len(onlycopies)} of the deleted files were the only copies of their data")
 
 
 def addargs(parser: argparse.ArgumentParser) -> None:
@@ -226,10 +348,19 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         choices=["make", "list", "delete"],
         helptext=(
             "make: convert the text output to the parquet caches. list: give the caches and their sizes. delete:"
-            " delete the caches and the leftover files of the conversions that stopped"
+            " delete the caches and the leftover files of the conversions that stopped. delete keeps each cache that"
+            " is the only copy of its data"
         ),
     )
     addarg_modelpath(parser, positional=True, default=Path())
+    parser.add_argument(
+        "--include-only-copies",
+        action="store_true",
+        help=(
+            "With delete: also delete each cache that is the only copy of its data. The text files of such a cache are"
+            " absent or older than the text of the cache. The data is then lost"
+        ),
+    )
     addarg_table_output(parser)
 
 
@@ -255,4 +386,4 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
             if (dftable["kind"] == "leftover").any():
                 print_warning("A conversion stopped and left files. Run `artistools cache delete` to delete them")
         case "delete":
-            delete_caches(modelfolder, args.force)
+            delete_caches(modelfolder, args.force, args.include_only_copies)
