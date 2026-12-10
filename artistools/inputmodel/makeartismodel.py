@@ -67,7 +67,10 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--downscale3dgrid", action="store_true", help="Downscale a 3D ARTIS model to smaller grid size"
     )
-    parser.add_argument("--downscale2dgrid", action="store_true", help="Downscale a 2D ARTIS model to a smaller grid")
+    parser.add_argument(
+        "--downscale-2d-grid", dest="downscale2dgrid", action="store_true", help="Downscale a 2D ARTIS model"
+    )
+    parser.add_argument("--downscale2dgrid", dest="downscale2dgrid", action="store_true", help=argparse.SUPPRESS)
 
     parser.add_argument(
         "--downscaleplot", action="store_true", help="Write a density-slice diagnostic plot when downscaling"
@@ -285,6 +288,8 @@ def convert_model_format(modelpath: Path, outputfolder: Path, formatversion: int
 def get_model_output_folders(args: argparse.Namespace, modelpath_given: bool) -> dict[str, list[Path]]:
     """Return the folders that get the output files, for each action of args."""
     if args.downscale2dgrid:
+        if len(args.modelpath) != 1:
+            exit_with_error("Give one model path with --downscale-2d-grid")
         return {
             "downscale2dgrid": [get_downscale_2d_outputfolder(args.modelpath[0], args.outputgridsize, args.outputfile)]
         }
@@ -546,7 +551,7 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
     args = parse_cli_args(addargs, __doc__, args, argsraw, kwargs)
 
     if args.downscale2dgrid and args.downscale3dgrid:
-        exit_with_error("Give only one of --downscale2dgrid and --downscale3dgrid")
+        exit_with_error("Give only one of --downscale-2d-grid and --downscale3dgrid")
 
     if args.make2dmodelfromsliceaxis is not None or args.modelrcoordaxis2d is not None:
         if (
@@ -577,7 +582,7 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
     if not any(actions):
         exit_with_error(
             "The command needs an action",
-            "Give one of these actions:\n  --downscale2dgrid\n  --downscale3dgrid\n  --dimensionreduce"
+            "Give one of these actions:\n  --downscale-2d-grid\n  --downscale3dgrid\n  --dimensionreduce"
             "\n  --format-version\n  --makemodelfromgriddata\n  --makeenergyinputfiles",
         )
 

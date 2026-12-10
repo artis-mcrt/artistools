@@ -10,7 +10,9 @@ import polars as pl
 
 from artistools.constants import day_to_s
 from artistools.inputmodel.core import add_derived_cols_to_modeldata
+from artistools.inputmodel.core import clamped_nuclide_massfrac
 from artistools.inputmodel.core import get_gridcontributions_folder
+from artistools.inputmodel.core import get_model_file_path
 from artistools.inputmodel.core import remap_gridcontributions
 from artistools.inputmodel.core import renormalise_composition
 from artistools.inputmodel.core import require_no_ye_file_of_earlier_model
@@ -31,9 +33,12 @@ from artistools.plottools import set_mpl_style
 
 def get_downscale_2d_outputfolder(modelpath: Path | str, outputgridsize: int, outputfolder: Path | str | None) -> Path:
     """Return the output folder of a downscaled 2D model."""
-    return (
-        get_model_folder(modelpath) / f"downscale_{outputgridsize}_2d" if outputfolder is None else Path(outputfolder)
-    )
+    if outputfolder is not None:
+        return Path(outputfolder)
+    path = Path(modelpath)
+    if not path.is_dir():
+        path = get_model_folder(get_model_file_path(path) or path)
+    return path / f"downscale_{outputgridsize}_2d"
 
 
 def make_downscaled_2d_grid(
@@ -66,8 +71,9 @@ def make_downscaled_2d_grid(
         msg = f"The merge factor {merge} must divide both axis sizes of the {nfirst} x {nsecond} grid"
         raise ValueError(msg)
 
+    sourceformatversion = int(modelmeta.get("formatversion", 1))
     if formatversion is None:
-        formatversion = int(modelmeta.get("formatversion", 1))
+        formatversion = sourceformatversion
     if coordinates == "spherical2d" and formatversion != 2:
         msg = "A 2D spherical model needs format version 2"
         raise ValueError(msg)
@@ -82,20 +88,19 @@ def make_downscaled_2d_grid(
     colnames = lzmodel.collect_schema().names()
     weightedcols = [col for col in colnames if col.startswith("X_") or col in {"Ye", "q"}]
     sumcols = [col for col in ("tracercount",) if col in colnames]
-    xmax = float(modelmeta["vmax_cmps"]) * float(modelmeta["t_model_init_days"]) * day_to_s
-    zmin = 0.0 if modelmeta.get("mirror_plane") == "z=0" else -xmax
-    if coordinates == "cylindrical2d":
-        index = pl.int_range(pl.len(), dtype=pl.Int64)
+    if sourceformatversion == 2:
         lzmodel = lzmodel.with_columns(
-            pos_rcyl_mid=(index % nfirst + 0.5) * (xmax / nfirst),
-            pos_z_mid=zmin + (index // nfirst + 0.5) * ((xmax - zmin) / nsecond),
+            clamped_nuclide_massfrac(col).alias(col) for col in weightedcols if col.startswith("X_")
         )
     dfmodel = (
         add_derived_cols_to_modeldata(lzmodel, modelmeta)
-        .select("inputcellid", "rho", "volume", "mass_g", *weightedcols, *sumcols)
+        .select("inputcellid", "rho", "mass_g", *weightedcols, *sumcols)
         .collect()
     )
-    dfelem = scan_initelemabundances(modelpath=modelpath).collect()
+    dfelem = scan_initelemabundances(modelpath=modelpath).sort("inputcellid").collect()
+    if not dfelem["inputcellid"].equals(dfmodel["inputcellid"]):
+        msg = f"The element abundances of {modelpath} must give one row for each cell of the model"
+        raise ValueError(msg)
     dfcontributions = get_gridparticlecontributions_or_none(get_gridcontributions_folder(modelpath))
     if dfcontributions is not None:
         require_contribution_cells_in_model(dfcontributions, dfmodel, modelpath)
@@ -106,36 +111,53 @@ def make_downscaled_2d_grid(
         return values.reshape(nsecondsmall, merge, nfirstsmall, merge)
 
     masses = blocks(dfmodel["mass_g"].to_numpy())
-    volumes = blocks(dfmodel["volume"].to_numpy())
     masssmall = masses.sum(axis=(1, 3))
-    volumesmall = volumes.sum(axis=(1, 3))
-    rhosmall = masssmall / volumesmall
+    hasmass = masses > 0.0
 
     def weighted_columns(df: pl.DataFrame, columns: list[str]) -> list[pl.Series]:
         result = []
         for col in columns:
-            weighted = (blocks(df[col].to_numpy()) * masses).sum(axis=(1, 3))
+            weighted = np.multiply(blocks(df[col].to_numpy()), masses, out=np.zeros_like(masses), where=hasmass).sum(
+                axis=(1, 3)
+            )
             values = np.divide(weighted, masssmall, out=np.zeros_like(weighted), where=masssmall > 0)
             result.append(pl.Series(col, values.ravel()).cast(df.schema[col]))
         return result
 
     firstid = 0 if formatversion == 2 else 1
     ids = pl.Series("inputcellid", range(firstid, firstid + nfirstsmall * nsecondsmall), dtype=pl.Int32)
-    dfsmall = pl.DataFrame({"inputcellid": ids, "rho": rhosmall.ravel()}).with_columns(
+    dfsmall = pl.DataFrame({"inputcellid": ids}).with_columns(
         *weighted_columns(dfmodel, weightedcols),
         *(pl.Series(col, blocks(dfmodel[col].to_numpy()).sum(axis=(1, 3)).ravel()) for col in sumcols),
     )
     metasmall = modelmeta | {"formatversion": formatversion, "npts_model": nfirstsmall * nsecondsmall}
     if coordinates == "cylindrical2d":
+        xmax = float(modelmeta["vmax_cmps"]) * float(modelmeta["t_model_init_days"]) * day_to_s
+        zmin = 0.0 if modelmeta.get("mirror_plane") == "z=0" else -xmax
+        rcylwidth = xmax / nfirstsmall
+        zwidth = (xmax - zmin) / nsecondsmall
         dfsmall = dfsmall.with_columns(
-            pos_rcyl_mid=pl.Series(np.tile((np.arange(nfirstsmall) + 0.5) * xmax / nfirstsmall, nsecondsmall)),
-            pos_z_mid=pl.Series(
-                np.repeat(zmin + (np.arange(nsecondsmall) + 0.5) * (xmax - zmin) / nsecondsmall, nfirstsmall)
-            ),
+            pos_rcyl_mid=pl.Series(np.tile((np.arange(nfirstsmall) + 0.5) * rcylwidth, nsecondsmall)),
+            pos_z_mid=pl.Series(np.repeat(zmin + (np.arange(nsecondsmall) + 0.5) * zwidth, nfirstsmall)),
         )
-        metasmall |= {"ncoordgridrcyl": nfirstsmall, "ncoordgridz": nsecondsmall}
+        metasmall |= {
+            "ncoordgridrcyl": nfirstsmall,
+            "ncoordgridz": nsecondsmall,
+            "wid_init_rcyl": rcylwidth,
+            "wid_init_z": zwidth,
+        }
     else:
         metasmall |= {key: modelmeta[key][::merge] for key in edgekeys}
+
+    volumesmall = (
+        add_derived_cols_to_modeldata(dfsmall.with_columns(rho=pl.lit(0.0)), metasmall)
+        .select("volume")
+        .collect()
+        .to_series()
+        .to_numpy()
+    )
+    rhosmall = masssmall.ravel() / volumesmall
+    dfsmall = dfsmall.with_columns(pl.Series("rho", rhosmall))
 
     elemcols = [col for col in dfelem.columns if col.startswith("X_")]
     dfelemsmall = pl.DataFrame({"inputcellid": ids}).with_columns(weighted_columns(dfelem, elemcols))
@@ -160,7 +182,7 @@ def make_downscaled_2d_grid(
         dfcontributionssmall = remap_gridcontributions(dfcontributions, dfcellmap).collect()
 
     print(
-        "  The coarse-cell density is the volume-weighted mean of the densities in the fine cells."
+        "  The density of a coarse cell is the sum of its fine cell masses divided by its volume."
         " Composition, Ye, and q use cell mass weights."
     )
     outputfolder.mkdir(exist_ok=True)
@@ -180,7 +202,7 @@ def make_downscaled_2d_grid(
         fig, axes = plt.subplots(nrows=1, ncols=2, figsize=(10.2, 4.8))
         for ax, density, title in zip(
             axes,
-            (dfmodel["rho"].to_numpy().reshape(nsecond, nfirst), rhosmall),
+            (dfmodel["rho"].to_numpy().reshape(nsecond, nfirst), rhosmall.reshape(nsecondsmall, nfirstsmall)),
             ("Original resolution", "Downscaled resolution"),
             strict=True,
         ):
