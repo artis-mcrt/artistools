@@ -6494,6 +6494,153 @@ def test_downscale_remaps_the_particle_contributions_with_the_cell_masses(tmp_pa
     assert not list((tmp_path / "small1").glob("gridcontributions.txt*"))
 
 
+@pytest.mark.parametrize("formatversion", [1, 2])
+def test_downscale_2d_conserves_mass_and_particle_contributions(tmp_path: Path, formatversion: int) -> None:
+    source = tmp_path / "source"
+    source.mkdir()
+    write_2d_model(source, ncoordgridrcyl=4, ncoordgridz=8, vmax_cmps=1.0e9, t_model_days=1.0)
+    lzmodel, modelmeta = at.inputmodel.scan_modeldata(source)
+    dfmodel = lzmodel.collect().with_columns(
+        X_Ni56=pl.when((pl.col("inputcellid") - 1) % 4 % 2 == 0).then(0.1).otherwise(0.4),
+        X_Co56=pl.lit(0.0),
+        X_Fe52=pl.lit(0.0),
+        X_Cr48=pl.lit(0.0),
+        Ye=pl.when((pl.col("inputcellid") - 1) % 4 % 2 == 0).then(0.2).otherwise(0.6),
+        q=pl.when((pl.col("inputcellid") - 1) % 4 % 2 == 0).then(1.0).otherwise(3.0),
+        tracercount=pl.lit(1),
+    )
+    at.inputmodel.save_modeldata(
+        dfmodel,
+        outpath=source,
+        modelmeta=modelmeta,
+        dfelabundances=pl.DataFrame({"inputcellid": dfmodel["inputcellid"], "X_Ni": 1.0}),
+    )
+    (source / "gridcontributions.txt").write_text(
+        "particleid cellindex frac_of_cellmass\n7 1 1.0\n8 2 1.0\n9 5 1.0\n10 6 1.0\n", encoding="utf-8"
+    )
+    output = tmp_path / "small"
+    at.inputmodel.makeartismodel.main(
+        argsraw=[
+            "--modelpath",
+            str(source),
+            "--downscale2dgrid",
+            "--outputgridsize",
+            "4",
+            "--format-version",
+            str(formatversion),
+            "-o",
+            str(output),
+        ]
+    )
+    lzsmall, metasmall = at.inputmodel.scan_modeldata(output)
+    dfsmall = lzsmall.collect()
+    assert (metasmall["ncoordgridrcyl"], metasmall["ncoordgridz"]) == (2, 4)
+    assert metasmall["formatversion"] == formatversion
+    assert dfsmall["X_Ni56"][0] == pytest.approx(0.325, rel=1e-5)
+    assert dfsmall["Ye"][0] == pytest.approx(0.5, rel=1e-5)
+    assert dfsmall["q"][0] == pytest.approx(2.5, rel=1e-5)
+    assert dfsmall["tracercount"][0] == 4
+    for column in ("mass_g",):
+        source_total = (
+            at.inputmodel
+            .add_derived_cols_to_modeldata(dfmodel, modelmeta)
+            .select(pl.col(column).sum())
+            .collect()
+            .item()
+        )
+        output_total = (
+            at.inputmodel
+            .add_derived_cols_to_modeldata(dfsmall, metasmall)
+            .select(pl.col(column).sum())
+            .collect()
+            .item()
+        )
+        assert output_total == pytest.approx(source_total, rel=1e-5)
+    contributions = at.inputmodel.rprocess_from_trajectory.get_gridparticlecontributions(output)
+    assert contributions["cellindex"].to_list() == [0 if formatversion == 2 else 1] * 4
+    assert contributions["frac_of_cellmass"].to_list() == pytest.approx([0.125, 0.375, 0.125, 0.375], rel=1e-6)
+
+
+def test_downscale_2d_spherical_and_invalid_sizes(tmp_path: Path) -> None:
+    dfmodel, modelmeta = get_random_spherical_model("spherical2d")
+    modelmeta["costheta_edges"] = [-1.0, -0.5, 0.0, 0.5, 1.0]
+    dfmodel = pl.concat([dfmodel, dfmodel.head(4).with_columns(pl.col("inputcellid") + 12)])
+    source = tmp_path / "source"
+    at.inputmodel.save_modeldata(dfmodel, outpath=source, modelmeta=modelmeta)
+    output = tmp_path / "small"
+    at.inputmodel.makeartismodel.main(
+        argsraw=[], modelpath=[source], downscale2dgrid=True, outputgridsize=2, outputfile=output
+    )
+    lzsmall, metasmall = at.inputmodel.scan_modeldata(output)
+    assert metasmall["vel_r_edges_kmps"] == [0.0, 4500.0, 30000.0]
+    assert metasmall["costheta_edges"] == [-1.0, 0.0, 1.0]
+    sourcemass = (
+        at.inputmodel.add_derived_cols_to_modeldata(dfmodel, modelmeta).select(pl.col("mass_g").sum()).collect().item()
+    )
+    smallmass = (
+        at.inputmodel.add_derived_cols_to_modeldata(lzsmall, metasmall).select(pl.col("mass_g").sum()).collect().item()
+    )
+    assert smallmass == pytest.approx(sourcemass, rel=1e-5)
+    for size in (0, -1, 3, 5):
+        with pytest.raises(ValueError, match="must divide"):
+            at.inputmodel.makeartismodel.main(
+                argsraw=[], modelpath=[source], downscale2dgrid=True, outputgridsize=size, outputfile=tmp_path / "bad"
+            )
+    unequal = tmp_path / "unequal"
+    dfunequal, unequalmeta = get_random_spherical_model("spherical2d")
+    at.inputmodel.save_modeldata(dfunequal, outpath=unequal, modelmeta=unequalmeta)
+    with pytest.raises(ValueError, match="must divide both axis sizes"):
+        at.inputmodel.makeartismodel.main(
+            argsraw=[], modelpath=[unequal], downscale2dgrid=True, outputgridsize=2, outputfile=tmp_path / "bad"
+        )
+
+
+def test_downscale_2d_mirror_and_empty_cells(tmp_path: Path) -> None:
+    xmax = 1.0e9 * day_to_s
+    indices = np.arange(16)
+    dfmodel = pl.DataFrame({
+        "inputcellid": indices,
+        "pos_rcyl_mid": (indices % 4 + 0.5) * xmax / 4,
+        "pos_z_mid": (indices // 4 + 0.5) * xmax / 4,
+        "rho": np.where(indices == 0, 1e-10, 0.0),
+        "X_Ni56": np.where(indices == 0, 1.0, 0.0),
+    })
+    modelmeta = {
+        "coordinates": "cylindrical2d",
+        "formatversion": 2,
+        "mirror_plane": "z=0",
+        "ncoordgridrcyl": 4,
+        "ncoordgridz": 4,
+        "vmax_cmps": 1.0e9,
+        "t_model_init_days": 1.0,
+    }
+    source = tmp_path / "source"
+    at.inputmodel.save_modeldata(dfmodel, outpath=source, modelmeta=modelmeta)
+    output = tmp_path / "small"
+    at.inputmodel.makeartismodel.main(
+        argsraw=[], modelpath=[source], downscale2dgrid=True, outputgridsize=2, outputfile=output, downscaleplot=True
+    )
+    lzsmall, metasmall = at.inputmodel.scan_modeldata(output)
+    dfsmall = lzsmall.collect()
+    assert metasmall["mirror_plane"] == "z=0"
+    assert dfsmall["rho"].to_list() == pytest.approx([1.25e-11, 0.0, 0.0, 0.0], abs=1e-18)
+    assert dfsmall["X_Ni56"].to_list() == pytest.approx([1.0, 0.0, 0.0, 0.0])
+    assert (output / "downscaled_density_diagnostic.png").is_file()
+    at.inputmodel.makeartismodel.main(
+        argsraw=[], modelpath=[source / "model.txt.zst"], downscale2dgrid=True, outputgridsize=2
+    )
+    assert (source / "downscale_2_2d" / "model.txt.zst").is_file()
+    with pytest.raises(ValueError, match="mirror plane"):
+        at.inputmodel.makeartismodel.main(
+            argsraw=[],
+            modelpath=[source],
+            downscale2dgrid=True,
+            outputgridsize=2,
+            format_version=1,
+            outputfile=tmp_path / "bad",
+        )
+
+
 def test_version_2_edges_of_a_cartesian_grid_must_have_equal_steps() -> None:
     """A Cartesian grid has equal cells to one vmax in sn3d and in artistools, thus other edges are an error."""
     edgekeys = at.misc.MODEL_EDGE_KEYS["cartesian3d"]
