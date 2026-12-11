@@ -154,7 +154,7 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
             os.dup2(nullfd, sys.stdout.fileno())
         os.close(nullfd)
         raise SystemExit(1) from None
-    # the tuple is evaluated only for an error, thus the compression modules do not slow the start of a command
+    # Python evaluates the tuple only for an error, thus the compression modules do not slow the start of a command
     except (
         AssertionError,
         EOFError,
@@ -227,7 +227,7 @@ def get_context_notes(exc: BaseException) -> list[str]:
 
 
 def get_error_help(exc: BaseException) -> str:
-    """Return the help line of an error: the notes of add_help_note, or the help for a damaged or cut input file."""
+    """Return the notes of add_help_note for an error, or the help for a damaged or cut input file."""
     from artistools.misc import get_decompress_errors
     from artistools.misc import get_help_notes
 

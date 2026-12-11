@@ -967,10 +967,10 @@ def get_runfolder_timesteps(folderpath: Path) -> tuple[int, ...]:
 
 
 def get_current_runfolder_timesteps(folderpath: Path) -> tuple[int, ...]:
-    """Return the timesteps of a job folder, and read a folder with no timesteps again after a change of the folder.
+    """Return the timesteps of a job folder. Read a folder with no timesteps again after it changes.
 
     get_runfolder_timesteps keeps each result until a reload. A new job folder holds no estimator file at first, thus
-    its cache would keep the empty result. A new file changes the modification time of the folder, thus a folder with
+    that cache alone keeps the empty result. A new file changes the modification time of the folder, thus a folder with
     no timesteps costs one stat for each call.
     """
     if timesteps := get_runfolder_timesteps(folderpath):
@@ -988,7 +988,7 @@ def get_current_runfolder_timesteps(folderpath: Path) -> tuple[int, ...]:
 @clear_at_reload("estimators")
 @lru_cache(maxsize=1024)
 def get_runfolder_timesteps_at_mtime(folderpath: Path, foldermtime_ns: int) -> tuple[int, ...]:
-    """Return the timesteps of a job folder at one modification time of the folder, which is the key of the cache.
+    """Return the timesteps of a job folder at one modification time, which is the key of the cache.
 
     A glob of a folder that the user cannot read gives no file and no error, thus the function gives a warning.
     """
@@ -1627,7 +1627,7 @@ def read_rank_outputfiles(
     # A folder with complete rows of the pair comes before a folder whose rows can be partial
     if len(filepathsofeachfolder) > 1:
         completetimesteps = get_complete_timesteps_of_folders(heldtimesteps_of_folder, holdspacketevents)
-        # one integer for each pair of a folder and a timestep, because a join would copy all the rows. A model has far
+        # one integer for each pair of a folder and a timestep, because a join copies all the rows. A model has far
         # fewer than 2**32 timesteps
         pairkey = pl.col("folderindex").cast(pl.Int64) * 2**32 + pl.col("timestep")
         completepairkeys = [
@@ -1651,8 +1651,8 @@ def get_complete_timesteps_of_folders(
     The estimator files of a folder give its timesteps. A job that stops in the update of the grid at timestep n
     restarts from the saved state of timestep n - 1. Thus the next folder starts before n, and the rows of n can be
     partial. The conversion of the estimators drops such an incomplete timestep, thus the rows of a timestep with no
-    estimators can also be partial. A restart at n does the propagation of n again, thus the rows of packet events of
-    each timestep from the start of the next folder can be partial.
+    estimators can also be partial. A restart at n does the propagation of n again. Thus the rows of packet events can
+    be partial for each timestep from the start of the next folder.
     """
     folders = list(heldtimesteps_of_folder)
     completetimesteps: dict[Path, set[int]] = {}
@@ -1726,7 +1726,7 @@ def plain_file_has_cut_line(filepath: Path) -> bool:
 
 
 def write_complete_lines_of_cut_file(filepath: Path, destpath: Path) -> bool:
-    """Write the complete lines of a compressed file to a text file, and return True if the compressed data is cut.
+    """Write the complete lines of a compressed file to a text file. Return True if the data is cut.
 
     The error at the cut depends on the module and on the version of Python. read1 gives the data of one read of the
     file, thus the error loses no line of an earlier frame. A file that is not compressed gives False.

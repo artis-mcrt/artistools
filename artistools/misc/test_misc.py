@@ -4301,8 +4301,8 @@ def test_read_rank_outputfiles_drops_the_cut_last_line_of_a_stopped_job(
 ) -> None:
     """A rank file that a stopped job cut gives its complete lines, also in the conversion to the cache.
 
-    The cut value 41 of 417.9 is a valid number, thus the read gave a wrong value. A cut zstd frame stopped the read
-    of all the timesteps. The conversion of a file of all ranks kept the cut line.
+    The cut value 41 of 417.9 is a valid number, thus the read gave an incorrect value. A cut zstd frame stopped the
+    read of all the timesteps. The conversion of a file of all ranks kept the cut line.
     """
     from artistools.misc import modelinfo
     from artistools.misc.fileio import write_zstd_lines

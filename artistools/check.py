@@ -516,15 +516,15 @@ def check_packet_noise(modelpath: Path, frompackets: bool) -> tuple[str, str]:
     noisycount = dflightcurve.filter(pl.col("relnoise") > PACKET_RELNOISE_MAX).height
     detail = (
         f"in the valid range of the arrival times ({validstart_days:.2f} to {validend_days:.2f} d), the largest"
-        f" relative noise is {100 * worst['relnoise']:.1f}% at {worst['time_days']:.2f} d (with"
-        f" {worst['packetcount']} escaped packets), {noisycount} of {dflightcurve.height} time steps with packets are"
-        f" above {100 * PACKET_RELNOISE_MAX:g}%, and the noise at the peak ({peak['time_days']:.2f} d) is"
+        f" relative noise is {100 * worst['relnoise']:.1f}% at {worst['time_days']:.2f} d, with"
+        f" {worst['packetcount']} escaped packets. {noisycount} of {dflightcurve.height} time steps with packets are"
+        f" above {100 * PACKET_RELNOISE_MAX:g}%. The noise at the peak ({peak['time_days']:.2f} d) is"
         f" {100 * peak['relnoise']:.2f}%"
     )
     if nopackettimesteps:
         detail += (
-            f"; the time steps {format_range_list(nopackettimesteps)} have no escaped r-packet, thus their luminosity"
-            " and their noise are not known"
+            f". Also, the time steps {format_range_list(nopackettimesteps)} have no escaped r-packet, thus their"
+            " luminosity and their noise are not known"
         )
         return "warning", detail
     return ("warning" if worst["relnoise"] > PACKET_RELNOISE_MAX else "ok"), detail

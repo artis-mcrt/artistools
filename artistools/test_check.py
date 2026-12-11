@@ -318,8 +318,8 @@ def test_check_packet_noise_names_a_timestep_with_no_escaped_packet() -> None:
 def test_check_packet_noise_takes_only_the_valid_range_of_the_arrival_times() -> None:
     """A time step outside the valid range has few packets, and the commands that read packets do not use it.
 
-    The check took each time step, thus a large noise or no packet before or after the valid range gave a warning and
-    the exit status 1.
+    The check took each time step. Thus a large noise or no packet outside the valid range gave a warning and the exit
+    status 1.
     """
     from artistools.check import check_packet_noise
 

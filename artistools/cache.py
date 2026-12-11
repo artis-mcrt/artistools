@@ -87,7 +87,7 @@ def get_cache_folders(modelfolder: Path) -> list[Path]:
 
 
 def find_cache_files(modelfolder: Path) -> tuple[list[Path], list[Path], list[Path]]:
-    """Return the caches of a model, the leftover files of the stopped conversions, and the files of running ones.
+    """Return the caches, the leftover files of the stopped conversions, and the files of the conversions that run.
 
     The lock files of the caches stay out of all lists. A process that waits for a lock keeps the lock file open,
     thus a deletion can give the lock to two writers at one time.
