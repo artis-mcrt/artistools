@@ -1021,7 +1021,7 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         help="The rule that changes the smoothing length h of each particle before the map. min-X gives a minimum of"
         " X, and X-to-Y gives a range. beyond-rmean applies the rule only to a particle beyond the mean radius rmean."
         " hmean is the mean smoothing length, and cellwidths are widths of a Cartesian cell. The limit 2500 is in the"
-        f" geometric length unit of the SPH code ({geometric_length_to_km} km). A rule with cellwidths needs"
+        f" geometric length unit of the SPH code ({geometric_length_to_km:.6g} km). A rule with cellwidths needs"
         " --coordinates cartesian3d. none keeps each h",
     )
 

@@ -521,7 +521,7 @@ def test_makeartismodelfrom_sph_particles(tmp_path: Path, trajectory_copy: Path)
         "makeartismodel_sums": {
             "gridcontributions.txt.zst": "b3de0a54d97c45421d204d6b24e0bfd6400a00a9810df9c520f52a52d235c734",
             "abundances.txt.zst": "e931d575bfbe2b442fad45a09d5f2acf68306f36e93966c3ac797200f52cf7bb",
-            "model.txt.zst": "4e6884143fbfcfe7e99731ca93a1e92b4270836c0db2d1012ce49dc0872b0bcf",
+            "model.txt.zst": "974244ad5b89999cf1a82c045ba220ed8aab3893cd3680d79964a0f07a0ef9d8",
         },
     }
 
@@ -579,11 +579,30 @@ def test_makeartismodelfrom_sph_particles(tmp_path: Path, trajectory_copy: Path)
                     assert math.isclose(lowerd_mass, model3_mass, rel_tol=5e-2)
 
 
-def test_lower_corner_sample_makes_the_model_of_an_older_version_again(tmp_path: Path, trajectory_copy: Path) -> None:
-    """The option --sample_cell_lower_corner of maptogrid gives the grid files and the model of the older version.
+def test_geometric_units_agree_with_one_solar_mass() -> None:
+    """The geometric units of the hydrodynamic models have G = c = Msun = 1, thus the three units agree.
 
-    The expected checksums are those that the test of the SPH particles expected before the kernel took the
-    centre of each cell. A user can thus make a historical model again from the same particles.
+    The length unit was 1.478 km. G Msun / c^2 is 1.47663 km, thus each mapped model had 0.28 % too much mass. The time
+    and the density units have four significant figures.
+    """
+    from artistools.constants import C_cm_per_s
+    from artistools.constants import geometric_density_to_g_per_cm3
+    from artistools.constants import geometric_length_to_km
+    from artistools.constants import geometric_time_to_s
+    from artistools.constants import km_to_cm
+    from artistools.constants import Msun_to_g
+
+    length_cm = geometric_length_to_km * km_to_cm
+    assert length_cm == pytest.approx(C_cm_per_s * geometric_time_to_s, rel=2e-4)
+    assert Msun_to_g / length_cm**3 == pytest.approx(geometric_density_to_g_per_cm3, rel=5e-4)
+
+
+def test_lower_corner_sample_makes_the_grid_of_an_older_version_again(tmp_path: Path, trajectory_copy: Path) -> None:
+    """The option --sample_cell_lower_corner of maptogrid gives the grid files of the older version.
+
+    The expected checksums of the grid files are those that the test of the SPH particles expected before the kernel
+    took the centre of each cell. A user can thus make a historical grid again from the same particles. The model is
+    not the historical model, because the geometric length unit changed from 1.478 km to G Msun / c^2.
     """
     gridfolderpath = tmp_path / "kilonova"
     shutil.copytree(
@@ -620,7 +639,7 @@ def test_lower_corner_sample_makes_the_model_of_an_older_version_again(tmp_path:
         {
             "gridcontributions.txt.zst": "f7ddda0c8789a642ad2399e2ae67acc15e2fac519bbddfcdaa65b93d32e3edeb",
             "abundances.txt.zst": "fb8b4f7c81e6b223ec9506d625cfc78cb778ad2056b8143078d7bfeb9451c1d2",
-            "model.txt.zst": "e92e6f54d3e494df42c56213a9778a4594c65f370d6f1109975f4f6470627a12",
+            "model.txt.zst": "ff37a8be4e3a52db20be2a5a56754f10a5a5a466e9082767d004c1d8d1984797",
         },
         digest="sha256",
         folder=outpath,
