@@ -563,7 +563,9 @@ def get_escape_surface_radial_velocity_cmps(modelpath: Path, modelmeta: "Mapping
     gridcornervmax_cmps = get_grid_max_radial_velocity_cmps(
         modelmeta if hasmodelgrid else {"coordinates": "cartesian3d", "vmax_cmps": vmax_cmps}
     )
-    if get_artis_option(modelpath, "FORCE_SPHERICAL_ESCAPE_SURFACE") != "true":
+    # a spherical propagation grid already ends at vmax, thus FORCE_SPHERICAL_ESCAPE_SURFACE changes nothing there
+    isspherical = hasmodelgrid and get_model_coordinates(modelmeta).startswith("spherical")
+    if isspherical or get_artis_option(modelpath, "FORCE_SPHERICAL_ESCAPE_SURFACE") != "true":
         return gridcornervmax_cmps
     celldiagonal_cmps = get_propagation_cell_diagonal_cmps(modelpath, modelmeta, hasmodelgrid=hasmodelgrid)
     if celldiagonal_cmps is None:
