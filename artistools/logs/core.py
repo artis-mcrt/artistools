@@ -34,14 +34,17 @@ from artistools.misc import scan_rankassignments
 from artistools.misc import without_compressed_extension
 from artistools.misc import zopen
 
-# the current ARTIS tags a message with [warning] or [error], and an older ARTIS writes WARNING or ERROR
-RE_LEVEL = re.compile(r"\[(warning|error)\]|\b(WARNING|ERROR)\b")
+# the current ARTIS tags a message with [warning] or [error], and an older ARTIS writes WARNING or ERROR. Before ARTIS
+# PR 474 (2026-07-28), a fatal error had the tag [fatal]. A failed assertion has no tag, and it is also an error
+RE_LEVEL = re.compile(
+    r"\[(warning|error)\]|\b(WARNING|ERROR)\b|\[fatal\]|(?:\[rank \d+\] )?\S+:\d+: failed assertion\b"
+)
 
 
 RE_TIMESTEP = re.compile(r"timestep (\d+): time before update grid")
 
 
-RE_CELL = re.compile(r"\b(?:modelcell|modelgridindex|cell) (\d+)")
+RE_CELL = re.compile(r"\b(?:modelcell|modelgridindex|cell|mgi) (\d+)")
 
 
 RE_MPIRANKS = re.compile(r"rank \d+ of \[0\.\.(\d+)\] in MPI_COMM_WORLD")
@@ -107,7 +110,7 @@ def parse_log_messages(lines: Iterable[str], rank: int | None) -> pl.DataFrame:
         if (levelmatch := RE_LEVEL.search(line)) is None:
             continue
         message = line[levelmatch.start() :].strip()
-        level = (levelmatch.group(1) or levelmatch.group(2)).lower()
+        level = (levelmatch.group(1) or levelmatch.group(2) or "error").lower()
         # the progress text before the tag can name the cell, e.g. "Finding T_e in cell 4...[warning] ...". Thus
         # the search reads the message first and then the whole line
         cellmatch = RE_CELL.search(message) or RE_CELL.search(line)
@@ -491,8 +494,22 @@ def find_logged_rank_count(lines: Iterable[str]) -> int | None:
 
 
 def get_folder_log_ranks(folder: Path) -> list[int]:
-    """Return the MPI rank of each log in a folder, from the file names, e.g. 12 for output_12-0.txt.gz."""
-    return sorted({rank for path in folder.glob("output_*-0.txt*") if (rank := get_log_rank(path.name)) is not None})
+    """Return the MPI rank of each log in a folder, from the file names, e.g. 12 for output_12-0.txt.gz.
+
+    A link with no target is not a log, e.g. the link of sn3d to a rank-0 log that a script then compressed. The list
+    of the folder tells if an entry is a link, thus only a link needs a test of its target. A folder of the archive
+    can be absent from the disk, and it then has no log file.
+    """
+    try:
+        with os.scandir(folder) as entries:
+            return sorted({
+                rank
+                for entry in entries
+                if (rank := get_log_rank(entry.name)) is not None
+                and (not entry.is_symlink() or Path(entry.path).exists())
+            })
+    except FileNotFoundError:
+        return []
 
 
 def get_partial_log_summary(dfmessages: pl.DataFrame) -> pl.DataFrame:
