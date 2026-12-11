@@ -4080,6 +4080,23 @@ def test_get_runfolders_gives_a_repeated_timestep_to_the_earlier_folder(tmp_path
     assert at.misc.get_runfolders(tmp_path, timesteps=[2]) == (job1,)
 
 
+def test_get_runfolders_finds_a_job_folder_after_its_first_estimator_file_appears(tmp_path: Path) -> None:
+    """A new job folder holds no estimator file at first, and the cache kept its empty list of timesteps.
+
+    The folder then stayed out of the list until a reload, also after ARTIS wrote its first timestep.
+    """
+    jobfolder = tmp_path / "job0"
+    jobfolder.mkdir()
+    assert at.misc.get_runfolders(tmp_path) == []
+
+    (jobfolder / "estimators_0000.out").write_text("timestep 0 modelgridindex 0\n\n", encoding="utf-8")
+    # a file system with a time resolution of one second can give the folder the same time after the write
+    foldermtime_ns = jobfolder.stat().st_mtime_ns + 2_000_000_000
+    os.utime(jobfolder, ns=(foldermtime_ns, foldermtime_ns))
+    assert at.misc.get_runfolders(tmp_path) == [jobfolder]
+    assert at.misc.get_runfolder_timesteps(jobfolder) == (0,)
+
+
 def test_replace_outdated_file_locks_a_descriptor_that_can_write(tmp_path: Path) -> None:
     """The lock takes a descriptor that can write, because NFS refuses an exclusive flock on a read-only descriptor.
 

@@ -4,6 +4,7 @@ import contextlib
 import dataclasses as dc
 import itertools
 import math
+import os
 import re
 import typing as t
 import warnings
@@ -963,6 +964,42 @@ def get_runfolder_timesteps(folderpath: Path) -> tuple[int, ...]:
     return tuple(read_runfolder_timesteps(folderpath))
 
 
+def get_current_runfolder_timesteps(folderpath: Path) -> tuple[int, ...]:
+    """Return the timesteps of a job folder, and read a folder with no timesteps again after a change of the folder.
+
+    get_runfolder_timesteps keeps each result until a reload. A new job folder holds no estimator file at first, thus
+    its cache would keep the empty result. A new file changes the modification time of the folder, thus a folder with
+    no timesteps costs one stat for each call.
+    """
+    if timesteps := get_runfolder_timesteps(folderpath):
+        return timesteps
+    try:
+        foldermtime_ns = folderpath.stat().st_mtime_ns
+    except FileNotFoundError:
+        return ()
+    if timesteps := get_runfolder_timesteps_at_mtime(folderpath, foldermtime_ns):
+        # the first estimator file appeared after get_runfolder_timesteps read the folder
+        get_runfolder_timesteps.cache_clear()
+    return timesteps
+
+
+@clear_at_reload("estimators")
+@lru_cache(maxsize=1024)
+def get_runfolder_timesteps_at_mtime(folderpath: Path, foldermtime_ns: int) -> tuple[int, ...]:
+    """Return the timesteps of a job folder at one modification time of the folder, which is the key of the cache.
+
+    A glob of a folder that the user cannot read gives no file and no error, thus the function gives a warning.
+    """
+    del foldermtime_ns
+    try:
+        with os.scandir(folderpath):
+            pass
+    except PermissionError:
+        print_warning(f"The user cannot read the folder {folderpath}, thus artistools reads no estimator file in it")
+        return ()
+    return tuple(read_runfolder_timesteps(folderpath))
+
+
 def read_runfolder_timesteps(folderpath: Path) -> Sequence[int]:
     """Return the sorted timesteps of the estimators of a job folder, with the repeated timestep of a restart."""
     # this import runs at call time, because artistools.estimators imports artistools.misc
@@ -1031,7 +1068,7 @@ def get_runfolders(modelpath: Path | str, timesteps: Sequence[int] | None = None
     ownedtimesteps_of_folder: dict[Path, set[int]] = {}
     earliertimesteps: set[int] = set()
     for folderpath in get_run_subfolders(modelpath):
-        foldertimesteps = get_runfolder_timesteps(folderpath)
+        foldertimesteps = get_current_runfolder_timesteps(folderpath)
         ownedtimesteps_of_folder[folderpath] = set(foldertimesteps) - earliertimesteps
         earliertimesteps.update(foldertimesteps)
 
@@ -1415,7 +1452,7 @@ def read_rank_outputfiles(
     heldtimesteps_of_folder = {
         folder: heldtimesteps
         for folder in get_run_subfolders(modelpath)
-        if (heldtimesteps := set(get_runfolder_timesteps(folder)))
+        if (heldtimesteps := set(get_current_runfolder_timesteps(folder)))
     }
     runfolders = [
         folder
