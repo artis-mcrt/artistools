@@ -450,6 +450,7 @@ def plot_cell_abund_evolution(
     args: argparse.Namespace,
 ) -> None:
     """Plot the abundance evolution of one model cell, comparing ARTIS to the nuclear network trajectories."""
+    df_gsi_abunds = None
     if dfpairs is not None and dfparticledata is not None:
         print(f"Calculating abundances in model cell {mgi} from the individual particle abundances")
         dfpartcontrib_thiscell = dfpairs.filter(pl.col("modelgridindex") == mgi) if mgi >= 0 else dfpairs
@@ -461,21 +462,21 @@ def plot_cell_abund_evolution(
             (pl.col("frac_of_cellmass") * pl.col("cellmass_on_mtot")).sum(),
             pl.col("cellmass_on_mtot").filter(pl.col("modelgridindex").is_first_distinct()).sum(),
         ).row(0)
-        print(
-            f"The particles give {particlemass_on_mtot / normfactor:.4f} of the mass of the cells. A missing particle"
-            " gives a value below 1"
-        )
-
-        assert arr_time_gsi_days is not None
-        df_gsi_abunds = sum_weighted_particle_arrays(
-            dfpartcontrib_thiscell,
-            dfparticledata,
-            pl.col("frac_of_cellmass") * pl.col("cellmass_on_mtot") / normfactor,
-            arr_species,
-            len(arr_time_gsi_days),
-        )
-    else:
-        df_gsi_abunds = None
+        if normfactor > 0.0:
+            print(
+                f"The particles give {particlemass_on_mtot / normfactor:.4f} of the mass of the cells. A missing"
+                " particle gives a value below 1"
+            )
+            assert arr_time_gsi_days is not None
+            df_gsi_abunds = sum_weighted_particle_arrays(
+                dfpartcontrib_thiscell,
+                dfparticledata,
+                pl.col("frac_of_cellmass") * pl.col("cellmass_on_mtot") / normfactor,
+                arr_species,
+                len(arr_time_gsi_days),
+            )
+        else:
+            print_warning(f"No particle with network data is in model cell {mgi}, thus the plot shows ARTIS alone")
 
     fig, axesgrid = make_frame_figure(rows=len(arr_species), aspect=0.383, sharex=False)
     axes = axesgrid[:, 0]

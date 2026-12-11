@@ -523,6 +523,37 @@ def test_comparetogsinetwork_takes_particles_with_no_network_data(tmp_path: Path
     assert dfparticledata.is_empty()
 
 
+def test_comparetogsinetwork_cell_with_no_particle_shows_artis_alone(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A selected cell with no pair of particle and cell has a mass of zero, and a division by it stopped the plot."""
+    import argparse
+
+    from artistools.gsinetwork import comparetogsinetwork
+
+    parser = argparse.ArgumentParser()
+    comparetogsinetwork.addargs(parser)
+    dfpairs = pl.DataFrame({
+        "particleid": [1],
+        "modelgridindex": [0],
+        "frac_of_cellmass": [1.0],
+        "cellmass_on_mtot": [1.0],
+    })
+    comparetogsinetwork.plot_cell_abund_evolution(
+        tmp_path,
+        dfpairs,
+        pl.DataFrame({"particleid": [1]}),
+        [1.0],
+        ["Sr"],
+        None,
+        tmp_path / "abundance.pdf",
+        1,
+        parser.parse_args([]),
+    )
+    assert "No particle with network data is in model cell 1" in capsys.readouterr().err
+    assert (tmp_path / "abundance.pdf").is_file()
+
+
 def test_abundance_correction_factors_need_the_grid_file_of_a_1d_model(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
