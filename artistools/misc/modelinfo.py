@@ -1142,6 +1142,10 @@ def get_rank_outputfiles(folderpath: Path, filenameformat: str) -> dict[int, Pat
 # the number of lines of a rank file that give the types of its columns when a filter keeps no row
 FIRST_LINES_FOR_TYPES = 100
 
+# ARTIS writes a row of these files for an event of a packet. Each rank moves packets through all cells, thus each rank
+# writes a file, and the file holds rows of any cell
+RANK_FILE_PREFIXES_OF_PACKET_EVENTS = ("macroatom_",)
+
 # A read of less text than this size takes the text, thus only a large model gets a cache. At 1e7 lines/s, 1 GiB of
 # text takes about 3 s to read
 MIN_TEXT_BYTES_FOR_RANK_CACHE = 1024**3
@@ -1426,7 +1430,9 @@ def read_rank_outputfiles(
     folder, e.g. radfield_allranks.out. The script scripts/combine_allrank_out_files.py of ARTIS makes the same file
     from the files of the ranks, and it keeps them by default. A read of some cells takes the files of their ranks,
     because a file of all ranks holds every cell. A read of all cells takes the file of all ranks, unless a file of a
-    rank is newer. When the file of a rank is missing, the read also takes the file of all ranks.
+    rank is newer. When the file of a rank is missing, the read also takes the file of all ranks. Each rank writes the
+    rows of packet events, e.g. macroatom_{mpirank:04d}.out, for any cell. Thus each read of such a family takes all
+    ranks.
     """
     prefix, suffix = re.split(r"\{mpirank[^}]*\}", filenameformat)
     # the format holds a field for the rank, thus a message names the family rather than one file
@@ -1446,6 +1452,8 @@ def read_rank_outputfiles(
         cellstext = f"Cell {selectedcells[0]} holds" if len(selectedcells) == 1 else f"The cells {selectedcells} hold"
         msg = f"{cellstext} no matter. ARTIS writes no {filefamily} data for a cell with no matter"
         raise ValueError(msg)
+    holdspacketevents = Path(prefix).name in RANK_FILE_PREFIXES_OF_PACKET_EVENTS
+    ranks_with_text = list(range(get_nprocs(Path(modelpath)))) if holdspacketevents else ranks_with_matter
 
     # a restart that repeats a timestep can hold a cell that the earlier folder never wrote. Thus each folder that holds
     # a selected timestep counts, and the rows decide below
@@ -1469,12 +1477,16 @@ def read_rank_outputfiles(
     # a timestep of a list that no job folder holds gives no row, and the empty result still has the types of the
     # columns
     runfolders = runfolders or list(heldtimesteps_of_folder)
+    if not heldtimesteps_of_folder:
+        # with no estimator file, no folder gives its timesteps, e.g. after a user deletes the estimator files. Each
+        # folder with a file of the family then counts, and the rows give the timesteps
+        runfolders = [folder for folder in get_run_subfolders(modelpath) if any(folder.glob(f"{prefix}*{suffix}*"))]
 
     filepathsofeachfolder: list[list[Path]] = []
     folders_with_text: list[Path] = []
     for folderpath in runfolders:
         folderfilepaths, missingranks = get_folder_text_files(
-            folderpath, filenameformat, ranks_with_matter, selectscells=bool(selectedcells)
+            folderpath, filenameformat, ranks_with_text, selectscells=bool(selectedcells) and not holdspacketevents
         )
         if missingranks and rank_text_cache_is_readable(folderpath, cachefilename):
             filepathsofeachfolder.append([])
@@ -1515,7 +1527,9 @@ def read_rank_outputfiles(
         return None if dffile is None else dffile.with_columns(pl.lit(folderindex, dtype=pl.Int32).alias("folderindex"))
 
     allranks_with_matter: Sequence[int] = ()
-    if cachefilename is not None:
+    if cachefilename is not None and holdspacketevents:
+        allranks_with_matter = ranks_with_text
+    elif cachefilename is not None:
         allranks_with_matter = [
             rank
             for rank in get_mpiranklist(modelpath, only_ranks_withgridcells=True)

@@ -2757,6 +2757,25 @@ def test_read_rank_outputfiles_drops_the_repeated_timestep_of_a_restart(tmp_path
     assert dfout.filter(timestep=1, modelgridindex=4)["nnlevel"].item() == 8
 
 
+def test_read_rank_outputfiles_reads_a_model_with_no_estimator_files(tmp_path: Path) -> None:
+    """A model with nlte files and no estimator files gives its rows. plotnltepops -exc-temperature needs this.
+
+    The estimator files give the timesteps of each job folder, thus the reader found no job folder and no file.
+    """
+    from artistools.misc.modelinfo import read_rank_outputfiles
+
+    write_rank_output_model(tmp_path, {"job0": [(0, 0, 1.0), (1, 0, 2.0)], "job1": [(1, 0, 9.0), (2, 0, 3.0)]})
+    for estimatorfile in tmp_path.glob("*/estimators_*.out"):
+        estimatorfile.unlink()
+
+    dfout = read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out")
+    assert dfout["timestep"].to_list() == [0, 1, 2]
+    assert dfout["nnlevel"].to_list() == pytest.approx([1.0, 2.0, 3.0])
+    assert read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out", timestep=2)["nnlevel"].to_list() == pytest.approx([
+        3.0
+    ])
+
+
 def test_read_rank_outputfiles_of_a_timestep_list_equals_the_filter_of_a_full_read(tmp_path: Path) -> None:
     """A list of timesteps must give the rows of a read of all timesteps, and also for a restart."""
     from artistools.misc.modelinfo import read_rank_outputfiles
@@ -3081,6 +3100,31 @@ def test_read_rank_outputfiles_takes_the_file_of_all_ranks_for_a_missing_rank_fi
     assert dfall["nnlevel"].to_list() == pytest.approx([cell + 10.5 for cell in range(5)])
     dfcell = read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out", modelgridindex=4)
     assert dfcell["nnlevel"].to_list() == pytest.approx([14.5])
+
+
+def test_read_rank_outputfiles_takes_the_macroatom_rows_of_each_rank(tmp_path: Path) -> None:
+    """Each rank writes macro atom rows for the cells that its packets reach, also a rank with no cell.
+
+    The reader took only the ranks that hold cells, and for a cell selection only the rank of the cell. It then left out
+    the rows of the other ranks.
+    """
+    from artistools.misc.modelinfo import read_rank_outputfiles
+
+    write_rank_output_model(tmp_path, {".": [(0, cell, cell + 0.5) for cell in range(5)]})
+    (tmp_path / "input.txt").write_text("\n".join(["0"] * 21 + ["4"]) + "\n", encoding="utf-8")
+    (tmp_path / "modelgridrankassignments.out").write_text(
+        "#rank nstart ndo ndo_nonempty\n0 0 3 3\n1 3 2 2\n2 5 0 0\n3 5 0 0\n", encoding="utf-8"
+    )
+    for rank in range(4):
+        (tmp_path / f"macroatom_{rank:04d}.out").write_text(
+            "timestep modelgridindex Z activline\n" + "".join(f"0 {cell} 26 {100 * rank + cell}\n" for cell in (0, 4)),
+            encoding="utf-8",
+        )
+
+    dfall = read_rank_outputfiles(tmp_path, "macroatom_{mpirank:04d}.out")
+    assert sorted(dfall["activline"].to_list()) == [0, 4, 100, 104, 200, 204, 300, 304]
+    dfcell = read_rank_outputfiles(tmp_path, "macroatom_{mpirank:04d}.out", modelgridindex=4)
+    assert sorted(dfcell["activline"].to_list()) == [4, 104, 204, 304]
 
 
 def test_read_rank_outputfiles_names_a_cell_outside_the_model_with_a_file_of_all_ranks(tmp_path: Path) -> None:
