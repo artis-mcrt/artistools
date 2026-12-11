@@ -1352,11 +1352,11 @@ def test_last_emission_contributions_sum_to_the_spectrum(tmp_path: Path) -> None
 def test_emission_files_of_an_earlier_job_stop_the_contributions(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A selected timestep after the last flux of emission.out stops the series, if spec.out has flux there.
+    """A selected timestep after the last flux of emission.out gives an error, if spec.out has flux in that timestep.
 
-    sn3d writes spec.out at each timestep, and it writes the emission files only at the last timestep of a job. A
-    continued run that has not finished keeps the emission files of an earlier job, with rows of zeros after its last
-    timestep. The series of the copy of the model then held 39 percent of the flux of spec.out, with no message.
+    sn3d writes spec.out at each timestep, and it writes the emission files only at the last timestep of a job. Until
+    a later job ends, the emission files come from an earlier job, with rows of zeros after its last timestep. The
+    series of the copy of the model then held 39 percent of the flux of spec.out, with no message.
     """
     for filename in ("input.txt", "timesteps.out", "compositiondata.txt", "spec.out"):
         (tmp_path / filename).symlink_to(modelpath_classic_3d / filename)
@@ -3751,7 +3751,7 @@ def test_fixedionlist_warning_names_only_the_items_that_the_plot_shows(capsys: p
 
 
 def test_fixedionlist_draws_a_repeated_item_once() -> None:
-    """An item that -fixedionlist repeats keeps its first place, and the plot draws its series once.
+    """A name that --fixedionlist repeats keeps its first place, and the plot draws its series once.
 
     The plot drew the series two times, thus the stack of the series was 1.6 times the total on the 3D test model.
     """
