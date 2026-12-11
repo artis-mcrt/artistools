@@ -814,7 +814,7 @@ def test_read_wsv_takes_the_header_comment_after_a_citation(tmp_path: Path) -> N
     dfdata = at.misc.read_wsv(filepath, has_header=False, comment_prefix="#", header_from_comment=True)
     assert dfdata.columns == ["time_days", "luminosity_erg/s", "luminosity_errminus_erg/s", "luminosity_errplus_erg/s"]
 
-    # a first comment with the count of the columns gives the names, also when a later comment has that count too
+    # a first comment with the count of the columns gives the names, also when a later comment has the same count
     filepath.write_text("#a b\n#c d\n1 2\n")
     assert at.misc.read_wsv(filepath, comment_prefix="#", header_from_comment=True).columns == ["a", "b"]
 
@@ -2197,7 +2197,7 @@ def test_get_timestep_of_timedays(tmp_path: Path) -> None:
 
 
 def test_get_timestep_of_timedays_takes_the_end_of_a_rounded_timesteps_out(tmp_path: Path) -> None:
-    """The end of the last timestep is a time of the model, also with the rounding of timesteps.out.
+    """The end of the last timestep is a time of the model, also with the rounded times of timesteps.out.
 
     ARTIS writes timesteps.out with 6 significant digits. Thus tstart plus twidth gave 349.99967 for an end of 350
     days, and the command refused the end time that its message gave.

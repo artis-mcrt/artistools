@@ -481,7 +481,7 @@ def get_comment_column_names(filepath: Path, comment_prefix: str) -> list[str] |
     """Return the column names in the comment lines at the start of a file, or None if the first line is no comment.
 
     The first comment line gives the names. A file can start with a different comment, e.g. a citation. Thus, when the
-    first line has a different count of words from the data, the one leading comment line with that count gives them.
+    first line has a different count of words from the data, the one other comment line with that count gives them.
     """
     leadingcomments: list[list[str]] = []
     datacolumncount: int | None = None
@@ -531,8 +531,9 @@ def read_wsv(
     "nan" or "NA", becomes null, and it does not make the column a string column.
 
     When columns is given, the function parses and returns only those columns, in the given order, which
-    saves memory on a wide file. When header_from_comment is set and the first line is a comment, the words of a
-    comment become the column names, see get_comment_column_names. This covers a file whose header line is a comment.
+    saves memory on a wide file. When header_from_comment is True and the first line is a comment, the words of a
+    comment become the column names. get_comment_column_names selects that comment. This covers a file whose header
+    line is a comment.
     line_filter is an expression on the column "line" of the raw text, and the function keeps only the lines for
     which it is true. It must keep the header line. A filter that drops most lines before the parse saves the
     memory of a large file.

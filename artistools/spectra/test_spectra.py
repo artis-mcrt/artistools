@@ -3077,7 +3077,7 @@ def test_plotspectra_refuses_a_quantity_that_the_series_lacks(
     """
     import artistools.__main__
 
-    # -timedayslist gives the time of each panel, and a -t beside it is a different error
+    # -timedayslist gives the time of each panel, and a -t beside it gives a different error
     timeargs = [] if "-timedayslist" in extraargs else ["-t", "300"]
     with pytest.raises(SystemExit):
         artistools.__main__.main(argsraw=["plotspectra", str(modelpath), *timeargs, *extraargs])

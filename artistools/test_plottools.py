@@ -438,7 +438,7 @@ def test_auto_yscale_leaves_out_a_line_in_the_fractions_of_the_axes() -> None:
     """The line of zero of an emission plot does not change the scale, in each x unit.
 
     An axhline has the x values 0 and 1, and they covered one unit of the x axis. On a micron axis, the zeros of the
-    line then covered 38% of the axis, thus a spectrum took a log axis in micron and a linear axis in angstrom.
+    line then covered 38% of the axis. Thus a spectrum took a log axis in micron and a linear axis in angstrom.
     """
     wavelengths = np.linspace(2500.0, 19000.0, 2000)
     # a continuum that falls to the red end is below the limit of a log axis over the red fifth of the range
@@ -684,8 +684,8 @@ def test_prune_log_ticks_drops_only_the_ticks_against_each_end() -> None:
 def test_log_ticks_every_decade_on_a_short_axis() -> None:
     """A short log axis of many decades has a major tick at each power of ten, and minor ticks between them.
 
-    The default locator counted the decades that fit the axis length, thus the opacity frame had a tick at
-    every second decade and the ratio panel below it had no minor ticks.
+    The default locator counted the decades that fit the axis length. Thus the opacity frame had a tick at
+    every second decade, and the ratio panel below it had no minor ticks.
     """
     fig, ax = plt.subplots(figsize=(3.0, 0.7))
     ax.set_yscale("log")

@@ -70,7 +70,7 @@ def get_drawn_values(ax: "AxesTree") -> "tuple[npt.NDArray[np.float64], npt.NDAr
     A point covers half the distance to each of its neighbours, in the scale of the x axis. Thus a light curve at
     times in a geometric sequence gives most of a linear time axis to its late points, which are few. A line with a
     position in the fractions of the axes is no data, e.g. an axhline. Its x values 0 and 1 covered one unit of the
-    x axis, thus the line of zero of an emission plot covered 38% of a micron axis.
+    x axis. Thus the line of zero of an emission plot covered 38% of a micron axis.
     """
     ycolumns: list[npt.NDArray[np.float64]] = []
     widthcolumns: list[npt.NDArray[np.float64]] = []
@@ -738,9 +738,9 @@ class LegendRoom(mplartist.Artist):
     a window, and a viewer all draw the figure, thus the rule applies to each of them.
 
     Each draw starts from the y limits that the code gave, and not from the limits of the last move. A move can show
-    data that the limits of the code cut off, e.g. a ratio above 1, and the next draw then moved the limit again.
-    Thus the limit depended on the number of draws. A limit that differs from the last move, e.g. after a zoom in a
-    window, is the new limit of the code.
+    data that the limits of the code cut off, e.g. a ratio above 1. The next draw then moved the limit again. Thus
+    the limit depended on the count of draws. A limit that differs from the last move, e.g. after a zoom in a window,
+    is the new limit of the code.
     """
 
     def __init__(self) -> None:
@@ -1773,13 +1773,13 @@ def plain_label(label: str) -> str:
     return re.sub(r"\\(?:mathrm|rm)\s*", "", label)
 
 
-# the size of the label of a power of ten in units of its font size. 10^-15 measured 1.13 high and 2.16 wide
+# the size of the label of a power of ten in units of its font size. The label of 10^-15 is 1.13 high and 2.16 wide
 LOG_LABEL_HEIGHT_FONTSIZES: t.Final = 1.15
 LOG_LABEL_WIDTH_FONTSIZES: t.Final = 2.2
 
 
 class FittedLogFormatter(mplticker.LogFormatterSciNotation):
-    """Label each power of ten of a log axis. If these labels do not fit, label each second or third power, and so on.
+    """Label each power of ten of a log axis. If these labels do not fit, label only each n-th power.
 
     The ticks stay at each power of ten, and only the labels leave out some powers. The labels of many decades in a
     short frame overlapped, e.g. in plotopacity and plotnltepops.
