@@ -1623,11 +1623,54 @@ def read_rank_outputfiles(
     # the first timestep of a restarted run repeats the last timestep of the folder before it.
     # scan_estimators keeps the first row of each cell and timestep, thus this keeps it as well.
     # A later folder can hold a cell that the earlier folder never wrote. Thus the pair of the
-    # timestep and the cell decides, and not the timestep alone, and the earliest folder of the pair keeps its rows
+    # timestep and the cell decides, and not the timestep alone, and the earliest folder of the pair keeps its rows.
+    # A folder with complete rows of the pair comes before a folder whose rows can be partial
     if len(filepathsofeachfolder) > 1:
-        dfout = dfout.filter(pl.col("folderindex") == pl.col("folderindex").min().over(["timestep", "modelgridindex"]))
+        completetimesteps = get_complete_timesteps_of_folders(heldtimesteps_of_folder, holdspacketevents)
+        dfcomplete = pl.DataFrame(
+            [
+                (folderindex, timestep, True)
+                for folderindex, folderpath in enumerate(folders_with_text)
+                for timestep in completetimesteps.get(folderpath, ())
+            ],
+            schema={"folderindex": pl.Int32, "timestep": pl.Int64, "iscomplete": pl.Boolean},
+            orient="row",
+        )
+        folderorder = pl.col("folderindex") + pl.when(pl.col("iscomplete")).then(0).otherwise(len(folders_with_text))
+        dfout = (
+            dfout
+            .join(dfcomplete, on=["folderindex", "timestep"], how="left", maintain_order="left")
+            .with_columns(pl.col("iscomplete").fill_null(value=False))
+            .filter(folderorder == folderorder.min().over(["timestep", "modelgridindex"]))
+            .drop("iscomplete")
+        )
 
     return dfout.drop("folderindex")
+
+
+def get_complete_timesteps_of_folders(
+    heldtimesteps_of_folder: "Mapping[Path, set[int]]", holdspacketevents: bool
+) -> dict[Path, set[int]]:
+    """Return the timesteps of each job folder whose rows in the rank files are complete.
+
+    The estimator files of a folder give its timesteps. A job that stops in the update of the grid at timestep n
+    restarts from the saved state of timestep n - 1. Thus the next folder starts before n, and the rows of n can be
+    partial. The conversion of the estimators drops such an incomplete timestep, thus the rows of a timestep with no
+    estimators can also be partial. A restart at n does the propagation of n again, thus the rows of packet events of
+    each timestep from the start of the next folder can be partial.
+    """
+    folders = list(heldtimesteps_of_folder)
+    completetimesteps: dict[Path, set[int]] = {}
+    for folderpath, nextfolder in itertools.zip_longest(folders, folders[1:]):
+        heldtimesteps = heldtimesteps_of_folder[folderpath]
+        nextfirsttimestep = None if nextfolder is None else min(heldtimesteps_of_folder[nextfolder])
+        if nextfirsttimestep is not None and holdspacketevents:
+            completetimesteps[folderpath] = {timestep for timestep in heldtimesteps if timestep < nextfirsttimestep}
+        elif nextfirsttimestep is not None and nextfirsttimestep < max(heldtimesteps):
+            completetimesteps[folderpath] = heldtimesteps - {max(heldtimesteps)}
+        else:
+            completetimesteps[folderpath] = heldtimesteps
+    return completetimesteps
 
 
 def read_rank_file(filepath: Path, line_filter: pl.Expr | None = None) -> pl.DataFrame | None:

@@ -2757,6 +2757,89 @@ def test_read_rank_outputfiles_drops_the_repeated_timestep_of_a_restart(tmp_path
     assert dfout.filter(timestep=1, modelgridindex=4)["nnlevel"].item() == 8
 
 
+def write_restart_rank_files(
+    modelpath: Path,
+    filename: str,
+    timestepsoffolder: dict[str, list[int]],
+    rowsoffolder: dict[str, list[tuple[int, int]]],
+) -> None:
+    """Write a model of two cells with a rank file and an estimator file in each job folder.
+
+    rowsoffolder gives the timestep and the cell of each row. The value of a row is the index of its folder.
+    """
+    write_rank_output_model(modelpath, {})
+    for folderindex, (foldername, rows) in enumerate(rowsoffolder.items()):
+        (modelpath / foldername).mkdir()
+        (modelpath / foldername / "estimators_0000.out").write_text(
+            "".join(f"timestep {timestep} modelgridindex 0\n\n" for timestep in timestepsoffolder[foldername]),
+            encoding="utf-8",
+        )
+        (modelpath / foldername / filename).write_text(
+            "timestep modelgridindex value\n"
+            + "".join(f"{timestep} {cell} {folderindex}\n" for timestep, cell in rows),
+            encoding="utf-8",
+        )
+
+
+@pytest.mark.parametrize("job0timesteps", [[0, 1, 2], [0, 1]])
+def test_read_rank_outputfiles_takes_the_last_timestep_of_a_stopped_job_from_the_restart(
+    tmp_path: Path, job0timesteps: list[int]
+) -> None:
+    """A job that stops in the update of the grid at timestep 2 restarts at 1. Thus the restart gives timestep 2.
+
+    The earliest folder of each cell and timestep kept its rows, thus a cell of the stopped job kept its partial rows.
+    The conversion of the estimators drops the incomplete timestep 2 of the stopped job.
+    """
+    from artistools.misc.modelinfo import read_rank_outputfiles
+
+    fullrows = [(timestep, cell) for timestep in (1, 2, 3) for cell in (0, 1) for _ in range(3)]
+    write_restart_rank_files(
+        tmp_path,
+        "nlte_0000.out",
+        {"job0": job0timesteps, "job1": [1, 2, 3]},
+        {
+            # the job stopped after it wrote two of the three rows of cell 1 at timestep 2
+            "job0": [(timestep, cell) for timestep in (0, 1) for cell in (0, 1) for _ in range(3)]
+            + [(2, 0)] * 3
+            + [(2, 1)] * 2,
+            "job1": fullrows,
+        },
+    )
+
+    dfout = read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out")
+
+    dfcounts = dfout.group_by("timestep", "modelgridindex").agg(pl.len(), pl.col("value").max()).sort(pl.all())
+    assert dfcounts.rows() == [
+        (0, 0, 3, 0),
+        (0, 1, 3, 0),
+        (1, 0, 3, 0),
+        (1, 1, 3, 0),
+        (2, 0, 3, 1),
+        (2, 1, 3, 1),
+        (3, 0, 3, 1),
+        (3, 1, 3, 1),
+    ]
+
+
+def test_read_rank_outputfiles_takes_the_packet_events_of_a_repeated_timestep_from_the_restart(tmp_path: Path) -> None:
+    """A restart at timestep 2 does the propagation of timestep 2 again, thus it gives the macro atom rows of 2.
+
+    A job that stops during the propagation leaves part of the macro atom rows of that timestep.
+    """
+    from artistools.misc.modelinfo import read_rank_outputfiles
+
+    write_restart_rank_files(
+        tmp_path,
+        "macroatom_0000.out",
+        {"job0": [0, 1, 2], "job1": [2, 3]},
+        {"job0": [(0, 0), (0, 0), (1, 0), (1, 0), (2, 0)], "job1": [(2, 0), (2, 0), (3, 0), (3, 0)]},
+    )
+
+    dfout = read_rank_outputfiles(tmp_path, "macroatom_{mpirank:04d}.out")
+
+    assert dfout.rows() == [(0, 0, 0), (0, 0, 0), (1, 0, 0), (1, 0, 0), (2, 0, 1), (2, 0, 1), (3, 0, 1), (3, 0, 1)]
+
+
 def test_read_rank_outputfiles_reads_a_model_with_no_estimator_files(tmp_path: Path) -> None:
     """A model with nlte files and no estimator files gives its rows. plotnltepops -exc-temperature needs this.
 
