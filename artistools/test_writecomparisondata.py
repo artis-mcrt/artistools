@@ -120,6 +120,31 @@ def test_write_lbol_edep_ntimes_matches_rows(tmp_path: Path) -> None:
         assert edep > 0.0
 
 
+def test_write_spectra_leaves_out_a_timestep_with_no_spectrum(tmp_path: Path) -> None:
+    """The spec.out of a stopped run lacks the newest timestep of its estimators, thus the file leaves that time out.
+
+    The index of that timestep gave an IndexError after the open of the file, thus a cut file replaced a complete one.
+    """
+    from artistools.spectra.core import scan_spec
+    from artistools.writecomparisondata import write_spectra
+
+    stoppedmodel = tmp_path / "stoppedmodel"
+    stoppedmodel.mkdir()
+    dfspec = scan_spec(modelpath).collect()
+    lastcolumn = dfspec.columns[-1]
+    # the header of spec.out names the frequency column "0"
+    dfspec.drop(lastcolumn).rename({"nu": "0"}).write_csv(stoppedmodel / "spec.out", separator=" ")
+
+    outputpath = tmp_path / "spectra.txt"
+    lasttimestep = dfspec.width - 2
+    write_spectra(stoppedmodel, [0, lasttimestep], outputpath)
+
+    lines = outputpath.read_text(encoding="utf-8").splitlines()
+    assert lines[0] == "#NTIMES: 1"
+    assert lines[2] == f"#TIMES[d]: {float(dfspec.columns[1]):.2f}"
+    assert all(len(line.split()) == 2 for line in lines if not line.startswith("#"))
+
+
 def test_writecomparisondata_keeps_a_tiny_ion_fraction(tmp_path: Path) -> None:
     """An ion fraction below 1e-38 must keep its digits.
 

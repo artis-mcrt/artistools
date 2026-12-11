@@ -2222,6 +2222,24 @@ def test_scan_estimators_filters_codecomparison(tmp_path: Path, monkeypatch: pyt
     assert np.isclose(dfone["Te"].item(), 6200.0)
 
 
+def test_codecomparison_shell_with_no_ion_fractions(toy_codecomparison_model: str, tmp_path: Path) -> None:
+    """A row of an ionfrac file that gives only the velocity gives NaN to each ion of that shell.
+
+    The TARDIS files of toy06 give such a row for each shell with no nickel. The reader stopped with an AssertionError.
+    """
+    (tmp_path / "ccdata" / "toymodel" / "ionfrac_ni_toymodel_toycode.txt").write_text(
+        "#NTIMES: 1\n#NSTAGES: 2\n#TIMES[d]: 10.0\n#\n#TIME: 10.0\n#NVEL: 3\n#vel_mid[km/s] ni0 ni1\n"
+        "1000.0 0.25 0.75\n2000.0   \n3000.0 0.5 0.5\n"
+    )
+
+    estimators = at.codecomparison.read_reference_estimators(toy_codecomparison_model)
+
+    assert np.isclose(estimators[0, 0]["nnion_Ni_II"], 0.75e6)
+    assert math.isnan(estimators[0, 1]["nnion_Ni_I"])
+    assert math.isnan(estimators[0, 1]["nnion_Ni_II"])
+    assert np.isclose(estimators[0, 2]["nnion_Ni_I"], 0.5 * 3e6)
+
+
 @mock.patch.object(mplax.Axes, "plot", side_effect=mplax.Axes.plot, autospec=True)
 def test_plot_codecomparison_single_epoch(
     mockplot: mock.MagicMock, tmp_path: Path, toy_codecomparison_model: str

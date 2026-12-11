@@ -178,9 +178,17 @@ def read_reference_estimators(modelpath: str | Path) -> dict[tuple[int, int], t.
 
                     tsmgi = (cur_timestep, cur_modelgridindex)
 
-                    assert len(row) == nstages + 1
+                    # the TARDIS files of toy06 give only the velocity of a shell with no ion fractions of the element.
+                    # An empty text is not a number, thus each ion of the shell gets NaN
+                    strionfracs = row[1:] if len(row) > 1 else [""] * nstages
+                    if len(strionfracs) != nstages:
+                        msg = (
+                            f"{ionfracfilepath}: a row of shell {cur_modelgridindex} has {len(row)} columns, but"
+                            f" NSTAGES gives {nstages} ion stages and the velocity"
+                        )
+                        raise ValueError(msg)
                     assert len(iontuples) == nstages
-                    for (atomic_number, ion_stage), strionfrac in zip(iontuples, row[1:], strict=False):
+                    for (atomic_number, ion_stage), strionfrac in zip(iontuples, strionfracs, strict=True):
                         elsym = get_elsymbol(atomic_number)
                         ionstr = get_ionstring(atomic_number, ion_stage, sep="_", style="spectral")
                         try:
