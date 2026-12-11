@@ -2152,7 +2152,10 @@ def get_layer_bounds(condition: tuple[str, float, str], modelmeta: Mapping[str, 
 
 # the weight of a cell in each mean over the cells and the timesteps of a colour image
 MEAN_WEIGHT_TEXT: t.Final = (
-    "The weight is the volume times the timestep duration, times n_element for an average ion charge."
+    "The weight is the volume times the timestep duration. A quantity for each unit of mass, e.g. a mass fraction,"
+    " takes the mass in place of the volume. The weight also has the factor n_element for an average ion charge and"
+    " a fraction of the element. It has the factor n_tot for a fraction of all the nuclei, and n_ion for a rate for"
+    " each ion, e.g. gamma_NT."
 )
 
 

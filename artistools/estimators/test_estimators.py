@@ -243,10 +243,11 @@ def test_estimator_snapshot_classic_3d(mockplot: mock.MagicMock) -> None:
     )
 
     # order of keys is important
-    # the values changed when the x binning stopped the drop of the cell at the minimum x value
+    # the values changed when the x binning stopped the drop of the cell at the minimum x value. init_nistable changed
+    # when Stable Ni left out Ni57 as well as Ni56
     expected_yvals_mean = {
         "init_fe": 0.015814311802387238,
-        "init_nistable": 0.00967155396938324,
+        "init_nistable": 0.007995937950909138,
         "init_ni56": 0.051117077469825745,
         "nne": 14852512768.0,
         "TR": 19079.78515625,
@@ -273,7 +274,7 @@ def test_estimator_snapshot_classic_3d(mockplot: mock.MagicMock) -> None:
 
     expected_yvals_std = {
         "init_fe": 0.03864092379808426,
-        "init_nistable": 0.02453182451426983,
+        "init_nistable": 0.020419327542185783,
         "init_ni56": 0.13668806850910187,
         "nne": 54105763840.0,
         "TR": 8786.4306640625,
@@ -476,6 +477,38 @@ def test_a_binned_line_with_empty_bins_ends_at_the_edge_of_its_bin() -> None:
     assert np.allclose(ax.get_lines()[0].get_xdata(), [0.0, 0.5, 9.5, 10.0])
 
 
+def test_a_velocity_line_with_no_value_in_the_inner_cells_does_not_go_to_zero() -> None:
+    """A velocity line of the inner cell goes to zero. A line that starts further out stops at its first point.
+
+    Each velocity line went to zero, thus a series with no value in the inner cells drew a flat line over them.
+    """
+    figuredata = mock.MagicMock(
+        subplots=[
+            (
+                [
+                    mock.MagicMock(
+                        dflinepoints=pl.DataFrame({"xvalue_binned": [1.0, 2.0], "yvalue_binned": [5.0, 6.0]})
+                    ),
+                    mock.MagicMock(dflinepoints=pl.DataFrame({"xvalue_binned": [2.0], "yvalue_binned": [7.0]})),
+                ],
+                {},
+            )
+        ],
+        xlimits=(1.0, 2.0),
+    )
+    zerostartx, xbinwidth = plotestimators.get_line_ends(figuredata, argparse.Namespace(x="velocity", xbins=None))
+    assert zerostartx == pytest.approx(1.0, rel=0.0, abs=0.0)
+    assert xbinwidth is None
+
+    innerline, outerline = (series.dflinepoints for series in figuredata.subplots[0][0])
+    assert plotestimators.extend_line_to_its_ends(innerline, zerostartx, xbinwidth)["xvalue_binned"].to_list() == [
+        0.0,
+        1.0,
+        2.0,
+    ]
+    assert plotestimators.extend_line_to_its_ends(outerline, zerostartx, xbinwidth)["xvalue_binned"].to_list() == [2.0]
+
+
 def test_histogram_breaks_the_line_at_a_gap_between_bins() -> None:
     """--histogram draws each bin across its edges, and a gap between two bins breaks the line and the area."""
     from artistools.estimators.plotestimators import draw_series
@@ -508,6 +541,27 @@ def get_logscalex_args(**kwargs: t.Any) -> argparse.Namespace:
 def get_log_estimators(xvalues: Sequence[float]) -> pl.LazyFrame:
     """Return one timestep of estimators with the given x values in the column rho."""
     return pl.LazyFrame({"timestep": [0] * len(xvalues), "modelgridindex": list(range(len(xvalues))), "rho": xvalues})
+
+
+def test_velocity_of_a_shell_does_not_depend_on_the_length_of_the_frame() -> None:
+    """A shell has the same x value in a frame of one row and in a frame of many rows.
+
+    polars divided a long column and a short column by different methods. The two quotients of a shell then differed in
+    the last bit, thus a group_by of a model with many timesteps split the shell into two points.
+    """
+    velocities = pl.Series("vel_r_mid", np.linspace(1.0e8, 3.0e9, 200), dtype=pl.Float32)
+    args = argparse.Namespace(
+        xmin=None, xmax=None, xbins=None, markers=False, colorbyion=False, modelgridindex=None, histogram=False
+    )
+
+    def get_xvalues(vel_r_mid: pl.Series) -> list[float]:
+        estimators = pl.LazyFrame({"timestep": 0, "modelgridindex": range(len(vel_r_mid)), "vel_r_mid": vel_r_mid})
+        _, _, _, dfplot, _, _ = plotestimators.get_xlist("velocity", estimators, None, argparse.Namespace(**vars(args)))
+        return dfplot.collect().get_column("xvalue").to_list()
+
+    assert get_xvalues(velocities) == [
+        get_xvalues(velocities[index : index + 1])[0] for index in range(len(velocities))
+    ]
 
 
 def test_logscalex_bins_have_equal_widths_in_log_x() -> None:
@@ -551,10 +605,10 @@ def test_logscalex_bin_width_of_more_than_308_decades() -> None:
     A velocity line starts from zero on a linear axis. A log axis does not show zero, thus the line starts elsewhere.
     """
     figuredata = mock.MagicMock(xlimits=(1.0e-200, 1.0e200))
-    startfromzero, xbinwidth = plotestimators.get_line_ends(
+    zerostartx, xbinwidth = plotestimators.get_line_ends(
         figuredata, argparse.Namespace(x="velocity", xbins=2, logscalex=True)
     )
-    assert not startfromzero
+    assert zerostartx is None
     assert xbinwidth is not None
     assert np.isclose(xbinwidth, 200.0 * math.log(10.0))
 
@@ -602,7 +656,7 @@ def test_logscalex_line_ends_at_the_bin_edges_in_log_x() -> None:
     """The ends of a binned line reach the outer edges of the bins, which are at a constant ratio on a log axis."""
     dflinepoints = pl.DataFrame({"xvalue_binned": [10.0**0.5, 10.0**1.5], "yvalue_binned": [1.0, 2.0]})
     extended = plotestimators.extend_line_to_its_ends(
-        dflinepoints, startfromzero=False, xbinwidth=math.log(10.0), logxbins=True
+        dflinepoints, zerostartx=None, xbinwidth=math.log(10.0), logxbins=True
     )
     assert np.allclose(extended["xvalue_binned"], [1.0, 10.0**0.5, 10.0**1.5, 100.0])
 
@@ -775,9 +829,10 @@ def test_estimator_snapshot_classic_3d_x_axis(mockplot: mock.MagicMock) -> None:
     # modelgridindex. The one-based inputcellid selected the neighbour of each intended cell before.
     # They changed again when the axis profile started to keep the innermost cell, whose pos_min is
     # zero on the positive axis. The old filter pos_min > 0 dropped that cell from every mean.
+    # init_nistable changed when Stable Ni left out Ni57 as well as Ni56.
     expectedvals = {
         "init_fe": 0.030691306495330833,
-        "init_nistable": 0.03129141867854237,
+        "init_nistable": 0.022266366380631175,
         "init_ni56": 0.3625203213639654,
         "nne": 138785511355.11838,
         "TR": 32679.133463541668,
@@ -933,6 +988,7 @@ def test_estimparse_allranks_keeps_the_order_over_frames_and_parts(
         dfallranks.filter(pl.col("modelgridindex") == ncopies - 1).drop("modelgridindex"),
         dfrank0.drop("modelgridindex"),
         check_column_order=False,
+        abs_tol=0.0,
     )
     assert at.rustext.estimtimesteps(allranksfile) == sorted(set(dfrank0["timestep"].to_list()))
 
@@ -1126,6 +1182,7 @@ def test_conversion_in_batches_gives_the_table_of_one_read(
         .with_columns(pl.col("timestep", "modelgridindex").cast(pl.Int32))
         .select(dfbatches.columns)
         .sort("timestep", "modelgridindex", maintain_order=True),
+        abs_tol=0.0,
     )
 
 
@@ -1219,7 +1276,7 @@ def test_a_compression_of_the_text_keeps_the_cache(
     (state,) = get_estimator_batch_states(tmp_path, None, None)
     assert state.stalereason is None
     assert not state.rebuild
-    pltest.assert_frame_equal(at.estimators.scan_estimators(tmp_path).collect(), dfexpected)
+    pltest.assert_frame_equal(at.estimators.scan_estimators(tmp_path).collect(), dfexpected, abs_tol=0.0)
     assert cachefile.stat().st_mtime_ns == cachemtime
 
 
@@ -1294,7 +1351,7 @@ def test_current_batch_caches_stay_and_a_stale_one_makes_the_cache_of_all_ranks(
     dfconverted = at.estimators.scan_estimators(tmp_path).collect().sort("timestep", "modelgridindex")
     assert not batchcache.exists()
     assert pl.read_parquet_metadata(allrankscache)["textsource"] == "rank files"
-    pltest.assert_frame_equal(dfconverted, dfexpected, check_column_order=False)
+    pltest.assert_frame_equal(dfconverted, dfexpected, check_column_order=False, abs_tol=0.0)
 
 
 def test_conversion_drops_an_incomplete_last_timestep(
@@ -1508,7 +1565,7 @@ def test_estimparse_allranks_drops_a_cell_that_a_cut_frame_ends_inside(
         allranksfile.write_bytes(completebytes[:cutbyte])
         dfcut = at.rustext.estimparse_allranks(allranksfile)
         assert dfcut.height >= 300
-        pltest.assert_frame_equal(dfcut, dfcomplete.head(dfcut.height).select(dfcut.columns))
+        pltest.assert_frame_equal(dfcut, dfcomplete.head(dfcut.height).select(dfcut.columns), abs_tol=0.0)
 
     # a plain text of a build without libzstd ends inside a line of the last cell
     plainfile = tmp_path / "estimators_allranks.out"
@@ -1517,7 +1574,7 @@ def test_estimparse_allranks_drops_a_cell_that_a_cut_frame_ends_inside(
         completetext[: completetext.rindex("populations")] + "populations        Z=26  1: 1.2", encoding="utf-8"
     )
     dfplain = at.rustext.estimparse_allranks(plainfile)
-    pltest.assert_frame_equal(dfplain, dfcomplete.head(599).select(dfplain.columns))
+    pltest.assert_frame_equal(dfplain, dfcomplete.head(599).select(dfplain.columns), abs_tol=0.0)
 
 
 def test_scan_takes_a_text_with_no_complete_cell(
@@ -1805,7 +1862,7 @@ def test_scan_estimators_reads_the_file_of_all_ranks(
     assert get_runfolder_timesteps(allranksfolder) == get_runfolder_timesteps(perrankfolder)
     dfexpected = at.estimators.scan_estimators(perrankfolder).collect().sort("timestep", "modelgridindex")
     dfallranks = at.estimators.scan_estimators(allranksfolder).collect().sort("timestep", "modelgridindex")
-    pltest.assert_frame_equal(dfallranks, dfexpected, check_column_order=False)
+    pltest.assert_frame_equal(dfallranks, dfexpected, check_column_order=False, abs_tol=0.0)
 
     cachefile = allranksfolder / "estimators_allranks.out.parquet"
     assert pl.read_parquet_metadata(cachefile)["textsource"] == "allranks file"
@@ -1817,7 +1874,7 @@ def test_scan_estimators_reads_the_file_of_all_ranks(
     get_runfolder_timesteps.cache_clear()
     assert get_runfolder_timesteps(allranksfolder) == get_runfolder_timesteps(perrankfolder)
     dfarchived = at.estimators.scan_estimators(allranksfolder).collect().sort("timestep", "modelgridindex")
-    pltest.assert_frame_equal(dfarchived, dfexpected, check_column_order=False)
+    pltest.assert_frame_equal(dfarchived, dfexpected, check_column_order=False, abs_tol=0.0)
     assert cachefile.stat().st_mtime_ns == cachemtime
 
     # the files of the ranks win over a cache of all ranks without its text file
@@ -1825,7 +1882,7 @@ def test_scan_estimators_reads_the_file_of_all_ranks(
     get_runfolder_timesteps.cache_clear()
     assert get_runfolder_timesteps(allranksfolder) == tuple(range(10))
     dfnewcache = at.estimators.scan_estimators(allranksfolder).collect().sort("timestep", "modelgridindex")
-    pltest.assert_frame_equal(dfnewcache, dfexpected.head(10), check_column_order=False)
+    pltest.assert_frame_equal(dfnewcache, dfexpected.head(10), check_column_order=False, abs_tol=0.0)
 
 
 @pytest.mark.parametrize(
@@ -1968,6 +2025,54 @@ def test_estimator_levelpopulation_dn_on_dvel(mockplot: mock.MagicMock) -> None:
     yvalues = np.array(mockplot.call_args_list[0][0][2], dtype=float)
     assert np.all(np.isfinite(yvalues))
     assert np.all(yvalues >= 0.0)
+
+
+def test_levelpopulation_takes_the_bins_of_the_axis() -> None:
+    """The cells of a bin give one point. dN/dv takes the width of each shell as the weight, and n_i takes the volume.
+
+    The series gave one point for each cell, thus it ignored --xbins and --histogram.
+    """
+    timestep = 54
+    tmid = float(at.get_timestep_times(modelpath, loc="mid")[timestep])
+    modeldata = pl.DataFrame({
+        "vel_r_min_kmps": [0.0, 1000.0, 3000.0],
+        "vel_r_max_kmps": [1000.0, 3000.0, 6000.0],
+        "volume": [1.0, 3.0, 10.0],
+    })
+    dfnltepops = pl.DataFrame({
+        "Z": 26,
+        "ion_stage": 2,
+        "level": 0,
+        "modelgridindex": [0, 1, 2],
+        "timestep": timestep,
+        "n_NLTE": [1.0, 3.0, 5.0],
+    })
+    estimators = pl.LazyFrame({
+        "timestep": timestep,
+        "modelgridindex": [0, 1, 2],
+        "xvalue": [500.0, 2000.0, 4500.0],
+        "xvalue_binned": [1500.0, 1500.0, 4500.0],
+        "xbin_lower": [0.0, 0.0, 3000.0],
+        "xbin_upper": [3000.0, 3000.0, 6000.0],
+    })
+    expectedbins = {
+        # the number of each cell is n_i times its volume, thus the first bin has 1 + 9 in a width of 3000 km/s
+        "levelpopulation_dn_on_dvel": [10.0 / 3000.0, 50.0 / 3000.0],
+        "levelpopulation": [10.0 / 4.0, 5.0],
+    }
+    args = argparse.Namespace()
+    with (
+        mock.patch.object(plotestimators, "get_levelpop_modeldata", return_value=(modeldata, tmid)),
+        mock.patch.object(plotestimators, "read_nltepops", return_value=dfnltepops),
+    ):
+        for seriestype, expected in expectedbins.items():
+            (plan,) = plotestimators.get_levelpop_plans(
+                {}, seriestype, ["Fe II 0"], [timestep], [0, 1, 2], modelpath, estimators
+            )
+            dflinepoints = plotestimators.get_line_points(plan.dfseries, args).collect()
+            assert dflinepoints["xvalue_binned"].to_list() == [1500.0, 4500.0]
+            assert dflinepoints["xbin_lower"].to_list() == [0.0, 3000.0]
+            assert np.allclose(dflinepoints["yvalue_binned"], expected, rtol=1e-12, atol=0.0), seriestype
 
 
 def test_get_averageexcitation() -> None:
@@ -2901,6 +3006,7 @@ def test_scan_estimators_finds_the_classic_format_with_no_flag() -> None:
     pltest.assert_frame_equal(
         at.estimators.scan_estimators(modelpath=CLASSIC1DPATH).collect(),
         at.estimators.scan_estimators(modelpath=CLASSIC1DPATH, classicartis=True).collect(),
+        abs_tol=0.0,
     )
 
 
@@ -3883,7 +3989,7 @@ def test_deposition_selects_the_cells_of_a_ye_range() -> None:
 
     # a range that holds both cells gives the same rates as a selection of every cell
     dfbothcells = at.estimators.deposition.aggregate_deposition_rates(dfestim, yerange=(0.0, 0.4))
-    pltest.assert_frame_equal(dfbothcells, at.estimators.deposition.aggregate_deposition_rates(dfestim))
+    pltest.assert_frame_equal(dfbothcells, at.estimators.deposition.aggregate_deposition_rates(dfestim), abs_tol=0.0)
     assert np.isclose(
         dfbothcells["dep_ev_per_s_per_g"].item(),
         (1.0e-9 * 2.0 + 2.0e-9 * 4.0) / at.constants.EV_to_erg / 8.0,
@@ -3949,7 +4055,7 @@ def test_deposition_ye_range_drops_a_cell_of_a_model(
 
     # a range that holds every cell must give the rates of every cell
     pltest.assert_frame_equal(
-        at.estimators.deposition.get_deposition_rates(modeldir, [54], yerange=(0.1, 0.4)), dfbothcells
+        at.estimators.deposition.get_deposition_rates(modeldir, [54], yerange=(0.1, 0.4)), dfbothcells, abs_tol=0.0
     )
 
 
@@ -4122,6 +4228,23 @@ def test_stable_nickel_in_lower_case_reads_the_nickel_column() -> None:
     settings: plotestimators.SubplotSettings = {}
     (plan,) = plotestimators.get_init_abundance_plans(settings, ["ni_stable"], estimators, "initabundances")
     assert plan.dfseries.select("yvalue").collect().item() == pytest.approx(0.3)
+
+
+def test_stable_nickel_leaves_out_all_the_radioactive_nickel() -> None:
+    """Stable Ni is the nickel minus Ni56 and Ni57, which model.txt holds as the radioactive nickel.
+
+    Stable Ni left out Ni56 alone, thus it held the Ni57 and was 50 percent too large here.
+    """
+    estimators = pl.LazyFrame({
+        "rho": [1.0],
+        "deltavol_deltat": [1.0],
+        "init_X_Ni": [0.5],
+        "init_X_Ni56": [0.2],
+        "init_X_Ni57": [0.1],
+    })
+    settings: plotestimators.SubplotSettings = {}
+    (plan,) = plotestimators.get_init_abundance_plans(settings, ["Ni_stable"], estimators, "initabundances")
+    assert plan.dfseries.select("yvalue").collect().item() == pytest.approx(0.2, rel=1e-12)
 
 
 def test_a_species_with_a_suffix_takes_its_own_column(capsys: pytest.CaptureFixture[str]) -> None:
@@ -4635,6 +4758,26 @@ def test_a_folder_after_plot_gives_the_model() -> None:
     assert not args.plotlist
 
 
+def test_a_folder_after_plot_leaves_the_plot_list_of_the_caller() -> None:
+    """A caller of main can give the folder in the plot list, and the list of the caller keeps the folder.
+
+    The command removed the folder from the list of the caller. A second call with the list then read the working
+    folder.
+    """
+    callerlist = [["Te", str(modelpath)]]
+    args = argparse.Namespace(plotitems=[], plotlist=callerlist, modelpath=None)
+    plotestimators.resolve_positional_args(args)
+    assert (args.modelpath, args.plotlist) == (modelpath, [["Te"]])
+    assert callerlist == [["Te", str(modelpath)]]
+
+    # -plot can hold the folder alone
+    callerlist = [["rho"], [str(modelpath)]]
+    args = argparse.Namespace(plotitems=[], plotlist=callerlist, modelpath=None)
+    plotestimators.resolve_positional_args(args)
+    assert (args.modelpath, args.plotlist) == (modelpath, [["rho"]])
+    assert callerlist == [["rho"], [str(modelpath)]]
+
+
 def test_one_model_in_two_forms_gives_no_error(capsys: pytest.CaptureFixture[str]) -> None:
     """The folder and -modelpath can name one model, thus only two different models give an error."""
     args = parse_estimator_args(["Te", str(modelpath), "-modelpath", str(modelpath)])
@@ -5030,20 +5173,25 @@ def test_slice_of_a_spherical_model_on_cell_edges_takes_the_cells_on_the_positiv
 
 
 def test_image_of_a_mass_fraction_takes_the_mass_weight_of_the_line_plot() -> None:
-    """A pixel of a mass fraction or Ye is a mean with the cell masses as weights, as the line plot gives.
+    """A pixel of a mass fraction, Ye, or init_q [erg/g] is a mean with the cell masses as weights, as the line gives.
 
-    The pixel took the volume alone, thus an image and a line of the same cells gave different means.
+    The pixel took the volume alone, thus an image and a line of the same cells gave different means. init_q took the
+    volume in the line and in the image.
     """
     estimators = pl.LazyFrame({
         "deltavol_deltat": [1.0, 1.0],
         "rho": [1.0, 9.0],
         "init_X_Fe": [0.1, 0.5],
+        "init_q": [1.0e17, 5.0e17],
         "Te": [1000.0, 3000.0],
     })
     columns = estimators.collect_schema().names()
-    panels = plotestimators.get_image_panels([["init_X_Fe", "Te"]], columns, "absolute")
-    massfraction, temperature = estimators.select(plotestimators.get_panel_means(panels)).collect().row(0)
+    panels = plotestimators.get_image_panels([["init_X_Fe", "init_q", "Te"]], columns, "absolute")
+    massfraction, energyrelease, temperature = (
+        estimators.select(plotestimators.get_panel_means(panels)).collect().row(0)
+    )
     assert massfraction == pytest.approx((0.1 * 1.0 + 0.5 * 9.0) / 10.0)
+    assert energyrelease == pytest.approx((1.0e17 * 1.0 + 5.0e17 * 9.0) / 10.0)
     assert temperature == pytest.approx(2000.0)
 
 
@@ -5100,6 +5248,41 @@ def test_multiplot_leaves_out_a_timestep_with_no_estimators(
     assert "ts009" in outputfile.name
     assert "ts010" in outputfile.name
     assert "no row for 2 of the 4 timesteps, from 11 to 12" in capsys.readouterr().err
+
+
+def test_image_of_a_run_that_stopped_early_names_the_timesteps_with_estimators(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    get_cell_texts: Callable[[str], list[str]],
+    copy_model_inputs: Callable[[Path, Path, Sequence[str]], None],
+) -> None:
+    """An image of a run that stopped early names the timesteps that hold estimators, and it makes no empty frame.
+
+    The title and the file name of the image named the requested timesteps, and --multiplot drew an empty frame for each
+    timestep with no estimators.
+    """
+    copy_model_inputs(modelpath, tmp_path, [])
+    celltexts = get_cell_texts((modelpath / "estimators_0000.out").read_text(encoding="utf-8"))
+    (tmp_path / "estimators_0000.out").write_text(
+        "".join(celltext for celltext in celltexts if int(celltext.split()[1]) <= 10), encoding="utf-8"
+    )
+    for multiplot in (False, True):
+        outputfolder = tmp_path / f"plots_multiplot{multiplot}"
+        outputfolder.mkdir()
+        at.estimators.plot(
+            argsraw=[],
+            modelpath=tmp_path,
+            outputfile=outputfolder,
+            plotlist=[["Te"]],
+            timestep="9-12",
+            dimensionreduce=2,
+            multiplot=multiplot,
+        )
+
+        outputnames = sorted(path.name for path in outputfolder.glob("*.pdf"))
+        assert outputnames
+        assert all("ts011" not in name and "ts012" not in name for name in outputnames), outputnames
+        assert "no row for 2 of the 4 timesteps, from 11 to 12" in capsys.readouterr().err
 
 
 def test_classic_atomic_composition_takes_a_log_with_an_empty_line(tmp_path: Path) -> None:
@@ -5180,8 +5363,8 @@ def test_snapshot_of_a_model_of_one_cell_has_the_name_of_a_snapshot(tmp_path: Pa
     assert outputfile.name.startswith("plotestimators_ts050-ts052_")
 
 
-def get_bin_value(seriestype: str, poptype: str, columns: dict[str, list[float]]) -> float:
-    """Return the value of the one x bin of an ion series of Fe II over two cells with equal volumes."""
+def get_bin_value(seriestype: str, poptype: str, columns: dict[str, list[float]], ion: str = "Fe II") -> float:
+    """Return the value of the one x bin of an ion series over two cells with equal volumes."""
     from artistools.estimators.plotestimators import get_line_points
     from artistools.estimators.plotestimators import get_multi_ion_series_plans
 
@@ -5195,7 +5378,7 @@ def get_bin_value(seriestype: str, poptype: str, columns: dict[str, list[float]]
         **columns,
     })
     args = argparse.Namespace(classicartis=True, colorbyion=False)
-    (plan,) = get_multi_ion_series_plans({}, seriestype, ["Fe II"], estimators, estimators, modelpath, poptype, args)
+    (plan,) = get_multi_ion_series_plans({}, seriestype, [ion], estimators, estimators, modelpath, poptype, args)
     return float(get_line_points(plan.dfseries, args).collect()["yvalue_binned"].item())
 
 
@@ -5233,6 +5416,24 @@ def test_rate_of_an_ion_leaves_out_a_cell_with_none_of_the_element() -> None:
     }
     assert np.isclose(get_bin_value("gamma_NT", "absolute", columns), 2.0e-6, rtol=1e-9, atol=0.0)
     assert np.isclose(get_bin_value("cooling_coll", "absolute", columns), 1.0e-9, rtol=1e-9, atol=0.0)
+
+
+def test_number_density_and_mass_fraction_of_an_ion_series_take_the_volume_and_the_mass() -> None:
+    """A number density takes the volume as the weight, and a mass fraction takes the mass.
+
+    The mean of nnion, nnelement, nniso, and init_X took the number of the ion or the nuclei as the weight, thus the
+    dense cell counted three times here.
+    """
+    columns = {
+        "rho": [3.0, 1.0],
+        "nnion_Fe_II": [1.0, 3.0],
+        "nnelement_Fe": [1.0, 3.0],
+        "nniso_Ni56": [1.0, 3.0],
+        "init_X_Fe": [0.2, 0.6],
+    }
+    for seriestype, ion in (("nnion", "Fe II"), ("nnelement", "Fe"), ("nniso", "Ni56")):
+        assert np.isclose(get_bin_value(seriestype, "absolute", columns, ion=ion), 2.0, rtol=1e-9, atol=0.0)
+    assert np.isclose(get_bin_value("init_X", "absolute", columns, ion="Fe"), 0.3, rtol=1e-9, atol=0.0)
 
 
 def test_exportmassfractions_leaves_out_an_empty_cell(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -5590,7 +5791,7 @@ def test_default_plotitem_keeps_estimator_columns_named_like_elements() -> None:
     """Te and W are estimator names as well as element symbols, so a real column must win over the element reading."""
     from artistools.estimators.plotestimators import get_default_plotitem_skip_reason
 
-    estimatorcolumns = ["timestep", "modelgridindex", "Te", "TR", "W", "nne", "rho", "nnelement_Fe"]
+    estimatorcolumns = ["timestep", "modelgridindex", "Te", "TR", "W", "nne", "rho", "nnelement_Fe", "nnion_Fe_II"]
 
     for plotitem in (["Te"], ["W"], ["TR"], ["rho"], ["nne"], [["averageionisation", ["Fe"]]]):
         assert get_default_plotitem_skip_reason(plotitem, estimatorcolumns) is None, plotitem
@@ -5604,6 +5805,27 @@ def test_default_plotitem_keeps_estimator_columns_named_like_elements() -> None:
     # initabundances/initmasses come from the input model file, so they must not be gated on estimator columns
     assert get_default_plotitem_skip_reason([["initabundances", ["Sr", "Ni_stable"]]], estimatorcolumns) is None
     assert get_default_plotitem_skip_reason([["initmasses", ["Sr", "Ni_56"]]], estimatorcolumns) is None
+
+
+def test_default_plotlist_leaves_out_an_element_with_no_ions_and_an_absent_variable() -> None:
+    """The default plot list leaves out a series that needs an absent column, and the other subplots stay.
+
+    A kilonova model with Sr and no ions of Sr kept averageionisation Sr, and the command stopped. A model with no TR
+    kept TR, and the command stopped because TR was not an estimator variable.
+    """
+    estimatorcolumns = ["timestep", "modelgridindex", "Te", "rho", "nnelement_Sr", "nnelement_Fe", "nnion_Fe_II"]
+    plotlist, skippedplotlist = plotestimators.get_model_default_plotlist(estimatorcolumns, None)
+
+    assert plotlist == [["rho", ["_yscale", "log"]], [["averageexcitation", ["Fe II", "Fe III"]]]]
+    assert [reason for _, reason in skippedplotlist] == [
+        "the estimators have no TR",
+        "the estimators have no ions of Sr",
+        "the estimators have no nnion_Sr_I",
+    ]
+
+    # an ion series keeps the ions that the model holds, thus one ion is enough
+    populations = [["populations", ["Fe II", "Fe III"]]]
+    assert plotestimators.get_default_plotitem_skip_reason(populations, estimatorcolumns) is None
 
 
 def test_plot_item_gives_a_polars_expression(
@@ -5622,7 +5844,7 @@ def test_plot_item_gives_a_polars_expression(
     )
     lines = fig.axes[0].get_lines()
     assert [line.get_label() for line in lines] == ["net collisional", clipped]
-    assert np.isclose(np.asarray(lines[0].get_ydata())[0], -6.4962990e-10, rtol=1e-6)
+    assert np.isclose(np.asarray(lines[0].get_ydata())[0], -6.4962990e-10, rtol=1e-6, atol=0.0)
     assert np.isclose(np.asarray(lines[1].get_ydata())[0], 5776.620000000001, rtol=1e-6)
 
     # an unknown column, more than one column, and a Python error each give a message and no traceback
@@ -5648,7 +5870,7 @@ def test_plot_item_gives_a_sql_expression(
     )
     lines = fig.axes[0].get_lines()
     assert [line.get_label() for line in lines] == ["net collisional", "=Te / 1000"]
-    assert np.isclose(np.asarray(lines[0].get_ydata())[0], -6.4962990e-10, rtol=1e-6)
+    assert np.isclose(np.asarray(lines[0].get_ydata())[0], -6.4962990e-10, rtol=1e-6, atol=0.0)
     assert np.isclose(np.asarray(lines[1].get_ydata())[0], 5.776620000000001, rtol=1e-6)
 
     # polars names this expression after the literal, and the column gives the weight
