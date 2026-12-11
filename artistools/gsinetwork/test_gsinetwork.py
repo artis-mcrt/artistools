@@ -239,6 +239,19 @@ def test_comparetogsinetwork_write_data_gives_the_drawn_series(
     assert set(dfabund["source"]) == {"ARTIS"}
 
 
+def test_comparetogsinetwork_species_take_the_symbols_of_artis() -> None:
+    """A species in lower case, e.g. sr89, found no nniso_sr89 column, thus the plot showed no ARTIS data.
+
+    The neutron n1 keeps its lower case symbol, and a name that is not an element or a nuclide stops the command.
+    """
+    from artistools.gsinetwork.comparetogsinetwork import get_species_names
+
+    assert get_species_names(["sr89", "fe", "NI56", "n1", "Cf254"]) == ["Sr89", "Fe", "Ni56", "n1", "Cf254"]
+    for name in ("Xx", "Sr-89"):
+        with pytest.raises(SystemExit):
+            get_species_names([name])
+
+
 def test_particledata_holds_the_last_abundance_after_the_network_ends(tmp_path: Path) -> None:
     """A time after the last network step has no step above it, and the abundance must then stay at its end value.
 
