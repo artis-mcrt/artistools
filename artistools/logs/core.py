@@ -675,10 +675,11 @@ RE_ESTIMATORS = re.compile(
 )
 
 
-def read_time_taken(logfilepaths: Iterable[Path | str]) -> dict[str, dict[int, dict[int, float]]]:
-    """Return {stage: {timestep: {mpi rank: seconds taken}}} parsed from ARTIS log files.
+def read_time_taken(logs: Iterable[Path | str | tuple[str, bytes]]) -> dict[str, dict[int, dict[int, float]]]:
+    """Return {stage: {timestep: {mpi rank: seconds taken}}} parsed from ARTIS log files and archived logs.
 
-    The stage communicate_estimators is the time of the MPI reduction of the estimators.
+    An archived log is the name and the bytes of read_archived_logs. The stage communicate_estimators is the time of
+    the MPI reduction of the estimators.
     """
     timetaken: dict[str, dict[int, dict[int, float]]] = {
         "update_grid": {},
@@ -686,10 +687,11 @@ def read_time_taken(logfilepaths: Iterable[Path | str]) -> dict[str, dict[int, d
         "communicate_estimators": {},
     }
 
-    for logfilepath in logfilepaths:
+    for log in logs:
+        logname = log[0] if isinstance(log, tuple) else str(log)
         # the rank that wrote the file, e.g. output_12-0.txt -> 12
-        filerank = int(Path(logfilepath).name.split("-")[0].split("_")[-1])
-        with zopen(logfilepath, encoding="utf-8") as logfile:
+        filerank = int(Path(logname).name.split("-")[0].split("_")[-1])
+        with open_archived_log(*log) if isinstance(log, tuple) else zopen(log, encoding="utf-8") as logfile:
             for line in logfile:
                 if "took" not in line:
                     continue

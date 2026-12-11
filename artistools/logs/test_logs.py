@@ -732,6 +732,30 @@ def test_logfiles_write_data_holds_the_plotted_times(
         assert np.allclose(dfpage[f"{call.kwargs['label']}_s"].to_numpy(), timetaken, rtol=1e-12, atol=0)
 
 
+@mock.patch.object(mplax.Axes, "plot", side_effect=mplax.Axes.plot, autospec=True)
+def test_plotlogfiles_reads_the_logs_in_the_archive(
+    mockplot: mock.MagicMock, tmp_path: Path, write_log_archive: Callable[[Path, dict[str, str]], None]
+) -> None:
+    """tar_rm_logs.sh of ARTIS keeps only the rank-0 log of each job folder, and the archive holds the other logs.
+
+    The command read only the log files. Thus each line had the point of rank 0 alone, and each page was blank.
+    """
+    modelfolder = tmp_path / "model"
+    (modelfolder / "job0").mkdir(parents=True)
+    rank0text = (modelpath_classic_3d / "job0" / "output_0-0.txt").read_text(encoding="utf-8")
+    (modelfolder / "job0" / "output_0-0.txt").write_text(rank0text, encoding="utf-8")
+    with at.zopen(modelpath_classic_3d / "job0" / "output_1-0.txt.zst") as frank1:
+        rank1text = frank1.read()
+    write_log_archive(
+        modelfolder / "logfiles.tar.zst", {"job0/output_0-0.txt": rank0text, "job0/output_1-0.txt.zst": rank1text}
+    )
+
+    at.logs.plotlogfiles.main(argsraw=[], modelpath=[modelfolder], outputfile=tmp_path / "logfiles.pdf")
+
+    assert mockplot.call_args_list
+    assert {tuple(call.args[1]) for call in mockplot.call_args_list} == {(0, 1)}
+
+
 def test_plotlogfiles_output_template_names_a_field_that_the_command_does_not_give(tmp_path: Path) -> None:
     """The command plotlogfiles refuses a field of -o that it does not give, and {} still takes the model name.
 
