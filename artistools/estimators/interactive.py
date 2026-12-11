@@ -1283,7 +1283,8 @@ def open_window(
     axisbox.setToolTip(helptexts.get("axis", ""))
     coneanglelabel = QtWidgets.QLabel("Full angle:")
     coneanglebox = QtWidgets.QDoubleSpinBox()
-    coneanglebox.setRange(1.0, 180.0)
+    # the command takes a full angle above 180°, which selects more than one half of the model
+    coneanglebox.setRange(1.0, 360.0)
     coneanglebox.setSuffix("°")
     coneanglebox.setDecimals(1)
     coneanglebox.setKeyboardTracking(False)
@@ -1546,7 +1547,9 @@ def open_window(
         axisparameters.setVisible(geometrymode in {"alongaxis", "cone"})
         for widget in (coneanglelabel, coneanglebox):
             widget.setVisible(geometrymode == "cone")
-        axisbox.setCurrentText((get_row_values(rows, "--axis") or (viewer.parser.get_default("axis"),))[0])
+        axis = (get_row_values(rows, "--axis") or (viewer.parser.get_default("axis"),))[0]
+        # a bare axis name, e.g. z, names the + side, as resolve_slice_axis reads it
+        axisbox.setCurrentText(axis if axis.startswith(("+", "-")) else f"+{axis}")
         with contextlib.suppress(ValueError):
             coneangle = get_row_values(rows, "--coneangle") or (str(viewer.parser.get_default("coneangle")),)
             set_spin_value(coneanglebox, float(coneangle[0]))
