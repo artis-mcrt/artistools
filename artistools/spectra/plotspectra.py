@@ -326,7 +326,10 @@ def get_vspecpol_time_range(modelpath: Path, observer: int, timemin: float, time
     range holds each bin that overlaps timemin to timemax and that lies fully inside the window of vpkt.txt, as
     scan_vspecpol_spectrum takes them.
     """
-    timemids = [float(timestr) for timestr in scan_vspecpol_data(modelpath, observer)["I"].collect_schema().names()[1:]]
+    timemids = [
+        float(timestr)
+        for timestr in scan_vspecpol_data(vspecindex=observer, modelpath=modelpath)["I"].collect_schema().names()[1:]
+    ]
     timebins = get_vspecpol_time_bins_of_range(
         timemids, timemin, timemax, f"vspecpol_total-{observer}.out of {modelpath}"
     )
@@ -510,7 +513,7 @@ def print_spectrum_summary(
     bin the weight f. Thus the noise of the part has the relnoise of the bin.
 
     The luminosity is 4 pi (1 Mpc)^2 times the integral of f_lambda at 1 Mpc, thus it does not depend on --distmpc or
-    --normalised. It keeps the sign of f_lambda, e.g. of a Stokes Q flux. The luminosity of the full spectrum needs all
+    --normalised. It keeps the sign of f_lambda, e.g. of a Stokes flux Q. The luminosity of the full spectrum needs all
     the wavelengths, e.g. all the packets, thus the summary does not give it. summaryrows takes the fields of the line.
     """
     xlow, xhigh = sorted(xlimits)
@@ -567,7 +570,7 @@ def print_spectrum_summary(
         lambdas = np.concatenate([lambdaends[:1], dfinrange["lambda_angstroms"].to_numpy(), lambdaends[1:]])
         flambdas = np.concatenate([flambdaends[:1], dfinrange["f_lambda"].to_numpy(), flambdaends[1:]])
         # the figure draws no segment with a NaN end, thus the integral leaves out such a segment. On a frequency axis,
-        # the wavelength decreases along x, and the absolute width keeps the sign of a Stokes Q or U flux
+        # the wavelength decreases along x, and the absolute width keeps the sign of a Stokes flux Q or U
         segmentintegrals = 0.5 * (flambdas[:-1] + flambdas[1:]) * np.abs(np.diff(lambdas))
         isdrawnsegment = np.isfinite(segmentintegrals)
         integral = float(segmentintegrals[isdrawnsegment].sum())
@@ -1219,9 +1222,11 @@ def draw_dirbin_spectra(
                 .with_columns(lambda_angstroms=pl.col("x"))
             )
 
-        # the mean of each bin of --binflux is below the peak of its bins, thus the scale comes after the bins
+        # --binflux takes the mean of each group of bins, which decreases the peak. Thus the scale comes after
+        # --binflux. A Stokes flux Q or U can be negative over the full x range, and a division by the largest value
+        # then changed its sign
         if scale_to_peak:
-            dfspectrum = dfspectrum.with_columns(y=pl.col("y") / pl.col("y").max() * scale_to_peak)
+            dfspectrum = dfspectrum.with_columns(y=pl.col("y") / pl.col("y").abs().max() * scale_to_peak)
 
         seriessuffix = (f"_dirbin{dirbin:02d}" if dirbin >= 0 else "") + epochsuffix
         summaryname = f"{linelabel_withdirbin or get_model_name(modelpath)}{seriessuffix}"
@@ -1378,7 +1383,8 @@ def make_spectrum_plot(
         otherlines: list[Line2D] = []
         if path_is_reference_spectrum(specpath):
             # each panel of --multispecplot gets the same line, thus the table takes the line of the first panel. A
-            # reference keeps its colour of resolve_series_styles, because black for each reference hid which is which
+            # reference spectrum keeps the colour that resolve_series_styles gives it, thus each reference spectrum has
+            # a different colour
             plotkwargs = get_series_plotkwargs(args, seriesindex, defaultlinewidth=1.1)
             otherlines = [
                 plot_reference_spectrum_for_args(
@@ -1486,7 +1492,7 @@ def order_and_color_shells(
     shells with the least flux join the "Other" series, as the ions do.
 
     The colour of a shell comes from its place among all the shells of the edges. A shell with no packet in one
-    frame then does not change the colour of a different shell, e.g. of a shell in a list of -fixedionlist.
+    frame then does not change the colour of a different shell, e.g. with -fixedionlist.
     """
     shelllabels = get_shell_labels(args.shelledges, args.shellunit)
     fixedionlist = args.fixedionlist
@@ -1788,7 +1794,7 @@ def get_spectrum_of_shell_plot(
 ) -> npt.NDArray[np.floating]:
     """Return f_lambda of the line "Spectrum" of a shell grouping, which is the spectrum of all the packets.
 
-    array_flambda_shells is the sum of the shells. A packet outside each shell is in no shell, thus the sum of the
+    array_flambda_shells is the sum of the shells. A packet can be outside all the shells, thus the sum of the
     shells is only a part of the spectrum. A velocity range selects the packets of the shells too, and the packets
     of the spectrum then come from the shells alone.
     """
@@ -1830,7 +1836,8 @@ def get_spectrum_of_shell_plot(
     outsidefraction = 1.0 - get_flux_of_bins(array_flambda_shells, deltalambdas) / fluxall if fluxall > 0.0 else 0.0
     print_detail(
         "The line Spectrum is the spectrum of all the packets of the selection, and not the sum of the shells. The"
-        f" packets outside each shell give {outsidefraction:.2%} of its flux, which is the sum of f_λ Δλ over the bins"
+        f" packets outside all the shells give {outsidefraction:.2%} of the flux of the line Spectrum. The flux is the"
+        " sum of f_λ Δλ over the bins"
     )
     return array_flambda_all
 

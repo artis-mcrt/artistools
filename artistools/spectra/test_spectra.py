@@ -1062,7 +1062,7 @@ def test_spectraemissionplot_linewidth_arg(
 def test_spectraemissionplot_of_shells_draws_the_spectrum_of_all_the_packets(
     mockplot: mock.MagicMock, tmp_path: Path
 ) -> None:
-    """The line Spectrum of a shell grouping holds the packets outside each shell too.
+    """The line Spectrum of a shell grouping holds the packets outside all the shells too.
 
     The line was the sum of the shells, thus one shell from 0 to 0.04 c gave 1.5% of the flux of the packet spectrum.
     """
@@ -1917,7 +1917,8 @@ def test_writespectra_makes_no_folder_for_a_bundled_reference_spectrum(
 ) -> None:
     """A folder with the name of a bundled reference spectrum hides the bundled file from each later plot.
 
-    writespectra made the folder before the first read, and plotspectra --output-spectra gave it each reference.
+    writespectra made the folder before the first read, and plotspectra --output-spectra gave each reference spectrum
+    to writespectra.
     """
     refspec = "sn2011fe_PTF11kly_20120822_norm.txt"
     outfolder = tmp_path / "out"
@@ -3104,6 +3105,30 @@ def test_plotspectra_normalised_binflux_gives_a_peak_of_one(mockplot: mock.Magic
     peaks = [float(np.nanmax(np.asarray(call.args[2]))) for call in mockplot.call_args_list]
     assert len(peaks) == 2
     assert np.allclose(peaks, 1.0, rtol=1e-6, atol=0.0)
+
+
+@mock.patch.object(mplax.Axes, "plot", side_effect=mplax.Axes.plot, autospec=True)
+def test_plotspectra_normalised_keeps_the_sign_of_a_stokes_flux(mockplot: mock.MagicMock, tmp_path: Path) -> None:
+    """--normalised divided Stokes Q by its largest value, thus a range of negative Q changed its sign.
+
+    On this range, the result had positive values up to 133.
+    """
+    at.spectra.plot(
+        argsraw=[],
+        specpath=[at.get_path("testdata") / "vspecpolmodel"],
+        plotvspecpol=[0],
+        stokesparam="Q",
+        timemin=15,
+        timemax=20,
+        xmin=6820,
+        xmax=7190,
+        normalised=True,
+        outputfile=tmp_path / "normalised_q.pdf",
+    )
+    assert len(mockplot.call_args_list) == 1
+    drawny = np.asarray(mockplot.call_args.args[2], dtype=float)
+    assert np.isclose(np.nanmin(drawny), -1.0, rtol=1e-12, atol=0.0)
+    assert np.nanmax(drawny) < 0.0
 
 
 def test_co56_flux_scale_uses_the_half_life_of_the_constants() -> None:

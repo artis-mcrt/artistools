@@ -2748,8 +2748,9 @@ def print_integrated_flux(
     the flux density times the width of each bin. The range goes from the first bin edge to the last bin edge. With
     None, the flux is the trapezoidal integral over the points.
 
-    The flux keeps the sign of the flux density, because a Stokes Q or U flux can be negative. Thus each width
-    is positive, also where x decreases from one point to the next, e.g. a frequency in the order of the wavelength.
+    The flux keeps the sign of the flux density, because a Stokes flux Q or U can be negative. Thus each width
+    is positive, also where x decreases from one point to the next. For example, the frequency decreases where the
+    wavelength increases.
     """
     flux_density = np.nan_to_num(arr_df_on_dx, nan=0.0)
     if arr_delta_x is None:
