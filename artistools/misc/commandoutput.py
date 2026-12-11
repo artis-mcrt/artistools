@@ -355,7 +355,14 @@ class FrameSet:
     gifduration: float | None = None
 
     def finish(self, framepaths: "Sequence[str | Path]", args: argparse.Namespace) -> Path | str | None:
-        """Combine the frames into the product, for a run that combines them, and give its path."""
+        """Combine the frames into the product, for a run that combines them, and give its path.
+
+        A -o name with a field that the frames share gives two frames one path, thus one frame replaced the other.
+        Such a run gives an error and no product.
+        """
+        raise_if_frame_paths_repeat(
+            framepaths, "Give -o a folder, or a name with a field that differs for each frame, e.g. {timestep}"
+        )
         if not self.combines:
             return None
 
@@ -418,15 +425,16 @@ def resolve_frameset_paths(
 
 
 def raise_if_frame_paths_repeat(framepaths: Sequence[str | Path], hint: str) -> None:
-    """Raise a ValueError if two frames of a run get one path, before the run draws the first frame.
+    """Raise a ValueError if two frames of a run get one path.
 
     A name with a field can still give two frames one path, e.g. frame_{timemindays:.0f}.pdf for two times in one day.
-    The later frame then replaces the earlier frame. hint tells the user how to give each frame its own path.
+    The later frame then replaces the earlier frame, thus a command calls this before it draws the first frame, if
+    it can. hint tells the user how to give each frame its own path.
     """
     seenpaths: set[str] = set()
     for framepath in map(str, framepaths):
         if framepath in seenpaths:
-            msg = f"Two figures of this command get the path {framepath}, thus one would replace the other. {hint}"
+            msg = f"Two figures of this command get the path {framepath}, thus one replaces the other. {hint}"
             raise ValueError(msg)
         seenpaths.add(framepath)
 
