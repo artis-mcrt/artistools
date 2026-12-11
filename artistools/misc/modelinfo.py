@@ -29,6 +29,7 @@ from artistools.misc.fileio import COMPRESSED_EXTENSIONS
 from artistools.misc.fileio import firstexisting
 from artistools.misc.fileio import firstexisting_or_none
 from artistools.misc.fileio import get_decompress_errors
+from artistools.misc.fileio import get_decompress_open
 from artistools.misc.fileio import get_text_compression
 from artistools.misc.fileio import natural_sort_key
 from artistools.misc.fileio import normalised_lines
@@ -53,6 +54,7 @@ from artistools.misc.remote import is_remote_path
 from artistools.misc.remote import on_model_host
 
 if t.TYPE_CHECKING:
+    import io
     from collections.abc import Mapping
 
 
@@ -1197,16 +1199,54 @@ def read_rank_file_rows(filepath: Path, line_filter: pl.Expr | None = None) -> p
     )
 
 
+def iter_readable_line_batches(textfile: Path, tempfolder: Path) -> Iterator[pl.DataFrame]:
+    """Yield the normalised lines of a text file in batches. After a cut zstd frame, continue in the complete lines.
+
+    A cut compressed file stops the read with an error after some batches. The read then continues in a copy of the
+    complete lines, at the first line that it did not read.
+    """
+    readrows = 0
+    try:
+        for dflines in normalised_lines(textfile).collect_batches(chunk_size=TEXT_BATCH_ROWS):
+            readrows += dflines.height
+            yield dflines
+    except (OSError, pl.exceptions.PanicException, *get_decompress_errors()):
+        completepath = tempfolder / "complete_lines.txt"
+        if not write_complete_lines_of_cut_file(textfile, completepath):
+            raise
+        print_warning(get_cut_line_warning(textfile))
+        yield from normalised_lines(completepath).slice(readrows).collect_batches(chunk_size=TEXT_BATCH_ROWS)
+
+
+def iter_complete_line_batches(textfile: Path, tempfolder: Path) -> Iterator[pl.DataFrame]:
+    """Yield the normalised lines of a text file in batches, without a cut last line, see read_rank_file.
+
+    Only the end of a plain file shows a cut, thus the last line of each batch goes into the next batch.
+    """
+    lastline: pl.DataFrame | None = None
+    for dfnewlines in iter_readable_line_batches(textfile, tempfolder):
+        dflines = dfnewlines if lastline is None else pl.concat([lastline, dfnewlines])
+        lastline = dflines.tail(1)
+        if dflines.height > 1:
+            yield dflines.head(-1)
+
+    if lastline is not None and textfile.suffix not in COMPRESSED_EXTENSIONS and plain_file_has_cut_line(textfile):
+        print_warning(get_cut_line_warning(textfile))
+    elif lastline is not None:
+        yield lastline
+
+
 def iter_allranks_text_batches(textfile: Path, partsfolder: Path) -> Iterator[pl.DataFrame]:
     """Yield the rows of a file of all ranks in batches. The file can be larger than the memory."""
     batchpath = partsfolder / "text_batch.txt"
     dfheader: pl.DataFrame | None = None
-    for dflines in normalised_lines(textfile).collect_batches(chunk_size=TEXT_BATCH_ROWS):
-        if dflines.is_empty():
+    for dflines in iter_complete_line_batches(textfile, partsfolder):
+        dfrowlines = dflines if dfheader is not None else dflines.slice(1)
+        dfheader = dflines.head(1) if dfheader is None else dfheader
+        # a batch of the header alone gives a String column for each value
+        if dfrowlines.is_empty():
             continue
-        dftext = dflines if dfheader is None else pl.concat([dfheader, dflines])
-        dfheader = dftext.head(1)
-        dftext.write_csv(batchpath, include_header=False, quote_style="never")
+        pl.concat([dfheader, dfrowlines]).write_csv(batchpath, include_header=False, quote_style="never")
         if (dfbatch := read_rank_file_rows(batchpath)) is not None:
             yield dfbatch
     batchpath.unlink(missing_ok=True)
@@ -1597,10 +1637,79 @@ def read_rank_file(filepath: Path, line_filter: pl.Expr | None = None) -> pl.Dat
     true, see read_wsv.
     """
     try:
-        return read_wsv(filepath, line_filter=line_filter)
+        return read_complete_lines_of_rank_file(filepath, line_filter)
     except pl.exceptions.NoDataError:
         print_warning(f"{filepath} is empty, thus it gives no rows. The job stopped before its first write")
         return None
+
+
+def read_complete_lines_of_rank_file(filepath: Path, line_filter: pl.Expr | None) -> pl.DataFrame:
+    """Read a rank file without a cut last line, which a job that stops during a write leaves.
+
+    A cut inside the last value gives a valid number, thus the missing line end of a plain file shows the cut. ARTIS
+    ends a zstd frame at the flush of each timestep, thus a cut compressed file has a cut frame, and its read fails.
+    The function then reads a copy of the complete lines.
+    """
+    if filepath.suffix not in COMPRESSED_EXTENSIONS:
+        if plain_file_has_cut_line(filepath):
+            print_warning(get_cut_line_warning(filepath))
+            droplastline = pl.int_range(pl.len()) < pl.len() - 1
+            line_filter = droplastline if line_filter is None else line_filter & droplastline
+        return read_wsv(filepath, line_filter=line_filter)
+
+    try:
+        return read_wsv(filepath, line_filter=line_filter)
+    except (OSError, pl.exceptions.PanicException, *get_decompress_errors()):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tempfolder:
+            completepath = Path(tempfolder) / without_compressed_extension(filepath).name
+            if not write_complete_lines_of_cut_file(filepath, completepath):
+                raise
+            print_warning(get_cut_line_warning(filepath))
+            return read_wsv(completepath, line_filter=line_filter)
+
+
+def get_cut_line_warning(filepath: Path) -> str:
+    """Return the warning for a rank file that ends with a cut line."""
+    return (
+        f"{filepath} ends with a cut line, thus artistools reads the file without that line. A job that stops during"
+        " a write leaves such a file"
+    )
+
+
+def plain_file_has_cut_line(filepath: Path) -> bool:
+    """Return True if a text file that is not compressed holds text and does not end with a line end."""
+    with filepath.open("rb") as fin:
+        if fin.seek(0, os.SEEK_END) == 0:
+            return False
+        fin.seek(-1, os.SEEK_END)
+        return fin.read(1) != b"\n"
+
+
+def write_complete_lines_of_cut_file(filepath: Path, destpath: Path) -> bool:
+    """Write the complete lines of a compressed file to a text file, and return True if the compressed data is cut.
+
+    The error at the cut depends on the module and on the version of Python. read1 gives the data of one read of the
+    file, thus the error loses no line of an earlier frame. A file that is not compressed gives False.
+    """
+    if filepath.suffix not in COMPRESSED_EXTENSIONS:
+        return False
+    iscut = False
+    lastlineend = -1
+    writtenbytes = 0
+    with get_decompress_open(filepath.suffix)(filepath, mode="rb") as fin, destpath.open("wb") as fout:
+        reader = t.cast("io.BufferedIOBase", fin)
+        try:
+            while chunk := reader.read1(1 << 20):
+                fout.write(chunk)
+                if (chunklineend := chunk.rfind(b"\n")) >= 0:
+                    lastlineend = writtenbytes + chunklineend
+                writtenbytes += len(chunk)
+        except (EOFError, OSError, *get_decompress_errors()):
+            iscut = True
+    os.truncate(destpath, lastlineend + 1)
+    return iscut
 
 
 @modelpath_cache(maxsize=16)

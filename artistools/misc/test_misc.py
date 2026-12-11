@@ -4210,6 +4210,45 @@ def test_read_rank_outputfiles_skips_an_empty_rank_file(tmp_path: Path, capsys: 
     assert "nlte_0001.out is empty" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(
+    "filename", ["nlte_0000.out", "nlte_0000.out.zst", "nlte_allranks.out", "nlte_allranks.out.zst"]
+)
+def test_read_rank_outputfiles_drops_the_cut_last_line_of_a_stopped_job(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], filename: str
+) -> None:
+    """A rank file that a stopped job cut gives its complete lines, also in the conversion to the cache.
+
+    The cut value 41 of 417.9 is a valid number, thus the read gave a wrong value. A cut zstd frame stopped the read
+    of all the timesteps. The conversion of a file of all ranks kept the cut line.
+    """
+    from artistools.misc import modelinfo
+    from artistools.misc.fileio import write_zstd_lines
+
+    monkeypatch.setattr(modelinfo, "MIN_TEXT_BYTES_FOR_RANK_CACHE", 1)
+    # a batch of two lines also tests the last line of each batch
+    monkeypatch.setattr(modelinfo, "TEXT_BATCH_ROWS", 2)
+    write_rank_output_model(tmp_path, {".": [(0, 0, 0.5), (1, 0, 10.5)]})
+    (tmp_path / "nlte_0000.out").unlink()
+    # ARTIS ends a zstd frame at the flush of each timestep
+    timesteplines = [["timestep modelgridindex nnlevel"], ["0 0 0.5", "0 1 1.5", "0 2 2.5"], ["1 0 10.5", "1 1 417.9"]]
+    textfile = tmp_path / filename
+    if filename.endswith(".zst"):
+        with textfile.open("wb") as fout:
+            for lines in timesteplines:
+                write_zstd_lines(fout, lines)
+        # the cut goes into the data of the last frame, and not only into its checksum
+        textfile.write_bytes(textfile.read_bytes()[:-8])
+    else:
+        textfile.write_text("\n".join(line for lines in timesteplines for line in lines)[:-3], encoding="utf-8")
+    completerows = [(0, 0, 0.5), (0, 1, 1.5), (0, 2, 2.5), (1, 0, 10.5)]
+
+    for cachefilename in (None, "nltecache.parquet"):
+        rows = modelinfo.read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out", cachefilename=cachefilename).rows()
+        assert rows[:3] == completerows[:3], "the timesteps before the cut give each row"
+        assert rows == completerows[: len(rows)], "no row comes from the cut line"
+        assert f"{filename} ends with a cut line" in capsys.readouterr().err
+
+
 def test_one_timestep_grid_from_timesteps_out_and_from_input_txt_gives_one_range(tmp_path: Path) -> None:
     """A timestep of two models with one grid names one range, also when only one model holds timesteps.out.
 
