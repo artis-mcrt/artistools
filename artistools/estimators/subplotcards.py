@@ -1004,7 +1004,7 @@ def add_subplot_section(
             for suggestion in suggestions:
                 suggestionslayout.addWidget(
                     make_suggestion_button(
-                        suggestion, f"Add {suggestion} to the subplot", partial(add_item, row, suggestion)
+                        suggestion, f"Add {suggestion} to the subplot", partial(add_series_item, row, suggestion)
                     )
                 )
             cardlayout.addWidget(suggestionsbox)
@@ -1145,7 +1145,7 @@ def add_subplot_section(
                 action.setCheckable(True)
                 action.setChecked(column in names)
                 action.setEnabled(column not in names)
-                action.triggered.connect(partial(add_item, row, column))
+                action.triggered.connect(partial(add_series_item, row, column))
         menu.exec(button.mapToGlobal(button.rect().bottomLeft()))
         menu.deleteLater()
 
@@ -1412,17 +1412,23 @@ def add_subplot_section(
             # a directive ends the edit of a chip, thus the next name adds a series
             editeditems.pop(row, None)
             set_subplot(row, replace_directives(subplot, {directive: value}))
-        elif replace_edited_item(row, item):
-            return
-        elif get_series_name(item) in get_subplot_names(subplot):
+        elif not replace_edited_item(row, item):
+            add_series_item(row, item)
+
+    def add_series_item(row: int, item: str) -> None:
+        """Add a series after the other series of a subplot.
+
+        A suggestion button and the menu of the variables add a series, thus the chip that the field edits stays.
+        """
+        subplot = viewer.values.subplots[row]
+        if get_series_name(item) in get_subplot_names(subplot):
             show_error(f"The subplot already shows {get_series_name(item)}")
-        else:
-            items = get_series_items(subplot)
-            # a name goes after the other names, thus the directives stay at the end
-            set_subplot(
-                row,
-                (*items, item, *subplot[len(items) :]) if subplot[: len(items)] == tuple(items) else (*subplot, item),
-            )
+            return
+        items = get_series_items(subplot)
+        # a name goes after the other names, thus the directives stay at the end
+        set_subplot(
+            row, (*items, item, *subplot[len(items) :]) if subplot[: len(items)] == tuple(items) else (*subplot, item)
+        )
 
     def popup_has_pick(edit: QtWidgets.QLineEdit) -> bool:
         """Return True if the popup of the completer of a field shows a highlighted name.
