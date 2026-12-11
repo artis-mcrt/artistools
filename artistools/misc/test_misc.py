@@ -2172,6 +2172,21 @@ def test_get_timestep_of_timedays(tmp_path: Path) -> None:
         at.get_timestep_of_timedays(tmp_path, 500)
 
 
+def test_get_timestep_of_timedays_takes_the_end_of_a_rounded_timesteps_out(tmp_path: Path) -> None:
+    """The end of the last timestep is a time of the model, also with the rounding of timesteps.out.
+
+    ARTIS writes timesteps.out with 6 significant digits. Thus tstart plus twidth gave 349.99967 for an end of 350
+    days, and the command refused the end time that its message gave.
+    """
+    (tmp_path / "timesteps.out").write_text(
+        "#timestep tstart_days tmid_days twidth_days\n0 347.653 348.238 1.17172\n1 348.824 349.412 1.17567\n"
+    )
+
+    assert at.get_timestep_of_timedays(tmp_path, 350) == 1
+    with pytest.raises(ValueError, match="No timestep of this model covers 351 days"):
+        at.get_timestep_of_timedays(tmp_path, 351)
+
+
 def test_scan_deposition(tmp_path: Path) -> None:
     write_timesteps_out(tmp_path)
     deplines = ["#tmid_days gammadep_Lsun positrondep_Lsun total_dep_Lsun"]
@@ -2494,6 +2509,21 @@ def test_get_time_range_without_clamping_inside_the_outer_half_timesteps(tmp_pat
         at.misc.get_time_range(tmp_path, timedays_range_str="90-95", clamp_to_timesteps=False)
 
 
+def test_get_time_range_refuses_a_reversed_range_and_a_range_with_no_width(tmp_path: Path) -> None:
+    """A caller divides by the width of the range in days.
+
+    Without the clamp, 130-120 gave a negative width and a plot of zeros, and 130-130 gave a width of zero.
+    """
+    write_timesteps_out(tmp_path)
+
+    for clamp in (True, False):
+        with pytest.raises(ValueError, match="starts after its end"):
+            at.misc.get_time_range(tmp_path, timedays_range_str="130-120", clamp_to_timesteps=clamp)
+
+    with pytest.raises(ValueError, match="has no width"):
+        at.misc.get_time_range(tmp_path, timedays_range_str="130-130", clamp_to_timesteps=False)
+
+
 def test_get_time_range_timesteps_without_clamping(tmp_path: Path) -> None:
     """A timestep range gives no times in days, so the timestep bounds must be used even when not clamping."""
     write_timesteps_out(tmp_path)
@@ -2629,6 +2659,8 @@ def test_check_time_selection_refuses_two_ways_to_name_one_range() -> None:
         [".", "-timedays", "250-300", "-timemin", "280"],
         [".", "-timestep", "40", "-timedays", "300"],
         [".", "-timedays", "250-300", "-timemax", "280"],
+        # plotspectra replaced -timedays with the first time of the list, and gave no message
+        [".", "-timedayslist", "280", "300", "-timedays", "290"],
     ):
         with pytest.raises(SystemExit) as excinfo:
             at.misc.check_time_selection(parser, parser.parse_args(argsraw), argsraw)

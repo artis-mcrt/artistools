@@ -40,6 +40,7 @@ from artistools.misc.remote import is_remote_path
 from artistools.misc.remote import model_path_from_text
 from artistools.misc.seriesstyles import KeepDefaultColors
 from artistools.misc.timesteps import get_time_range
+from artistools.misc.timesteps import parse_timedays_range
 from artistools.misc.units import time_days_arg
 from artistools.misc.units import time_days_range_arg
 from artistools.misc.units import TIME_UNIT_HELP
@@ -1032,10 +1033,11 @@ def check_time_selection(
 
         return bool(getattr(args, dest) != parser.get_default(dest))
 
-    given = [name for name in ("timestep", "timedays", "timemin", "timemax") if wasgiven(name)]
+    given = [name for name in ("timestep", "timedays", "timedayslist", "timemin", "timemax") if wasgiven(name)]
     # -timemin and -timemax bound one range, thus the pair counts as one way to give it. get_time_range
-    # reads the range of -timedays alone, thus a bound beside it has no effect and must not pass
-    ways = [f"--{name}" for name in ("timestep", "timedays") if name in given]
+    # reads the range of -timedays alone, thus a bound beside it has no effect and must not pass.
+    # -timedayslist gives the time of each panel, thus a different time beside it had no effect
+    ways = [f"--{name}" for name in ("timestep", "timedays", "timedayslist") if name in given]
     if bounds := [f"--{name}" for name in ("timemin", "timemax") if name in given]:
         ways.append(" and ".join(bounds))
 
@@ -1059,6 +1061,22 @@ def check_range_order(args: argparse.Namespace) -> None:
             exit_with_error(
                 f"{lowerflag} {lower:g} is above {upperflag} {upper:g}, thus the range selects nothing",
                 f"Give the lower end to {lowerflag} and the upper end to {upperflag}",
+            )
+
+    # -timedays gives a range as one text, e.g. 300-290. deposition takes a list such as 1,5-9
+    timedays = getattr(args, "timedays", None)
+    timetexts = [("--timedays", text) for text in (str(timedays).split(",") if timedays is not None else [])]
+    timetexts.extend(("--timedayslist", str(text)) for text in getattr(args, "timedayslist", None) or [])
+    for flag, text in timetexts:
+        try:
+            dayrange = parse_timedays_range(text)
+        except ValueError:
+            # the command reads the time later, and it gives the error of a text that is not a time
+            continue
+        if dayrange is not None and dayrange[0] > dayrange[1]:
+            exit_with_error(
+                f"{flag} {text} starts after its end, thus the range selects nothing",
+                f"Give the start of the range first, e.g. {flag} {dayrange[1]:g}-{dayrange[0]:g}",
             )
 
 

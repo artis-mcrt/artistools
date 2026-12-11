@@ -75,21 +75,27 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
     """List the timesteps of an ARTIS model and the days that each one covers."""
     args = parse_cli_args(addargs, __doc__, args, argsraw, kwargs)
 
+    # json and csv give the values alone, thus a script reads them with no heading
+    istext = args.output_format in {None, "text"}
+    if args.timedays is None and args.timestep is None:
+        print_product(args, get_timesteps_table(args.modelpath) if istext else get_timesteps_dataframe(args.modelpath))
+        return
+
     if args.timedays is not None:
-        timestep = get_timestep_of_timedays(args.modelpath, args.timedays)
-        days = get_timestep_days(args.modelpath, timestep)
-        print_product(args, f"{args.timedays:g} days falls in timestep {timestep}, which covers {days}")
-    elif args.timestep is not None:
+        timesteps = [get_timestep_of_timedays(args.modelpath, args.timedays)]
+    else:
         lasttimestep = len(get_timestep_times(args.modelpath, loc="mid")) - 1
         # -timestep takes a range on every command, and a caller of the API can give a number
         timesteps = parse_range_list(str(args.timestep), dictvars={"last": lasttimestep})
-        for timestep in timesteps:
-            if not 0 <= timestep <= lasttimestep:
-                msg = get_bad_timestep_message(args.modelpath, timestep)
-                raise ValueError(msg)
+        if badtimesteps := [timestep for timestep in timesteps if not 0 <= timestep <= lasttimestep]:
+            msg = get_bad_timestep_message(args.modelpath, badtimesteps[0])
+            raise ValueError(msg)
 
-            print_product(args, f"Timestep {timestep} covers {get_timestep_days(args.modelpath, timestep)}")
+    if not istext:
+        print_product(args, get_timesteps_dataframe(args.modelpath).filter(pl.col("timestep").is_in(timesteps)))
+    elif args.timedays is not None:
+        days = get_timestep_days(args.modelpath, timesteps[0])
+        print_product(args, f"{args.timedays:g} days falls in timestep {timesteps[0]}, which covers {days}")
     else:
-        # json and csv give the values alone, thus a script reads them with no heading
-        istext = args.output_format in {None, "text"}
-        print_product(args, get_timesteps_table(args.modelpath) if istext else get_timesteps_dataframe(args.modelpath))
+        for timestep in timesteps:
+            print_product(args, f"Timestep {timestep} covers {get_timestep_days(args.modelpath, timestep)}")

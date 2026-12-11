@@ -191,8 +191,9 @@ def get_timestep_of_timedays(modelpath: Path | str, timedays: str | float) -> in
         if tstart <= timedays_float < tend:
             return ts
 
-    # the message below says the model covers up to the last tend, thus that exact time must match
-    if arr_tstart and timedays_float == arr_tend[-1]:
+    # the message below says the model covers up to the last tend, thus that time must match. timesteps.out gives
+    # tstart and twidth with 6 significant digits, thus their sum differs from the end time by up to 1e-5 of it
+    if arr_tstart and math.isclose(timedays_float, arr_tend[-1], rel_tol=1e-5):
         return len(arr_tstart) - 1
 
     msg = (
@@ -483,6 +484,19 @@ def get_time_range(
         if timedays_range_str is not None:
             if (timedaysrange := parse_timedays_range(timedays_range_str)) is not None:
                 timemin, timemax = timedaysrange
+                # a caller divides by the width of the range. Without the clamp, two equal ends give a width of zero
+                if timemin > timemax:
+                    msg = (
+                        f"The time range {timedays_range_str} starts after its end, thus it selects nothing. Give "
+                        f"the start of the range first, e.g. {timemax:g}-{timemin:g}"
+                    )
+                    raise ValueError(msg)
+                if timemin == timemax and not clamp_to_timesteps:
+                    msg = (
+                        f"The time range {timedays_range_str} has no width, thus it selects nothing. Give two "
+                        f"different ends, or one time such as {timemin:g} for the timestep that holds it"
+                    )
+                    raise ValueError(msg)
                 if not clamp_to_timesteps:
                     time_days_lower = timemin
                     time_days_upper = timemax
