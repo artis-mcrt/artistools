@@ -434,6 +434,27 @@ def test_auto_yscale_weights_each_value_by_its_part_of_the_x_axis() -> None:
         plt.close(fig)
 
 
+def test_auto_yscale_leaves_out_a_line_in_the_fractions_of_the_axes() -> None:
+    """The line of zero of an emission plot does not change the scale, in each x unit.
+
+    An axhline has the x values 0 and 1, and they covered one unit of the x axis. On a micron axis, the zeros of the
+    line then covered 38% of the axis, thus a spectrum took a log axis in micron and a linear axis in angstrom.
+    """
+    wavelengths = np.linspace(2500.0, 19000.0, 2000)
+    # a continuum that falls to the red end is below the limit of a log axis over the red fifth of the range
+    flux = np.interp(wavelengths, [2500.0, 19000.0], [0.05, 0.005]) + np.exp(
+        -0.5 * ((wavelengths - 6500.0) / 300.0) ** 2
+    )
+    for unit_in_angstroms in (1.0, 1e4):
+        fig, axis = plt.subplots()
+        axis.plot(wavelengths / unit_in_angstroms, flux * unit_in_angstroms)
+        axis.axhline(color="black", linewidth=1)
+        args = argparse.Namespace(yscale="auto", logscaley=False)
+        at.plottools.set_auto_yscale(axis, args)
+        assert args.logscaley is False, f"unit of {unit_in_angstroms:g} angstroms"
+        plt.close(fig)
+
+
 def test_auto_yscale_reads_the_drawn_values() -> None:
     """-yscale auto takes a log scale from the drawn values, and the other choices stand."""
     for ydata, wantslog in ((np.geomspace(1.0, 1e4, 50), True), (np.linspace(1.0, 2.0, 50), False)):
@@ -489,10 +510,10 @@ def test_set_legend_gives_the_legend_room_clear_of_the_data(yscale: str) -> None
 
 
 def test_set_legend_room_does_not_depend_on_the_count_of_draws() -> None:
-    """The room starts from the y limits of the code at each draw, thus a pdf file and a png file get one limit.
+    """The room starts from the y limits of the code at each draw, thus each draw gives the same top.
 
-    The thermalisation panel sets the limits 0 and 1. The first move showed a ratio above 1, and the next draw moved
-    the top again: the top was 1.80 in a pdf file and 1.76 in a png file. A zoom gives new limits of the code.
+    A panel of ratios sets the limits 0 and 1. The first move showed a ratio above 1, and the next draw moved the top
+    again. A window and a save draw a different number of times. A zoom gives new limits of the code.
     """
     fig = mplfig.Figure(figsize=(5.0, 3.5))
     canvas = FigureCanvasAgg(fig)

@@ -68,13 +68,17 @@ def get_drawn_values(ax: "AxesTree") -> "tuple[npt.NDArray[np.float64], npt.NDAr
     """Return the y value of each point of every line that the axes holds, and the part of the x axis of each point.
 
     A point covers half the distance to each of its neighbours, in the scale of the x axis. Thus a light curve at
-    times in a geometric sequence gives most of a linear time axis to its late points, which are few.
+    times in a geometric sequence gives most of a linear time axis to its late points, which are few. A line with a
+    position in the fractions of the axes is no data, e.g. an axhline. Its x values 0 and 1 covered one unit of the
+    x axis, thus the line of zero of an emission plot covered 38% of a micron axis.
     """
     ycolumns: list[npt.NDArray[np.float64]] = []
     widthcolumns: list[npt.NDArray[np.float64]] = []
     for axis in iter_axes(ax):
         xislog = axis.get_xscale() == "log"
         for line in axis.lines:
+            if not all(line.get_transform().contains_branch_seperately(axis.transData)):
+                continue
             ycolumns.append(np.asarray(line.get_ydata(), dtype=np.float64).ravel())
             xvalues = np.asarray(line.get_xdata(), dtype=np.float64).ravel()
             if xislog:
@@ -735,8 +739,8 @@ class LegendRoom(mplartist.Artist):
 
     Each draw starts from the y limits that the code gave, and not from the limits of the last move. A move can show
     data that the limits of the code cut off, e.g. a ratio above 1, and the next draw then moved the limit again.
-    Thus the limit depended on the number of draws, and a pdf file and a png file had different limits. A limit that
-    differs from the last move, e.g. after a zoom in a window, is the new limit of the code.
+    Thus the limit depended on the number of draws. A limit that differs from the last move, e.g. after a zoom in a
+    window, is the new limit of the code.
     """
 
     def __init__(self) -> None:
@@ -1828,7 +1832,9 @@ def set_log_ticks_every_decade(axis: mplaxis.Axis, *, prune: bool = False) -> No
         return
 
     axis.set_major_locator(PrunedLogLocator(numticks=999) if prune else mplticker.LogLocator(numticks=999))
-    axis.set_major_formatter(FittedLogFormatter())
+    # a formatter of the caller stays, e.g. the ExponentLabelFormatter of set_exponent_label
+    if isinstance(axis.get_major_formatter(), mplticker.LogFormatter):
+        axis.set_major_formatter(FittedLogFormatter())
     axis.set_minor_locator(mplticker.LogLocator(subs=tuple(range(2, 10)), numticks=999))
     axis.set_minor_formatter(mplticker.LogFormatterSciNotation(labelOnlyBase=False, minor_thresholds=(1.0, 0.4)))
 
