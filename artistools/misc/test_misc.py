@@ -3363,9 +3363,19 @@ def test_resolve_frameset_paths(tmp_path: Path) -> None:
     assert (tmp_path / "results.v1").is_dir()
 
     # a merge names its own product, thus a folder gives no name to it
-    frameset = at.misc.resolve_frameset_paths(tmp_path / "m", framecount=2, framename=framename, combines=True)
+    frameset = at.misc.resolve_frameset_paths(
+        tmp_path / "m", framecount=2, framename="plot_{timestep:03d}.pdf", combines=True
+    )
     assert frameset.productpath is None
-    assert frameset.frametemplate == tmp_path / "m" / framename
+    assert frameset.frametemplate == tmp_path / "m" / "plot_{timestep:03d}.pdf"
+    assert frameset.combines
+
+    # a merge reads pdf files, thus png frames stay separate files. pypdf gave a traceback when it read them
+    frameset = at.misc.resolve_frameset_paths(
+        tmp_path / "r_{timestep}.png", framecount=2, framename="plot_{timestep:03d}.pdf", combines=True
+    )
+    assert frameset.frametemplate == tmp_path / "r_{timestep}.png"
+    assert not frameset.combines
 
     # a -o path that has a file extension names the merged product, and the frames go beside it
     frameset = at.misc.resolve_frameset_paths(tmp_path / "merged.pdf", framecount=2, framename=framename, combines=True)

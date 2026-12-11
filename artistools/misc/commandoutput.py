@@ -413,8 +413,10 @@ def resolve_frameset_paths(
         raise ValueError(msg)
 
     productpath = frametemplate.parent / productname if productname is not None else None
+    # a merge reads pdf files, thus frames in a different format, e.g. -o 'frame_{timestep}.png', stay separate files
+    ismergeofotherformat = gifduration is None and frametemplate.suffix.lower() != ".pdf"
 
-    return FrameSet(frametemplate, productpath, combines, gifduration)
+    return FrameSet(frametemplate, productpath, combines and not ismergeofotherformat, gifduration)
 
 
 def open_file(filepath: Path | str) -> None:
