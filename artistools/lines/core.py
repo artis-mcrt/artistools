@@ -199,6 +199,19 @@ def get_lambda_bin_edges(lambdamin: float, lambdamax: float, deltalambda: float)
     return [lambdamin + i * deltalambda for i in range(numbins + 1)]
 
 
+def check_ion_has_transitions_table(dftransitions: pl.DataFrame, ionstr: str) -> None:
+    """Raise a ValueError if transitiondata.txt holds no table for the ion.
+
+    The reader gives an empty table with no columns to such an ion, thus a later select would give a polars error.
+    """
+    if "lambda_angstroms" not in dftransitions.collect_schema().names():
+        msg = (
+            f"transitiondata.txt holds no table for {ionstr}, but ARTIS needs one. A copy that was cut short can"
+            " lose the tables of the last ions"
+        )
+        raise ValueError(msg)
+
+
 def get_opacity_lines(
     adata: pl.DataFrame, estimatorcolumns: Sequence[str], lambda_bin_edges: list[float], time_days: float
 ) -> OpacityLines:
@@ -216,12 +229,7 @@ def get_opacity_lines(
         if f"nnion_{ionstr}" not in estimatorcolumns:
             continue
 
-        if "lambda_angstroms" not in dftransitions.collect_schema().names():
-            msg = (
-                f"transitiondata.txt holds no table for {ionstr}, but ARTIS needs one. A copy that was cut short can"
-                " lose the tables of the last ions"
-            )
-            raise ValueError(msg)
+        check_ion_has_transitions_table(dftransitions, ionstr)
 
         # a line reads its level populations by the position of the level
         if not dflevels.select((pl.col("levelindex") == pl.int_range(pl.len())).all()).item():

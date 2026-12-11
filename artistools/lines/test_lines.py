@@ -294,6 +294,38 @@ def test_expopac_grid_comes_from_rpkt_cc_with_the_bins_of_artis(tmp_path: Path) 
     assert widerange[-1] == pytest.approx(100005.5)
 
 
+def test_bin_edges_start_at_zero_or_above(tmp_path: Path) -> None:
+    """--lambdamin 0 gave a bin from -33.5 to 2 Angstroms on the lattice of the ARTIS bins.
+
+    The middle of that bin is below zero, thus its Planck weight was much larger than the weights of all the other bins.
+    The Planck mean then took the opacity of that bin, which is zero.
+    """
+    (tmp_path / "artis").mkdir()
+    (tmp_path / "artis" / "rpkt.h").write_text(
+        "constexpr float expopac_lambdamin = 534.5;\n"
+        "constexpr float expopac_lambdamax = 35000.;\n"
+        "constexpr float expopac_deltalambda = 35.5;\n",
+        encoding="utf-8",
+    )
+    edges = at.lines.ejectaopacity.get_bin_edges(tmp_path, 0.0, 1000.0, None)
+    assert edges == pytest.approx([2.0 + 35.5 * i for i in range(30)])
+
+    deltalambda = edges[1] - edges[0]
+    dfbinned = pl.DataFrame({
+        "modelgridindex": 0,
+        "mass_g": 1.0,
+        "T_exc": 6000.0,
+        "lambda_angstroms_bin_mid": [lower + deltalambda / 2 for lower in edges[:-1]],
+        "exopac": [0.0] + [1.0] * (len(edges) - 2),
+    })
+    planckmean = at.lines.core.get_planck_mean_opacities(dfbinned, deltalambda)["planckmean_opacity"].item()
+    assert planckmean == pytest.approx(1.0)
+
+    for modelpath in (tmp_path, tmp_path / "modelwithnogrid"):
+        with pytest.raises(ValueError, match="below zero"):
+            at.lines.ejectaopacity.get_bin_edges(modelpath, -100.0, 1000.0, None)
+
+
 def test_expopac_grid_takes_the_declarations_that_artis_compiles(tmp_path: Path) -> None:
     """The reader of the grid takes no value from a comment, a longer name, or an expression.
 

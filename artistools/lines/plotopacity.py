@@ -406,7 +406,9 @@ def plot_opacities(
             color="0.3",
             linestyle=":",
             linewidth=1.0,
-            label=rf"Planck mean of the expansion opacity, {planckmean:.3g} cm$^2$/g",
+            # a longer label went across the right edge of the default figure, and a label of two lines moved the
+            # top of the y axis up by eight decades
+            label=f"Planck mean, {planckmean:.3g} cm$^2$/g",
         )
 
     linex, expansion = get_line("exopac")

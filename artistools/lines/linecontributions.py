@@ -24,6 +24,7 @@ from artistools.constants import km_to_cm
 from artistools.estimators import scan_estimators
 from artistools.inputmodel import get_cell_direction_selection
 from artistools.lines.core import addarg_excitationtemperature
+from artistools.lines.core import check_ion_has_transitions_table
 from artistools.lines.core import get_excitation_temperature_column
 from artistools.lines.core import get_opacity_atomic_data
 from artistools.misc import addarg_modelpath
@@ -100,6 +101,7 @@ def get_ion_levels_and_lines(
     for Z, ion_stage, dflevels, dftransitions in adata.select("Z", "ion_stage", "levels", "transitions").iter_rows():
         if (Z, ion_stage) not in ions:
             continue
+        check_ion_has_transitions_table(dftransitions, get_ionstring(Z, ion_stage))
         levels = dflevels.select(
             level=pl.col("levelindex").cast(pl.Int64),
             g=pl.col("g").cast(pl.Float64),

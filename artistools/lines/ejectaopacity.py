@@ -161,8 +161,12 @@ def get_bin_edges(
     A model with an ARTIS grid in rpkt.h or rpkt.cc takes bins on the lattice of that grid. Each edge is the start of
     the ARTIS grid plus a whole number of bin widths. With the ARTIS width, the bins in the range of the ARTIS bins are
     the ARTIS bins. The bins touch the range from lambdamin to lambdamax, and each argument replaces its value of the
-    ARTIS grid. A model with no ARTIS grid takes bins from lambdamin, with the defaults of this module.
+    ARTIS grid. A model with no ARTIS grid takes bins from lambdamin, with the defaults of this module. The first bin
+    starts at zero or above, because the Planck function has no value at a wavelength of zero or below.
     """
+    if lambdamin is not None and lambdamin < 0.0:
+        msg = f"The minimum wavelength {lambdamin:g} Angstroms is below zero. Give a wavelength of zero or above"
+        raise ValueError(msg)
     grid = get_expopac_grid(modelpath)
     if grid is None:
         edges = get_lambda_bin_edges(
@@ -185,7 +189,7 @@ def get_bin_edges(
         raise ValueError(msg)
 
     # a division of a whole number of bins can give e.g. 969.9999999999999, thus the tolerance keeps it whole
-    firstbin = math.floor((lower - gridstart) / width + 1e-9)
+    firstbin = max(math.floor((lower - gridstart) / width + 1e-9), math.ceil(-gridstart / width - 1e-9))
     endbin = math.ceil((upper - gridstart) / width - 1e-9)
     artisbincount = round((gridend - gridstart) / gridwidth)
     isartiswidth = width == gridwidth
@@ -389,7 +393,7 @@ def calculate_planck_means(
                 )
             else:
                 globalplanckmean = dfglobalplanckmean["planckmean_exopac_cm2_per_g"].item()
-                print_product(args, f"Global Planck mean opacity: {globalplanckmean:.2f} cm^2/g")
+                print_product(args, f"Global Planck mean opacity: {globalplanckmean:.4g} cm^2/g")
             massweightedframes.append(dfglobalplanckmean)
 
             secondspertimestep = (time.perf_counter() - time_start) / (timestepindex + 1)
