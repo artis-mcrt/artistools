@@ -1860,6 +1860,24 @@ def test_plotspherical_gif(tmp_path: Path) -> None:
         assert getattr(gif, "n_frames", 1) == 3
 
 
+def test_plotspherical_frames_of_short_timesteps_get_separate_paths(tmp_path: Path) -> None:
+    """Two short timesteps can have the same times to two decimals, and one frame then replaced the other."""
+    import argparse
+
+    timeranges = [(0.1001, 0.1031), (0.1031, 0.1049)]
+    args = argparse.Namespace(outputfile=tmp_path, makegif=False)
+
+    _, framepaths = at.packets.plotspherical.get_frame_paths(args, timeranges, "pdf")
+
+    assert [Path(framepath).name for framepath in framepaths] == [
+        "plotspherical_0.100-0.103d.pdf",
+        "plotspherical_0.103-0.105d.pdf",
+    ]
+    args.outputfile = tmp_path / "frame_{timemindays:.2f}.pdf"
+    with pytest.raises(ValueError, match="Two figures of this command get the path"):
+        at.packets.plotspherical.get_frame_paths(args, timeranges, "pdf")
+
+
 @mock.patch.object(mplax.Axes, "pcolormesh", side_effect=mplax.Axes.pcolormesh, autospec=True)
 def test_plotspherical_write_data_holds_the_drawn_maps(
     mockpcolormesh: mock.MagicMock, tmp_path: Path, read_data_file: Callable[[Path], pl.DataFrame]
