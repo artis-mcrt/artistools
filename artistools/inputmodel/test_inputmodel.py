@@ -597,6 +597,20 @@ def test_geometric_units_agree_with_one_solar_mass() -> None:
     assert Msun_to_g / length_cm**3 == pytest.approx(geometric_density_to_g_per_cm3, rel=5e-4)
 
 
+def test_downsampled_snapshot_keeps_the_total_mass() -> None:
+    """A random sample of the SPH particles has the total mass of the snapshot.
+
+    The sample kept the mass of each particle, thus -downsamplefactor N gave a model with approximately 1/N of the mass.
+    """
+    snapshotpath = testdatapath / "kilonova" / "ejectasnapshot.dat"
+    dfsnapshot = at.inputmodel.modelfromhydro.read_ejectasnapshot(snapshotpath, usecols=None, downsamplefactor=None)
+    dfsample = at.inputmodel.modelfromhydro.read_ejectasnapshot(
+        snapshotpath, usecols=["id", "pmass"], downsamplefactor=3
+    )
+    assert dfsample.height == dfsnapshot.height // 3
+    assert dfsample["pmass"].sum() == pytest.approx(dfsnapshot["pmass"].sum(), rel=1e-12)
+
+
 def test_lower_corner_sample_makes_the_grid_of_an_older_version_again(tmp_path: Path, trajectory_copy: Path) -> None:
     """The option --sample_cell_lower_corner of maptogrid gives the grid files of the older version.
 
@@ -2446,6 +2460,57 @@ def test_remap_mass_weighted_quantity_gives_zero_for_an_empty_coarse_cell() -> N
 
     assert ye[0] == 0
     assert ye[1] == pytest.approx((0.3 * 1.0 + 0.4 * 3.0 + 0.3 * 1.0 + 0.4 * 1.0) / 6.0)
+
+
+@pytest.mark.parametrize(("ngrid_rcyl", "ngrid_z"), [(4, 8), (4, 4)])
+def test_merge_neighbour_cells_keeps_the_mass_of_each_element(ngrid_rcyl: int, ngrid_z: int) -> None:
+    """The merge of the cells of a 2D model keeps the total mass and the mass of each element.
+
+    The merge took the element columns from Z = 1 to 100, thus the abundances lost rutherfordium (Z = 104). An
+    assertion stopped the merge of a grid with n_z different from 2 n_rcyl, which has cells that are not square.
+    """
+    from artistools.constants import C_cm_per_s
+    from artistools.inputmodel.from_e2e_model import map_to_artis
+    from artistools.inputmodel.from_e2e_model import merge_neighbour_cells
+    from artistools.inputmodel.from_e2e_model import t_model_init_s
+
+    vmax_on_c = 0.4
+    rmax_cm = vmax_on_c * C_cm_per_s * t_model_init_s
+    rmid = (np.arange(ngrid_rcyl) + 0.5) * rmax_cm / ngrid_rcyl
+    zmid = -rmax_cm + (np.arange(ngrid_z) + 0.5) * 2.0 * rmax_cm / ngrid_z
+    rgrid, zgrid = np.meshgrid(rmid, zmid, indexing="ij")
+    rng = np.random.default_rng(seed=1)
+    gridshape = (ngrid_rcyl, ngrid_z)
+    rho = rng.uniform(1e-10, 2e-10, gridshape)
+    xrf264 = rng.uniform(0.1, 0.9, gridshape)
+    # the nuclides He4 and Rf264
+    dfmodel, _, modelmeta, _ = map_to_artis(
+        2,
+        np.array(gridshape),
+        vmax_on_c,
+        rho,
+        np.array([1.0 - xrf264, xrf264]),
+        np.array([[2, 2], [160, 104]]),
+        np.full(gridshape, 1e13),
+        np.full(gridshape, 0.3),
+        1,
+        pos_t_s_grid_rad=rgrid,
+        pos_t_s_grid_z=zgrid,
+    )
+
+    dfmerged, dfelmerged, modelmetamerged, _ = merge_neighbour_cells(
+        dfmodel, modelmeta, 4, ngrid_rcyl, ngrid_z, vmax_on_c
+    )
+
+    def get_masses(dfcells: pl.DataFrame, meta: dict[str, t.Any], dfel: pl.DataFrame | None) -> tuple[float, float]:
+        dfcells = at.inputmodel.add_derived_cols_to_modeldata(dfcells, modelmeta=meta).collect()
+        rfmassfrac = dfcells["X_Rf264"] if dfel is None else dfel["X_Rf"]
+        return float(dfcells["mass_g"].sum()), float((dfcells["mass_g"] * rfmassfrac).sum())
+
+    assert dfmerged.height == ngrid_rcyl * ngrid_z // 4
+    np.testing.assert_allclose(
+        get_masses(dfmerged, modelmetamerged, dfelmerged), get_masses(dfmodel, modelmeta, None), rtol=1e-10
+    )
 
 
 def test_scan_modeldata_regenerates_a_cache_with_malformed_metadata(tmp_path: Path) -> None:

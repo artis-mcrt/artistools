@@ -51,7 +51,11 @@ from artistools.misc import zopen
 def read_ejectasnapshot(
     pathtosnapshot: str | Path, usecols: list[str] | None, downsamplefactor: int | None
 ) -> pl.DataFrame:
-    """Read an SPH ejecta snapshot, optionally keeping only every downsamplefactor-th particle."""
+    """Read an SPH ejecta snapshot.
+
+    A downsamplefactor N keeps a random sample of 1/N of the particles. The particles of the sample get the mass of
+    the full snapshot.
+    """
     column_names = [
         "id",
         "h",
@@ -94,7 +98,17 @@ def read_ejectasnapshot(
     )
 
     if downsamplefactor is not None and downsamplefactor > 1:
-        dfsnapshot = dfsnapshot.sample(len(dfsnapshot) // downsamplefactor)
+        dfsample = dfsnapshot.sample(len(dfsnapshot) // downsamplefactor)
+        if "pmass" in dfsnapshot.columns:
+            # the particles have different masses, thus a factor of N does not give the total mass exactly
+            massfactor = float(dfsnapshot["pmass"].sum()) / float(dfsample["pmass"].sum())
+            print(
+                f"The random sample keeps {dfsample.height} of {dfsnapshot.height} particles. The command multiplies"
+                f" the mass of each kept particle by {massfactor:.4g}, thus the sample has the total mass of the"
+                " snapshot"
+            )
+            dfsample = dfsample.with_columns(pl.col("pmass") * massfactor)
+        dfsnapshot = dfsample
 
     return dfsnapshot
 

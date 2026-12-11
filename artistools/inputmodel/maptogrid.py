@@ -913,7 +913,7 @@ def maptogrid(
 
     gmass = np.sum(grho) * dx * dy * dz
 
-    isempty = grho < 1.0e-20
+    isempty = grho == 0.0
     # compare squared distances to avoid a sqrt over every cell
     dis2 = (
         arrgx[:, np.newaxis, np.newaxis] ** 2
@@ -1068,6 +1068,25 @@ def get_map_ncoordgrid(args: argparse.Namespace) -> tuple[int, ...]:
     return ncoordgrid
 
 
+def print_next_step(snapshotfolder: Path, gridfolder: Path) -> None:
+    """Print the commands that make an ARTIS model from the grid files.
+
+    makeartismodelfromparticlegridmap reads the snapshot time and the merger time from the grid folder. Thus a grid
+    folder that is not the snapshot folder needs a copy of the files that give these times.
+    """
+    commands = []
+    if gridfolder.resolve() != snapshotfolder.resolve():
+        timefiles = [
+            path for pattern in ("*_info.dat*", "tmerger.txt") for path in sorted(snapshotfolder.glob(pattern))
+        ]
+        commands.append(f"cp {' '.join(shlex.quote(str(path)) for path in [*timefiles, gridfolder])}")
+    commands.append(
+        "artistools inputmodel makeartismodelfromparticlegridmap"
+        f" -i {shlex.quote(str(gridfolder))} --dimensions 3 --trajroot TRAJECTORYFOLDER"
+    )
+    print("Next step:" if len(commands) == 1 else "Next steps:", *commands, sep="\n  ")
+
+
 def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None = None, **kwargs: t.Any) -> None:
     """Map tracer particle trajectories to a Cartesian grid or a spherical grid."""
     args = parse_cli_args(addargs, __doc__, args, argsraw, kwargs)
@@ -1090,10 +1109,7 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
         coordinates=args.coordinates,
         normalisekernelweights=args.normalise_kernel_weights,
     )
-    print(
-        "Next step: artistools inputmodel makeartismodelfromparticlegridmap"
-        f" -i {shlex.quote(str(args.outputfile))} --dimensions 3 --trajroot TRAJECTORYFOLDER"
-    )
+    print_next_step(Path(args.inputpath), Path(args.outputfile))
     print(
         f"For a {'cylindrical2d' if args.coordinates == 'cartesian3d' else 'spherical2d'} model, give --dimensions 2."
         " --trajroot names the folder of the particle trajectories, which give the abundances"
