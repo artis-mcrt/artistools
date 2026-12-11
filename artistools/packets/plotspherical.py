@@ -579,7 +579,7 @@ def check_estimator_columns(dfestimators: pl.LazyFrame, plotvars: Sequence[str])
         elementcolumns = [column for column in estimatorcolumns if column.startswith("nnelement_")]
         exit_with_error(
             f"The estimators of the model give no {', '.join(missing)}",
-            f"Give an element of the model: {', '.join(elementcolumns)}",
+            f"Give the variable of an element of the model: {', '.join(elementcolumns)}",
         )
 
 
@@ -587,8 +587,8 @@ def get_requested_time_ranges(args: argparse.Namespace) -> list[tuple[float | No
     """Return the requested time range and the label of each frame.
 
     --timestep gives one frame for each timestep, also with --makegif. Without --timestep, --makegif gives one frame
-    for each timestep inside --timemin and --timemax. Else the command draws one frame from --timemin to --timemax,
-    and a bound of None takes the valid range of the observer.
+    for each timestep inside --timemin and --timemax. Without --timestep and --makegif, the command draws one frame
+    from --timemin to --timemax, and a bound of None takes the valid range of the observer.
     """
     tstarts = get_timestep_times(args.modelpath, loc="start")
     tends = get_timestep_times(args.modelpath, loc="end")
@@ -613,7 +613,7 @@ def get_requested_time_ranges(args: argparse.Namespace) -> list[tuple[float | No
 def get_frame_paths(
     args: argparse.Namespace, timeranges: Sequence[tuple[float, float]], outformat: str
 ) -> tuple["FrameSet", list[str]]:
-    """Return the frames of the command and the path of each frame, or raise a ValueError if two paths are the same.
+    """Return the frame set and the path of each frame, or raise a ValueError for a repeated path.
 
     The default name gives the times with two decimals. A short timestep can have the times of a different timestep
     to two decimals, thus the default name then takes more decimals.

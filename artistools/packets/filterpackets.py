@@ -116,7 +116,8 @@ def filter_packets_file(packetsfile: Path, modelfolder: Path, fout: t.IO[bytes] 
                 write_zstd_lines(fout, keptlines, compression_level=ZSTD_LEVEL)
                 keptlines.clear()
 
-    # after the loop, line holds the last line of the file. A cut inside the last value leaves each value of the line
+    # after the loop, line holds the last line of the file. A cut inside the last value keeps each value of the line,
+    # thus only the missing line end shows the cut
     lastlinehasnoend = bool(line) and not line.endswith("\n")
     lastpackethasfewervalues = bool(lastpacketline) and len(lastpacketline.split()) < len(columns)
     if lastlinehasnoend or lastpackethasfewervalues:
@@ -132,17 +133,18 @@ def raise_cut_packets_file(packetsfile: Path) -> t.NoReturn:
     """Raise the ValueError of a packets file that is not complete."""
     msg = (
         f"The file {packetsfile} has a line with fewer values than the header, or its last line has no line end."
-        " Possibly ARTIS or a copy still writes the file, or the end of the file is missing"
+        " Possibly ARTIS still writes the file, or a program still copies it, or the end of the file is missing"
     )
     raise ValueError(msg)
 
 
 def get_written_packet_count(modelfolder: Path, rank: int) -> int | None:
-    """Return the number of packets that ARTIS writes into the packets file of a rank, or None if it is not known.
+    """Return the number of packets that ARTIS writes for a rank, or None if the number is not known.
 
-    MPKTS of artisoptions.h is the number of packets of each rank. NUM_PACKETS is the number of all the ranks, and
-    rank r gets a share as get_range_chunk of ARTIS gives it. ARTIS writes each packet of the rank, except an escaped
-    gamma-ray packet with KEEP_ESCAPED_GAMMAS = false. Thus the number of such a model is not known.
+    MPKTS of artisoptions.h is the number of packets of each rank. NUM_PACKETS is the number of packets of all the
+    ranks, and rank r gets a share as get_range_chunk of ARTIS gives it. ARTIS writes each packet of the rank, except
+    an escaped gamma packet with KEEP_ESCAPED_GAMMAS = false. Thus the function cannot know the number of packets of
+    such a model.
     """
     from artistools.catalog import parse_packet_count
 
@@ -157,12 +159,12 @@ def get_written_packet_count(modelfolder: Path, rank: int) -> int | None:
 
 
 def count_packets_of_model(modelfolder: Path, packetsfiles: dict[int, Path]) -> dict[int, PacketCounts] | None:
-    """Return the counts of the packets file of each rank, or None if a file that the filter changes is not complete.
+    """Return the counts of each packets file, or None if a file that the filter changes is not complete.
 
     A file with fewer packets than get_written_packet_count is not complete. A file that holds only escaped r-packets
-    can have fewer packets, e.g. a file that the filter changed before, but the filter does not change it. A cut file
-    can have a complete copy, e.g. a .gz file, and a batch cache can hold its packets. The filter removes these, thus
-    a model with a file that is not complete gets no change.
+    can have fewer packets, e.g. a file that the filter changed before. The filter does not change such a file, thus
+    the count does not apply to it. A cut file can have a complete copy, e.g. a .gz file, and a batch cache can hold
+    its packets. The filter removes these, thus a model with a file that is not complete gets no change.
     """
     countsofrank: dict[int, PacketCounts] = {}
     hascutfile = False
@@ -177,8 +179,8 @@ def count_packets_of_model(modelfolder: Path, packetsfiles: dict[int, Path]) -> 
         if writtencount is not None and counts.packets_kept < counts.packets_in < writtencount:
             print_warning(
                 f"The file {packetsfile} holds {counts.packets_in} packets, but artisoptions.h gives {writtencount}"
-                f" packets for rank {rank}. Possibly ARTIS or a copy still writes the file, or the end of the file is"
-                " missing"
+                f" packets for rank {rank}. Possibly ARTIS still writes the file, or a program still copies it, or"
+                " the end of the file is missing"
             )
             hascutfile = True
         countsofrank[rank] = counts
@@ -250,7 +252,7 @@ def filter_and_report_packets_file(
 ) -> FilteredFileSizes | None:
     """Filter one packets file, or only count its packets with dry_run, and print the result.
 
-    counts gives the packets of the file, from filter_packets_file. The function returns None for a file that the
+    counts holds the packet counts of the file, from filter_packets_file. The function returns None for a file that the
     filter does not change. With dry_run, size_out is an estimate from the fraction of the text that the filter keeps.
     The function removes parquetcache before it replaces the file, thus a stop after the replacement leaves no cache
     of the removed packets. The function removes parquetcache again after the replacement, because a reader in

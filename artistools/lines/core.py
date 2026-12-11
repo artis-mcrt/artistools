@@ -202,7 +202,7 @@ def get_lambda_bin_edges(lambdamin: float, lambdamax: float, deltalambda: float)
 def check_ion_has_transitions_table(dftransitions: pl.DataFrame, ionstr: str) -> None:
     """Raise a ValueError if transitiondata.txt holds no table for the ion.
 
-    The reader gives an empty table with no columns to such an ion, thus a later select would give a polars error.
+    The reader gives an empty table with no columns to such an ion, thus a later select gives a polars error.
     """
     if "lambda_angstroms" not in dftransitions.collect_schema().names():
         msg = (

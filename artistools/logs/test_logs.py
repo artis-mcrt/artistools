@@ -169,7 +169,8 @@ def test_corehours_reads_the_last_line_of_an_artis_before_2024() -> None:
 def test_corehours_ignores_a_link_with_no_target(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     """A script compressed the rank-0 log, thus the link of sn3d in the model folder has no target.
 
-    The command took the model folder as a third run with no rank-0 log, thus the totals of the JSON became null.
+    The command took the model folder as the job folder of another run with no rank-0 log, thus the totals of the
+    JSON became null.
     """
     import gzip
     import json
@@ -718,8 +719,8 @@ def test_log_reader_finds_a_message_on_the_line_of_a_timestep(tmp_path: Path) ->
 def test_log_reader_takes_a_failed_assertion_and_a_fatal_tag_as_errors(tmp_path: Path) -> None:
     """The commands check and logsummary counted no error for a failed assertion or a [fatal] tag.
 
-    ARTIS writes a failed assertion with no tag, and an ARTIS before PR 474 tagged a fatal error with [fatal]. The
-    reader also found no cell in 'mgi 7'.
+    ARTIS writes a failed assertion with no tag, and ARTIS before artis-mcrt/artis#474 tagged a fatal error with
+    [fatal]. The reader also found no cell in 'mgi 7'.
     """
     from artistools.logs.core import read_log_messages
 

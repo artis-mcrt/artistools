@@ -357,8 +357,8 @@ class FrameSet:
     def finish(self, framepaths: "Sequence[str | Path]", args: argparse.Namespace) -> Path | str | None:
         """Combine the frames into the product, for a run that combines them, and give its path.
 
-        A -o name with a field that the frames share gives two frames one path, thus one frame replaced the other.
-        Such a run gives an error and no product.
+        A -o name with a field that has one value for two frames gives these frames one path, and the later frame
+        replaces the earlier frame. Thus such a command gives an error and no product.
         """
         raise_if_frame_paths_repeat(
             framepaths, "Give -o a folder, or a name with a field that differs for each frame, e.g. {timestep}"

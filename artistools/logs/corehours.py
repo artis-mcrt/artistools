@@ -122,7 +122,8 @@ def get_run_core_hours(loglines: Sequence[str]) -> RunCoreHours:
     log_timestep_range: tuple[int, int] | None = None
     if "CPU hours" in last_line:
         # ARTIS before v2024.04.26 wrote "(this job wallclock hours 45.90 * 960 CPUs = 44064.0 CPU hours)", and the CPUs
-        # are the MPI processes. The log body also gives the threads, thus it gives the tasks first
+        # are the MPI processes. The log body also gives the threads, thus the code reads the tasks from the log body
+        # first
         core_hours = float(last_line.split("CPU hours")[0].split()[-1])
         wallclock_hours = get_wallclock_hours(last_line)
         procs_threads = get_job_procs_threads(loglines)

@@ -147,9 +147,9 @@ def get_reduced_packet_set(
     (4 pi / solidangle) of the direction bin. `get_required_packets()` selects the packets for the
     ions. A lambdarange keeps only the packets in that range of wavelength [Å], with
     both ends. The range applies to the rest-frame wavelength at the escape, or with absorption, at the last
-    absorption. Before ARTIS PR 656 (2026-10-03), a free-free or a bound-free absorption kept the wavelength of an
-    earlier line absorption. A packets file does not give the version of ARTIS, thus the slice leaves out such a
-    packet, as plotspectra does. The function then keeps only the packets of the direction bin.
+    absorption. Before artis-mcrt/artis#656 (2026-10-03), a free-free or a bound-free absorption kept the wavelength
+    of an earlier absorption by a line. A packets file does not give the version of ARTIS, thus the slice leaves out
+    such a packet, as plotspectra does. The function then keeps only the packets of the direction bin.
     """
     from artistools.spectra.core import get_boundbound_absorption_freq_expr
 
@@ -163,10 +163,10 @@ def get_reduced_packet_set(
         dfpackets_selected = dfpackets_selected.filter(pl.col("lambda_rf").is_between(*lambdarange))
         if absorption:
             print_detail(
-                "The wavelength range takes only a packet with a last absorption by a line. Before ARTIS PR 656"
-                " (2026-10-03), a free-free or a bound-free absorption kept the wavelength of an earlier line"
-                " absorption. A packets file does not give the version of ARTIS, thus the range leaves out such a"
-                " packet"
+                "The wavelength range takes only the packets with a last absorption by a line. Before"
+                " artis-mcrt/artis#656 (2026-10-03), a free-free or a bound-free absorption kept the wavelength of"
+                " an earlier absorption by a line. A packets file does not give the version of ARTIS, thus the range"
+                " leaves out such a packet"
             )
     dfpackets_selected, solidangle_factor = filter_packets_dirbin(
         dfpackets_selected, dirbin, average_over_phi=averageoverphi
@@ -203,8 +203,8 @@ def packets_2d_hist_bin_and_ejecta_vel(
 ) -> None:
     """Plot the observed luminosity per unit volume at the last interaction of the packets, and save the figure.
 
-    With trueem, the image takes the place of the last thermal emission and not of the last interaction. The image has
-    nbins pixels of v_cyl = sqrt(v_x^2 + v_y^2) from 0 to velocitymax_kmps, and 2 nbins pixels of v_z
+    With trueem, the image shows the position of the last thermal emission and not of the last interaction. The image
+    has nbins pixels of v_cyl = sqrt(v_x^2 + v_y^2) from 0 to velocitymax_kmps, and 2 nbins pixels of v_z
     from minus to plus velocitymax_kmps. A velocitymax_kmps of None takes the largest v_cyl or |v_z| of the last
     interactions. unit is the unit of the axes. An outputfile of None or of a folder gives the file a name from the
     selection of the packets. With absorption, the wavelength range applies to the wavelength of the last absorption.

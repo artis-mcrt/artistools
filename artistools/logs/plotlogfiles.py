@@ -96,7 +96,7 @@ def make_plot(
                 if timestep not in bytimestep:
                     continue
                 mpirank, timetaken = zip(*sorted(bytimestep[timestep].items()), strict=True)
-                # a line of one point draws nothing, e.g. for a run of one rank
+                # matplotlib draws nothing for a line of one point, e.g. for a run of one rank
                 axis.plot(mpirank, timetaken, label=stage, marker="o" if len(mpirank) == 1 else None)
                 if makestable:
                     dfdrawnlines.append(

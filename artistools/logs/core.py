@@ -34,8 +34,9 @@ from artistools.misc import scan_rankassignments
 from artistools.misc import without_compressed_extension
 from artistools.misc import zopen
 
-# the current ARTIS tags a message with [warning] or [error], and an older ARTIS writes WARNING or ERROR. Before ARTIS
-# PR 474 (2026-07-28), a fatal error had the tag [fatal]. A failed assertion has no tag, and it is also an error
+# the current ARTIS tags a message with [warning] or [error], and an older ARTIS writes WARNING or ERROR. Before
+# artis-mcrt/artis#474 (2026-07-28), a fatal error had the tag [fatal]. A failed assertion has no tag, and it is also
+# an error
 RE_LEVEL = re.compile(
     r"\[(warning|error)\]|\b(WARNING|ERROR)\b|\[fatal\]|(?:\[rank \d+\] )?\S+:\d+: failed assertion\b"
 )
@@ -496,8 +497,8 @@ def find_logged_rank_count(lines: Iterable[str]) -> int | None:
 def get_folder_log_ranks(folder: Path) -> list[int]:
     """Return the MPI rank of each log in a folder, from the file names, e.g. 12 for output_12-0.txt.gz.
 
-    A link with no target is not a log, e.g. the link of sn3d to a rank-0 log that a script then compressed. The list
-    of the folder tells if an entry is a link, thus only a link needs a test of its target. A folder of the archive
+    A link with no target is not a log, e.g. the link of sn3d to a rank-0 log that a script then compressed. Each
+    entry of os.scandir tells if it is a link, thus only a link needs a test of its target. A folder of the archive
     can be absent from the disk, and it then has no log file.
     """
     try:
@@ -695,8 +696,8 @@ RE_ESTIMATORS = re.compile(
 def read_time_taken(logs: Iterable[Path | str | tuple[str, bytes]]) -> dict[str, dict[int, dict[int, float]]]:
     """Return {stage: {timestep: {mpi rank: seconds taken}}} parsed from ARTIS log files and archived logs.
 
-    An archived log is the name and the bytes of read_archived_logs. The stage communicate_estimators is the time of
-    the MPI reduction of the estimators.
+    An archived log is a tuple of the name and the bytes, as read_archived_logs returns it. The stage
+    communicate_estimators is the time of the MPI reduction of the estimators.
     """
     timetaken: dict[str, dict[int, dict[int, float]]] = {
         "update_grid": {},

@@ -455,7 +455,8 @@ def plot_cell_abund_evolution(
         dfpartcontrib_thiscell = dfpairs.filter(pl.col("modelgridindex") == mgi) if mgi >= 0 else dfpairs
         # the cells of this plot can be a part of the model, thus a normalisation factor is necessary. Each
         # cell has one mass, thus the sum takes the first pair of each cell
-        # a sum of frac_of_cellmass over many cells gives a number of cells, thus the mass of each cell is the weight
+        # a sum of frac_of_cellmass over many cells is approximately the number of cells, thus the sum takes the mass
+        # of each cell as the weight
         particlemass_on_mtot, normfactor = dfpartcontrib_thiscell.select(
             (pl.col("frac_of_cellmass") * pl.col("cellmass_on_mtot")).sum(),
             pl.col("cellmass_on_mtot").filter(pl.col("modelgridindex").is_first_distinct()).sum(),
@@ -708,7 +709,8 @@ def get_dfcontribsparticledata(
 def get_species_names(species: Sequence[str]) -> list[str]:
     """Return each name of an element or a nuclide with the symbol that ARTIS uses, e.g. Sr89 for sr89.
 
-    The estimators name a nuclide e.g. nniso_Sr89, thus a name in lower case found no ARTIS data.
+    The estimators name a nuclide with this symbol, e.g. nniso_Sr89. Thus a name in lower case, e.g. sr89, gives no
+    ARTIS data.
     """
     names: list[str] = []
     for name in species:
