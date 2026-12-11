@@ -2191,7 +2191,7 @@ def get_figure_summary_table(figuredata: "LineFigureData | ImageFigureData", arg
 
 
 def get_zero_start_query(xvariable: str, estimators: pl.LazyFrame, args: argparse.Namespace) -> pl.LazyFrame | None:
-    """Return a query of the x value where a line that goes to zero starts, or None for a plot with no such line.
+    """Return a query of the first x of a line that goes to zero, or None for a plot with no such line.
 
     The value of the inner cell holds down to zero velocity, thus a velocity line of that cell goes to zero. The inner
     cell has vel_r_min = 0, and a 2D or a 3D model has no vel_r_min. Thus there the lowest x value of the plot gives
