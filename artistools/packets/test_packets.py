@@ -1659,6 +1659,62 @@ def test_filterpackets_keeps_a_file_with_no_escaped_rpkt(tmp_path: Path, capsys:
     assert f"{packetsfile}: no escaped r-packets, thus the filter keeps the file" in capsys.readouterr().out
 
 
+def copy_artisoptions(modelpath: Path) -> None:
+    """Copy the artisoptions.h of the 3D test model, which gives MPKTS, the packet count of each packets file."""
+    (modelpath / "artisoptions.h").write_bytes(
+        (at.get_path("testdata") / "test-classicmode_3d" / "artisoptions.h").read_bytes()
+    )
+
+
+@pytest.mark.parametrize("cut", ["inside_last_value", "at_line_end"])
+def test_filterpackets_changes_no_file_of_a_model_with_a_cut_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], cut: str
+) -> None:
+    """A cut packets file can have a complete copy of its rank, and the filter removes such copies and the caches.
+
+    A cut inside the last value keeps each value of the last line, but not the line end. A cut at a line end keeps
+    fewer packets than MPKTS of artisoptions.h.
+    """
+    import gzip
+
+    modelpath = make_filterpackets_model(tmp_path)
+    packetsfolder = modelpath / "packets"
+    packetsfile = packetsfolder / "packets00_0001.out"
+    completetext = packetsfile.read_bytes()
+    if cut == "inside_last_value":
+        packetsfile.write_bytes(completetext.removesuffix(b"\n"))
+    else:
+        copy_artisoptions(modelpath)
+        packetsfile.write_bytes(b"".join(completetext.splitlines(keepends=True)[:-100]))
+    with gzip.open(packetsfolder / "packets00_0001.out.gz", mode="wb") as fgzip:
+        fgzip.write(completetext)
+    at.packets.core.get_packets_rankbatch_parquetpath(modelpath, (0, 1), 0, virtual=False).write_bytes(b"cache")
+    contents_before = {path.name: path.read_bytes() for path in packetsfolder.iterdir()}
+
+    at.packets.filterpackets.main(argsraw=[str(modelpath), "-f"])
+
+    assert {path.name: path.read_bytes() for path in packetsfolder.iterdir()} == contents_before
+    assert f"The filter changes no file of {modelpath}, because a packets file is not complete" in " ".join(
+        capsys.readouterr().err.split()
+    )
+
+
+def test_filterpackets_changes_no_filtered_file(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """A filtered file holds fewer packets than MPKTS of artisoptions.h, but it is complete."""
+    modelpath = make_filterpackets_model(tmp_path)
+    copy_artisoptions(modelpath)
+    at.packets.filterpackets.main(argsraw=[str(modelpath), "-f"])
+    contents_filtered = {path.name: path.read_bytes() for path in (modelpath / "packets").iterdir()}
+    capsys.readouterr()
+
+    at.packets.filterpackets.main(argsraw=[str(modelpath), "-f"])
+
+    assert {path.name: path.read_bytes() for path in (modelpath / "packets").iterdir()} == contents_filtered
+    captured = capsys.readouterr()
+    assert "The filter changes none of the 2 packets files" in captured.out
+    assert "not complete" not in captured.err
+
+
 @pytest.mark.benchmark
 def test_plotspherical(tmp_path: Path) -> None:
     at.packets.plotspherical.main(argsraw=[], modelpath=modelpath, outputfile=tmp_path)
