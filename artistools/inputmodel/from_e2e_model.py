@@ -620,7 +620,7 @@ def get_grid(
     test = np.where(test > -1, test, 0.0)
     print("(X-1)_max over 2D grid    :", np.amax(np.where(test > -1, abs(test), 0.0)))
 
-    # the contribution of each trajectory to each interpolated grid cell that holds mass
+    # the contribution of each tracer to each cell that holds mass
     contribcell = np.concatenate(contribcells)
     cellhasmass = np.ravel(dmgrid > (1e-100 * mtot))[contribcell]
     contribcell = contribcell[cellhasmass]
@@ -996,21 +996,21 @@ def get_dyn_mass_scaling(
 ) -> float:
     """Return the density factor of the scaled cells that gives the model the total mass before the replacement.
 
-    The other cells keep their density. Thus the command stops if the scaled cells hold no mass, or if the other cells
-    hold more than the total mass before the replacement, because a density cannot be negative.
+    The other cells keep their density. The command stops if the scaled cells hold no mass. It also stops if the other
+    cells hold more than the total mass before the replacement, because a density cannot be negative.
     """
     if not mass_scaled_msun > 0.0:
         exit_with_error(
-            f"The {scaledcells} hold no mass, thus no factor of their density gives the model the mass"
-            f" {mass_before_msun:.4g} Msun of the model before the replacement",
+            f"The {scaledcells} hold no mass. Thus no factor of their density gives the model its mass of"
+            f" {mass_before_msun:.4g} Msun before the replacement",
             helptext,
         )
     mass_other_msun = mass_after_msun - mass_scaled_msun
     if mass_other_msun > mass_before_msun:
         exit_with_error(
-            f"The cells other than the {scaledcells} hold {mass_other_msun:.4g} Msun, which is more than the mass"
-            f" {mass_before_msun:.4g} Msun of the model before the replacement. Thus only a negative density of the"
-            f" {scaledcells} gives that mass",
+            f"The cells other than the {scaledcells} hold {mass_other_msun:.4g} Msun. The model held only"
+            f" {mass_before_msun:.4g} Msun before the replacement. Thus only a negative density of the {scaledcells}"
+            " gives that mass",
             helptext,
         )
     return (mass_before_msun - mass_other_msun) / mass_scaled_msun
@@ -1209,8 +1209,8 @@ def map_to_artis(
             )
             dfmodel = dfmodel.with_columns([dfweights.get_column(col) for col in dfweights.columns])
 
-            # interpolate q and Ye and threshold small values. A zero is a real value, thus a column that the model of
-            # --replacedyn does not hold goes from the output, as in align_composition_columns
+            # interpolate q and Ye and threshold small values. A zero is a real value, thus the output keeps q or Ye
+            # only if the model of --replacedyn holds it, as in align_composition_columns
             mixedcols = [col for col in ("q", "Ye") if col in dyn_model.columns]
             for col in ("q", "Ye"):
                 if col not in mixedcols:
@@ -1756,8 +1756,8 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         nargs="+",
         help=(
             "Apply density perturbations to the 3D model. Give the mode and its parameters as separate values:"
-            " sinusoidal A d (A is the relative amplitude, and the period is 2d with d in units of c), or random A"
-            " (A is the maximum relative change)"
+            " sinusoidal A d, or random A. For sinusoidal, A is the relative amplitude, and the period is 2d, with d"
+            " in units of c. For random, A is the maximum relative change"
         ),
     )
 
@@ -1796,11 +1796,12 @@ def resolve_grid_arguments(args: argparse.Namespace) -> None:
 
 
 def stop_at_options_with_no_effect(args: argparse.Namespace) -> None:
-    """Stop for an option that the other options make inactive, because the model is then not the requested model.
+    """Stop for an option that the other options make inactive.
 
-    map_to_artis applies the options of --replacedyn to a cartesian3d grid only. It scales the mass for
-    --globaldynscale or -localdynscale only if it replaces the cells, and for -interpolrescale only with --interpolate.
-    merge_neighbour_cells merges the cells of a cylindrical2d grid only.
+    Such an option gives a model that is different from the requested model. map_to_artis applies the options of
+    --replacedyn to a cartesian3d grid only. It scales the mass for --globaldynscale or -localdynscale only if it
+    replaces the cells, and for -interpolrescale only with --interpolate. merge_neighbour_cells merges the cells of a
+    cylindrical2d grid only.
     """
     replacesdynamicalejecta = args.coordinates == "cartesian3d" and bool(args.replacedyn)
     replacesnotinterpolates = "--replacedyn and --coordinates cartesian3d, without --interpolate"

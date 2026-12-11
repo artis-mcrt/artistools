@@ -614,9 +614,9 @@ def test_downsampled_snapshot_keeps_the_total_mass() -> None:
 def test_lower_corner_sample_makes_the_grid_of_an_older_version_again(tmp_path: Path, trajectory_copy: Path) -> None:
     """The option --sample_cell_lower_corner of maptogrid gives the grid files of the older version.
 
-    The expected checksums of the grid files are those that the test of the SPH particles expected before the kernel
-    took the centre of each cell. A user can thus make a historical grid again from the same particles. The model is
-    not the historical model, because the geometric length unit changed from 1.478 km to G Msun / c^2.
+    The test of the SPH particles expected these checksums of the grid files before the kernel took the centre of each
+    cell. A user can thus make a historical grid again from the same particles. The model is not the historical model,
+    because the geometric length unit changed from 1.478 km to G Msun / c^2.
     """
     gridfolderpath = tmp_path / "kilonova"
     shutil.copytree(

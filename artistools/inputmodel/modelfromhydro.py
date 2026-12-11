@@ -53,8 +53,8 @@ def read_ejectasnapshot(
 ) -> pl.DataFrame:
     """Read an SPH ejecta snapshot.
 
-    A downsamplefactor N keeps a random sample of 1/N of the particles. The particles of the sample get the mass of
-    the full snapshot.
+    A downsamplefactor N keeps a random sample of 1/N of the particles. The command scales the masses of the particles
+    of the sample to the total mass of the snapshot.
     """
     column_names = [
         "id",
