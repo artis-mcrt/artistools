@@ -1627,23 +1627,18 @@ def read_rank_outputfiles(
     # A folder with complete rows of the pair comes before a folder whose rows can be partial
     if len(filepathsofeachfolder) > 1:
         completetimesteps = get_complete_timesteps_of_folders(heldtimesteps_of_folder, holdspacketevents)
-        dfcomplete = pl.DataFrame(
-            [
-                (folderindex, timestep, True)
-                for folderindex, folderpath in enumerate(folders_with_text)
-                for timestep in completetimesteps.get(folderpath, ())
-            ],
-            schema={"folderindex": pl.Int32, "timestep": pl.Int64, "iscomplete": pl.Boolean},
-            orient="row",
+        # one integer for each pair of a folder and a timestep, because a join would copy all the rows. A model has far
+        # fewer than 2**32 timesteps
+        pairkey = pl.col("folderindex").cast(pl.Int64) * 2**32 + pl.col("timestep")
+        completepairkeys = [
+            folderindex * 2**32 + timestep
+            for folderindex, folderpath in enumerate(folders_with_text)
+            for timestep in completetimesteps.get(folderpath, ())
+        ]
+        folderorder = pl.col("folderindex") + pl.when(pairkey.is_in(completepairkeys)).then(0).otherwise(
+            len(folders_with_text)
         )
-        folderorder = pl.col("folderindex") + pl.when(pl.col("iscomplete")).then(0).otherwise(len(folders_with_text))
-        dfout = (
-            dfout
-            .join(dfcomplete, on=["folderindex", "timestep"], how="left", maintain_order="left")
-            .with_columns(pl.col("iscomplete").fill_null(value=False))
-            .filter(folderorder == folderorder.min().over(["timestep", "modelgridindex"]))
-            .drop("iscomplete")
-        )
+        dfout = dfout.filter(folderorder == folderorder.min().over(["timestep", "modelgridindex"]))
 
     return dfout.drop("folderindex")
 
