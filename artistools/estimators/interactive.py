@@ -844,14 +844,17 @@ class EstimatorViewer:
             return []
         return ["--timestep", str(values.first) if values.first == values.last else f"{values.first}-{values.last}"]
 
-    def get_plot_tokens(self, values: ControlValues | None = None, modeltoken: str | None = None) -> list[str]:
+    def get_plot_tokens(
+        self, values: ControlValues | None = None, modeltoken: str | None = None, *, givex: bool = False
+    ) -> list[str]:
         """Return the plotestimators arguments of the values, or of the current values if the caller gives none.
 
         The first subplot comes before the folder, e.g. "Te TR mymodel", and each other subplot follows --plot at the
         end. A --plot takes each word up to the next flag, thus nothing can follow the last --plot. The command gives
         each subplot also when the subplots are the default of plotestimators. The command then states the plot in
         full, and a later change of the default does not change it. modeltoken replaces the folder of the command,
-        e.g. the full path of the working folder for the next start.
+        e.g. the full path of the working folder for the next start. With givex, the command gives -x also when -x
+        has the default value.
         """
         if values is None:
             values = self.values
@@ -863,7 +866,7 @@ class EstimatorViewer:
         tokens = [*(subplots[0] if firstpositional else ()), *([modeltoken] if modeltoken else [])]
         timetokens = self.get_time_tokens(values)
         tokens += timetokens
-        if values.x != self.get_default_xvariable(values.otheroptions, timegiven=bool(timetokens)):
+        if givex or values.x != self.get_default_xvariable(values.otheroptions, timegiven=bool(timetokens)):
             tokens += ["-x", values.x]
         if values.cells:
             tokens += get_option_tokens("--cell", values.cells)
@@ -886,6 +889,17 @@ class EstimatorViewer:
         for subplot in subplots[1:] if firstpositional else subplots:
             tokens += ["--plot", *subplot]
         return tokens
+
+    def get_session_tokens(self) -> list[str]:
+        """Return the command that opens the window again at the next start.
+
+        A command with no folder reads the working folder, and the next start can be in a different folder. The
+        folder takes the place of the folder of the command, because a folder after an empty -plot removes that -plot.
+        """
+        # a window for a command with no time and no cell starts with a snapshot, thus a plot against time over all
+        # the timesteps gives its -x
+        givex = is_evolution(self.values) and not self.get_time_tokens(self.values)
+        return self.get_plot_tokens(modeltoken=self.modeltoken or str(Path.cwd()), givex=givex)
 
     def get_command(self) -> str:
         """Return the command that draws the plot of the values."""
@@ -1993,12 +2007,6 @@ def open_window(
     )
     set_drop_handler(window, on_drop)
 
-    # the window keeps its command at a quit, and the next start opens the window again
-    def get_session_tokens() -> list[str]:
-        # a command with no folder reads the working folder, and the next start can be in a different folder. The
-        # folder takes the place of the folder of the command, because a folder after an empty -plot removes that -plot
-        return viewer.get_plot_tokens(modeltoken=viewer.modeltoken or str(Path.cwd()))
-
     timeslider.valueChanged.connect(on_time)
     widthslider.valueChanged.connect(on_width)
     widthedit.editingFinished.connect(on_widthedit)
@@ -2060,7 +2068,7 @@ def open_window(
     )
 
     finish_viewer_window(
-        viewerwindow, windows, viewer, queue, get_session_tokens, on_closed, viewer.get_fitted_figwidthscale
+        viewerwindow, windows, viewer, queue, viewer.get_session_tokens, on_closed, viewer.get_fitted_figwidthscale
     )
     show_values()
     return None

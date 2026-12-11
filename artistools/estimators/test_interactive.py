@@ -574,6 +574,23 @@ def test_interactive_session_keeps_an_empty_last_subplot(
     assert make_viewer("estimators", [*tokens, "--interactive"]).values.subplots == subplots
 
 
+def test_interactive_session_keeps_a_plot_against_time_over_all_the_timesteps(
+    make_viewer: Callable[[str, list[str]], interactive.EstimatorViewer], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The next start opens a plot against time over all the timesteps again, also from the working folder.
+
+    The command of such a plot gives no time and no -x. A window for such a command starts with a snapshot, thus the
+    next start showed a snapshot against the velocity.
+    """
+    monkeypatch.chdir(modelpath_classic_3d)
+    viewer = make_viewer("estimators", ["Te", "-t", "5", "--interactive"])
+    assert apply_values(viewer, viewer.set_xvariable(viewer.values, "time")) is None
+    assert viewer.get_plot_tokens() == ["Te"]
+    again = make_viewer("estimators", [*viewer.get_session_tokens(), "--interactive"])
+    assert again.values == viewer.values
+    assert again.get_plot_tokens() == ["Te", str(Path.cwd())]
+
+
 def test_interactive_leaves_out_an_expression_subplot(
     make_viewer: Callable[[str, list[str]], interactive.EstimatorViewer],
 ) -> None:
