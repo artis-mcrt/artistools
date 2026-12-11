@@ -236,6 +236,14 @@ def plot_slice_modelcolumn(
         vmin = math.log10(colorbarmin) if args.logcolorscale else colorbarmin
     if colorbarmax is not None:
         vmax = math.log10(colorbarmax) if args.logcolorscale else colorbarmax
+    # a limit from a flag replaces one default limit, and it can then be on the wrong side of the other default
+    if vmin is not None and vmax is not None and vmin >= vmax:
+        scaletext = "log10 of the value" if args.logcolorscale else "the value"
+        msg = (
+            f"The colour bar of {colname} has the minimum {vmin:g} and the maximum {vmax:g} ({scaletext}). The minimum"
+            " must be less than the maximum. Give both -colorbarmin and -colorbarmax for each plotvar"
+        )
+        raise ValueError(msg)
 
     im = ax.imshow(
         valuegrid,
@@ -460,7 +468,7 @@ def get_3d_tables(
 ) -> dict[str, pl.DataFrame]:
     """Return the values of the cells that the isosurfaces come from, and the value of each isosurface.
 
-    The pyvista mesh has one point at the lower corner of each cell. The velocities use c or km/s, as -velocityunitplot
+    The pyvista mesh has one point at the centre of each cell. The velocities use c or km/s, as -velocityunitplot
     selects.
     The axes of `values` have the order (x, y, z).
     """
@@ -468,9 +476,9 @@ def get_3d_tables(
     unitsuffix = {"c": "on_c", "kmps": "kmps"}[velocityunitplot]
     return {
         "": pl.DataFrame({
-            f"vel_x_min_{unitsuffix}": x.ravel(order="F"),
-            f"vel_y_min_{unitsuffix}": y.ravel(order="F"),
-            f"vel_z_min_{unitsuffix}": z.ravel(order="F"),
+            f"vel_x_mid_{unitsuffix}": x.ravel(order="F"),
+            f"vel_y_mid_{unitsuffix}": y.ravel(order="F"),
+            f"vel_z_mid_{unitsuffix}": z.ravel(order="F"),
             valuename: values.ravel(order="F"),
         }),
         "_isosurfaces": pl.DataFrame({f"{valuename}_of_isosurface": surfacelevels}),
@@ -515,7 +523,9 @@ def make_3d_plot(modelpath: Path, args: argparse.Namespace) -> None:
     vmax /= {"c": C_cm_per_s, "kmps": km_to_cm}[args.velocityunitplot]
     # cells are ordered with x varying fastest, i.e. Fortran order on (nx, ny, nz)
     surfacecolorscale = surfacearr.reshape((grid, grid, grid), order="F")
-    xgrid = -vmax + 2 * np.arange(grid) * vmax / grid
+    # the value of a cell is at the centre of the cell. A contour goes between the points of the mesh, thus a point at
+    # the lower corner moved each surface by half a cell
+    xgrid = -vmax + 2 * (np.arange(grid) + 0.5) * vmax / grid
 
     # the first axis of the data is x, thus the grid needs matrix indexing and not the default xy indexing
     x, y, z = np.meshgrid(xgrid, xgrid, xgrid, indexing="ij")
@@ -534,6 +544,7 @@ def make_3d_plot(modelpath: Path, args: argparse.Namespace) -> None:
         surfacepositions = args.surfaces3d  # expects an array of surface positions
 
     surf = mesh.contour(surfacepositions, scalars=coloursurfaceby)  # create isosurfaces
+    outfilename = resolve_outputfile(args.outputfile, "3Dplot.png") if args.outputfile else modelpath / "3Dplot.png"
     if getattr(args, "print_data", False) or getattr(args, "write_data", False):
         output_data(
             args,
@@ -544,7 +555,7 @@ def make_3d_plot(modelpath: Path, args: argparse.Namespace) -> None:
                 get_levels_with_surface(surf, coloursurfaceby, surfacepositions),
                 args.velocityunitplot,
             ),
-            modelpath / "3Dplot.png",
+            outfilename,
         )
 
     sargs = {
@@ -583,7 +594,7 @@ def make_3d_plot(modelpath: Path, args: argparse.Namespace) -> None:
     assert plotter.camera is not None
     plotter.camera.azimuth = 45.0
     plotter.camera.elevation = 10.0
-    plotter.show(screenshot=modelpath / "3Dplot.png", auto_close=False)
+    plotter.show(screenshot=outfilename, auto_close=False)
 
 
 def addargs(parser: argparse.ArgumentParser) -> None:
@@ -601,7 +612,9 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     # the default is None, thus resolve_positional_modelpath sees a -modelpath that the user gave
     addarg_modelpath(parser)
 
-    addarg_output(parser, kind="file", helptext="Filename for PDF file")
+    addarg_output(
+        parser, kind="file", helptext="The output file: a PDF file, or an image file such as a PNG file with --plot3d"
+    )
 
     parser.add_argument("--logcolorscale", action="store_true", help="Use log scale for colour map")
 
