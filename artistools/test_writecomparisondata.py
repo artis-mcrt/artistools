@@ -121,7 +121,7 @@ def test_write_lbol_edep_ntimes_matches_rows(tmp_path: Path) -> None:
 
 
 def test_write_spectra_leaves_out_a_timestep_with_no_spectrum(tmp_path: Path) -> None:
-    """The spec.out of a stopped run lacks the newest timestep of its estimators, thus the file leaves that time out.
+    """The spec.out of a stopped run lacks the last timestep of its estimators, thus the output leaves it out.
 
     The index of that timestep gave an IndexError after the open of the file, thus a cut file replaced a complete one.
     """

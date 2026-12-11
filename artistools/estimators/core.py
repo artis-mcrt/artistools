@@ -715,8 +715,9 @@ def allranks_text_is_older_than_a_batch_cache(folderpath: Path | str, textsource
     """Return True when the estimator file of all ranks is older than the text of a cache of a batch.
 
     An earlier artistools version made the caches of the batches from the files of the ranks. A user can later remove
-    these files and keep an older file of all ranks, e.g. a file that the script of ARTIS combined while the job still
-    ran. A conversion of that file would remove the caches of the batches and keep fewer timesteps, thus they stay.
+    these files and keep an older file of all ranks. An example is a file that the script of ARTIS combined while the
+    job still ran. A conversion of that file removes the caches of the batches and keeps fewer timesteps. Thus the
+    caches of the batches stay in use.
     """
     if get_allranks_parquetpath(folderpath).is_file():
         return False
@@ -1020,6 +1021,7 @@ def drop_incomplete_last_timesteps(
     Each timestep holds a row for each cell that holds matter. A job that stopped during the write of a timestep leaves
     that timestep with the cells of some ranks only. The next job writes the timestep again after the restart, thus the
     reader loses no data. A file of a rank that is shorter than the others leaves more than one such timestep.
+
     nonempty_cellcounts gives the count of cells that hold matter for each rank. The sum is the same for each number of
     ranks, thus it also finds an incomplete timestep in a job of only one timestep. Without these counts, the other
     timesteps of the job give the count.

@@ -54,12 +54,12 @@ CLASSIC_RATE_NAMES = (
 
 
 def get_classic_row_layouts(nions: int) -> dict[int, tuple[bool, bool]]:
-    """Return whether a row holds the rates and the energy deposition, for each length of a row of the classic code.
+    """Return whether a row of the classic code holds the rates and the energy deposition, for each count of numbers.
 
     nions is the count of ions of all the elements. A row starts with the cell index, TR, Te, W, TJ, and grey_depth,
     then one population for each ion. A build without FORCE_LTE then writes corrphotoionrenorm and gammaestimator for
     each ion, and the eight rates. The last number is energy_deposition, which the code wrote from 2012-08-01. The
-    source is update_grid.c of the branch classic of ARTIS, and of commit e730e7cf for the earlier format.
+    source is update_grid.c of the classic branch of ARTIS, and of commit e730e7cf for the earlier format.
     """
     return {
         15 + 3 * nions: (True, True),
@@ -171,7 +171,8 @@ def read_classic_estimators_cached(modelpath: Path) -> dict[tuple[int, int], t.A
     atomic_composition = get_ionstages_from_outputfile(modelpath)
     modelgridindex_of_classic_index = get_modelgridindex_of_classic_index(modelpath)
     rowlayouts = get_classic_row_layouts(sum(len(ion_stages) for ion_stages in atomic_composition.values()))
-    # one build writes all the files of a model, thus the first row that has a known length sets the length of each row
+    # one build writes all the files of a model, thus the first row with a known count of numbers sets the count of
+    # each row
     rowlength: int | None = None
 
     def get_rowlength_text() -> str:
@@ -193,9 +194,9 @@ def read_classic_estimators_cached(modelpath: Path) -> dict[tuple[int, int], t.A
             timestep = 0
         with zopen(estfilepath) as estfile:
             previousclassicindex = -1
-            # the line number and the length of a row with a different length or with no line break. sn3d writes each
-            # line at once, and it ends each row with a line break. Thus only the last row of a file can be cut, and a
-            # row that is cut in its last number has the same length
+            # the line number and the count of numbers of a row with a different count or with no line break. sn3d
+            # writes each row at once, and it ends each row with a line break. Thus a stopped job can cut only the last
+            # row of a file. A cut in the last number keeps the count of numbers
             cutrow: tuple[int, int] | None = None
             for linenumber, line in enumerate(estfile, start=1):
                 row = line.split()
@@ -205,7 +206,8 @@ def read_classic_estimators_cached(modelpath: Path) -> dict[tuple[int, int], t.A
 
                 if cutrow is not None:
                     msg = (
-                        f"{estfilepath} line {cutrow[0]} has {cutrow[1]} numbers, and a different row comes after it."
+                        f"{estfilepath}: the row at line {cutrow[0]} has {cutrow[1]} numbers, and another row comes"
+                        " after it."
                         f" A row of this model has {get_rowlength_text()} numbers, thus the format of the file is"
                         " unknown"
                     )
@@ -264,14 +266,14 @@ def read_classic_estimators_cached(modelpath: Path) -> dict[tuple[int, int], t.A
                     if previousfirst == thisfirst or timestep < laterfirst:
                         msg = (
                             f"{estfilepath.parent} and {previousfolder} both give timestep {timestep} of cell "
-                            f"{modelgridindex}. A restarted job repeats only the timesteps from its first timestep, "
-                            "thus the logs of these folders give first timesteps that do not agree with their "
-                            "estimator files"
+                            f"{modelgridindex}. A restarted job repeats only its first timestep and the later "
+                            "timesteps. Thus the logs of these folders give first timesteps that do not agree with "
+                            "their estimator files"
                         )
                         raise ValueError(msg)
-                    # sn3d moves the restart point after the update of the grid, thus a job that stopped during that
-                    # update leaves rows of a later timestep too. The later job continues from its own packets, thus
-                    # its rows of the later timesteps stay. The earlier job keeps its row of the first timestep
+                    # sn3d moves the restart point when the update of the grid ends, thus a job that stopped during
+                    # that update leaves rows of a later timestep too. The later job continues from its own packets,
+                    # thus its rows of the later timesteps stay. The earlier job keeps its row of the first timestep
                     if (thisfirst == laterfirst) == (timestep == laterfirst):
                         continue
 
@@ -301,9 +303,9 @@ def read_classic_estimators_cached(modelpath: Path) -> dict[tuple[int, int], t.A
 
             if cutrow is not None:
                 print_warning(
-                    f"{estfilepath} line {cutrow[0]} is not complete. It has {cutrow[1]} numbers, and a row of this"
-                    f" model has {get_rowlength_text()} numbers and a line break. The job stopped during the write of"
-                    " this last row, thus the reader skips it."
+                    f"{estfilepath}: the last row (line {cutrow[0]}) is incomplete. It has {cutrow[1]} numbers, and a"
+                    f" row of this model has {get_rowlength_text()} numbers and a line break. The job stopped during"
+                    " the write of this row, thus the reader skips it."
                 )
 
     return estimators

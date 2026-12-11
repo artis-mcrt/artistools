@@ -607,11 +607,12 @@ def get_geometry_description(tokens: "Sequence[str]", modelmeta: "Mapping[str, t
 def get_session_tokens(viewer: "EstimatorViewer") -> list[str]:
     """Return the command that opens the window again at the next start.
 
-    A command with no folder reads the working folder, and the next start can be in a different folder. The
-    folder takes the place of the folder of the command, because a folder after an empty -plot removes that -plot.
+    A command with no folder reads the working folder, and the next start can be in a different folder. The full path
+    of the working folder takes the place of the folder in the command. The path cannot go at the end, because a
+    folder after an empty -plot removes that -plot.
     """
-    # a window for a command with no time and no cell starts with a snapshot, thus a plot against time over all
-    # the timesteps gives its -x
+    # a window for a command with no time and no cell starts with a snapshot. Thus the command of a plot against time
+    # over all the timesteps gives -x
     givex = is_evolution(viewer.values) and not viewer.get_time_tokens(viewer.values)
     return viewer.get_plot_tokens(modeltoken=viewer.modeltoken or str(Path.cwd()), givex=givex)
 

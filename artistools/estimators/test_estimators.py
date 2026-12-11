@@ -5559,9 +5559,9 @@ def test_classic_restart_after_a_stop_in_the_update_of_the_grid(
 ) -> None:
     """A job that stopped during the update of the grid leaves rows of a timestep after the restart point.
 
-    sn3d moves the restart point after the update of the grid. Thus the later job writes timesteps 1 and 2 again, and
-    the reader stopped with a ValueError for timestep 2. The later job continues from its own packets, thus its rows of
-    timestep 2 stay.
+    sn3d moves the restart point when the update of the grid ends. Thus the later job writes timesteps 1 and 2 again,
+    and the reader stopped with a ValueError for timestep 2. The later job continues from its own packets, thus its
+    rows of timestep 2 stay.
     """
     from artistools.estimators.estimators_classic import read_classic_estimators
 
