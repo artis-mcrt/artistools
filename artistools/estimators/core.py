@@ -927,8 +927,8 @@ def sort_timestep_parts(timestepparts: TimestepParts, schema: pl.Schema) -> None
 def get_parts_schema(timestepparts: TimestepParts) -> pl.Schema:
     """Return the columns of all the parts of a conversion, in the order of the cache.
 
-    The conversion takes the schema before it drops an incomplete last timestep. A column that only that timestep writes
-    then stays in the cache with zeros, as a column that only some cells write does.
+    The conversion takes the schema before it drops the incomplete last timesteps. A column that only those timesteps
+    write then stays in the cache with zeros, as a column that only some cells write does.
     """
     columntypes: dict[str, pl.DataType] = {"timestep": pl.Int32(), "modelgridindex": pl.Int32()}
     for parts in timestepparts.values():

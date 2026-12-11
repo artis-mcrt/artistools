@@ -193,8 +193,9 @@ def read_classic_estimators_cached(modelpath: Path) -> dict[tuple[int, int], t.A
             timestep = 0
         with zopen(estfilepath) as estfile:
             previousclassicindex = -1
-            # the line number and the length of a row that has a different length. Only the last row of a file can be
-            # cut, because sn3d writes each line at once
+            # the line number and the length of a row with a different length or with no line break. sn3d writes each
+            # line at once, and it ends each row with a line break. Thus only the last row of a file can be cut, and a
+            # row that is cut in its last number has the same length
             cutrow: tuple[int, int] | None = None
             for linenumber, line in enumerate(estfile, start=1):
                 row = line.split()
@@ -223,9 +224,10 @@ def read_classic_estimators_cached(modelpath: Path) -> dict[tuple[int, int], t.A
                     )
                     raise ValueError(msg)
 
-                if rowlength is None and len(row) in rowlayouts:
+                hasbreak = line.endswith("\n")
+                if rowlength is None and len(row) in rowlayouts and hasbreak:
                     rowlength = len(row)
-                if rowlength is None or len(row) != rowlength:
+                if rowlength is None or len(row) != rowlength or not hasbreak:
                     cutrow = (linenumber, len(row))
                     continue
 
@@ -299,9 +301,9 @@ def read_classic_estimators_cached(modelpath: Path) -> dict[tuple[int, int], t.A
 
             if cutrow is not None:
                 print_warning(
-                    f"{estfilepath} line {cutrow[0]} has {cutrow[1]} numbers, but a row of this model has"
-                    f" {get_rowlength_text()}. The job stopped during the write of this last row, thus the reader"
-                    " skips it."
+                    f"{estfilepath} line {cutrow[0]} is not complete. It has {cutrow[1]} numbers, and a row of this"
+                    f" model has {get_rowlength_text()} numbers and a line break. The job stopped during the write of"
+                    " this last row, thus the reader skips it."
                 )
 
     return estimators

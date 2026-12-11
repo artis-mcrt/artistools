@@ -2967,15 +2967,21 @@ def test_classic_estimators_read_a_real_model() -> None:
     assert "nntot" not in firstcell
 
 
-def copy_classic_1d_model(folder: Path, edit_rows: Callable[[list[list[str]]], list[list[str]]]) -> Path:
-    """Copy the classic 1D model to a folder, and give each estimator file the rows that edit_rows returns."""
+def copy_classic_1d_model(
+    folder: Path, edit_rows: Callable[[list[list[str]]], list[list[str]]], *, lastbreak: bool = True
+) -> Path:
+    """Copy the classic 1D model to a folder, and give each estimator file the rows that edit_rows returns.
+
+    lastbreak=False writes no line break after the last row.
+    """
     import shutil
 
     shutil.copytree(CLASSIC1DPATH, folder)
     for estimfile in sorted(folder.glob("*/estimators_????.out.zst")):
         with at.zopen(estimfile) as fin:
             rows = [line.split() for line in fin if line.split()]
-        estimfile.with_suffix("").write_text("".join(" ".join(row) + "\n" for row in edit_rows(rows)))
+        text = "".join(" ".join(row) + "\n" for row in edit_rows(rows))
+        estimfile.with_suffix("").write_text(text if lastbreak else text.removesuffix("\n"))
         estimfile.unlink()
     return folder
 
@@ -3021,6 +3027,12 @@ def test_classic_cut_last_row_is_left_out(tmp_path: Path, capsys: pytest.Capture
     assert estimators is not None
     assert estimators == {key: value for key, value in fullestimators.items() if key[0] != lasttimestep}
     assert "the reader skips it" in capsys.readouterr().err
+
+    # a cut inside the last number keeps the count of the numbers, and the row then has no line break
+    nobreakmodel = copy_classic_1d_model(
+        tmp_path / "nobreak", lambda rows: [*rows[:-1], [*rows[-1][:-1], rows[-1][-1][:2]]], lastbreak=False
+    )
+    assert read_classic_estimators(nobreakmodel) == estimators
 
     # a row of a different length before the last row shows an unknown format
     badmodel = copy_classic_1d_model(tmp_path / "bad", lambda rows: [rows[0][:-2], *rows[1:]])
