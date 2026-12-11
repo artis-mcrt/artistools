@@ -526,7 +526,7 @@ def get_evaluated_expression_problem(
     result = results[0]
     if result.width != 1:
         # a pattern such as ^heating_.*$ also matches the ratio heating_heating_dep/total_dep and the column of each
-        # ion, thus the example names the columns of the heating rates
+        # ion. Thus the example names the columns of the heating rates
         hint = (
             "Give one plot item for each column, e.g. =Te and =TR, or join the columns, e.g."
             ' pl.sum_horizontal(pl.col("heating_dep", "heating_coll", "heating_bf", "heating_ff"))'

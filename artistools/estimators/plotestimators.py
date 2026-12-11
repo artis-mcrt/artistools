@@ -457,28 +457,16 @@ def xvalue_count_fits_bins_of_largest_interval(xvaluelist: Sequence[float], xdel
 
 
 def get_line_ends(figuredata: "LineFigureData", args: argparse.Namespace) -> tuple[float | None, float | None]:
-    """Return the first x of a line that starts from zero or None, and the width of each x bin or None.
+    """Return the first x of a line that goes to zero, and the width of each x bin. Each value can be None.
 
-    A velocity line of the inner cell goes to zero. The first x is the lowest first point of the lines of the figure.
-    A line that starts above it has no value in the inner cells, thus it does not go to zero. With --logscalex, the
-    width is in ln(x), and no line starts from zero, because a log axis does not show zero.
+    get_zero_start_query gives the first x. With --logscalex, the width is in ln(x).
     """
-    xvariable = args.x
     logscalex = getattr(args, "logscalex", False)
-    zerostartx = None
-    if not logscalex and (xvariable.startswith("velocity") or xvariable == "beta"):
-        firstxvalues = [
-            series.dflinepoints.get_column("xvalue_binned")[0]
-            for seriesdatas, _ in figuredata.subplots
-            for series in seriesdatas
-            if series.dflinepoints is not None and not series.dflinepoints.is_empty()
-        ]
-        zerostartx = min(firstxvalues, default=None)
     # get_xlist divides the range of the x axis into the bins
     xlow, xhigh = figuredata.xlimits
     if not args.xbins or xlow is None or xhigh is None:
-        return zerostartx, None
-    return zerostartx, (math.log(xhigh) - math.log(xlow) if logscalex else xhigh - xlow) / args.xbins
+        return figuredata.zerostartx, None
+    return figuredata.zerostartx, (math.log(xhigh) - math.log(xlow) if logscalex else xhigh - xlow) / args.xbins
 
 
 def draw_series(
@@ -889,7 +877,7 @@ def get_average_excitation_plans(
     """Return the series of the mean excitation energy of each requested ion, weighted by the level populations.
 
     temperaturecolumn is the column of T_exc that get_averageexcitation_temperature_column gives. The ions take the
-    styles of an ion series, see get_ion_series_style.
+    styles of an ion series. get_ion_series_style gives these styles.
     """
     settings["ylabel"] = "Average excitation energy [eV]"
 
@@ -1022,7 +1010,7 @@ def get_levelpop_plans(
         else np.ones(len(arr_tdelta))
     )
 
-    # this series draws one point for each cell, thus the horizontal axis must give one value for
+    # this series gives one value for each cell, thus the horizontal axis must give one value for
     # each cell. A time axis gives one value for each timestep instead. The bin of a cell and its edges for
     # --histogram come from the x value
     dfxofmgi = (
@@ -1046,7 +1034,7 @@ def get_levelpop_plans(
         "tdelta": [float(arr_tdelta[timestep]) for timestep in timestepslist],
     })
     # the row of a cell in the model data has the index of the cell. dN/dv takes the number in the cell for each unit
-    # of the width in velocity of the shell. The mean of the cells of a bin then takes the width as the weight, thus it
+    # of the width in velocity of the shell. The mean of the cells of a bin then takes the width as the weight. Thus it
     # gives the number in the bin for each unit of velocity. The mean of a number density takes the volume
     dfmodelcells = modeldata.with_row_index("modelgridindex").with_columns(pl.col("modelgridindex").cast(pl.Int64))
     if seriestype == "levelpopulation_dn_on_dvel":
@@ -1066,10 +1054,12 @@ def get_levelpop_plans(
     plans = []
     for paramvalue in params:
         paramsplit = paramvalue.split()
-        if len(paramsplit) != 3 or not paramsplit[2].isdigit():
+        # the NLTE populations give the superlevel the index -1
+        if len(paramsplit) != 3 or not (paramsplit[2].isdigit() or paramsplit[2] == "-1"):
             exit_with_error(
                 f"'{paramvalue}' does not name a level of an ion",
-                f'Give the ion and the index of the level, e.g. --plot {seriestype} "Fe II 0" for the level 0 of Fe II',
+                f'Give the ion and the index of the level, e.g. --plot {seriestype} "Fe II 0" for the level 0 of Fe II.'
+                " The index -1 gives the superlevel",
             )
         atomic_number = get_atomic_number(paramsplit[0])
         ion_stage = decode_roman_numeral(paramsplit[1])
@@ -1077,16 +1067,16 @@ def get_levelpop_plans(
 
         ionlevels = get_ion_levels(Path(modelpath), atomic_number, ion_stage)
         assert ionlevels is not None
-        if levelindex >= ionlevels.height:
+        ionlabel = get_ionstring(atomic_number, ion_stage, style="chargelatex")
+        if levelindex == -1:
+            label = f"{ionlabel} superlevel"
+        elif levelindex < ionlevels.height:
+            label = f"{ionlabel} level {levelindex}: {texifyconfiguration(ionlevels['levelname'].item(levelindex))}"
+        else:
             exit_with_error(
                 f"{paramsplit[0]} {paramsplit[1]} has {ionlevels.height} levels, thus it has no level {levelindex}",
-                f"Give a level index from 0 to {ionlevels.height - 1}",
+                f"Give a level index from 0 to {ionlevels.height - 1}, or -1 for the superlevel",
             )
-        levelname = ionlevels["levelname"].item(levelindex)
-        label = (
-            f"{get_ionstring(atomic_number, ion_stage, style='chargelatex')} level {levelindex}:"
-            f" {texifyconfiguration(levelname)}"
-        )
 
         print(f"get_levelpop_plans {label}")
 
@@ -1121,7 +1111,7 @@ def get_levelpop_plans(
                 dfseries=dfseries,
                 plotkwargs=plotkwargs.copy(),
                 seriesname=paramvalue,
-                weightname=f"{cellweightname}, and time step duration for the mean of a cell",
+                weightname=f"{cellweightname}, and the time step duration for the mean of a cell",
             )
         )
 
@@ -1191,7 +1181,7 @@ def get_gid_series_name(gid: str) -> str:
 
 
 def get_default_ion_skip_reason(seriestype: str, ionstr: str, estimatorcolumns: Collection[str]) -> str | None:
-    """Return the reason that the default plot list leaves out an element or an ion of a series, or None to keep it.
+    """Return the reason that the default plot list leaves out an element or an ion, or None to keep it.
 
     averageionisation needs the number density of each ion, and averageexcitation reads the NLTE population files.
     Every other series reads the column of the ion, e.g. nnion_Sr_II.
@@ -2098,6 +2088,8 @@ class LineFigureData(t.NamedTuple):
     title: str
     # the fields of the filename, see make_figure
     framefields: dict[str, int | str]
+    # a line that starts at this x goes to zero, see get_zero_start_query. None for no such line
+    zerostartx: float | None = None
 
 
 # the temperatures that ARTIS limits to the range from MINTEMP to MAXTEMP
@@ -2198,6 +2190,20 @@ def get_figure_summary_table(figuredata: "LineFigureData | ImageFigureData", arg
     )
 
 
+def get_zero_start_query(xvariable: str, estimators: pl.LazyFrame, args: argparse.Namespace) -> pl.LazyFrame | None:
+    """Return a query of the x value where a line that goes to zero starts, or None for a plot with no such line.
+
+    The value of the inner cell holds down to zero velocity, thus a velocity line of that cell goes to zero. The inner
+    cell has vel_r_min = 0, and a 2D or a 3D model has no vel_r_min. Thus there the lowest x value of the plot gives
+    the inner cell. A line with no value in the inner cell stops at its first point. A log axis does not show zero.
+    """
+    if getattr(args, "logscalex", False) or xvariable not in {"velocity", "beta"}:
+        return None
+    if "vel_r_min" in estimators.collect_schema().names():
+        estimators = estimators.filter(pl.col("vel_r_min") <= 0.0)
+    return estimators.select(pl.col("xvalue_binned").min())
+
+
 def get_line_figure_data(
     modelpath: Path | str,
     timestepslist: Collection[int] | None,
@@ -2224,8 +2230,11 @@ def get_line_figure_data(
     ]
     temperaturelimits = get_temperature_limits(modelpath)
     queries = [get_subplot_queries(plans, args, temperaturelimits) for plans, _ in subplotplans]
+    seriesqueries = [query for subplotqueries in queries for query in subplotqueries]
+    zerostartquery = get_zero_start_query(xvariable, estimators, args)
     # one collect_all runs the series of all the subplots in parallel
-    frames = pl.collect_all([query for subplotqueries in queries for query in subplotqueries])
+    frames = pl.collect_all([*seriesqueries, *([] if zerostartquery is None else [zerostartquery])])
+    zerostartx = None if zerostartquery is None else frames[len(seriesqueries)].item()
     subplots: list[tuple[list[SeriesData], SubplotSettings]] = []
     firstframe = 0
     for (plans, settings), subplotqueries in zip(subplotplans, queries, strict=True):
@@ -2255,6 +2264,7 @@ def get_line_figure_data(
         xlimits=(xmin, xmax) if xmin != xmax else (None, None),
         title=figure_title,
         framefields=framefields,
+        zerostartx=zerostartx,
     )
 
 

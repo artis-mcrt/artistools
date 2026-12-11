@@ -480,33 +480,29 @@ def test_a_binned_line_with_empty_bins_ends_at_the_edge_of_its_bin() -> None:
 def test_a_velocity_line_with_no_value_in_the_inner_cells_does_not_go_to_zero() -> None:
     """A velocity line of the inner cell goes to zero. A line that starts further out stops at its first point.
 
-    Each velocity line went to zero, thus a series with no value in the inner cells drew a flat line over them.
+    Each velocity line went to zero. Thus a series with no value in the inner cells drew a flat line over these cells,
+    and so did each line of a selection of outer cells.
     """
-    figuredata = mock.MagicMock(
-        subplots=[
-            (
-                [
-                    mock.MagicMock(
-                        dflinepoints=pl.DataFrame({"xvalue_binned": [1.0, 2.0], "yvalue_binned": [5.0, 6.0]})
-                    ),
-                    mock.MagicMock(dflinepoints=pl.DataFrame({"xvalue_binned": [2.0], "yvalue_binned": [7.0]})),
-                ],
-                {},
-            )
-        ],
-        xlimits=(1.0, 2.0),
-    )
-    zerostartx, xbinwidth = plotestimators.get_line_ends(figuredata, argparse.Namespace(x="velocity", xbins=None))
-    assert zerostartx == pytest.approx(1.0, rel=0.0, abs=0.0)
-    assert xbinwidth is None
+    args = argparse.Namespace(logscalex=False)
+    estimators = pl.LazyFrame({"vel_r_min": [0.0, 1.0e8, 2.0e8], "xvalue_binned": [500.0, 1500.0, 2500.0]})
+    zerostartquery = plotestimators.get_zero_start_query("velocity", estimators, args)
+    assert zerostartquery is not None
+    zerostartx = zerostartquery.collect().item()
+    assert zerostartx == pytest.approx(500.0, rel=0.0, abs=0.0)
 
-    innerline, outerline = (series.dflinepoints for series in figuredata.subplots[0][0])
-    assert plotestimators.extend_line_to_its_ends(innerline, zerostartx, xbinwidth)["xvalue_binned"].to_list() == [
+    outercellsquery = plotestimators.get_zero_start_query("velocity", estimators.filter(pl.col("vel_r_min") > 0), args)
+    assert outercellsquery is not None
+    assert outercellsquery.collect().item() is None
+
+    innerline = pl.DataFrame({"xvalue_binned": [500.0, 1500.0], "yvalue_binned": [5.0, 6.0]})
+    outerline = pl.DataFrame({"xvalue_binned": [1500.0], "yvalue_binned": [7.0]})
+    assert plotestimators.extend_line_to_its_ends(innerline, zerostartx, None)["xvalue_binned"].to_list() == [
         0.0,
-        1.0,
-        2.0,
+        500.0,
+        1500.0,
     ]
-    assert plotestimators.extend_line_to_its_ends(outerline, zerostartx, xbinwidth)["xvalue_binned"].to_list() == [2.0]
+    assert plotestimators.extend_line_to_its_ends(outerline, zerostartx, None)["xvalue_binned"].to_list() == [1500.0]
+    assert plotestimators.extend_line_to_its_ends(innerline, None, None)["xvalue_binned"].to_list() == [500.0, 1500.0]
 
 
 def test_histogram_breaks_the_line_at_a_gap_between_bins() -> None:
@@ -547,7 +543,7 @@ def test_velocity_of_a_shell_does_not_depend_on_the_length_of_the_frame() -> Non
     """A shell has the same x value in a frame of one row and in a frame of many rows.
 
     polars divided a long column and a short column by different methods. The two quotients of a shell then differed in
-    the last bit, thus a group_by of a model with many timesteps split the shell into two points.
+    the last bit. Thus a group_by of a model with many timesteps split the shell into two points.
     """
     velocities = pl.Series("vel_r_mid", np.linspace(1.0e8, 3.0e9, 200), dtype=pl.Float32)
     args = argparse.Namespace(
@@ -604,11 +600,9 @@ def test_logscalex_bin_width_of_more_than_308_decades() -> None:
 
     A velocity line starts from zero on a linear axis. A log axis does not show zero, thus the line starts elsewhere.
     """
-    figuredata = mock.MagicMock(xlimits=(1.0e-200, 1.0e200))
-    zerostartx, xbinwidth = plotestimators.get_line_ends(
-        figuredata, argparse.Namespace(x="velocity", xbins=2, logscalex=True)
-    )
-    assert zerostartx is None
+    figuredata = mock.MagicMock(xlimits=(1.0e-200, 1.0e200), zerostartx=None)
+    _, xbinwidth = plotestimators.get_line_ends(figuredata, argparse.Namespace(x="velocity", xbins=2, logscalex=True))
+    assert plotestimators.get_zero_start_query("velocity", pl.LazyFrame(), argparse.Namespace(logscalex=True)) is None
     assert xbinwidth is not None
     assert np.isclose(xbinwidth, 200.0 * math.log(10.0))
 
@@ -5421,7 +5415,7 @@ def test_rate_of_an_ion_leaves_out_a_cell_with_none_of_the_element() -> None:
 def test_number_density_and_mass_fraction_of_an_ion_series_take_the_volume_and_the_mass() -> None:
     """A number density takes the volume as the weight, and a mass fraction takes the mass.
 
-    The mean of nnion, nnelement, nniso, and init_X took the number of the ion or the nuclei as the weight, thus the
+    The mean of nnion, nnelement, nniso, and init_X took the number of the ion or the nuclei as the weight. Thus the
     dense cell counted three times here.
     """
     columns = {
