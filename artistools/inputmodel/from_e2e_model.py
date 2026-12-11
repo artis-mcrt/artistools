@@ -195,6 +195,7 @@ def get_grid(
     notorus: bool,
     no_nu_trapping: bool,
     sphericaledges_cm: tuple[npt.NDArray[np.float64], npt.NDArray[np.float64], npt.NDArray[np.float64]] | None = None,
+    ncellsperblock: int | None = None,
 ) -> tuple[t.Any, ...]:
     """Interpolate the end-to-end tracer particles onto a grid, returning the density, composition, Ye, and heating.
 
@@ -206,6 +207,9 @@ def get_grid(
     and theta with the method of the cylindrical grid. A model_dim of 3 gives a grid of r, theta, and phi with the
     method of the Cartesian grid. The grid holds both halves of a model with equatorial symmetry, and the result
     has no cell positions.
+
+    The interpolation takes ncellsperblock cells at a time, because an array of all the pairs of a cell and a tracer
+    can need many GB. The default gives each array of a block approximately 4e6 values.
     """
     dat = np.load(dat_path)
     iso = np.load(iso_path)
@@ -476,38 +480,73 @@ def get_grid(
 
     # Step 5) Final mapping by interpolating all quantities onto the grid
 
-    interpol_axis = model_dim
     print("Interpolating...")
-    distall = np.sqrt(oa(gridrcyl, -rcyltraj) ** 2 + oa(gridz, -zcyltraj) ** 2)
-    hall = np.multiply.outer(np.ones(gridrcyl.shape), hsmooth)
-    wall = sphkernel(distall, hall, nu)
-    if eqsymfac == 2:
-        # the kernel of the mirror image (rcyl, -z) of each tracer
-        wall += sphkernel(np.sqrt(oa(gridrcyl, -rcyltraj) ** 2 + oa(gridz, zcyltraj) ** 2), hall, nu)
-    weight = wall * (mtraj / rho2dhat)
-    # --replacedyn reads bin_state to find the cells of the dynamical ejecta, also for --nodyn. Thus bin_state takes
-    # the weights of the excluded tracers
-    bsinterpol = np.sum(weight * bstraj, axis=interpol_axis) / (np.sum(weight, axis=interpol_axis) + 1.0e-100)
-    wall[..., isexcludedtraj] = 0.0
-    weight[..., isexcludedtraj] = 0.0
-    weinor = (weight.T / (np.sum(weight, axis=interpol_axis) + 1.0e-100).T).T
-    hint = np.sum(weinor * hsmooth, axis=interpol_axis)
+    gridshape = gridrcyl.shape
+    ncells = math.prod(gridshape)
+    if ncellsperblock is None:
+        # each array of the pairs of a cell and a tracer holds 4e6 values (32 MB), and not ncells times ntraj values
+        ncellsperblock = max(1, 4_000_000 // ntraj)
+    # the rows of a block are cells in the C order of the grid. Each value of a cell comes from its own row, thus the
+    # blocks give the values of one array for the full grid
+    gridrcyl_flat, gridz_flat = np.ravel(gridrcyl), np.ravel(gridz)
+    bsinterpol, hint, rho2d, qinterpol, yeinterpol, sumwallmass = (np.empty(ncells) for _ in range(6))
+    xint = np.empty((ncomp, ncells))
+    # the flat index of the cell, the index of the tracer, and wloc of each pair with wloc > 1e-20
+    contribcells: list[npt.NDArray[np.intp]] = []
+    contribtrajs: list[npt.NDArray[np.intp]] = []
+    contribfracs: list[npt.NDArray[np.float64]] = []
+    for firstcell in range(0, ncells, ncellsperblock):
+        cells = slice(firstcell, min(firstcell + ncellsperblock, ncells))
+        hall = np.multiply.outer(np.ones(gridrcyl_flat[cells].shape), hsmooth)
+        wall = sphkernel(
+            np.sqrt(oa(gridrcyl_flat[cells], -rcyltraj) ** 2 + oa(gridz_flat[cells], -zcyltraj) ** 2), hall, nu
+        )
+        if eqsymfac == 2:
+            # the kernel of the mirror image (rcyl, -z) of each tracer
+            wall += sphkernel(
+                np.sqrt(oa(gridrcyl_flat[cells], -rcyltraj) ** 2 + oa(gridz_flat[cells], zcyltraj) ** 2), hall, nu
+            )
+        weight = wall * (mtraj / rho2dhat)
+        # --replacedyn reads bin_state to find the cells of the dynamical ejecta, also for --nodyn. Thus bin_state
+        # takes the weights of the excluded tracers
+        bsinterpol[cells] = np.sum(weight * bstraj, axis=1) / (np.sum(weight, axis=1) + 1.0e-100)
+        wall[:, isexcludedtraj] = 0.0
+        weight[:, isexcludedtraj] = 0.0
+        weinor = weight / (np.sum(weight, axis=1, keepdims=True) + 1.0e-100)
+        hint[cells] = np.sum(weinor * hsmooth, axis=1)
+        qinterpol[cells] = np.sum(weinor * qtraj, axis=1)
+        yeinterpol[cells] = np.sum(weinor * yetraj, axis=1)
+
+        # wloc is the weight of each particle in each cell, normalised over the particles of the cell. The mass of the
+        # particle is a factor of the cell density, thus wloc must also hold it
+        wloc = wall * mtraj * rho2dtraj / rho2dhat
+        rho2d[cells] = np.sum(wloc, axis=1)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            wloc /= rho2d[cells, np.newaxis]
+        blockcells, blocktrajs = np.nonzero(wloc > 1.0e-20)
+        contribcells.append(blockcells + firstcell)
+        contribtrajs.append(blocktrajs)
+        contribfracs.append(wloc[blockcells, blocktrajs])
+
+        wallmass = wall * mtraj
+        xint[:, cells] = np.tensordot(xtraj.T, wallmass, axes=(1, 1))
+        sumwallmass[cells] = np.sum(wallmass, axis=1)
+
+    bsinterpol, hint, rho2d, qinterpol, yeinterpol, sumwallmass = (
+        values.reshape(gridshape) for values in (bsinterpol, hint, rho2d, qinterpol, yeinterpol, sumwallmass)
+    )
+    xint = xint.reshape((ncomp, *gridshape))
 
     # ... density
-    rho2d = np.sum(wall * mtraj * rho2dtraj / rho2dhat, axis=interpol_axis)
-    rhoint = np.zeros(rho2d.shape)
     if model_dim == 2:
         rhoint = rho2d / (
             2.0 * np.pi * np.clip(gridrcyl, 0.5 * hint, None)
         )  # limiting to 0.5*h seems to prevent artefacts near the axis
-        xint = np.tensordot(xtraj.T, wall * mtraj, axes=(1, 2)) / (np.sum(wall * mtraj, axis=2) + 1e-100)
+        xint /= sumwallmass + 1e-100
     else:
         rhoint = rho2d / (2.0 * np.pi * gridrcyl)
-        xint = np.tensordot(xtraj.T, wall * mtraj, axes=(1, 3)) / (2.0 * np.pi * gridrcyl)
+        xint /= 2.0 * np.pi * gridrcyl
     assert np.amax(rhoint) > 0, "Model is empty after interpolating!"
-    # ... temperature
-    qinterpol = np.sum(weinor * qtraj, axis=interpol_axis)
-    yeinterpol = np.sum(weinor * yetraj, axis=interpol_axis)
 
     # the 2D cylindrical grid holds one half of an equatorially symmetric model. The 3D grid and each spherical grid
     # hold both halves
@@ -552,7 +591,6 @@ def get_grid(
         for k in np.arange(ncomp):
             xint[k, :, :] *= rescfac
         # ... obtain mass fractions
-        xint = np.copy(xint)
         for m in np.arange(ncomp):
             xint[m, :, :] /= rhoint + 1e-100
 
@@ -582,42 +620,32 @@ def get_grid(
     test = np.where(test > -1, test, 0.0)
     print("(X-1)_max over 2D grid    :", np.amax(np.where(test > -1, abs(test), 0.0)))
 
-    # write file containing the contribution of each trajectory to each interpolated grid cell.
-    # wloc is the weight of each particle in each cell, normalised over the particles of the cell.
-    # The mass of the particle is a factor of the cell density above, thus wloc must also hold it
-    wloc = wall * mtraj * rho2dtraj / rho2dhat
-    with np.errstate(divide="ignore", invalid="ignore"):
-        wloc /= np.sum(wloc, axis=-1, keepdims=True)
-    cellhasmass = dmgrid > (1e-100 * mtot)
-    if sphericaledges_cm is not None:
-        # the radial index of a cell changes fastest, then the polar index, then the azimuthal index
-        cellids = (np.arange(dmgrid.size).reshape(dmgrid.shape, order="F") + 1)[..., np.newaxis]
-    elif model_dim == 2:
-        nvr, nvz = gridrcyl.shape
-        # the rows run over nz, then nr, then the particle id, thus put nz first
-        wloc = wloc.transpose((1, 0, 2))
-        cellhasmass = cellhasmass.T
+    # the contribution of each trajectory to each interpolated grid cell that holds mass
+    contribcell = np.concatenate(contribcells)
+    cellhasmass = np.ravel(dmgrid > (1e-100 * mtot))[contribcell]
+    contribcell = contribcell[cellhasmass]
+    contribtraj = np.concatenate(contribtrajs)[cellhasmass]
+    contribfrac = np.concatenate(contribfracs)[cellhasmass]
+    if sphericaledges_cm is not None or model_dim == 3:
+        # the first index of the grid changes fastest in the cell ids, e.g. x of a Cartesian grid, and r of a
+        # spherical grid
+        cellids = np.arange(ncells).reshape(gridshape, order="F") + 1
+    else:
+        nvr, nvz = gridshape
         # map_to_artis reflects a grid with equatorial symmetry in z, thus row iz of the half grid is row nvz + iz
         # of the full grid
         zrowoffset = nvz if eqsymfac == 2 else 0
-        cellids = ((zrowoffset + np.arange(nvz))[:, np.newaxis] * nvr + np.arange(nvr)[np.newaxis, :] + 1)[
-            ..., np.newaxis
-        ]
-    else:
-        nx, ny, nz = (np.arange(n) for n in grid_dims)
-        cellids = (
-            nz[np.newaxis, np.newaxis, :] * grid_dims[0] * grid_dims[1]
-            + ny[np.newaxis, :, np.newaxis] * grid_dims[0]
-            + nx[:, np.newaxis, np.newaxis]
-            + 1
-        )[..., np.newaxis]
-    contributes = cellhasmass[..., np.newaxis] & (wloc > 1.0e-20)
-    contribindices = np.nonzero(contributes)
+        cellids = (zrowoffset + np.arange(nvz))[np.newaxis, :] * nvr + np.arange(nvr)[:, np.newaxis] + 1
+    contribcellid = np.ravel(cellids)[contribcell]
+    if sphericaledges_cm is None and model_dim == 2:
+        # the rows run over nz, then nr, then the particle id. The stable sort keeps the particle order in each cell
+        roworder = np.argsort(contribcellid, kind="stable")
+        contribcellid, contribtraj, contribfrac = contribcellid[roworder], contribtraj[roworder], contribfrac[roworder]
 
     dfparticlecontribs = pl.DataFrame({
-        "particleid": trajids[contribindices[-1]],
-        "cellindex": np.broadcast_to(cellids, contributes.shape)[contribindices],
-        "frac_of_cellmass": wloc[contribindices],
+        "particleid": trajids[contribtraj],
+        "cellindex": contribcellid,
+        "frac_of_cellmass": contribfrac,
     }).with_columns(frac_of_cellmass_includemissing=pl.col("frac_of_cellmass"))
 
     if model_dim == 2:

@@ -3834,6 +3834,62 @@ def test_from_e2e_model_excluded_tracers_give_the_model_of_the_other_tracers(
         )
 
 
+@pytest.mark.parametrize(
+    ("model_dim", "grid_dims", "theta_max"),
+    [(2, (6, 10), np.pi / 2), (2, (6, 10), np.pi), (3, (8, 8, 8), np.pi)],
+    ids=["2d-equatorial-symmetry", "2d", "3d"],
+)
+def test_from_e2e_model_blocks_of_cells_give_the_map_of_one_block(
+    tmp_path: Path, model_dim: int, grid_dims: tuple[int, ...], theta_max: float
+) -> None:
+    """The interpolation in blocks of cells gives the map and the particle contributions of one block of all cells.
+
+    The interpolation held arrays of all the pairs of a cell and a tracer, thus the default 3D grid needed
+    approximately 19 GB. A block of 7 cells does not divide the number of cells, thus the last block is smaller. The
+    tracers of the first case are above the equator, thus the map takes equatorial symmetry.
+    """
+    from artistools.inputmodel.from_e2e_model import get_grid
+
+    rng = np.random.default_rng(seed=3)
+    ntraj = 90
+    isdyn = np.arange(ntraj) < 30
+    write_e2e_tracers(
+        tmp_path / "e2emodel.npz",
+        pl.DataFrame({
+            "idx": np.arange(1, ntraj + 1),
+            "state": np.where(isdyn, -1, rng.choice([0, 1], size=ntraj)),
+            "vel_on_c": rng.uniform(0.02, 0.5, ntraj),
+            "theta": rng.uniform(0.0, theta_max, ntraj),
+            "mass_msun": rng.uniform(1e-4, 3e-4, ntraj),
+            "ye": np.where(isdyn, 0.2, 0.4),
+            "qdot0": np.where(isdyn, 2e18, 1e18),
+            "X_W190": np.where(isdyn, 0.9, 0.1),
+        }),
+    )
+
+    oneblock, blocks = (
+        get_grid(
+            tmp_path / "e2emodel.npz",
+            tmp_path / "iso_table.npy",
+            0.4,
+            model_dim,
+            np.array(grid_dims),
+            nodynej=True,
+            nohmns=False,
+            notorus=False,
+            no_nu_trapping=True,
+            ncellsperblock=ncellsperblock,
+        )
+        for ncellsperblock in (math.prod(grid_dims), 7)
+    )
+
+    assert oneblock[-2] == (2 if theta_max < np.pi else 1)
+    for oneblockvalues, blockvalues in zip(oneblock[:-2], blocks[:-2], strict=True):
+        np.testing.assert_allclose(blockvalues, oneblockvalues, rtol=1e-12, atol=0.0)
+    # the particle contributions keep the row order
+    pltest.assert_frame_equal(blocks[-1], oneblock[-1], rel_tol=1e-12)
+
+
 @pytest.mark.parametrize("coordinates", ["cylindrical2d", "spherical2d", "cartesian3d"])
 def test_from_e2e_model_equatorial_symmetry_gives_the_model_of_the_mirrored_tracers(
     tmp_path: Path, coordinates: str
