@@ -2824,7 +2824,9 @@ def test_read_rank_outputfiles_takes_the_last_timestep_of_a_stopped_job_from_the
 def test_read_rank_outputfiles_takes_the_packet_events_of_a_repeated_timestep_from_the_restart(tmp_path: Path) -> None:
     """A restart at timestep 2 does the propagation of timestep 2 again, thus it gives the macro atom rows of 2.
 
-    A job that stops during the propagation leaves part of the macro atom rows of that timestep.
+    A job that stops during the propagation leaves part of the macro atom rows of that timestep. The restart gives all
+    the rows of timestep 2. Thus a cell with no row in the restart had no event, and the row of the stopped job is
+    incorrect, also when a selection of the cell removes the rows of the restart.
     """
     from artistools.misc.modelinfo import read_rank_outputfiles
 
@@ -2832,12 +2834,13 @@ def test_read_rank_outputfiles_takes_the_packet_events_of_a_repeated_timestep_fr
         tmp_path,
         "macroatom_0000.out",
         {"job0": [0, 1, 2], "job1": [2, 3]},
-        {"job0": [(0, 0), (0, 0), (1, 0), (1, 0), (2, 0)], "job1": [(2, 0), (2, 0), (3, 0), (3, 0)]},
+        {"job0": [(0, 0), (0, 0), (1, 0), (1, 0), (2, 0), (2, 1)], "job1": [(2, 0), (2, 0), (3, 0), (3, 0)]},
     )
 
     dfout = read_rank_outputfiles(tmp_path, "macroatom_{mpirank:04d}.out")
 
     assert dfout.rows() == [(0, 0, 0), (0, 0, 0), (1, 0, 0), (1, 0, 0), (2, 0, 1), (2, 0, 1), (3, 0, 1), (3, 0, 1)]
+    assert read_rank_outputfiles(tmp_path, "macroatom_{mpirank:04d}.out", modelgridindex=1).is_empty()
 
 
 def test_read_rank_outputfiles_reads_a_model_with_no_estimator_files(tmp_path: Path) -> None:

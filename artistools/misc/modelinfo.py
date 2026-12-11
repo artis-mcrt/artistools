@@ -1635,10 +1635,19 @@ def read_rank_outputfiles(
             for folderindex, folderpath in enumerate(folders_with_text)
             for timestep in completetimesteps.get(folderpath, ())
         ]
-        folderorder = pl.col("folderindex") + pl.when(pairkey.is_in(completepairkeys)).then(0).otherwise(
-            len(folders_with_text)
-        )
-        dfout = dfout.filter(folderorder == folderorder.min().over(["timestep", "modelgridindex"]))
+        ispaircomplete = pairkey.is_in(completepairkeys)
+        folderorder = pl.col("folderindex") + pl.when(ispaircomplete).then(0).otherwise(len(folders_with_text))
+        isearliestfolder = folderorder == folderorder.min().over(["timestep", "modelgridindex"])
+        if holdspacketevents:
+            # a folder with complete rows of a timestep holds the packet events of all the cells. A cell with no row
+            # there had no event. The held timesteps decide, because a selection of the cells can remove all its rows
+            timesteps_with_complete_folder = [
+                timestep for folderpath in folders_with_text for timestep in completetimesteps.get(folderpath, ())
+            ]
+            isearliestfolder = ispaircomplete | (
+                isearliestfolder & ~pl.col("timestep").is_in(timesteps_with_complete_folder)
+            )
+        dfout = dfout.filter(isearliestfolder)
 
     return dfout.drop("folderindex")
 
