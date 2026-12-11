@@ -1297,6 +1297,40 @@ def test_current_batch_caches_stay_and_a_stale_one_makes_the_cache_of_all_ranks(
     pltest.assert_frame_equal(dfconverted, dfexpected, check_column_order=False)
 
 
+def test_an_older_file_of_all_ranks_keeps_the_newer_batch_caches(
+    tmp_path: Path,
+    get_cell_texts: Callable[[str], list[str]],
+    write_zstd_frames: Callable[[Path, Sequence[str]], None],
+    copy_model_inputs: Callable[[Path, Path, Sequence[str]], None],
+) -> None:
+    """The user removed the files of the ranks, and the folder keeps the batch caches and an older file of all ranks.
+
+    The conversion of the older file removed the batch caches, thus the scan lost each timestep after that file.
+    """
+    from artistools.estimators.core import CACHEVERSION
+    from artistools.misc import get_runfolder_timesteps
+    from artistools.misc import write_parquet_atomic
+
+    copy_model_inputs(modelpath, tmp_path, ["estimators_0000.out"])
+    rankfile = tmp_path / "estimators_0000.out"
+    batchcache = tmp_path / "estimbatch00_0000_0000.out.parquet.tmp"
+    dfbatch = at.rustext.estimparse(tmp_path, 0, 0).with_columns(pl.col("timestep", "modelgridindex").cast(pl.Int32))
+    write_parquet_atomic(
+        dfbatch, batchcache, metadata={"cacheversion": str(CACHEVERSION), "textsource_mtime": "5000.0"}
+    )
+    allranksfile = tmp_path / "estimators_allranks.out.zst"
+    write_zstd_frames(allranksfile, get_cell_texts(rankfile.read_text(encoding="utf-8"))[:40])
+    os.utime(allranksfile, (1000.0, 1000.0))
+    rankfile.unlink()
+    get_runfolder_timesteps.cache_clear()
+
+    ntimesteps = dfbatch["timestep"].n_unique()
+    assert len(get_runfolder_timesteps(tmp_path)) == ntimesteps
+    assert at.estimators.scan_estimators(tmp_path).collect()["timestep"].n_unique() == ntimesteps
+    assert batchcache.is_file()
+    assert not (tmp_path / "estimators_allranks.out.parquet").exists()
+
+
 def test_conversion_drops_an_incomplete_last_timestep(
     tmp_path: Path,
     get_cell_texts: Callable[[str], list[str]],
@@ -1330,6 +1364,37 @@ def test_conversion_drops_an_incomplete_last_timestep(
     assert dfestim.height == 2 * (len(celltexts) - 1)
     # the conversion clears the timesteps that the process read before it, thus the list agrees with the cache
     assert lasttimestep not in get_runfolder_timesteps(tmp_path)
+
+
+def test_conversion_drops_each_incomplete_timestep_of_a_short_rank_file(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    get_cell_texts: Callable[[str], list[str]],
+    write_zstd_frames: Callable[[Path, Sequence[str]], None],
+    copy_model_inputs: Callable[[Path, Path, Sequence[str]], None],
+) -> None:
+    """A file of a rank that is shorter than the others leaves more than one last timestep with some cells only.
+
+    The conversion dropped only the last timestep, thus the timesteps before it kept half of the cells.
+    """
+    copy_model_inputs(modelpath, tmp_path, [])
+    celltexts = get_cell_texts((modelpath / "estimators_0000.out").read_text(encoding="utf-8"))
+
+    # two cells in each timestep, and the last three timesteps hold the first cell only
+    shorttimesteps = range(len(celltexts) - 3, len(celltexts))
+    texts = [
+        relabel_cell(celltext, modelgridindex)
+        for timestep, celltext in enumerate(celltexts)
+        for modelgridindex in ((0,) if timestep in shorttimesteps else (0, 1))
+    ]
+    write_zstd_frames(tmp_path / "estimators_allranks.out.zst", texts)
+
+    at.estimators.scan_estimators(tmp_path).collect()
+    dfestim = pl.read_parquet(tmp_path / "estimators_allranks.out.parquet")
+    assert dfestim["timestep"].n_unique() == len(celltexts) - 3
+    assert dfestim.height == 2 * (len(celltexts) - 3)
+    warning = capsys.readouterr().err
+    assert all(f"{timestep} (1)" in warning for timestep in shorttimesteps)
 
 
 @pytest.mark.parametrize(
