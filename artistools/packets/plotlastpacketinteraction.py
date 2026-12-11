@@ -147,8 +147,9 @@ def get_reduced_packet_set(
     (4 pi / solidangle) of the direction bin. `get_required_packets()` selects the packets for the
     ions. A lambdarange keeps only the packets in that range of wavelength [Å], with
     both ends. The range applies to the rest-frame wavelength at the escape, or with absorption, at the last
-    absorption. ARTIS records no wavelength for a free-free or a bound-free absorption, thus
-    the slice leaves out its packet, as plotspectra does. The function then keeps only the packets of the direction bin.
+    absorption. Before ARTIS PR 656 (2026-10-03), a free-free or a bound-free absorption kept the wavelength of an
+    earlier line absorption. A packets file does not give the version of ARTIS, thus the slice leaves out such a
+    packet, as plotspectra does. The function then keeps only the packets of the direction bin.
     """
     from artistools.spectra.core import get_boundbound_absorption_freq_expr
 
@@ -160,6 +161,13 @@ def get_reduced_packet_set(
 
     if lambdarange is not None:
         dfpackets_selected = dfpackets_selected.filter(pl.col("lambda_rf").is_between(*lambdarange))
+        if absorption:
+            print_detail(
+                "The wavelength range takes only a packet with a last absorption by a line. Before ARTIS PR 656"
+                " (2026-10-03), a free-free or a bound-free absorption kept the wavelength of an earlier line"
+                " absorption. A packets file does not give the version of ARTIS, thus the range leaves out such a"
+                " packet"
+            )
     dfpackets_selected, solidangle_factor = filter_packets_dirbin(
         dfpackets_selected, dirbin, average_over_phi=averageoverphi
     )
@@ -195,7 +203,8 @@ def packets_2d_hist_bin_and_ejecta_vel(
 ) -> None:
     """Plot the observed luminosity per unit volume at the last interaction of the packets, and save the figure.
 
-    The image has nbins pixels of v_cyl = sqrt(v_x^2 + v_y^2) from 0 to velocitymax_kmps, and 2 nbins pixels of v_z
+    With trueem, the image takes the place of the last thermal emission and not of the last interaction. The image has
+    nbins pixels of v_cyl = sqrt(v_x^2 + v_y^2) from 0 to velocitymax_kmps, and 2 nbins pixels of v_z
     from minus to plus velocitymax_kmps. A velocitymax_kmps of None takes the largest v_cyl or |v_z| of the last
     interactions. unit is the unit of the axes. An outputfile of None or of a folder gives the file a name from the
     selection of the packets. With absorption, the wavelength range applies to the wavelength of the last absorption.
@@ -224,7 +233,9 @@ def packets_2d_hist_bin_and_ejecta_vel(
         maxpacketfiles=getattr(args, "maxpacketfiles", None),
     )
 
-    start_of_filename += f"t_arrive_d_{tdays}_"
+    # the last thermal emission and the last interaction give different images, thus the files must not replace each
+    # other
+    start_of_filename += f"{'thermalemission_' if trueem else ''}t_arrive_d_{tdays}_"
     timestep, t_min, t_max = get_arrival_timestep(modelpath, tdays)
     delta_t_s = (t_max - t_min) * day_to_s
 
@@ -238,6 +249,7 @@ def packets_2d_hist_bin_and_ejecta_vel(
                 "Give --groupby, which can take the column true_emission_velocity of an old packets file",
             )
         position = "trueem"
+    event = "last thermal emission" if trueem else "last interaction"
     # a packet with no record of the emission has a time of NaN, thus it is outside each bin of the image
     emtime = get_emission_time_expr(position)
     dfpackets = (
@@ -260,8 +272,8 @@ def packets_2d_hist_bin_and_ejecta_vel(
         # the factor keeps the fastest packet inside the last pixel
         velocitymax_kmps = float(fastest_kmps.item()) * (1.0 + 1e-9)
         print_detail(
-            f"The axes end at {format_velocity(velocitymax_kmps, unit)}, the largest v_cyl or |v_z| of the last"
-            " interactions. --velocitymax gives a different end"
+            f"The axes end at {format_velocity(velocitymax_kmps, unit)}, the largest v_cyl or |v_z| of the {event}"
+            " of the packets. --velocitymax gives a different end"
         )
     xedges = np.linspace(0.0, velocitymax_kmps, nbins + 1)
     pixelwidth_kmps = float(xedges[1])
@@ -392,6 +404,7 @@ def print_heatmap_method(
             f"{dfpackets.height} escaped r-packets of the direction bin arrive in the timestep and have a last"
             f" absorption by a line of {selectiontext}. The image takes only such packets"
         )
+    event = "last interaction" if position == "em" else "last thermal emission"
     if position == "em":
         print_detail(
             "The position is em_pos at em_time, the place of the last interaction. An electron scattering also sets"
@@ -402,7 +415,7 @@ def print_heatmap_method(
     print_detail(
         f"Each pixel is a ring around the z axis, {pixelwidthtext} wide in v_cyl and in v_z, with v_cyl ="
         " sqrt(v_x^2 + v_y^2). The command divides the energy of each packet by the volume of its ring at the time of"
-        " its last interaction. The colour is the sum of these values in the ring, divided by the width of the"
+        f" its {event}. The colour is the sum of these values in the ring, divided by the width of the"
         " timestep and by the number of packet files (one for each MPI rank). The command then multiplies the colour"
         " by 4 pi divided by the solid angle of the direction bin"
     )
@@ -420,13 +433,13 @@ def print_heatmap_method(
     totalluminosity = float(dfpackets["e_rf"].sum()) * luminosityfactor
     imageluminosity = float(dfinimage["e_rf"].sum()) * luminosityfactor
     print_detail(
-        "Thus the colour is the observed luminosity per unit volume at the place of the last interaction. It is not"
+        f"Thus the colour is the observed luminosity per unit volume at the place of the {event}. It is not"
         f" the emissivity of the ejecta. The packets give an observed luminosity of {totalluminosity:.3e} erg/s (4 pi"
         f" times the luminosity per unit solid angle), and {imageluminosity / totalluminosity:.1%} of it is inside"
         " the image. A packet outside the image has a velocity above the axes or no record of the position"
         if totalluminosity > 0.0
-        else "Thus the colour is the observed luminosity per unit volume at the place of the last interaction. No"
-        " packet is in the image"
+        else f"Thus the colour is the observed luminosity per unit volume at the place of the {event}. No packet is"
+        " in the image"
     )
 
 
@@ -614,8 +627,7 @@ def print_group_selection(lambdarange: tuple[float, float] | None, groupby: str,
         print_detail(
             f"The group of a packet is the {groupby} of its last absorption. That absorption happens at the position"
             " of the last emission, thus em_pos gives its velocity. An electron scattering after the last emission also"
-            " sets em_pos, thus the axis gives the velocity of the last interaction. ARTIS records no wavelength for a"
-            " free-free or a bound-free absorption"
+            " sets em_pos, thus the axis gives the velocity of the last interaction"
         )
     if groupby == "line":
         print_line_label_convention()
