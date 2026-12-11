@@ -484,17 +484,10 @@ def get_time_range(
         if timedays_range_str is not None:
             if (timedaysrange := parse_timedays_range(timedays_range_str)) is not None:
                 timemin, timemax = timedaysrange
-                # a caller divides by the width of the range. Without the clamp, two equal ends give a width of zero
                 if timemin > timemax:
                     msg = (
                         f"The time range {timedays_range_str} starts after its end, thus it selects nothing. Give "
                         f"the start of the range first, e.g. {timemax:g}-{timemin:g}"
-                    )
-                    raise ValueError(msg)
-                if timemin == timemax and not clamp_to_timesteps:
-                    msg = (
-                        f"The time range {timedays_range_str} has no width, thus it selects nothing. Give two "
-                        f"different ends, or one time such as {timemin:g} for the timestep that holds it"
                     )
                     raise ValueError(msg)
                 if not clamp_to_timesteps:
@@ -560,6 +553,15 @@ def get_time_range(
 
     if time_days_upper is None:
         time_days_upper = tends[timestepmax] if (clamp_to_timesteps or user_timemax is None) else float(user_timemax)
+
+    # a caller divides by the width of the range. Without the clamp, the bounds of the user can give no width
+    if time_days_upper <= time_days_lower:
+        problem = "has no width" if time_days_upper == time_days_lower else "starts after its end"
+        msg = (
+            f"The time range {time_days_lower:g} to {time_days_upper:g} days {problem}, thus it selects nothing. "
+            "Give a start before the end"
+        )
+        raise ValueError(msg)
 
     return timestepmin, timestepmax, time_days_lower, time_days_upper
 

@@ -2523,6 +2523,12 @@ def test_get_time_range_refuses_a_reversed_range_and_a_range_with_no_width(tmp_p
     with pytest.raises(ValueError, match="has no width"):
         at.misc.get_time_range(tmp_path, timedays_range_str="130-130", clamp_to_timesteps=False)
 
+    # -timemin and -timemax reach the same bounds
+    with pytest.raises(ValueError, match="has no width"):
+        at.misc.get_time_range(tmp_path, timemin=130, timemax=130, clamp_to_timesteps=False)
+    with pytest.raises(ValueError, match="starts after its end"):
+        at.misc.get_time_range(tmp_path, timemin=130, timemax=125, clamp_to_timesteps=False)
+
 
 def test_get_time_range_timesteps_without_clamping(tmp_path: Path) -> None:
     """A timestep range gives no times in days, so the timestep bounds must be used even when not clamping."""
@@ -3376,6 +3382,12 @@ def test_resolve_frameset_paths(tmp_path: Path) -> None:
     )
     assert frameset.frametemplate == tmp_path / "r_{timestep}.png"
     assert not frameset.combines
+
+    # the command gives the format of a suffix with a field, and it merges only pdf frames
+    frameset = at.misc.resolve_frameset_paths(
+        tmp_path / "m", framecount=2, framename="plot_{timestep}.{format}", combines=True
+    )
+    assert frameset.combines
 
     # a -o path that has a file extension names the merged product, and the frames go beside it
     frameset = at.misc.resolve_frameset_paths(tmp_path / "merged.pdf", framecount=2, framename=framename, combines=True)
