@@ -54,8 +54,6 @@ def write_flambda_spectra(modelpath: Path, outdirectory: Path) -> None:
     Each file holds lambda_angstroms and f_lambda, and its name gives the timestep and the time in days. A model
     with direction bins also gets one file of the first polar angle bin for each timestep.
     """
-    outdirectory.mkdir(parents=True, exist_ok=True)
-
     tmids = get_timestep_times(modelpath, loc="mid")
 
     tslast, tmin_d_valid, tmax_d_valid = get_escaped_arrivalrange(modelpath)
@@ -81,6 +79,9 @@ def write_flambda_spectra(modelpath: Path, outdirectory: Path) -> None:
             continue
         # one collect_all call evaluates the queries of all the timesteps together
         dfspectra = pl.collect_all([lzspectra[dirbin] for lzspectra in lzspectra_of_timestep])
+        # the folder comes after the read, because a path that is not a model, e.g. the name of a bundled reference
+        # spectrum, would leave a folder that hides the bundled file
+        outdirectory.mkdir(parents=True, exist_ok=True)
         for timestep, dfspectrum in zip(timesteps, dfspectra, strict=True):
             write_spectrum(
                 dfspectrum, outfilepath=outdirectory / f"{fileprefix}_ts{timestep:02.0f}_{tmids[timestep]:.2f}d.txt"

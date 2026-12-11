@@ -97,6 +97,7 @@ from artistools.plottools import add_residual_series
 from artistools.plottools import draw_residual_panel
 from artistools.plottools import FRAMEHEIGHT_INCHES
 from artistools.plottools import FRAMEWIDTH_INCHES
+from artistools.plottools import get_next_color
 from artistools.plottools import get_summary_table
 from artistools.plottools import glasbey_category20_nogreys
 from artistools.plottools import label_dirbin_series
@@ -116,6 +117,7 @@ from artistools.plottools import set_legend
 from artistools.plottools import set_plot_title
 from artistools.plottools import set_prop_cycle_unusedcolors
 from artistools.spectra.core import bin_spectrum
+from artistools.spectra.core import CO56_LAW_MIN_DAYS
 from artistools.spectra.core import collect_emission_and_absorption
 from artistools.spectra.core import convert_angstroms_to_unit
 from artistools.spectra.core import convert_xlimits_to_lambda_range
@@ -126,6 +128,8 @@ from artistools.spectra.core import get_default_lineofsightvelocity_shells
 from artistools.spectra.core import get_default_radialvelocity_shells
 from artistools.spectra.core import get_dfspectrum_x_y_with_units
 from artistools.spectra.core import get_emission_contributions
+from artistools.spectra.core import get_flux_of_bins
+from artistools.spectra.core import get_lambda_bin_edges
 from artistools.spectra.core import get_no_sampled_emission_reason
 from artistools.spectra.core import get_reference_spectrum
 from artistools.spectra.core import get_shell_labels
@@ -148,6 +152,7 @@ from artistools.spectra.core import read_dirbin_spectra
 from artistools.spectra.core import read_packets_in_time_range
 from artistools.spectra.core import REFERENCE_SPECTRA_FOLDER
 from artistools.spectra.core import scan_specpol_data
+from artistools.spectra.core import scan_spectra_from_packets
 from artistools.spectra.core import scan_vspecpol_data
 from artistools.spectra.core import SHELLCOLUMNS
 from artistools.spectra.core import timeshift_fluxscale_co56law
@@ -198,8 +203,14 @@ def get_axis_labels(args: argparse.Namespace) -> tuple[str | None, str | None]:
     str_xunit = xunit.label
 
     xlabel = None if args.hidexticklabels else get_x_quantity_label(xunit)
-    # a frequency axis draws f_nu, and an energy axis draws the flux per energy interval
-    fluxsymbol = {"wavelength": r"F$_\lambda$", "frequency": r"F$_\nu$", "energy": "dF/dE"}[xunit.kind]
+    # a frequency axis draws f_nu, and an energy axis draws the flux per energy interval. A virtual packet spectrum
+    # can draw the Stokes flux Q or U in place of the flux I
+    fluxname = args.stokesparam if getattr(args, "stokesparam", "I") in {"Q", "U"} else "F"
+    fluxsymbol = {
+        "wavelength": rf"{fluxname}$_\lambda$",
+        "frequency": rf"{fluxname}$_\nu$",
+        "energy": f"d{fluxname}/dE",
+    }[xunit.kind]
 
     ylabel = None
     if not args.hideyticklabels:
@@ -233,7 +244,7 @@ def get_axis_labels(args: argparse.Namespace) -> tuple[str | None, str | None]:
                     ylabel = r"{}Monte Carlo packets per bin"
                 case "eflux" if xunit.kind == "wavelength":
                     # get_dfspectrum_x_y_with_units gives lambda F_lambda, which is E^2 dN/dE in erg
-                    ylabel = rf"$\lambda$F$_\lambda$ at {strdist} [{{}}erg/s/cm$^2$]"
+                    ylabel = rf"$\lambda${fluxsymbol} at {strdist} [{{}}erg/s/cm$^2$]"
                 case "eflux":
                     ylabel = f"E$^2$ flux at {strdist} [{{}}{str_xunit}/s/cm$^2$]"
                 case "photoncount":
@@ -245,6 +256,8 @@ def get_axis_labels(args: argparse.Namespace) -> tuple[str | None, str | None]:
                     raise AssertionError(msg)
 
         assert ylabel is not None
+        if fluxname != "F" and fluxsymbol not in ylabel:
+            ylabel = f"Stokes {fluxname}: {ylabel}"
         if args.logscaley:
             # don't include the {} that will be replaced with the power of 10 by the custom formatter
             ylabel = ylabel.replace("{}", "")
@@ -304,6 +317,25 @@ def get_polarisation_spectrum(
         .otherwise(None)
         .alias(timecolumn)
     )
+
+
+def get_vspecpol_time_range(modelpath: Path, observer: int, timemin: float, timemax: float) -> tuple[float, float]:
+    """Return the start and the end [d] of the time bins of the virtual packet spectrum for timemin to timemax.
+
+    The time bins of the virtual packets differ from the timesteps, thus the spectrum covers a different range. The
+    range holds each bin that overlaps timemin to timemax and that lies fully inside the window of vpkt.txt, as
+    scan_vspecpol_spectrum takes them.
+    """
+    timemids = [float(timestr) for timestr in scan_vspecpol_data(modelpath, observer)["I"].collect_schema().names()[1:]]
+    timebins = get_vspecpol_time_bins_of_range(
+        timemids, timemin, timemax, f"vspecpol_total-{observer}.out of {modelpath}"
+    )
+    insidebins = set(get_vspecpol_bins_inside_vpkt_window(timemids, get_vpkt_config(modelpath)))
+    selectedbins = [timebin for timebin in timebins if timebin in insidebins] or list(timebins)
+    binedges = get_vspecpol_time_bin_edges(timemids)
+    if binedges is None:
+        return timemin, timemax
+    return float(binedges[selectedbins[0]]), float(binedges[selectedbins[-1] + 1])
 
 
 def get_polarisation_time_bins(
@@ -418,7 +450,7 @@ def plot_polarisation(args: argparse.Namespace) -> None:
     fig, axesgrid = make_frame_figure(args)
     axis = axesgrid[0][0]
 
-    axis.plot(dfdrawn["x"], dfdrawn[timetext], label=None if args.binflux else linelabel)
+    axis.plot(dfdrawn["x"], dfdrawn[timetext], label=linelabel)
 
     if args.ymax is None:
         args.ymax = 0.5
@@ -433,9 +465,20 @@ def plot_polarisation(args: argparse.Namespace) -> None:
     xlabel, _ylabel = get_axis_labels(args)
     axis.set_ylabel(str(args.stokesparam))
     axis.set_xlabel(xlabel)
+    set_legend(axis, args, loc="upper right", frameon=False)
     # a file name with no space is easier to type
     filetimetext = timetext.replace(" to ", "-")
-    figname = f"plotpol_{filetimetext}_days_{args.stokesparam.split('/')[0]}_{args.stokesparam.split('/')[1]}.pdf"
+    # the plots of two observers or two direction bins of one time range must not write one file
+    if args.plotvspecpol:
+        directiontext = f"_vspecpol{angle:02d}"
+    elif angle >= 0:
+        directiontext = f"_direction{angle:02d}"
+    else:
+        directiontext = ""
+    figname = (
+        f"plotpol_{filetimetext}_days{directiontext}_{args.stokesparam.split('/')[0]}_"
+        f"{args.stokesparam.split('/')[1]}.pdf"
+    )
     outpath = resolve_outputfile(args.outputfile, figname)
     dfvisible = dfdrawn.filter(is_in_range("x", args.xmin, args.xmax))
     output_data(
@@ -467,8 +510,8 @@ def print_spectrum_summary(
     bin the weight f. Thus the noise of the part has the relnoise of the bin.
 
     The luminosity is 4 pi (1 Mpc)^2 times the integral of f_lambda at 1 Mpc, thus it does not depend on --distmpc or
-    --normalised. The luminosity of the full spectrum needs all the wavelengths, e.g. all the packets, thus the summary
-    does not give it. summaryrows takes the fields of the line.
+    --normalised. It keeps the sign of f_lambda, e.g. of a Stokes Q flux. The luminosity of the full spectrum needs all
+    the wavelengths, e.g. all the packets, thus the summary does not give it. summaryrows takes the fields of the line.
     """
     xlow, xhigh = sorted(xlimits)
     dfsorted = dfspectrum.sort("x")
@@ -523,15 +566,16 @@ def print_spectrum_summary(
         flambdaends = np.interp(xlimitsinside, xvalues, dfsorted["f_lambda"].to_numpy())
         lambdas = np.concatenate([lambdaends[:1], dfinrange["lambda_angstroms"].to_numpy(), lambdaends[1:]])
         flambdas = np.concatenate([flambdaends[:1], dfinrange["f_lambda"].to_numpy(), flambdaends[1:]])
-        # the figure draws no segment with a NaN end, thus the integral leaves out such a segment
-        segmentintegrals = 0.5 * (flambdas[:-1] + flambdas[1:]) * np.diff(lambdas)
+        # the figure draws no segment with a NaN end, thus the integral leaves out such a segment. On a frequency axis,
+        # the wavelength decreases along x, and the absolute width keeps the sign of a Stokes Q or U flux
+        segmentintegrals = 0.5 * (flambdas[:-1] + flambdas[1:]) * np.abs(np.diff(lambdas))
         isdrawnsegment = np.isfinite(segmentintegrals)
         integral = float(segmentintegrals[isdrawnsegment].sum())
         gapwidth = float(np.abs(np.diff(lambdas))[~isdrawnsegment].sum())
         method = "trapezoidal rule, f_λ interpolated linearly at the axis limits"
         dfnoisebins = dfinrange
     fields |= {
-        "luminosity_erg_per_s": abs(integral) * 4 * math.pi * megaparsec_to_cm**2,
+        "luminosity_erg_per_s": integral * 4 * math.pi * megaparsec_to_cm**2,
         "lambda_min_angstroms": float(lambdaends.min()),
         "lambda_max_angstroms": float(lambdaends.max()),
         "method": method,
@@ -647,6 +691,17 @@ def plot_reference_spectrum(
     specdata = specdata.with_columns(f_lambda=pl.col("f_lambda") * filedistance_mpc**2)
 
     if scaletoreftime is not None:
+        if "t" not in metadata:
+            exit_with_error(
+                f"--scaletoreftime needs the time of the spectrum, and the metadata of {filepath} gives no t",
+                "Give the time t [d] in the metadata file, or remove --scaletoreftime",
+            )
+        if float(metadata["t"]) <= CO56_LAW_MIN_DAYS:
+            exit_with_error(
+                f"--scaletoreftime applies the decay law of Co56, which is valid after {CO56_LAW_MIN_DAYS:g} d. The"
+                f" metadata of {filepath} gives t = {metadata['t']} d",
+                "Remove --scaletoreftime, or give only reference spectra after that time",
+            )
         timefactor = timeshift_fluxscale_co56law(scaletoreftime, float(metadata["t"]))
         print_detail(
             f"Scaled the flux from {metadata['t']} d to {scaletoreftime} d with the factor {timefactor:.4f}. The flux"
@@ -974,10 +1029,12 @@ def plot_artis_spectrum(
 
     # the first panel sets linelabel, thus each later panel must not read it as a custom label
     linelabel_is_custom = linelabel is not None
+    # each direction bin keeps the colour of its first panel on each later panel
+    dirbincolors: dict[int, mplt.ColorType] = {}
     for axindex, axis in enumerate(axes):
         assert isinstance(axis, mplax.Axes)
         # label_dirbin_series clears the colour of each direction bin after the first one, thus each panel takes a
-        # copy. The later panels then keep the -color of the first bin, as the legend of the first panel shows
+        # copy. The later panels then keep the -color of the first bin
         panelplotkwargs = dict(plotkwargs)
         # locals, not a write-back onto args: this function runs once for each model and once for
         # each axis. A range that one of them resolved would reach the next one, and get_time_range
@@ -1005,8 +1062,15 @@ def plot_artis_spectrum(
 
         assert timemin is not None
         assert timemax is not None
-        timeavg = (timemin + timemax) / 2.0
-        timedelta = (timemax - timemin) / 2
+        # the legend gave the times of the timesteps, and the spectrum of the vspecpol files is a mean over its own
+        # time bins. With --frompackets, the virtual packets of timemin to timemax give the spectrum
+        labeltimemin, labeltimemax = (
+            get_vspecpol_time_range(modelpath, args.plotvspecpol[0], timemin, timemax)
+            if args.plotvspecpol and not args.frompackets
+            else (timemin, timemax)
+        )
+        timeavg = (labeltimemin + labeltimemax) / 2.0
+        timedelta = (labeltimemax - labeltimemin) / 2
         if linelabel is None:
             modelname = get_model_name(modelpath)
             linelabel = modelname if len(modelname) < 70 else f"...{modelname[-67:]}"
@@ -1071,7 +1135,10 @@ def plot_artis_spectrum(
                 linelabel=linelabel,
                 linelabel_is_custom=linelabel_is_custom,
                 epochsuffix=f"_{args.timedayslist[axindex]}d" if args.multispecplot else "",
-                showslegend=axindex == 0,
+                # a model can skip the epoch of the first panel, thus its first drawn panel gives the legend entry
+                showslegend=not drawnseries,
+                dirbincolors=dirbincolors,
+                coloraxis=axes[0],
                 xlimits=(xmin, xmax),
                 scale_to_peak=scale_to_peak,
                 isfiltered=filterfunc is not None,
@@ -1096,6 +1163,8 @@ def draw_dirbin_spectra(
     linelabel_is_custom: bool,
     epochsuffix: str,
     showslegend: bool,
+    dirbincolors: dict[int, "mplt.ColorType"],
+    coloraxis: mplax.Axes,
     xlimits: tuple[float, float],
     scale_to_peak: float | None,
     isfiltered: bool,
@@ -1108,6 +1177,9 @@ def draw_dirbin_spectra(
 
     epochsuffix names the epoch of a panel of --multispecplot. Only the panel with showslegend gives a legend entry.
     printedmethodlines holds the method lines that an earlier call printed, thus each line prints one time only.
+
+    A direction bin with no colour takes the next colour of the cycle of coloraxis, and dirbincolors keeps it for the
+    later panels. A model can skip a panel, thus the cycle of each panel gave a series a different colour.
     """
 
     def print_method_line(line: str) -> None:
@@ -1123,15 +1195,16 @@ def draw_dirbin_spectra(
         linelabel_withdirbin = label_dirbin_series(
             dirbin, directionbins, dirbin_definitions, linelabel, linelabel_is_custom, plotkwargs
         )
+        if plotkwargs.get("color") is None:
+            if dirbin not in dirbincolors:
+                dirbincolors[dirbin] = get_next_color(coloraxis)
+            plotkwargs["color"] = dirbincolors[dirbin]
 
         print_integrated_flux(
             dfspectrum["dflux_on_dx_onempc"],
             dfspectrum["x"],
             dfspectrum["delta_x"] if "delta_x" in dfspectrum.columns else None,
         )
-
-        if scale_to_peak:
-            dfspectrum = dfspectrum.with_columns(y=pl.col("y") / pl.col("y").max() * scale_to_peak)
 
         if args.binflux:
             if args.xunit.lower() != "angstrom":
@@ -1145,6 +1218,10 @@ def draw_dirbin_spectra(
                 .rename({"lambda_angstroms": "x"})
                 .with_columns(lambda_angstroms=pl.col("x"))
             )
+
+        # the mean of each bin of --binflux is below the peak of its bins, thus the scale comes after the bins
+        if scale_to_peak:
+            dfspectrum = dfspectrum.with_columns(y=pl.col("y") / pl.col("y").max() * scale_to_peak)
 
         seriessuffix = (f"_dirbin{dirbin:02d}" if dirbin >= 0 else "") + epochsuffix
         summaryname = f"{linelabel_withdirbin or get_model_name(modelpath)}{seriessuffix}"
@@ -1300,11 +1377,9 @@ def make_spectrum_plot(
         seriesdata: list[tuple[str, pl.DataFrame]] | None = None
         otherlines: list[Line2D] = []
         if path_is_reference_spectrum(specpath):
+            # each panel of --multispecplot gets the same line, thus the table takes the line of the first panel. A
+            # reference keeps its colour of resolve_series_styles, because black for each reference hid which is which
             plotkwargs = get_series_plotkwargs(args, seriesindex, defaultlinewidth=1.1)
-            if args.multispecplot:
-                # each panel shows one epoch of the models, and the reference spectrum goes on all of them
-                plotkwargs["color"] = "k"
-            # each panel of --multispecplot gets the same line, thus the table takes the line of the first panel
             otherlines = [
                 plot_reference_spectrum_for_args(
                     specpath,
@@ -1409,7 +1484,11 @@ def order_and_color_shells(
     The order of the ions is the order of the flux. A reader expects the shells in the order of their
     edges, and a colour that goes from dark to light with the edge. --maxseriescount still applies: the
     shells with the least flux join the "Other" series, as the ions do.
+
+    The colour of a shell comes from its place among all the shells of the edges. A shell with no packet in one
+    frame then does not change the colour of a different shell, e.g. of a shell in a list of -fixedionlist.
     """
+    shelllabels = get_shell_labels(args.shelledges, args.shellunit)
     fixedionlist = args.fixedionlist
     if fixedionlist is None:
         # a shell that holds no packet gives no series, and the name of such a shell gives a warning. The packet
@@ -1420,9 +1499,7 @@ def order_and_color_shells(
             contribution.linelabel
             for contribution in sorted(named, key=lambda c: -c.fluxcontrib)[: args.maxseriescount]
         }
-        fixedionlist = [
-            label for label in (*get_shell_labels(args.shelledges, args.shellunit), "NOT SET") if label in keptlabels
-        ]
+        fixedionlist = [label for label in (*shelllabels, "NOT SET") if label in keptlabels]
 
     contributions_sorted_reduced = sort_and_reduce_flux_contribution_list(
         contributions,
@@ -1433,14 +1510,9 @@ def order_and_color_shells(
         arraydeltalambda=arraydeltalambda,
     )
 
-    shells = [
-        contribution
-        for contribution in contributions_sorted_reduced
-        if contribution.linelabel not in {"Other", "NOT SET"}
-    ]
     colormap = plt.get_cmap("viridis")
     shellcolors: dict[str, mplt.ColorType] = {
-        contribution.linelabel: colormap(index / max(len(shells) - 1, 1)) for index, contribution in enumerate(shells)
+        label: colormap(index / max(len(shelllabels) - 1, 1)) for index, label in enumerate(shelllabels)
     }
     shellcolors["NOT SET"] = "lightgrey"
 
@@ -1704,6 +1776,65 @@ def get_emission_plot_label(
     return plotlabel
 
 
+def get_spectrum_of_shell_plot(
+    modelpath: Path,
+    args: argparse.Namespace,
+    array_flambda_shells: npt.NDArray[np.floating],
+    *,
+    filterfunc: Callable[[npt.NDArray[np.floating] | pl.Series], npt.NDArray[np.floating]] | None,
+    xlimits: tuple[float, float],
+    timelimits: tuple[float, float],
+    dirbin: int | None,
+) -> npt.NDArray[np.floating]:
+    """Return f_lambda of the line "Spectrum" of a shell grouping, which is the spectrum of all the packets.
+
+    array_flambda_shells is the sum of the shells. A packet outside each shell is in no shell, thus the sum of the
+    shells is only a part of the spectrum. A velocity range selects the packets of the shells too, and the packets
+    of the spectrum then come from the shells alone.
+    """
+    if args.velocityranges_kmps:
+        print_detail("The line Spectrum is the sum of the shells, thus it holds the packets of the shells alone")
+        return array_flambda_shells
+
+    lambda_bin_edges = get_lambda_bin_edges(
+        *xlimits,
+        deltax=args.deltax,
+        deltalogx=args.deltalogx,
+        deltalambda=args.deltalambda,
+        xunit=args.xunit,
+        modelpath=modelpath,
+        gamma=args.gamma,
+    )
+    spectrumdirbin = -1 if dirbin is None else dirbin
+    dfspectrum = (
+        scan_spectra_from_packets(
+            modelpath,
+            timelowdays=timelimits[0],
+            timehighdays=timelimits[1],
+            lambda_bin_edges=lambda_bin_edges,
+            use_time=get_packet_use_time(args),
+            maxpacketfiles=args.maxpacketfiles,
+            average_over_phi=args.average_over_phi_angle,
+            average_over_theta=args.average_over_theta_angle,
+            fluxfilterfunc=filterfunc,
+            directionbins=[spectrumdirbin],
+            gamma=args.gamma,
+        )[spectrumdirbin]
+        .sort("lambda_angstroms")
+        .collect()
+    )
+    array_flambda_all = dfspectrum["f_lambda"].to_numpy()
+    assert len(array_flambda_all) == len(array_flambda_shells)
+    deltalambdas = dfspectrum["delta_lambda"].to_numpy()
+    fluxall = get_flux_of_bins(array_flambda_all, deltalambdas)
+    outsidefraction = 1.0 - get_flux_of_bins(array_flambda_shells, deltalambdas) / fluxall if fluxall > 0.0 else 0.0
+    print_detail(
+        "The line Spectrum is the spectrum of all the packets of the selection, and not the sum of the shells. The"
+        f" packets outside each shell give {outsidefraction:.2%} of its flux, which is the sum of f_λ Δλ over the bins"
+    )
+    return array_flambda_all
+
+
 def make_emissionabsorption_plot(
     modelpath: Path,
     axis: mplax.Axes,
@@ -1786,6 +1917,17 @@ def make_emissionabsorption_plot(
         exit_with_error(
             f"The x range {xmin:g} to {xmax:g} holds no bin of the spectrum",
             "Give a wider range with --xmin and --xmax",
+        )
+
+    if args.groupby in SHELLCOLUMNS:
+        array_flambda_emission_total = get_spectrum_of_shell_plot(
+            modelpath,
+            args,
+            array_flambda_emission_total,
+            filterfunc=filterfunc,
+            xlimits=(xmin, xmax),
+            timelimits=(timemin, timemax),
+            dirbin=dirbin,
         )
 
     print_integrated_flux(array_flambda_emission_total, arraylambda_angstroms, delta_lambda)
@@ -1979,6 +2121,25 @@ def make_plot_figure(
     return fig, axes, residualaxis
 
 
+def get_legend_entries_of_panels(axes: Sequence[mplax.Axes]) -> tuple[list[Artist], list[str]]:
+    """Return the legend entries of all the panels, with one entry for each label and colour.
+
+    A model that does not cover the epoch of the first panel of --timedayslist gives its entry on a later panel. A
+    reference spectrum and a filter curve go on each panel with the same label and colour.
+    """
+    handles: list[Artist] = []
+    labels: list[str] = []
+    seenentries: set[tuple[str, str]] = set()
+    for axis in axes:
+        for handle, label in zip(*axis.get_legend_handles_labels(), strict=True):
+            entry = (label, mplcolors.to_hex(handle.get_color()) if isinstance(handle, Line2D) else "")
+            if entry not in seenentries:
+                seenentries.add(entry)
+                handles.append(handle)
+                labels.append(label)
+    return handles, labels
+
+
 def draw_plot(
     args: argparse.Namespace, axes: npt.NDArray[t.Any], residualaxis: mplax.Axes | None
 ) -> dict[str, pl.DataFrame]:
@@ -2016,8 +2177,7 @@ def draw_plot(
     else:
         legendncol = 1
 
-        # the legend comes from the first axis that a plot used, which is axes[0] for
-        # --multispecplot and axes[-1] otherwise
+        # the spectra go on each panel of --multispecplot, and on axes[-1] otherwise
         specaxes = list(axes) if args.multispecplot else [axes[-1]]
         gridtables, dfothers = make_spectrum_plot(
             args.specpath,
@@ -2028,11 +2188,15 @@ def draw_plot(
             residualseries=residualseries,
             summaryrows=summaryrows,
         )
-        plotobjects, plotobjectlabels = specaxes[0].get_legend_handles_labels()
+        plotobjects, plotobjectlabels = get_legend_entries_of_panels(specaxes)
 
     # the absorption part of the plot is negative, and a log axis cannot show it. set_auto_yscale reads only the
     # lines. The stacked areas of the contributions are not lines, thus set_auto_yscale can choose a log axis here
     if args.showabsorption and args.yscale == "auto":
+        args.yscale = "linear"
+
+    # a Stokes flux Q or U has a sign, and a log axis does not show a negative value
+    if args.stokesparam in {"Q", "U"} and args.yscale == "auto":
         args.yscale = "linear"
 
     # -yscale auto reads the drawn values, thus the scale of the y axis follows the data
@@ -2565,8 +2729,8 @@ def exit_if_no_emission_position(args: argparse.Namespace) -> None:
     """Stop if a shell grouping or a velocity range needs an emission position that the packets do not hold.
 
     A virtual packet holds no emission position. A gamma packet holds the position of its decay, of its pair
-    annihilation, or of its last Compton scattering, but it has no thermal emission. The packets hold no position of
-    the sampled emission.
+    annihilation, or of its last Compton scattering, but it has no thermal emission. ARTIS can write the position of
+    the sampled emission (sampled_em_posx), but the shells and the velocity ranges do not read it.
     """
     if args.groupby in SHELLCOLUMNS:
         option = f"--groupby {args.groupby}"
@@ -2597,7 +2761,8 @@ def exit_if_no_emission_position(args: argparse.Namespace) -> None:
             else ""
         )
         exit_with_error(
-            f"The packets hold no position of the sampled emission, thus {option} cannot use --use-sampledemissiontype",
+            f"{option} does not read the position of the sampled emission (sampled_em_posx), thus it cannot use"
+            " --use-sampledemissiontype",
             f"Remove --use-sampledemissiontype{thermalhint}",
         )
 
@@ -2809,6 +2974,14 @@ def check_emission_plot_args(args: argparse.Namespace) -> None:
             "Remove --yvariable packetcount, or remove --showemission and --showabsorption",
         )
 
+    # make_emissionabsorption_plot reads neither option, thus the plot ignored them with no message
+    for option, given in (("--binflux", args.binflux), ("--showfilterfunctions", args.showfilterfunctions)):
+        if given:
+            exit_with_error(
+                f"{option} applies only to a plot of spectra, and an emission plot does not apply it",
+                f"Remove {option}, or remove --showemission and --showabsorption",
+            )
+
 
 def check_yvariable_args(args: argparse.Namespace) -> None:
     """Stop the command when a series cannot give the quantity that --stokesparam or --yvariable names.
@@ -2925,8 +3098,13 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
             msg = f"--output-spectra writes a folder of files, thus -o must name a folder and not {outputfile}"
             raise ValueError(msg)
         outdirectory = make_output_folder(outputfile, "writes") if outputfile is not None else None
+        # a reference spectrum has no spectrum of each timestep
+        if referencepaths := [path for path in args.specpath if path_is_reference_spectrum(path)]:
+            print(
+                f"--output-spectra writes the ARTIS models alone, thus it skips {', '.join(map(str, referencepaths))}"
+            )
         # --output_spectra keeps its overwrite with no prompt. The command writespectra asks first
-        write_flambda_spectra_of_models(args.specpath, outdirectory, force=True)
+        write_flambda_spectra_of_models(args.modelspecpaths, outdirectory, force=True)
 
     else:
         # resolve_plot_args gives the fields of the template, thus a field of -o that the command does not give

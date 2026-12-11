@@ -119,13 +119,18 @@ class FluxContributionTuple(t.NamedTuple):
     color: "mplt.ColorType | None" = None
 
 
+CO56_LAW_MIN_DAYS: t.Final = 150.0
+
+
 def timeshift_fluxscale_co56law(scaletoreftime: float, spectime: float) -> float:
     """Return the factor that scales a spectrum to scaletoreftime with the Co56 decay law.
 
     The flux follows exp(-t / tau), where tau is the mean life of Co56. This applies after the decay of Ni56, thus
-    the time of the spectrum must be more than 150 days.
+    the time of the spectrum must be more than CO56_LAW_MIN_DAYS.
     """
-    assert spectime > 150
+    if spectime <= CO56_LAW_MIN_DAYS:
+        msg = f"The Co56 decay law applies after {CO56_LAW_MIN_DAYS:g} d, and the spectrum has the time {spectime} d"
+        raise ValueError(msg)
     co56_meanlife_days = constants.co56_halflife_days / math.log(2)
     return math.exp((spectime - scaletoreftime) / co56_meanlife_days)
 
@@ -2742,13 +2747,18 @@ def print_integrated_flux(
     arr_delta_x gives the width of each bin of a packet histogram in the unit of arr_x. The flux is then the sum of
     the flux density times the width of each bin. The range goes from the first bin edge to the last bin edge. With
     None, the flux is the trapezoidal integral over the points.
+
+    The flux keeps the sign of the flux density, because a Stokes Q or U flux can be negative. Thus each width
+    is positive, also where x decreases from one point to the next, e.g. a frequency in the order of the wavelength.
     """
     flux_density = np.nan_to_num(arr_df_on_dx, nan=0.0)
     if arr_delta_x is None:
-        integrated_flux = abs(float(np.trapezoid(flux_density, x=arr_x)))
+        integrated_flux = float(
+            np.sum(0.5 * (flux_density[1:] + flux_density[:-1]) * np.abs(np.diff(np.asarray(arr_x))))
+        )
         methodtext = "trapezoidal rule"
     else:
-        integrated_flux = abs(float(np.sum(flux_density * np.asarray(arr_delta_x))))
+        integrated_flux = float(np.sum(flux_density * np.abs(np.asarray(arr_delta_x))))
         methodtext = "sum of the flux density times the bin width"
     # the flux of a packet histogram covers each bin from edge to edge
     halfwidths = 0.0 if arr_delta_x is None else 0.5 * np.asarray(arr_delta_x)

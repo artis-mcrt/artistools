@@ -626,6 +626,19 @@ def get_ion_spectra(
     """
     yvalues = np.zeros((len(conditions.temperature_list), len(ionlist), len(xvalues)))
     depcoeffs: dict[tuple[int, int], float] = {}
+    if args.atomicdatabase != "artis":
+        # a line list gives only the levels of its lines, thus it gives no partition function over all the levels
+        assumption = (
+            f"The {args.atomicdatabase} line list holds no list of all the levels of an ion, thus each LTE series takes"
+            " the partition function Z = 1"
+        )
+        if len(conditions.temperature_list) > 1 and not args.normalised:
+            print_warning(
+                f"{assumption}. The series of two temperatures then differ by the ratio of their two partition"
+                " functions. Give --normalised to compare the shapes alone"
+            )
+        else:
+            print_detail(assumption)
 
     iterdict: Iterable[Mapping[str, t.Any]] = (
         adata.iter_rows(named=True)
