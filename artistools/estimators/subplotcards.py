@@ -39,7 +39,6 @@ from artistools.estimators.plotitems import get_subplot_names
 from artistools.estimators.plotitems import get_subplot_seriestype
 from artistools.estimators.plotitems import get_typed_item_problem
 from artistools.estimators.plotitems import is_expression_item
-from artistools.estimators.plotitems import is_seriestype
 from artistools.estimators.plotitems import is_valid_ion
 from artistools.estimators.plotitems import remove_item_styles
 from artistools.estimators.plotitems import replace_directives
@@ -269,7 +268,7 @@ def get_series_suggestions(
     names = get_subplot_names(subplot)
     if not names:
         return []
-    seriestype = get_subplot_seriestype(subplot, estimatorcolumns)
+    seriestype = get_card_seriestype(subplot, estimatorcolumns)
     if seriestype is not None and seriestype.startswith("levelpopulation"):
         ions = {name.rpartition(" ")[0] for name in names}
         choices = [name for name in levelnames if name not in names]
@@ -303,7 +302,7 @@ def get_new_subplot_suggestions(
     The other common variables come last.
     """
     plotted = {name for subplot in subplots for name in get_subplot_names(subplot)}
-    seriestypes = {get_subplot_seriestype(subplot, estimatorcolumns) for subplot in subplots}
+    seriestypes = {get_card_seriestype(subplot, estimatorcolumns) for subplot in subplots}
     variables = [(name,) for name in COMMON_VARIABLES if name in estimatorcolumns and name not in plotted]
     series: list[tuple[str, ...]] = []
     for seriestype in ("populations", "averageionisation"):
@@ -382,7 +381,7 @@ def change_subplot_type(
     Only a plot of populations takes ionpoptype=. If seriestype is the type of the subplot, the
     subplot stays the same.
     """
-    oldtype = get_subplot_seriestype(subplot, estimatorcolumns)
+    oldtype = get_card_seriestype(subplot, estimatorcolumns)
     if seriestype == (oldtype or VARIABLES_TYPE):
         return tuple(subplot)
     keptdirectives = {"yscale", "ionpoptype"} if seriestype == "populations" else {"yscale"}
@@ -432,12 +431,24 @@ def get_card_summary(subplot: "Sequence[str]", estimatorcolumns: "Collection[str
     return f"{text} · {yscale}" if yscale else text
 
 
+def get_card_seriestype(subplot: "Sequence[str]", estimatorcolumns: "Collection[str]") -> str | None:
+    """Return the type of series that the card of a subplot shows, or None for a subplot of variables.
+
+    A card keeps its type when its last name goes away, e.g. gamma_NT with no ion. get_subplot_seriestype gives no
+    type to such a subplot, because the name of an ion family is a type only with an ion after it.
+    """
+    names = get_subplot_names(subplot)
+    if len(names) == 1 and names[0] not in estimatorcolumns and get_species_choices(names[0], estimatorcolumns):
+        return names[0]
+    return get_subplot_seriestype(subplot, estimatorcolumns)
+
+
 def get_chip_items(subplot: "Sequence[str]", estimatorcolumns: "Collection[str]") -> list[tuple[int, str]]:
     """Return the position and the item of each series of a subplot that shows as a chip, with the style of the item.
 
     The type selector shows the series type, and a control of the card sets each directive, thus they show no chip.
     """
-    seriestype = get_subplot_seriestype(subplot, estimatorcolumns)
+    seriestype = get_card_seriestype(subplot, estimatorcolumns)
     typeposition = next((position for position, item in enumerate(subplot) if item == seriestype), None)
     return [
         (position, item)
@@ -527,11 +538,7 @@ def get_command_items(subplot: "Sequence[str]", estimatorcolumns: "Collection[st
     command gives the directives alone, which draw an empty frame.
     """
     names = get_subplot_names(subplot)
-    seriestypeonly = (
-        len(names) == 1
-        and names[0] not in estimatorcolumns
-        and (is_seriestype(names[0], estimatorcolumns) or bool(get_species_choices(names[0], estimatorcolumns)))
-    )
+    seriestypeonly = len(names) == 1 and get_card_seriestype(subplot, estimatorcolumns) == names[0]
     return tuple(item for item in subplot if get_item_directive(item) is not None) if seriestypeonly else tuple(subplot)
 
 
@@ -802,7 +809,7 @@ def add_subplot_section(
         role in a new card.
         """
         columns = viewer.modeldata.estimatorcolumns
-        seriestype = get_subplot_seriestype(subplot, columns)
+        seriestype = get_card_seriestype(subplot, columns)
         currenttype = seriestype or VARIABLES_TYPE
         names = get_subplot_names(subplot)
         card = QtWidgets.QFrame()
@@ -1354,7 +1361,7 @@ def add_subplot_section(
     def get_item_problem(row: int, item: str) -> tuple[str, str] | None:
         """Return the problem of an item that the user types in the field of a card, and the problem with a hint."""
         columns = viewer.modeldata.estimatorcolumns
-        if is_expression_item(item) and get_subplot_seriestype(viewer.values.subplots[row], columns) is not None:
+        if is_expression_item(item) and get_card_seriestype(viewer.values.subplots[row], columns) is not None:
             # normalise_plotitems groups only names, thus an expression in a subplot of species stops the plot
             problem = "An expression gives a series of a subplot of variables"
             return problem, f"{problem}. Add the expression to a subplot of variables."
@@ -1527,7 +1534,7 @@ def add_subplot_section(
         A name takes the meaning of the type of its subplot, e.g. Te in a populations subplot is tellurium.
         """
         subplots, columns = viewer.values.subplots, viewer.modeldata.estimatorcolumns
-        return get_subplot_seriestype(subplots[row], columns) == get_subplot_seriestype(subplots[targetrow], columns)
+        return get_card_seriestype(subplots[row], columns) == get_card_seriestype(subplots[targetrow], columns)
 
     def on_drag_chip(row: int, position: int, pointer: QtCore.QPoint) -> None:
         """Show a vertical line at the place where the dragged chip goes, if the chip can go there."""

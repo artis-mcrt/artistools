@@ -1162,6 +1162,10 @@ def test_interactive_subplot_types_and_suggestions(
     assert subplotcards.remove_subplot_item((("Te",), ("gamma_NT", "Fe II")), 1, 1) == (("Te",), ("gamma_NT",))
     assert subplotcards.remove_subplot_item((("Te", "TR"),), 0, 0) == (("TR",),)
     assert subplotcards.get_command_items(("gamma_NT", "yscale=log"), columns) == ("yscale=log",)
+    # the card of such a subplot keeps its type, and it shows no chip
+    assert subplotcards.get_card_seriestype(("gamma_NT", "yscale=log"), columns) == "gamma_NT"
+    assert subplotcards.get_chip_items(("gamma_NT", "yscale=log"), columns) == []
+    assert subplotcards.change_subplot_type(("gamma_NT",), "gamma_NT", columns) == ("gamma_NT",)
 
     for subplot in (
         subplotcards.change_subplot_type(populations, "gamma_NT", columns),
