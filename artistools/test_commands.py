@@ -1489,7 +1489,7 @@ def test_a_missing_optional_package_gives_no_traceback(capsys: pytest.CaptureFix
     """
     import artistools.__main__
 
-    def raise_missing(args: argparse.Namespace) -> None:  # ruff:ignore[unused-function-argument]
+    def raise_missing(args: argparse.Namespace) -> None:  # ruff:ignore[unused-function-parameter]
         at.misc.import_optional("nosuchpackage")
 
     with mock.patch.object(at.listtimesteps, "main", raise_missing), pytest.raises(SystemExit) as exitinfo:

@@ -810,7 +810,7 @@ def start_server(host: str) -> "tuple[subprocess.Popen[bytes], threading.Lock]":
         print_detail("The first start of a commit builds the Rust extension of artistools on the host, thus it is slow")
     try:
         process, serverversion, serverpolarsversion = launch_server(argv)
-    except Exception as exc:  # ruff:ignore[blind-except]
+    except Exception as exc:  # ruff:ignore[catch-exception-or-base-exception]
         # a release with a known server protocol that differs cannot be the server
         if runscommit and gitsource.releaseprotocol is None:
             fallbackcommand = get_release_command()
@@ -833,7 +833,7 @@ def start_server(host: str) -> "tuple[subprocess.Popen[bytes], threading.Lock]":
         print_detail(f"artistools starts the server on {host} with: {shlex.join(argv)}")
         try:
             process, serverversion, serverpolarsversion = launch_server(argv)
-        except Exception as fallbackexc:  # ruff:ignore[blind-except]
+        except Exception as fallbackexc:  # ruff:ignore[catch-exception-or-base-exception]
             exit_with_start_error(fallbackcommand, fallbackexc)
 
     atexit.register(close_server_pipes, process)

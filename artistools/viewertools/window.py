@@ -743,7 +743,7 @@ class DrawQueue[ValuesT]:
             return
         try:
             message = rendering.result()()
-        except Exception as exc:  # ruff:ignore[blind-except]
+        except Exception as exc:  # ruff:ignore[catch-exception-or-base-exception]
             # the render wraps the command in run_command_step, thus only a defect of the viewer arrives here
             print_error(traceback.format_exc())
             message = f"{type(exc).__name__}: {get_first_line(str(exc))}"
@@ -791,7 +791,7 @@ class DrawQueue[ValuesT]:
         self.statusbar.drawtime.setText(get_plot_time_text(self.plotseconds))
         try:
             message = taskfuture.result()
-        except Exception as exc:  # ruff:ignore[blind-except]
+        except Exception as exc:  # ruff:ignore[catch-exception-or-base-exception]
             print_error(traceback.format_exc())
             message = f"{type(exc).__name__}: {get_first_line(str(exc))}"
         if on_done is not None:

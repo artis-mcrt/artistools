@@ -1399,7 +1399,7 @@ def add_derived_estimator_columns(pldflazy: pl.LazyFrame) -> pl.LazyFrame:
 @lru_cache(maxsize=1024)
 def scan_parquet_file(
     parquetfile: Path,
-    filestate: tuple[int, int, int, int],  # ruff:ignore[unused-function-argument]
+    filestate: tuple[int, int, int, int],  # ruff:ignore[unused-function-parameter]
 ) -> pl.LazyFrame:
     """Return a scan of a parquet cache, which a window keeps for all its plots.
 
