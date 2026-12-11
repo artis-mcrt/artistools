@@ -3849,6 +3849,9 @@ def test_keywords_and_argsraw_combine() -> None:
         (ImportError("This command needs plotly, which is installed but did not import: libGL"), 1, "needs plotly"),
         (OSError("unexpected end of file"), 1, "A compressed file can be incomplete"),
         (pl.exceptions.PanicException("PyErr { type: <class 'EOFError'> }"), 1, "ends before the end of its data"),
+        # a damaged .xz file that Python reads, and one that polars reads through a Python reader
+        (lzma.LZMAError("Corrupt input data"), 1, "A compressed file has damaged data"),
+        (pl.exceptions.PanicException("PyErr { type: <class '_lzma.LZMAError'> }"), 1, "has damaged data"),
         # polars gives NoDataError for an empty input file
         (pl.exceptions.NoDataError("empty CSV"), 1, "empty CSV"),
     ],

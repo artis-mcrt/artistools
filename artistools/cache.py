@@ -35,6 +35,7 @@ from artistools.misc import exit_with_error
 from artistools.misc import firstexisting_or_none
 from artistools.misc import folder_is_artis_model
 from artistools.misc import format_range_list
+from artistools.misc import get_decompress_errors
 from artistools.misc import get_model_folder
 from artistools.misc import get_run_subfolders
 from artistools.misc import get_runfolders
@@ -216,6 +217,8 @@ def make_caches(modelfolder: Path) -> pl.DataFrame:
             AssertionError,
             pl.exceptions.PolarsError,
             pl.exceptions.PanicException,
+            # a damaged .gz, .xz, or .zst file
+            *get_decompress_errors(),
         ) as exc:
             rows.append((kind, "error", f"{type(exc).__name__}: {exc}"))
             continue

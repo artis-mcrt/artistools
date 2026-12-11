@@ -395,6 +395,25 @@ def test_cache_make_reads_the_input_files_that_the_readers_take(tmp_path: Path) 
     mockscan.assert_called_once()
 
 
+def test_cache_make_gives_an_error_row_for_a_damaged_compressed_file(tmp_path: Path) -> None:
+    """A damaged .xz file must give the status "error" for its kind of data, and the other kinds must still convert.
+
+    lzma raises LZMAError for damaged data, which is not an OSError. The command then stopped with a traceback.
+    """
+    import lzma
+
+    from artistools.cache import make_caches
+
+    (tmp_path / "input.txt").write_text("", encoding="utf-8")
+    compressed = bytearray(lzma.compress(b"".join(f"{cell} 1.0 2.0 3.0 4.0\n".encode() for cell in range(1000))))
+    compressed[len(compressed) // 2] ^= 0xFF
+    (tmp_path / "model.txt.xz").write_bytes(bytes(compressed))
+
+    dfresults = make_caches(tmp_path)
+    assert dfresults.filter(pl.col("data") == "input model")["status"].item() == "error"
+    assert dfresults.filter(pl.col("data") == "line list")["status"].item() == "no data"
+
+
 def test_cache_make_gives_no_data_for_virtual_packets_without_their_files(tmp_path: Path) -> None:
     """Give no data, and not an error, for a model that has vpkt.txt but no virtual packet files.
 
