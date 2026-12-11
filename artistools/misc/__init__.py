@@ -234,6 +234,7 @@ from artistools.misc.parquetcache import parquet_is_readable as parquet_is_reada
 from artistools.misc.parquetcache import rankbatch_parquet_staleness as rankbatch_parquet_staleness
 from artistools.misc.parquetcache import read_parquet_cache_metadata as read_parquet_cache_metadata
 from artistools.misc.parquetcache import temporary_parts_folder as temporary_parts_folder
+from artistools.misc.parquetcache import write_is_in_progress as write_is_in_progress
 from artistools.misc.parquetcache import write_parquet_atomic as write_parquet_atomic
 from artistools.misc.remote import check_local_path as check_local_path
 from artistools.misc.remote import is_plain_value as is_plain_value

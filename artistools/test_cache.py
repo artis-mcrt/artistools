@@ -42,6 +42,34 @@ def test_cache_delete_keeps_the_lock_files_and_other_parquet_files(tmp_path: Pat
     assert sorted(str(path.relative_to(tmp_path)) for path in tmp_path.rglob("*") if path.is_file()) == sorted(kept)
 
 
+def test_cache_delete_keeps_the_files_of_a_conversion_that_runs(tmp_path: Path) -> None:
+    """Keep the temporary file and the parts folder of a conversion that runs.
+
+    The command took them as the leftover files of a conversion that stopped. The deletion then stopped the conversion.
+    """
+    from artistools.cache import get_cache_table
+    from artistools.cache import main as cachemain
+    from artistools.misc import temporary_parts_folder
+    from artistools.misc import write_parquet_atomic
+
+    cachepath = tmp_path / "linelist.out.parquet"
+    tablekinds: list[list[str]] = []
+
+    def delete_the_caches(dfbatch: pl.DataFrame) -> pl.DataFrame:
+        tablekinds.append(get_cache_table(tmp_path)["kind"].to_list())
+        cachemain(argsraw=["delete", "-f", str(tmp_path)])
+        return dfbatch
+
+    with temporary_parts_folder(cachepath) as partsfolder:
+        (partsfolder / "ts00000.parquet").write_text("x")
+        write_parquet_atomic(pl.LazyFrame({"a": [1, 2]}).map_batches(delete_the_caches), cachepath)
+        assert (partsfolder / "ts00000.parquet").is_file()
+
+    assert tablekinds == [["in progress", "in progress"]]
+    assert pl.read_parquet(cachepath)["a"].to_list() == [1, 2]
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["linelist.out.parquet"]
+
+
 def test_find_cache_files_skips_a_subfolder_that_holds_a_different_model(tmp_path: Path) -> None:
     """Return the caches of the model alone, and not the caches of a model in a subfolder, e.g. lowres_test/.
 
@@ -64,7 +92,7 @@ def test_find_cache_files_skips_a_subfolder_that_holds_a_different_model(tmp_pat
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / name).write_text("x")
 
-    caches, leftovers = find_cache_files(tmp_path)
+    caches, leftovers, _ = find_cache_files(tmp_path)
 
     assert sorted(str(path.relative_to(tmp_path)) for path in caches) == owncaches
     assert [str(path.relative_to(tmp_path)) for path in leftovers] == ownleftovers
