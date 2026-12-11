@@ -800,6 +800,25 @@ def test_read_wsv_prefers_uncompressed_file(tmp_path: Path) -> None:
     pltest.assert_frame_equal(dfheader, pl.DataFrame({"freshA": [1], "freshB": [2]}))
 
 
+def test_read_wsv_takes_the_header_comment_after_a_citation(tmp_path: Path) -> None:
+    """A bolometric reference light curve can start with a citation, and its column names come in the next comment.
+
+    The first comment gave the names. A citation of 7 words gave a SchemaError for the 4 columns of the data.
+    """
+    filepath = tmp_path / "bol.txt"
+    filepath.write_text(
+        "# Waxman et al. (2018), MNRAS 481, 3423\n"
+        "#time_days luminosity_erg/s luminosity_errminus_erg/s luminosity_errplus_erg/s\n"
+        "0.5 7.82e41 9.6e40 2.9e40\n"
+    )
+    dfdata = at.misc.read_wsv(filepath, has_header=False, comment_prefix="#", header_from_comment=True)
+    assert dfdata.columns == ["time_days", "luminosity_erg/s", "luminosity_errminus_erg/s", "luminosity_errplus_erg/s"]
+
+    # a first comment with the count of the columns gives the names, also when a later comment has that count too
+    filepath.write_text("#a b\n#c d\n1 2\n")
+    assert at.misc.read_wsv(filepath, comment_prefix="#", header_from_comment=True).columns == ["a", "b"]
+
+
 def test_read_wsv_all_null_inference_sample(tmp_path: Path) -> None:
     """A column whose first 10000 rows are all null tokens must still infer as numeric from the later rows."""
     filepath = tmp_path / "nullsample.txt"
@@ -962,6 +981,11 @@ def test_get_file_metadata(tmp_path: Path) -> None:
     (tmp_path / "ebv.txt").write_text("data")
     (tmp_path / "ebv.txt.meta.yml").write_text("a_v: 2.0\nr_v: 4.0\n")
     assert at.misc.get_file_metadata(tmp_path / "ebv.txt")["e_bminusv"] == pytest.approx(0.5)
+
+    # a source with no extinction gives no R_V. The division gave a ZeroDivisionError, also for a caller of the label
+    (tmp_path / "noext.txt").write_text("data")
+    (tmp_path / "noext.txt.meta.yml").write_text("label: no extinction\na_v: 0\ne_bminusv: 0\n")
+    assert "r_v" not in at.misc.get_file_metadata(tmp_path / "noext.txt")
 
     # no metadata file present -> empty dict
     (tmp_path / "nometa.txt").write_text("data")
