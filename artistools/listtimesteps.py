@@ -63,6 +63,45 @@ def get_timestep_days(modelpath: Path | str, timestep: int) -> str:
     return f"{tstarts[timestep]:.3f} to {tends[timestep]:.3f} days"
 
 
+def get_selected_timesteps(
+    modelpath: Path | str, timedays: float | None, timestep: str | int | None
+) -> list[int] | None:
+    """Return the timesteps that -t or --ts selects, or None if the command selects no timestep.
+
+    A timestep outside the model gives a ValueError.
+    """
+    if timedays is not None:
+        return [get_timestep_of_timedays(modelpath, timedays)]
+    if timestep is None:
+        return None
+
+    lasttimestep = len(get_timestep_times(modelpath, loc="mid")) - 1
+    # -timestep takes a range on every command, and a caller of the API can give a number
+    timesteps = parse_range_list(str(timestep), dictvars={"last": lasttimestep})
+    if badtimesteps := [selected for selected in timesteps if not 0 <= selected <= lasttimestep]:
+        msg = get_bad_timestep_message(modelpath, badtimesteps[0])
+        raise ValueError(msg)
+    return timesteps
+
+
+def print_timesteps(args: argparse.Namespace, timesteps: list[int] | None) -> None:
+    """Print the selected timesteps, or all the timesteps if timesteps is None, in the format of --output-format."""
+    # json and csv give the values alone, thus a script reads them with no heading
+    if args.output_format not in {None, "text"}:
+        dftimesteps = get_timesteps_dataframe(args.modelpath)
+        print_product(
+            args, dftimesteps if timesteps is None else dftimesteps.filter(pl.col("timestep").is_in(timesteps))
+        )
+    elif timesteps is None:
+        print_product(args, get_timesteps_table(args.modelpath))
+    elif args.timedays is not None:
+        days = get_timestep_days(args.modelpath, timesteps[0])
+        print_product(args, f"{args.timedays:g} days falls in timestep {timesteps[0]}, which covers {days}")
+    else:
+        for timestep in timesteps:
+            print_product(args, f"Timestep {timestep} covers {get_timestep_days(args.modelpath, timestep)}")
+
+
 def addargs(parser: argparse.ArgumentParser) -> None:
     """Add arguments to an argparse parser object."""
     addarg_modelpath(parser, positional=True, default=Path())
@@ -74,28 +113,4 @@ def addargs(parser: argparse.ArgumentParser) -> None:
 def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None = None, **kwargs: t.Any) -> None:
     """List the timesteps of an ARTIS model and the days that each one covers."""
     args = parse_cli_args(addargs, __doc__, args, argsraw, kwargs)
-
-    # json and csv give the values alone, thus a script reads them with no heading
-    istext = args.output_format in {None, "text"}
-    if args.timedays is None and args.timestep is None:
-        print_product(args, get_timesteps_table(args.modelpath) if istext else get_timesteps_dataframe(args.modelpath))
-        return
-
-    if args.timedays is not None:
-        timesteps = [get_timestep_of_timedays(args.modelpath, args.timedays)]
-    else:
-        lasttimestep = len(get_timestep_times(args.modelpath, loc="mid")) - 1
-        # -timestep takes a range on every command, and a caller of the API can give a number
-        timesteps = parse_range_list(str(args.timestep), dictvars={"last": lasttimestep})
-        if badtimesteps := [timestep for timestep in timesteps if not 0 <= timestep <= lasttimestep]:
-            msg = get_bad_timestep_message(args.modelpath, badtimesteps[0])
-            raise ValueError(msg)
-
-    if not istext:
-        print_product(args, get_timesteps_dataframe(args.modelpath).filter(pl.col("timestep").is_in(timesteps)))
-    elif args.timedays is not None:
-        days = get_timestep_days(args.modelpath, timesteps[0])
-        print_product(args, f"{args.timedays:g} days falls in timestep {timesteps[0]}, which covers {days}")
-    else:
-        for timestep in timesteps:
-            print_product(args, f"Timestep {timestep} covers {get_timestep_days(args.modelpath, timestep)}")
+    print_timesteps(args, get_selected_timesteps(args.modelpath, args.timedays, args.timestep))
