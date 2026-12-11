@@ -488,6 +488,33 @@ def test_set_legend_gives_the_legend_room_clear_of_the_data(yscale: str) -> None
     assert np.allclose(ax.get_ylim(), ylimits, rtol=1e-12, atol=0.0), "a second draw must keep the limits"
 
 
+def test_set_legend_room_does_not_depend_on_the_count_of_draws() -> None:
+    """The room starts from the y limits of the code at each draw, thus a pdf file and a png file get one limit.
+
+    The thermalisation panel sets the limits 0 and 1. The first move showed a ratio above 1, and the next draw moved
+    the top again: the top was 1.80 in a pdf file and 1.76 in a png file. A zoom gives new limits of the code.
+    """
+    fig = mplfig.Figure(figsize=(5.0, 3.5))
+    canvas = FigureCanvasAgg(fig)
+    ax = fig.subplots()
+    xvalues = np.linspace(0.0, 10.0, 200)
+    ax.plot(xvalues, np.clip(0.3 + 0.2 * xvalues, 0.0, 1.1), label="ratio above 1")
+    ax.plot(xvalues, np.full_like(xvalues, 0.95), label="ratio below 1")
+    ax.set_ylim(0.0, 1.0)
+    at.plottools.set_legend(ax, loc="upper right")
+
+    canvas.draw()
+    firsttop = ax.get_ylim()[1]
+    assert firsttop > 1.0, "the legend needs room above the data"
+    for _ in range(3):
+        canvas.draw()
+        assert np.isclose(ax.get_ylim()[1], firsttop, rtol=1e-12, atol=0.0)
+
+    ax.set_ylim(0.0, 3.0)
+    canvas.draw()
+    assert np.allclose(ax.get_ylim(), (0.0, 3.0), rtol=1e-12, atol=0.0)
+
+
 def test_set_legend_room_leaves_out_full_width_spans() -> None:
     """An axhspan covers each x, e.g. the span of a Shift-drag of a viewer, and it must not move the top.
 
@@ -634,9 +661,9 @@ def test_prune_log_ticks_drops_only_the_ticks_against_each_end() -> None:
 
 
 def test_log_ticks_every_decade_on_a_short_axis() -> None:
-    """A short log axis of many decades labels each power of ten, and it has minor ticks between them.
+    """A short log axis of many decades has a major tick at each power of ten, and minor ticks between them.
 
-    The default locator counted the decades that fit the axis length, thus the opacity frame labelled
+    The default locator counted the decades that fit the axis length, thus the opacity frame had a tick at
     every second decade and the ratio panel below it had no minor ticks.
     """
     fig, ax = plt.subplots(figsize=(3.0, 0.7))

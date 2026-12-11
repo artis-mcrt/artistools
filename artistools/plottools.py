@@ -25,6 +25,7 @@ import matplotlib.lines as mpllines
 import matplotlib.markers as mplmarkers
 import matplotlib.pyplot as plt
 import matplotlib.ticker as mplticker
+import matplotlib.transforms as mpltransforms
 import numpy as np
 import polars as pl
 from matplotlib.collections import Collection
@@ -145,7 +146,6 @@ if t.TYPE_CHECKING:
     from pathlib import Path
 
     import matplotlib.legend_handler as mpllegendhandler
-    import matplotlib.transforms as mpltransforms
     import matplotlib.typing as mplt
     import numpy.typing as npt
     from matplotlib.backend_bases import RendererBase
@@ -661,7 +661,8 @@ def set_legend(
         if room is None:
             room = LegendRoom()
             fig.add_artist(room)
-        room.rooms.append(
+        room.rooms.append((
+            ax,
             partial(
                 make_room_for_legend,
                 legend,
@@ -669,8 +670,8 @@ def set_legend(
                 keeptop=keeptop,
                 keepbottom=keepbottom,
                 userylimits=(getattr(args, "ymin", None), getattr(args, "ymax", None)),
-            )
-        )
+            ),
+        ))
     return legend
 
 
@@ -731,20 +732,34 @@ class LegendRoom(mplartist.Artist):
     The figure draws its artists in the order of their zorder, and this artist has the lowest zorder. Thus it runs at
     the start of each draw, after the code gave the axes its data and its limits, and before the axes draw. A save,
     a window, and a viewer all draw the figure, thus the rule applies to each of them.
+
+    Each draw starts from the y limits that the code gave, and not from the limits of the last move. A move can show
+    data that the limits of the code cut off, e.g. a ratio above 1, and the next draw then moved the limit again.
+    Thus the limit depended on the number of draws, and a pdf file and a png file had different limits. A limit that
+    differs from the last move, e.g. after a zoom in a window, is the new limit of the code.
     """
 
     def __init__(self) -> None:
-        """Make the artist with no legend. set_legend adds each legend."""
+        """Make the artist with no legend. set_legend adds the axes and the room of each legend."""
         super().__init__()
         self.set_zorder(-math.inf)
         # the artist has no extent, thus it must not change the tight bounding box of a saved file
         self.set_in_layout(False)
-        self.rooms: list[Callable[[RendererBase], None]] = []
+        self.rooms: list[tuple[mplax.Axes, Callable[[RendererBase], None]]] = []
+        # the y limits of each axes before and after the move of the last draw
+        self.movedlimits: dict[mplax.Axes, tuple[tuple[float, float], tuple[float, float]]] = {}
 
     @t.override
     def draw(self, renderer: "RendererBase") -> None:
-        for make_room in self.rooms:
+        for ax, (codelimits, movedlimits) in self.movedlimits.items():
+            if ax.get_ylim() == movedlimits:
+                ax.set_ylim(codelimits, auto=None)
+        startlimits = {ax: ax.get_ylim() for ax, _ in self.rooms}
+        for _, make_room in self.rooms:
             make_room(renderer)
+        self.movedlimits = {
+            ax: (limits, ax.get_ylim()) for ax, limits in startlimits.items() if ax.get_ylim() != limits
+        }
 
 
 def get_polyline_yrange(points: "npt.NDArray[np.float64]", xlow: float, xhigh: float) -> tuple[float, float] | None:
@@ -1754,18 +1769,66 @@ def plain_label(label: str) -> str:
     return re.sub(r"\\(?:mathrm|rm)\s*", "", label)
 
 
+# the size of the label of a power of ten in units of its font size. 10^-15 measured 1.13 high and 2.16 wide
+LOG_LABEL_HEIGHT_FONTSIZES: t.Final = 1.15
+LOG_LABEL_WIDTH_FONTSIZES: t.Final = 2.2
+
+
+class FittedLogFormatter(mplticker.LogFormatterSciNotation):
+    """Label each power of ten of a log axis. If these labels do not fit, label each second or third power, and so on.
+
+    The ticks stay at each power of ten, and only the labels leave out some powers. The labels of many decades in a
+    short frame overlapped, e.g. in plotopacity and plotnltepops.
+    """
+
+    def __init__(self, *args: t.Any, **kwargs: t.Any) -> None:
+        """Take the arguments of LogFormatterSciNotation, and start with a label at each power of ten."""
+        super().__init__(*args, **kwargs)
+        self.labelstride = 1
+
+    @t.override
+    def set_locs(self, locs: t.Any | None = None) -> None:
+        """Find the step between the labelled powers of ten, from the length of one decade and the size of a label."""
+        super().set_locs(locs)
+        self.labelstride = 1
+        if not isinstance(self.axis, mplaxis.Axis) or (fig := self.axis.get_figure(root=True)) is None:
+            return
+        low, high = sorted(self.axis.get_view_interval())
+        if low <= 0.0 or high <= low:
+            return
+        isyaxis = isinstance(self.axis, mplaxis.YAxis)
+        # a point is 1/72 inch
+        lengthpoints = (self.axis.axes.bbox.height if isyaxis else self.axis.axes.bbox.width) * 72.0 / fig.dpi
+        decadepoints = lengthpoints / math.log10(high / low)
+        # the label of a power of ten needs this room, in units of its font size
+        labelpoints = self.axis.get_major_ticks(1)[0].label1.get_fontproperties().get_size_in_points() * (
+            LOG_LABEL_HEIGHT_FONTSIZES if isyaxis else LOG_LABEL_WIDTH_FONTSIZES
+        )
+        self.labelstride = max(1, math.ceil(labelpoints / decadepoints))
+
+    @t.override
+    def __call__(self, x: float, pos: int | None = None) -> str:
+        """Return the label of a tick, or no text for a power of ten that the step leaves out."""
+        if self.labelstride > 1 and x > 0.0:
+            exponent = math.log10(x)
+            if math.isclose(exponent, round(exponent)) and round(exponent) % self.labelstride:
+                return ""
+        return super().__call__(x, pos)
+
+
 def set_log_ticks_every_decade(axis: mplaxis.Axis, *, prune: bool = False) -> None:
     """Give a log axis a major tick at each power of ten, and a minor tick at 2 to 9 of each decade.
 
-    The default LogLocator counts the decades that fit the axis length. A short frame then labels
-    every second decade, and the minor locator gives no ticks at all. A range below one decade can
-    hold no power of ten, thus the minor formatter then labels the minor ticks. prune=True leaves out
-    the major ticks against either end, for a stacked subplot.
+    The default LogLocator counts the decades that fit the axis length. A short frame then has a tick at
+    every second decade, and the minor locator gives no ticks at all. FittedLogFormatter labels the
+    powers of ten that fit. A range below one decade can hold no power of ten, thus the minor formatter
+    then labels the minor ticks. prune=True leaves out the major ticks against either end, for a stacked subplot.
     """
     if axis.get_scale() != "log":
         return
 
     axis.set_major_locator(PrunedLogLocator(numticks=999) if prune else mplticker.LogLocator(numticks=999))
+    axis.set_major_formatter(FittedLogFormatter())
     axis.set_minor_locator(mplticker.LogLocator(subs=tuple(range(2, 10)), numticks=999))
     axis.set_minor_formatter(mplticker.LogFormatterSciNotation(labelOnlyBase=False, minor_thresholds=(1.0, 0.4)))
 
@@ -1889,10 +1952,25 @@ def set_axis_properties(
 def set_axis_labels(
     fig: mplfig.Figure, ax: AxesTree, xlabel: str, ylabel: str, labelfontsize: int | None, args: argparse.Namespace
 ) -> None:
-    """Set the x and y axis labels, placing them on the figure rather than the axes when there are subplots."""
+    """Set the x and y axis labels. A figure with subplots gets one label for each axis, at the centre of the figure.
+
+    A shared label is the label of an outer axes, thus each draw moves it clear of the tick labels. Its position
+    along the axis is a fraction of the figure. A text at a fraction of the figure covered the tick labels, because
+    the margins of make_frame_figure have a fixed size in inches.
+    """
     if getattr(args, "subplots", False):
-        fig.text(0.5, 0.02, xlabel, ha="center", va="center")
-        fig.text(0.02, 0.5, ylabel, ha="center", va="center", rotation="vertical")
+        # the axes come row by row, thus the last axes is in the bottom row and the first is in the left column
+        axes = iter_axes(ax)
+        xaxislabel = axes[-1].xaxis.set_label_text(xlabel, fontsize=labelfontsize)
+        xaxislabel.set_transform(
+            mpltransforms.blended_transform_factory(fig.transFigure, mpltransforms.IdentityTransform())
+        )
+        xaxislabel.set_x(0.5)
+        yaxislabel = axes[0].yaxis.set_label_text(ylabel, fontsize=labelfontsize)
+        yaxislabel.set_transform(
+            mpltransforms.blended_transform_factory(mpltransforms.IdentityTransform(), fig.transFigure)
+        )
+        yaxislabel.set_y(0.5)
     else:
         assert isinstance(ax, mplax.Axes)
         ax.set_xlabel(xlabel, fontsize=labelfontsize)
