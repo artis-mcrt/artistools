@@ -1256,11 +1256,14 @@ def read_modeldata_rows_on_host(
     import io
 
     dfmodel, _ = scan_local_modeldata(modelpath, get_elemabundances=get_elemabundances, printwarningsonly=True)
+    # polars gives n_rows as a slice of the source before the predicate, e.g. for head(20).filter()
+    if n_rows is not None:
+        dfmodel = dfmodel.head(n_rows)
     if predicate is not None:
         dfmodel = dfmodel.filter(pl.Expr.deserialize(io.BytesIO(predicate)))
     if with_columns is not None:
         dfmodel = dfmodel.select(with_columns)
-    return (dfmodel if n_rows is None else dfmodel.head(n_rows)).collect()
+    return dfmodel.collect()
 
 
 def read_remote_modeldata_rows(
