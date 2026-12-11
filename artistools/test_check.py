@@ -271,8 +271,12 @@ def test_check_from_packets_gives_the_largest_noise(capsys: pytest.CaptureFixtur
     """--frompackets gives the largest relative noise of the light curve and its time, with a warning."""
     from artistools.check import main
 
+    _, validstart_days, validend_days = at.misc.get_escaped_arrivalrange(modelpath)
     dflightcurve = (
-        at.lightcurve.scan_lightcurve_from_packets(modelpath)[-1].collect().filter(pl.col("relnoise").is_not_null())
+        at.lightcurve
+        .scan_lightcurve_from_packets(modelpath)[-1]
+        .collect()
+        .filter(pl.col("relnoise").is_not_null(), pl.col("time_days").is_between(validstart_days, validend_days))
     )
     worst = dflightcurve.sort("relnoise", descending=True).row(0, named=True)
     # a check with a warning gives the exit status 1, as ruff check does for a finding
@@ -283,8 +287,8 @@ def test_check_from_packets_gives_the_largest_noise(capsys: pytest.CaptureFixtur
     assert "\ncheck status detail\n" in captured.out
     noiseline = next(line for line in captured.out.splitlines() if line.startswith('"packet noise"'))
     assert noiseline.startswith('"packet noise" warning ')
-    assert f"the largest relative noise is {100 * worst['relnoise']:.1f}% at {worst['time_days']:.2f} d" in noiseline
-    assert re.search(r"warning: packet noise \(warning\): the largest relative noise", captured.err)
+    assert f"relative noise is {100 * worst['relnoise']:.1f}% at {worst['time_days']:.2f} d" in noiseline
+    assert re.search(r"warning: packet noise \(warning\): in the valid range of the arrival times", captured.err)
     # a check that is not checked gives no warning line
     assert "complete time steps (" not in captured.err
 
@@ -297,9 +301,10 @@ def test_check_packet_noise_names_a_timestep_with_no_escaped_packet() -> None:
     """A time step with no escaped packet has a null noise, and the check left it out and gave the status ok."""
     from artistools.check import check_packet_noise
 
+    # the valid range of the arrival times of the model is 3.50 to 6.66 d
     dflightcurve = pl.LazyFrame({
         "timestep": [0, 1, 2],
-        "time_days": [1.0, 2.0, 3.0],
+        "time_days": [4.0, 5.0, 6.0],
         "packetcount": [1000, 0, 1000],
         "luminosity_Lsun": [1e8, 0.0, 1e8],
         "relnoise": [0.01, None, 0.01],
@@ -308,6 +313,29 @@ def test_check_packet_noise_names_a_timestep_with_no_escaped_packet() -> None:
         status, detail = check_packet_noise(modelpath_classic_3d, frompackets=True)
     assert status == "warning"
     assert "the time steps 1 have no escaped r-packet" in detail
+
+
+def test_check_packet_noise_takes_only_the_valid_range_of_the_arrival_times() -> None:
+    """A time step outside the valid range has few packets, and the commands that read packets do not use it.
+
+    The check took each time step, thus a large noise or no packet before or after the valid range gave a warning and
+    the exit status 1.
+    """
+    from artistools.check import check_packet_noise
+
+    # the valid range of the arrival times of the model is 3.50 to 6.66 d
+    dflightcurve = pl.LazyFrame({
+        "timestep": [0, 1, 2, 3, 4],
+        "time_days": [2.0, 4.0, 5.0, 6.0, 8.0],
+        "packetcount": [2, 10000, 20000, 10000, 0],
+        "luminosity_Lsun": [1e6, 1e8, 2e8, 1e8, 0.0],
+        "relnoise": [0.7, 0.01, 0.007, 0.01, None],
+    })
+    with mock.patch("artistools.check.scan_lightcurve_from_packets", return_value={-1: dflightcurve}):
+        status, detail = check_packet_noise(modelpath_classic_3d, frompackets=True)
+    assert status == "ok", detail
+    assert "relative noise is 1.0% at 4.00 d" in detail
+    assert "0 of 3 time steps with packets" in detail
 
 
 def test_check_names_the_missing_input_files_and_the_leftover_files(tmp_path: Path) -> None:
