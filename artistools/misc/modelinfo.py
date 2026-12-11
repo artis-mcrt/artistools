@@ -6,6 +6,7 @@ import itertools
 import math
 import os
 import re
+import sys
 import typing as t
 import warnings
 from collections.abc import Callable
@@ -1737,26 +1738,57 @@ def plain_file_has_cut_line(filepath: Path) -> bool:
 def write_complete_lines_of_cut_file(filepath: Path, destpath: Path) -> bool:
     """Write the complete lines of a compressed file to a text file. Return True if the data is cut.
 
-    The error at the cut depends on the module and on the version of Python. read1 gives the data of one read of the
-    file, thus the error loses no line of an earlier frame. A file that is not compressed gives False.
+    Only an EOFError shows a cut. The error of damaged data goes to the caller, because the rows before it can be
+    incorrect. A file that is not compressed gives False.
     """
     if filepath.suffix not in COMPRESSED_EXTENSIONS:
         return False
     iscut = False
     lastlineend = -1
     writtenbytes = 0
-    with get_decompress_open(filepath.suffix)(filepath, mode="rb") as fin, destpath.open("wb") as fout:
-        reader = t.cast("io.BufferedIOBase", fin)
+    with destpath.open("wb") as fout:
         try:
-            while chunk := reader.read1(1 << 20):
+            for chunk in iter_decompressed_chunks(filepath):
                 fout.write(chunk)
                 if (chunklineend := chunk.rfind(b"\n")) >= 0:
                     lastlineend = writtenbytes + chunklineend
                 writtenbytes += len(chunk)
-        except (EOFError, OSError, *get_decompress_errors()):
+        except EOFError:
             iscut = True
     os.truncate(destpath, lastlineend + 1)
     return iscut
+
+
+def iter_decompressed_chunks(filepath: Path) -> Iterator[bytes]:
+    """Yield the data of a .gz, .xz, or .zst file in chunks, and raise EOFError if the compressed data is cut.
+
+    read1 gives the data of one read of the file, thus the error loses no line of an earlier frame. The zstandard
+    module of Python 3.13 gives no error at a cut. Thus each frame has its own decompressor, which shows its end.
+    """
+    if sys.version_info >= (3, 14) or filepath.suffix != ".zst":
+        with get_decompress_open(filepath.suffix)(filepath, mode="rb") as fin:
+            reader = t.cast("io.BufferedIOBase", fin)
+            while chunk := reader.read1(1 << 20):
+                yield chunk
+        return
+
+    import zstandard
+
+    decompressioncontext = zstandard.ZstdDecompressor()
+    framedecompressor = decompressioncontext.decompressobj()
+    isframeopen = False
+    with filepath.open("rb") as fin:
+        while compressed := fin.read(1 << 20):
+            while compressed:
+                yield framedecompressor.decompress(compressed)
+                isframeopen = not framedecompressor.eof
+                if isframeopen:
+                    break
+                compressed = framedecompressor.unused_data
+                framedecompressor = decompressioncontext.decompressobj()
+    if isframeopen:
+        msg = f"{filepath} ends inside a zstd frame"
+        raise EOFError(msg)
 
 
 @modelpath_cache(maxsize=16)

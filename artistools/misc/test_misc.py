@@ -4335,6 +4335,38 @@ def test_read_rank_outputfiles_drops_the_cut_last_line_of_a_stopped_job(
         assert f"{filename} ends with a cut line" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("filename", ["nlte_0000.out.xz", "nlte_allranks.out.xz"])
+def test_read_rank_outputfiles_gives_an_error_for_damaged_compressed_data(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, filename: str
+) -> None:
+    """Damaged data in a compressed rank file gives an error, also in the conversion to the cache.
+
+    The reader took each error of the decompression as a cut. It then gave the rows before the damage, and the cache
+    kept them. polars reads an .xz file through the lzma module, thus the reader gets its error.
+    """
+    import lzma
+
+    from artistools.misc import modelinfo
+    from artistools.misc.fileio import get_decompress_errors
+
+    monkeypatch.setattr(modelinfo, "MIN_TEXT_BYTES_FOR_RANK_CACHE", 1)
+    write_rank_output_model(tmp_path, {".": [(0, 0, 0.5), (1, 0, 10.5)]})
+    (tmp_path / "nlte_0000.out").unlink()
+    rng = np.random.default_rng(seed=1)
+    text = "timestep modelgridindex nnlevel\n" + "".join(
+        f"{timestep} {cell} {value}\n" for timestep in range(20) for cell in (0, 1, 2) for value in rng.random(1000)
+    )
+    # the damage goes into the compressed data, before the check and the index at the end of the stream
+    damageddata = bytearray(lzma.compress(text.encode()))
+    damageddata[len(damageddata) * 3 // 4] ^= 0xFF
+    (tmp_path / filename).write_bytes(damageddata)
+
+    for cachefilename in (None, "nltecache.parquet"):
+        with pytest.raises((OSError, pl.exceptions.PolarsError, *get_decompress_errors())):
+            modelinfo.read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out", cachefilename=cachefilename)
+        assert not list(tmp_path.glob("**/*.parquet")), "no cache keeps the rows before the damage"
+
+
 def test_one_timestep_grid_from_timesteps_out_and_from_input_txt_gives_one_range(tmp_path: Path) -> None:
     """A timestep of two models with one grid names one range, also when only one model holds timesteps.out.
 

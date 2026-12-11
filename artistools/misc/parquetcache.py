@@ -89,18 +89,23 @@ def replace_outdated_file(newfilepath: Path, destpath: Path, outdatedfile: tuple
 PARTS_FOLDER_LOCK_NAME: t.Final = ".lock"
 
 
-def take_write_lock(fd: int) -> None:
+def take_write_lock(fd: int) -> bool:
     """Take an exclusive flock on a temporary file of a write, which write_is_in_progress then finds.
 
     The operating system releases the lock of a process that stops, thus a lock that is free shows a leftover file.
+    Return False if the platform or the file system gives no lock.
     """
     try:
         import fcntl
     except ImportError:
-        return
-    # e.g. ENOLCK on an NFS mount with no lock service. The write is then correct, and cache delete calls it a leftover
-    with contextlib.suppress(OSError):
+        return False
+    try:
         fcntl.flock(fd, fcntl.LOCK_EX)
+    except OSError:
+        # e.g. ENOLCK on an NFS mount with no lock service. The write is then correct, and cache delete calls it a
+        # leftover
+        return False
+    return True
 
 
 def write_is_in_progress(path: Path) -> bool:
@@ -472,9 +477,12 @@ def write_parquet_atomic(
             raise
         raise get_readonly_cache_error(parquetfilepath) from exc
     partialfilepath = Path(partialfilename)
+    # the lock shows cache delete that the write runs, thus cache delete keeps the file
+    islocked = take_write_lock(fd)
+    if not islocked:
+        # Windows cannot rename a file that is open, and the descriptor has no other use
+        os.close(fd)
     try:
-        # the lock shows cache delete that the write runs, thus cache delete keeps the file
-        take_write_lock(fd)
         # mkstemp creates the file 0600, and the destination takes the mode of the file that lands on it, so a
         # cache written into a group-shared model directory would be unreadable to everyone but its author.
         # Reuse the mode the destination already has, or else the read/write bits of the directory holding it —
@@ -498,5 +506,6 @@ def write_parquet_atomic(
             replace_outdated_file(partialfilepath, parquetfilepath, replaces)
     finally:
         # the close comes first, because NFS keeps a file that is open after its unlink under a different name
-        os.close(fd)
+        if islocked:
+            os.close(fd)
         partialfilepath.unlink(missing_ok=True)
