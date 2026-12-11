@@ -2907,7 +2907,8 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
     resolve_plot_args(args)
 
     if args.makevspecpol:
-        make_virtual_spectra_summed_file(args.specpath[0])
+        for specpath in args.specpath:
+            make_virtual_spectra_summed_file(specpath)
         return
 
     if args.averagevspecpolfiles:
