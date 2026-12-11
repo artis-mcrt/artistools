@@ -2908,7 +2908,7 @@ def test_remote_estimator_source_applies_the_row_limit_before_the_filter() -> No
     """Polars gives the row limit of head().filter() to the IO source as n_rows, which applies before the predicate.
 
     The reader on the host applied the filter first, and it then gave the first rows that the filter kept. On a local
-    path, the reader of the host runs in this process.
+    path, the reader on the host runs in this process.
     """
     from artistools.estimators.core import scan_remote_estimators
 

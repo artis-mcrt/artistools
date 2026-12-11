@@ -1634,7 +1634,7 @@ def test_scan_initelemabundances_reads_both_delimiter_formats(tmp_path: Path) ->
 def test_scan_initelemabundances_gives_zero_after_the_end_of_a_short_row(tmp_path: Path) -> None:
     """sn3d gives 0 to each element after the end of a short row, and a nan token before the last value stays null.
 
-    Each element after the end of a short row was null, thus the format version 2 conversion stopped for it.
+    Each element after the end of a short row was null, thus the conversion to format version 2 stopped for it.
     """
     (tmp_path / "abundances.txt").write_text("1 0.75 0.25\n2 0.25 0.5 0.25\n3 nan 0.5 0.5\n", encoding="utf-8")
 
@@ -4338,7 +4338,7 @@ def test_remote_model_source_applies_the_row_limit_before_the_filter() -> None:
     """Polars gives the row limit of head().filter() to the IO source as n_rows, which applies before the predicate.
 
     The reader on the host applied the filter first, and it then gave the first rows that the filter kept. On a local
-    path, the reader of the host runs in this process.
+    path, the reader on the host runs in this process.
     """
     from artistools.inputmodel.core import scan_remote_modeldata
 
@@ -4943,7 +4943,7 @@ def test_cone_shell_with_mass_and_no_elements_keeps_zero_mass_fractions(capsys: 
 
 
 def test_cone_shells_of_a_hollow_core_start_with_an_empty_shell() -> None:
-    """An empty shell before the first shell with mass stays as a shell with rho = 0, and an empty cone stops.
+    """An empty shell before the first shell with mass stays as a shell with rho = 0, and an empty cone gives an error.
 
     The shells ended at the first empty shell, thus a hollow core gave no shell and make_1d_profile stopped.
     """

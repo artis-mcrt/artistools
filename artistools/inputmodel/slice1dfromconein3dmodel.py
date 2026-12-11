@@ -127,6 +127,10 @@ def get_cone_shells(
             )
             if not hasmass:
                 # sn3d reads a shell with rho = 0 as empty, and the shells after it keep their mass
+                logprint(
+                    f"Shell {i + 1} is empty and inside the first shell with mass. The 1D model keeps it with rho = 0"
+                    " and zero mass fractions."
+                )
                 shellrows.append(
                     {"inputcellid": i + 1, "r_bin_max_boundary": cone1d_bins[i + 1], "rho": 0.0}
                     | dict.fromkeys([*speciescols, *massweightedcols], 0.0)
@@ -195,7 +199,7 @@ def get_cone_shells(
         hasmass = True
 
     if not hasmass:
-        msg = "The cone holds no cell with density, thus the 1D model has no mass. Give a larger -coneangle"
+        msg = "The cone holds no cell with density, thus the 1D model has no mass. Give a larger --coneangle"
         raise ValueError(msg)
     return shellrows
 

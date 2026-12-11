@@ -236,12 +236,12 @@ def plot_slice_modelcolumn(
         vmin = math.log10(colorbarmin) if args.logcolorscale else colorbarmin
     if colorbarmax is not None:
         vmax = math.log10(colorbarmax) if args.logcolorscale else colorbarmax
-    # a limit from a flag replaces one default limit, and it can then be on the wrong side of the other default
+    # a flag sets one limit, and the other limit keeps its default. Thus the minimum can be at or above the maximum
     if vmin is not None and vmax is not None and vmin >= vmax:
         scaletext = "log10 of the value" if args.logcolorscale else "the value"
         msg = (
             f"The colour bar of {colname} has the minimum {vmin:g} and the maximum {vmax:g} ({scaletext}). The minimum"
-            " must be less than the maximum. Give both -colorbarmin and -colorbarmax for each plotvar"
+            " must be less than the maximum. Give both --colorbarmin and --colorbarmax for each plotvar"
         )
         raise ValueError(msg)
 
@@ -524,7 +524,7 @@ def make_3d_plot(modelpath: Path, args: argparse.Namespace) -> None:
     # cells are ordered with x varying fastest, i.e. Fortran order on (nx, ny, nz)
     surfacecolorscale = surfacearr.reshape((grid, grid, grid), order="F")
     # the value of a cell is at the centre of the cell. A contour goes between the points of the mesh, thus a point at
-    # the lower corner moved each surface by half a cell
+    # the lower corner moves each surface by half a cell
     xgrid = -vmax + 2 * (np.arange(grid) + 0.5) * vmax / grid
 
     # the first axis of the data is x, thus the grid needs matrix indexing and not the default xy indexing

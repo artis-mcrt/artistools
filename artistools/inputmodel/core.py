@@ -197,12 +197,12 @@ def add_position_columns_of_edges(
 def with_position_names_of_sn3d(
     dfmodel: pl.LazyFrame, firstinputcellid: int, xmax_tmodel: float, modelmeta: dict[str, t.Any], source: str
 ) -> pl.LazyFrame:
-    """Return the cells of a 3D version 1 file with the names pos_x_min and pos_z_min exchanged if the values need it.
+    """Return the cells of a 3D version 1 file, with the names pos_x_min and pos_z_min that fit the values.
 
-    sn3d reads no position column. It takes the position of a cell from the cell index, with x changing fastest, and
-    it accepts the position values in the order x, y, z or z, y, x. Each value must be less than half a cell width
-    from the corner of its cell. Thus a header can give the names pos_x_min, pos_y_min, and pos_z_min to the values
-    of z, y, and x. source starts the warning, e.g. the name of the file.
+    sn3d takes the position of a cell from its index, and x changes fastest. It reads the position values only for a
+    check. The check accepts the order x, y, z or z, y, x. Each value must be not more than half a cell width from the
+    corner of its cell. Thus a header can give the names pos_x_min, pos_y_min, and pos_z_min to the values of z, y,
+    and x. source starts the warning, e.g. the name of the file.
     """
     if not {"pos_x_min", "pos_y_min", "pos_z_min"} <= set(dfmodel.collect_schema().names()):
         return dfmodel
@@ -766,12 +766,16 @@ IS_WHOLE_INPUTCELLID = (
 
 # The version of the parquet cache format of every text source that get_text_source_cached() reads,
 # which is model.txt and abundances.txt. Increase it for a change that makes an older cache file
-# incorrect, e.g. a new column or a different data type in either one. Version 2 checks the cell count and the
-# cell ids of model.txt, and it puts the second line of a cell beside the first line in the order of the file.
-# Version 3 gives the key coordinates in the metadata of each model. Version 4 gives the key formatversion.
-# Version 5 checks more values of format version 2, as sn3d does. Version 6 gives tracercount as Int64. Version 9
-# gives the standard name of each nuclide column, the positions of sn3d, 0 for a missing value of abundances.txt, and 0
-# for a value of an empty cell that is not finite.
+# incorrect, e.g. a new column or a different data type in either one.
+#
+# Version 2 checks the cell count and the cell ids of model.txt, and it puts the second line of a cell beside the
+# first line in the order of the file. Version 3 gives the key coordinates in the metadata of each model. Version 4
+# gives the key formatversion. Version 5 checks more values of format version 2, as sn3d does. Version 6 gives
+# tracercount as Int64. Version 9 gives these values:
+# - the standard name of each nuclide column;
+# - the cell positions that sn3d takes from the cell index of a 3D file;
+# - 0 after the end of a short row of abundances.txt;
+# - 0 for a value of an empty cell that is not finite.
 CACHEVERSION = 9
 
 
@@ -2001,11 +2005,11 @@ def customcolsortkey(col: str) -> tuple[float, int]:
 
 
 def get_standard_nuclide_column_names(colnames: Sequence[str], source: str) -> dict[str, str]:
-    """Return the standard name of each nuclide column with a symbol in a different case, e.g. X_Ni56 for X_ni56.
+    """Return the standard name of each nuclide column with a symbol in a different letter case, e.g. X_Ni56 for X_ni56.
 
-    sn3d reads the element symbol of a nuclide column in each case, and it stops for two columns of one nuclide. The
-    neutron has the name X_n1. A name that gives no element, e.g. X_Fegroup, is not a nuclide column. source starts
-    the message of the error, e.g. the name of the file.
+    sn3d reads the element symbol of a nuclide column in each letter case, and it stops for two columns of one nuclide.
+    The neutron has the name X_n1. A name that gives no element, e.g. X_Fegroup, is not a nuclide column. source
+    starts the message of the error, e.g. the name of the file.
     """
     standardnames: dict[str, str] = {}
     for col in colnames:
@@ -3108,15 +3112,15 @@ def scan_abundance_file(textfilepath: Path, printwarningsonly: bool = False) -> 
             abundancedata = abundancedata.rename({
                 col: colnames[idx] for idx, col in enumerate(abundancedata.columns)
             }).with_columns(cs.starts_with("X_").cast(pl.Float32), (~cs.starts_with("X_")).cast(pl.Int32))
+            # sn3d gives 0 to each element after the end of a short row. A "nan" token also gives a null, but sn3d
+            # stops for it, thus a null before the last value of a row stays
+            nvalues = pl.sum_horizontal(cs.starts_with("X_").is_not_null())
+            abundancedata = abundancedata.with_columns(
+                pl.when(nvalues <= index).then(pl.col(col).fill_null(0.0)).otherwise(pl.col(col)).alias(col)
+                for index, col in enumerate(colnames[1:])
+            )
 
-        # sn3d gives 0 to each element after the end of a short row. A "nan" token also gives a null, but sn3d stops
-        # for it, thus a null before the last value of a row stays
-        elcols = abundancedata.select(cs.starts_with("X_")).columns
-        nvalues = pl.sum_horizontal(pl.col(elcols).is_not_null())
-        return abundancedata.lazy().with_columns(
-            pl.when(nvalues <= index).then(pl.col(col).fill_null(0.0)).otherwise(pl.col(col)).alias(col)
-            for index, col in enumerate(elcols)
-        ), {}
+        return abundancedata.lazy(), {}
 
     return get_text_source_cached(Path(textfilepath), read_text, printwarningsonly=printwarningsonly)[0]
 
