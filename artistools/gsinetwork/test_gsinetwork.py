@@ -23,18 +23,18 @@ def test_decayproducts(mockplot: mock.MagicMock, tmp_path: Path, trajectory_copy
     )
 
     expected_y_arrays = [
-        [0.45123906],
-        [0.20325522],
-        [0.34550572],
+        [0.44842680],
+        [0.21267487],
+        [0.33889834],
         [6.40901247e39],
-        [5.58169828e39],
-        [5.76986032e39],
-        [0.43677441],
-        [0.21151689],
-        [0.35170869],
+        [5.75700673e39],
+        [5.76797722e39],
+        [0.43432057],
+        [0.22105161],
+        [0.34462782],
         [6.03183992e39],
-        [5.3560247e39],
-        [5.54429711e39],
+        [5.53151700e39],
+        [5.54248764e39],
         [0.79453598],
         [0.00717668],
         [0.19828734],
@@ -164,6 +164,21 @@ def test_decayproducts_process_trajectory_takes_no_plot_times(trajectory_copy: P
 
     assert decay_powers is not None
     assert all(len(values) == 0 for values in decay_powers.values())
+
+
+def test_alpha_emitters_have_no_neutrino_energy() -> None:
+    """A nuclide with only an alpha branch gives no neutrino, and a nuclide with a beta-minus branch keeps its value.
+
+    The table gives 0.079 MeV for Ra223, which is the remainder of the Q value.
+    """
+    nuc_data = at.gsinetwork.decayproducts.get_nuc_data("Hotokezaka")
+    neutrino_energy = {(A, Z): E_nu for A, Z, E_nu in nuc_data.select("A", "Z", "Eneutrino[MeV]").iter_rows()}
+
+    assert math.isclose(neutrino_energy[223, 88], 0.0, abs_tol=1e-12)
+    assert math.isclose(neutrino_energy[229, 90], 0.0, abs_tol=1e-12)
+    # Bi212 has both branches, and Cs137 has no alpha branch
+    assert neutrino_energy[212, 83] > 0.5
+    assert neutrino_energy[137, 55] > 0.1
 
 
 def test_electroncapture_betaplus_energies_sum_to_the_q_value() -> None:

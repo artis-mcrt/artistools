@@ -132,6 +132,47 @@ def append_electroncapture_betaplus_nuclei(df: pl.DataFrame, nuc_dataset: str) -
     return pl.concat([df, new_rows], how="vertical_relaxed")
 
 
+def set_zero_neutrino_energy_of_alpha_emitters(dfnuc: pl.DataFrame) -> pl.DataFrame:
+    """Set the neutrino energy to zero for each nuclide with no beta-minus branch in alphadecays.txt.
+
+    betaminusdecays.txt gives the neutrino energy as the remainder of the Q value. An alpha decay gives no neutrino,
+    thus the remainder of such a nuclide is only the imbalance of the evaluated energies.
+    """
+    alpha_emitters = (
+        pl
+        .read_csv(
+            get_path("datadir") / "alphadecays.txt",
+            separator=" ",
+            comment_prefix="#",
+            has_header=False,
+            new_columns=[
+                "A",
+                "Z",
+                "branch_alpha",
+                "branch_beta",
+                "halflife[s]",
+                "Q_alpha[MeV]",
+                "Q_beta[MeV]",
+                "E_alpha[MeV]",
+                "Egamma[MeV]",
+                "E_beta[MeV]",
+            ],
+            glob=False,
+        )
+        .filter(pl.col("branch_alpha") > 0.0, pl.col("branch_beta") == 0.0)
+        .select(pl.col("A", "Z").cast(pl.Int64), only_alpha=pl.lit(value=True))
+    )
+    print("The neutrino energy is zero for each nuclide of alphadecays.txt that has no beta-minus branch")
+    return (
+        dfnuc
+        .join(alpha_emitters, on=["A", "Z"], how="left", maintain_order="left")
+        .with_columns(
+            pl.when(pl.col("only_alpha")).then(0.0).otherwise(pl.col("Eneutrino[MeV]")).alias("Eneutrino[MeV]")
+        )
+        .drop("only_alpha")
+    )
+
+
 def get_nuc_data(nuc_dataset: str) -> pl.DataFrame:
     """Return the decay energy per channel for every nuclide, from either the Hotokezaka or ENSDF dataset."""
     assert nuc_dataset in {"Hotokezaka", "ENSDF"}
@@ -147,6 +188,7 @@ def get_nuc_data(nuc_dataset: str) -> pl.DataFrame:
         )
         .filter(pl.col("Q[MeV]") > 0.0)
         .with_columns(pl.col(pl.Int32).cast(pl.Int64))
+        .pipe(set_zero_neutrino_energy_of_alpha_emitters)
     )
     if nuc_dataset == "Hotokezaka":
         return append_electroncapture_betaplus_nuclei(hotokezaka_betaminus, nuc_dataset)
