@@ -541,8 +541,8 @@ def test_set_legend_room_does_not_depend_on_the_count_of_draws() -> None:
     canvas.draw()
     assert np.allclose(ax.get_ylim(), (0.0, 3.0), rtol=1e-12, atol=0.0)
 
-    # no small count of moves clears the legend of a curve that rises far above a zoom, thus the zoom must not widen
-    # with each move
+    # a curve that rises far above a zoom stays under the legend after each move. Thus the draw must keep only the
+    # first move
     ax.plot(xvalues, (xvalues / 9.0) ** 40, label="steep")
     ax.set_ylim(0.0, 1.0)
     canvas.draw()

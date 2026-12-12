@@ -745,9 +745,9 @@ class LegendRoom(mplartist.Artist):
     the new limit of the code.
 
     A move can show data that the limits of the code cut off, e.g. a ratio above 1. The legend can cover this data,
-    thus the draw moves the limit again, up to MAX_LEGEND_MOVES times. A curve that goes far above the limits of a zoom
-    stays under the legend after each move. The draw then makes only the first move, which keeps the limits nearest to
-    the zoom.
+    thus the draw repeats the move, with a maximum of MAX_LEGEND_MOVES moves. A curve that goes far above the limits of
+    a zoom stays under the legend after each move. The draw then keeps only the first move, because its limits are the
+    nearest to the zoom.
     """
 
     def __init__(self) -> None:

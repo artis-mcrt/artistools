@@ -797,13 +797,14 @@ def get_file_metadata_cached(metafile: Path, metatext: str | None) -> dict[str, 
             )
             del metadata["r_v"]
         if "a_v" in metadata and "e_bminusv" in metadata and "r_v" not in metadata:
-            # an a_v of 0 is no extinction, and R_V would be 0. With no r_v, the data gets no correction
+            # an a_v of 0 gives an R_V of 0, and the extinction law divides by R_V. Thus leave r_v out, and the data
+            # gets no correction
             if metadata["a_v"] != 0 and metadata["e_bminusv"] != 0:
                 metadata["r_v"] = metadata["a_v"] / metadata["e_bminusv"]
-            elif metadata["a_v"] != 0:
+            elif metadata["a_v"] != 0 or metadata["e_bminusv"] != 0:
                 print_warning(
-                    f"{metafile} gives a_v {metadata['a_v']} and e_bminusv 0, thus R_V = A_V / E(B-V) has no value."
-                    " The data gets no correction for the extinction"
+                    f"{metafile} gives a_v {metadata['a_v']} and e_bminusv {metadata['e_bminusv']}. R_V = A_V / E(B-V)"
+                    " needs two values that are not 0. The data gets no correction for the extinction"
                 )
         elif "e_bminusv" in metadata and "r_v" in metadata and "a_v" not in metadata:
             metadata["a_v"] = metadata["e_bminusv"] * metadata["r_v"]
