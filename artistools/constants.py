@@ -38,9 +38,13 @@ angstroms_per_nm = 10.0  # Nanometre [Angstrom]
 # m_e c / (8 pi^2 e^2): A_ul = f_lu (g_l / g_u) / (this lambda^2) with lambda in [Angstrom]
 me_c_over_8pi2_e2_s_per_angstrom2 = 1.49919e-16
 
+# The nominal solar mass parameter G Msun [cm3/s2] of IAU 2015 Resolution B3.
+# Source: Prša, Harmanec, Torres, et al. (2016), AJ, 152, 41, doi:10.3847/0004-6256/152/2/41.
+GMsun_cm3_per_s2 = 1.3271244e26
+
 # The geometric units of the hydrodynamic models (G = c = Msun = 1)
 geometric_time_to_s = 4.926e-6  # Time [s]
-geometric_length_to_km = 1.478  # Length [km]
+geometric_length_to_km = GMsun_cm3_per_s2 / C_cm_per_s**2 / km_to_cm  # Length G Msun / c^2 [km]
 geometric_density_to_g_per_cm3 = 6.176e17  # Density [g/cm3]
 
 # The refractive index of standard air is (n - 1) * 1e8 = A + B / (C - sigma^2) + D / (E - sigma^2). The vacuum

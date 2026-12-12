@@ -521,7 +521,7 @@ def test_makeartismodelfrom_sph_particles(tmp_path: Path, trajectory_copy: Path)
         "makeartismodel_sums": {
             "gridcontributions.txt.zst": "b3de0a54d97c45421d204d6b24e0bfd6400a00a9810df9c520f52a52d235c734",
             "abundances.txt.zst": "e931d575bfbe2b442fad45a09d5f2acf68306f36e93966c3ac797200f52cf7bb",
-            "model.txt.zst": "4e6884143fbfcfe7e99731ca93a1e92b4270836c0db2d1012ce49dc0872b0bcf",
+            "model.txt.zst": "974244ad5b89999cf1a82c045ba220ed8aab3893cd3680d79964a0f07a0ef9d8",
         },
     }
 
@@ -579,11 +579,44 @@ def test_makeartismodelfrom_sph_particles(tmp_path: Path, trajectory_copy: Path)
                     assert math.isclose(lowerd_mass, model3_mass, rel_tol=5e-2)
 
 
-def test_lower_corner_sample_makes_the_model_of_an_older_version_again(tmp_path: Path, trajectory_copy: Path) -> None:
-    """The option --sample_cell_lower_corner of maptogrid gives the grid files and the model of the older version.
+def test_geometric_units_agree_with_one_solar_mass() -> None:
+    """The geometric units of the hydrodynamic models have G = c = Msun = 1, thus the three units agree.
 
-    The expected checksums are those that the test of the SPH particles expected before the kernel took the
-    centre of each cell. A user can thus make a historical model again from the same particles.
+    The length unit was 1.478 km. G Msun / c^2 is 1.47663 km, thus each mapped model had 0.28 % too much mass. The time
+    and the density units have four significant figures.
+    """
+    from artistools.constants import C_cm_per_s
+    from artistools.constants import geometric_density_to_g_per_cm3
+    from artistools.constants import geometric_length_to_km
+    from artistools.constants import geometric_time_to_s
+    from artistools.constants import km_to_cm
+    from artistools.constants import Msun_to_g
+
+    length_cm = geometric_length_to_km * km_to_cm
+    assert length_cm == pytest.approx(C_cm_per_s * geometric_time_to_s, rel=2e-4)
+    assert Msun_to_g / length_cm**3 == pytest.approx(geometric_density_to_g_per_cm3, rel=5e-4)
+
+
+def test_downsampled_snapshot_keeps_the_total_mass() -> None:
+    """A random sample of the SPH particles has the total mass of the snapshot.
+
+    The sample kept the mass of each particle, thus -downsamplefactor N gave a model with approximately 1/N of the mass.
+    """
+    snapshotpath = testdatapath / "kilonova" / "ejectasnapshot.dat"
+    dfsnapshot = at.inputmodel.modelfromhydro.read_ejectasnapshot(snapshotpath, usecols=None, downsamplefactor=None)
+    dfsample = at.inputmodel.modelfromhydro.read_ejectasnapshot(
+        snapshotpath, usecols=["id", "pmass"], downsamplefactor=3
+    )
+    assert dfsample.height == dfsnapshot.height // 3
+    assert dfsample["pmass"].sum() == pytest.approx(dfsnapshot["pmass"].sum(), rel=1e-12)
+
+
+def test_lower_corner_sample_makes_the_grid_of_an_older_version_again(tmp_path: Path, trajectory_copy: Path) -> None:
+    """The option --sample_cell_lower_corner of maptogrid gives the grid files of the older version.
+
+    The test of the SPH particles expected these checksums of the grid files before the kernel took the centre of each
+    cell. A user can thus make a historical grid again from the same particles. The model is not the historical model,
+    because the geometric length unit changed from 1.478 km to G Msun / c^2.
     """
     gridfolderpath = tmp_path / "kilonova"
     shutil.copytree(
@@ -620,7 +653,7 @@ def test_lower_corner_sample_makes_the_model_of_an_older_version_again(tmp_path:
         {
             "gridcontributions.txt.zst": "f7ddda0c8789a642ad2399e2ae67acc15e2fac519bbddfcdaa65b93d32e3edeb",
             "abundances.txt.zst": "fb8b4f7c81e6b223ec9506d625cfc78cb778ad2056b8143078d7bfeb9451c1d2",
-            "model.txt.zst": "e92e6f54d3e494df42c56213a9778a4594c65f370d6f1109975f4f6470627a12",
+            "model.txt.zst": "ff37a8be4e3a52db20be2a5a56754f10a5a5a466e9082767d004c1d8d1984797",
         },
         digest="sha256",
         folder=outpath,
@@ -2541,6 +2574,57 @@ def test_remap_mass_weighted_quantity_gives_zero_for_an_empty_coarse_cell() -> N
     assert ye[1] == pytest.approx((0.3 * 1.0 + 0.4 * 3.0 + 0.3 * 1.0 + 0.4 * 1.0) / 6.0)
 
 
+@pytest.mark.parametrize(("ngrid_rcyl", "ngrid_z"), [(4, 8), (4, 4)])
+def test_merge_neighbour_cells_keeps_the_mass_of_each_element(ngrid_rcyl: int, ngrid_z: int) -> None:
+    """The merge of the cells of a 2D model keeps the total mass and the mass of each element.
+
+    The merge took the element columns from Z = 1 to 100, thus the abundances lost rutherfordium (Z = 104). An
+    assertion stopped the merge of a grid with n_z different from 2 n_rcyl, which has cells that are not square.
+    """
+    from artistools.constants import C_cm_per_s
+    from artistools.inputmodel.from_e2e_model import map_to_artis
+    from artistools.inputmodel.from_e2e_model import merge_neighbour_cells
+    from artistools.inputmodel.from_e2e_model import t_model_init_s
+
+    vmax_on_c = 0.4
+    rmax_cm = vmax_on_c * C_cm_per_s * t_model_init_s
+    rmid = (np.arange(ngrid_rcyl) + 0.5) * rmax_cm / ngrid_rcyl
+    zmid = -rmax_cm + (np.arange(ngrid_z) + 0.5) * 2.0 * rmax_cm / ngrid_z
+    rgrid, zgrid = np.meshgrid(rmid, zmid, indexing="ij")
+    rng = np.random.default_rng(seed=1)
+    gridshape = (ngrid_rcyl, ngrid_z)
+    rho = rng.uniform(1e-10, 2e-10, gridshape)
+    xrf264 = rng.uniform(0.1, 0.9, gridshape)
+    # the nuclides He4 and Rf264
+    dfmodel, _, modelmeta, _ = map_to_artis(
+        2,
+        np.array(gridshape),
+        vmax_on_c,
+        rho,
+        np.array([1.0 - xrf264, xrf264]),
+        np.array([[2, 2], [160, 104]]),
+        np.full(gridshape, 1e13),
+        np.full(gridshape, 0.3),
+        1,
+        pos_t_s_grid_rad=rgrid,
+        pos_t_s_grid_z=zgrid,
+    )
+
+    dfmerged, dfelmerged, modelmetamerged, _ = merge_neighbour_cells(
+        dfmodel, modelmeta, 4, ngrid_rcyl, ngrid_z, vmax_on_c
+    )
+
+    def get_masses(dfcells: pl.DataFrame, meta: dict[str, t.Any], dfel: pl.DataFrame | None) -> tuple[float, float]:
+        dfcells = at.inputmodel.add_derived_cols_to_modeldata(dfcells, modelmeta=meta).collect()
+        rfmassfrac = dfcells["X_Rf264"] if dfel is None else dfel["X_Rf"]
+        return float(dfcells["mass_g"].sum()), float((dfcells["mass_g"] * rfmassfrac).sum())
+
+    assert dfmerged.height == ngrid_rcyl * ngrid_z // 4
+    np.testing.assert_allclose(
+        get_masses(dfmerged, modelmetamerged, dfelmerged), get_masses(dfmodel, modelmeta, None), rtol=1e-10
+    )
+
+
 def test_scan_modeldata_regenerates_a_cache_with_malformed_metadata(tmp_path: Path) -> None:
     """A cache with a current stamp but an unreadable modelmeta_json must be regenerated from model.txt."""
     modelfile = tmp_path / "model.txt"
@@ -3332,6 +3416,7 @@ def map_grid_with_donor(
     dfgridcontributions: pl.DataFrame | None = None,
     dfdonorcontributions: pl.DataFrame | None = None,
     emptydonor: bool = False,
+    donorcolswithoutdata: tuple[str, ...] = (),
 ) -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame | None]:
     """Return the cells, the abundances, and the particle contributions of a 2x2x2 grid with a model of --replacedyn.
 
@@ -3339,7 +3424,7 @@ def map_grid_with_donor(
     fractions of 0.5. The model of --replacedyn holds He4 with 0.75, and its element abundances give O with 0.25. Each
     of its cells has the density of the grid, thus its weight in a cell is the bin state of the cell. If emptydonor is
     true, each of its cells is empty. dfdonorcontributions gives its gridcontributions.txt, with the cell ids of the
-    grid.
+    grid. Its model.txt does not hold the columns of donorcolswithoutdata.
     """
     from artistools.constants import C_cm_per_s
     from artistools.inputmodel.from_e2e_model import map_to_artis
@@ -3354,9 +3439,10 @@ def map_grid_with_donor(
     lzdonor, donormeta = get_empty_3d_model(2, vmax_on_c * C_cm_per_s, t_model_init_s / day_to_s)
     donorfolder = tmp_path / "donor"
     at.inputmodel.save_modeldata(
-        lzdonor.collect().with_columns(
-            rho=pl.lit(0.0 if emptydonor else rho), q=pl.lit(1e13), Ye=pl.lit(0.3), X_He4=pl.lit(0.75)
-        ),
+        lzdonor
+        .collect()
+        .with_columns(rho=pl.lit(0.0 if emptydonor else rho), q=pl.lit(1e13), Ye=pl.lit(0.3), X_He4=pl.lit(0.75))
+        .drop(donorcolswithoutdata),
         modelmeta=donormeta,
         outpath=donorfolder,
         dfelabundances=pl.DataFrame({
@@ -3418,6 +3504,42 @@ def test_from_e2e_model_interpolation_keeps_the_elements_of_the_donor(tmp_path: 
     np.testing.assert_allclose(dfelabundances["X_Zn"], 0.5 * (1.0 - donorweight), rtol=1e-6)
     np.testing.assert_allclose(dfmodel["X_He4"], 0.75 * donorweight + 0.5 * (1.0 - donorweight), rtol=1e-6)
     np.testing.assert_allclose(dfmodel["X_Zn56"], 0.5 * (1.0 - donorweight), rtol=1e-6)
+
+
+@pytest.mark.parametrize("missingcols", [("q",), ("q", "Ye")])
+def test_from_e2e_model_interpolation_with_a_donor_without_q_or_ye(
+    tmp_path: Path, missingcols: tuple[str, ...]
+) -> None:
+    """The interpolation leaves out q or Ye if the model of --replacedyn does not hold it, and keeps the other column.
+
+    The interpolation stopped with a ColumnNotFoundError.
+    """
+    dfmodel, _, _ = map_grid_with_donor(tmp_path, 1, interpolate=True, donorcolswithoutdata=missingcols)
+
+    assert {"q", "Ye"} - set(dfmodel.columns) == set(missingcols)
+    for col, value in (("q", 1e13), ("Ye", 0.3)):
+        if col not in missingcols:
+            np.testing.assert_allclose(dfmodel[col], value, rtol=1e-6)
+
+
+def test_dyn_mass_scaling_gives_the_mass_before_the_replacement() -> None:
+    """The factor gives the model its mass before the replacement, and a factor of zero or less stops the command.
+
+    -localdynscale gave a factor of -6.2, thus the model had negative densities. --globaldynscale with --nodyn gave a
+    factor of 9e-9 from the rounding of the Float32 densities, which removed the dynamical ejecta.
+    """
+    from artistools.inputmodel.from_e2e_model import get_dyn_mass_scaling
+
+    factor = get_dyn_mass_scaling(0.03, 0.036, 0.008, "replaced cells", "")
+    assert 0.036 - 0.008 + factor * 0.008 == pytest.approx(0.03)
+
+    for mass_before, mass_after, mass_scaled in (
+        (0.03, 0.036, 0.0),  # no mass in the scaled cells
+        (0.03, 0.04, 0.005),  # the other cells hold 0.035 Msun
+        (0.03, 0.036 - 5e-11, 0.006),  # the rounding alone gives the scaled cells a mass
+    ):
+        with pytest.raises(SystemExit):
+            get_dyn_mass_scaling(mass_before, mass_after, mass_scaled, "replaced cells", "")
 
 
 def test_from_e2e_model_mix_keeps_an_element_where_the_dynamical_ejecta_have_no_value() -> None:
@@ -3860,6 +3982,64 @@ def test_from_e2e_model_excluded_tracers_give_the_model_of_the_other_tracers(
             withdeletion[-1].sort("cellindex", "particleid"),
             rel_tol=1e-10,
         )
+
+
+@pytest.mark.parametrize(
+    ("model_dim", "grid_dims", "theta_max"),
+    [(2, (6, 10), np.pi / 2), (2, (6, 10), np.pi), (3, (8, 8, 8), np.pi)],
+    ids=["2d-equatorial-symmetry", "2d", "3d"],
+)
+def test_from_e2e_model_blocks_of_cells_give_the_map_of_one_block(
+    tmp_path: Path, model_dim: int, grid_dims: tuple[int, ...], theta_max: float
+) -> None:
+    """The interpolation in blocks of cells gives the map and the particle contributions of one block of all cells.
+
+    The interpolation held arrays of all the pairs of a cell and a tracer, thus the default 3D grid needed
+    approximately 19 GB. A block of 7 cells does not divide the number of cells, thus the last block is smaller. The
+    tracers of the first case are above the equator, thus the map takes equatorial symmetry.
+    """
+    from artistools.inputmodel.from_e2e_model import get_grid
+
+    rng = np.random.default_rng(seed=3)
+    ntraj = 90
+    isdyn = np.arange(ntraj) < 30
+    write_e2e_tracers(
+        tmp_path / "e2emodel.npz",
+        pl.DataFrame({
+            "idx": np.arange(1, ntraj + 1),
+            "state": np.where(isdyn, -1, rng.choice([0, 1], size=ntraj)),
+            "vel_on_c": rng.uniform(0.02, 0.5, ntraj),
+            "theta": rng.uniform(0.0, theta_max, ntraj),
+            "mass_msun": rng.uniform(1e-4, 3e-4, ntraj),
+            "ye": np.where(isdyn, 0.2, 0.4),
+            "qdot0": np.where(isdyn, 2e18, 1e18),
+            "X_W190": np.where(isdyn, 0.9, 0.1),
+        }),
+    )
+
+    oneblock, blocks = (
+        get_grid(
+            tmp_path / "e2emodel.npz",
+            tmp_path / "iso_table.npy",
+            0.4,
+            model_dim,
+            np.array(grid_dims),
+            nodynej=True,
+            nohmns=False,
+            notorus=False,
+            no_nu_trapping=True,
+            ncellsperblock=ncellsperblock,
+        )
+        for ncellsperblock in (math.prod(grid_dims), 7)
+    )
+
+    assert oneblock[-2] == (2 if theta_max < np.pi else 1)
+    for oneblockvalues, blockvalues in zip(oneblock[:-2], blocks[:-2], strict=True):
+        np.testing.assert_allclose(blockvalues, oneblockvalues, rtol=1e-12, atol=0.0)
+    pltest.assert_frame_equal(blocks[-1], oneblock[-1], rel_tol=1e-12, abs_tol=0.0)
+    # the rows of a cylindrical grid run over z, then rcyl, then the particle id
+    if model_dim == 2:
+        assert blocks[-1]["cellindex"].is_sorted()
 
 
 @pytest.mark.parametrize("coordinates", ["cylindrical2d", "spherical2d", "cartesian3d"])

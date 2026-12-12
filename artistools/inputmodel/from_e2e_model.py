@@ -15,6 +15,7 @@ import numpy.typing as npt
 import polars as pl
 import polars.selectors as cs
 
+from artistools.atomic import get_atomic_number
 from artistools.atomic import get_elsymbol
 from artistools.constants import C_cm_per_s as CLIGHT
 from artistools.constants import day_to_s
@@ -47,9 +48,12 @@ from artistools.misc import addarg_output
 from artistools.misc import confirm_overwrite
 from artistools.misc import exit_with_error
 from artistools.misc import parse_cli_args
+from artistools.misc import positive_float_arg
 from artistools.misc import print_warning
 
 t_model_init_s = 0.1 * day_to_s  # snapshot time is fixed by the npz files
+
+REPLACETHR_DEFAULT = 0.5  # the bin state above which the model of --replacedyn replaces a cell
 
 
 def sphkernel(
@@ -161,6 +165,28 @@ def integrate_heating_to_model_time(
     )
 
 
+def get_tracer_fraction_outside_grid(
+    rcyl_cm: npt.NDArray[np.floating], z_cm: npt.NDArray[np.floating], outer_cm: float, gridtype: str
+) -> tuple[npt.NDArray[np.float64], str]:
+    """Return the fraction of each tracer that is outside the grid, and the rule for the log.
+
+    outer_cm is vmax t, which is the outer radius of a spherical grid and the half width of the other grids. A tracer
+    of the 3D grid is a ring around the z axis. If outer_cm < rcyl < sqrt(2) outer_cm, the ring crosses the four sides
+    of the square |x|, |y| <= outer_cm. Each side then cuts the arc 2 arccos(outer_cm / rcyl) from the ring.
+    """
+    if gridtype == "spherical":
+        return (np.hypot(rcyl_cm, z_cm) > outer_cm).astype(np.float64), "A tracer with r > vmax t is outside"
+    isoutside_z = np.abs(z_cm) > outer_cm
+    if gridtype == "cylindrical2d":
+        return (isoutside_z | (rcyl_cm > outer_cm)).astype(np.float64), "A tracer with rcyl or |z| > vmax t is outside"
+    with np.errstate(divide="ignore"):
+        ringfraction = np.clip(4.0 / np.pi * np.arccos(np.minimum(1.0, outer_cm / rcyl_cm)), 0.0, 1.0)
+    return (
+        np.where(isoutside_z, 1.0, ringfraction),
+        "A tracer is a ring around the z axis, and the part of the ring with |x|, |y|, or |z| > vmax t is outside",
+    )
+
+
 def get_grid(
     dat_path: Path,
     iso_path: Path,
@@ -172,6 +198,7 @@ def get_grid(
     notorus: bool,
     no_nu_trapping: bool,
     sphericaledges_cm: tuple[npt.NDArray[np.float64], npt.NDArray[np.float64], npt.NDArray[np.float64]] | None = None,
+    ncellsperblock: int | None = None,
 ) -> tuple[t.Any, ...]:
     """Interpolate the end-to-end tracer particles onto a grid, returning the density, composition, Ye, and heating.
 
@@ -183,6 +210,9 @@ def get_grid(
     and theta with the method of the cylindrical grid. A model_dim of 3 gives a grid of r, theta, and phi with the
     method of the Cartesian grid. The grid holds both halves of a model with equatorial symmetry, and the result
     has no cell positions.
+
+    The interpolation takes ncellsperblock cells at a time, because an array of all the pairs of a cell and a tracer
+    can need many GB. The default gives each array of a block approximately 4e6 values.
     """
     dat = np.load(dat_path)
     iso = np.load(iso_path)
@@ -453,38 +483,73 @@ def get_grid(
 
     # Step 5) Final mapping by interpolating all quantities onto the grid
 
-    interpol_axis = model_dim
     print("Interpolating...")
-    distall = np.sqrt(oa(gridrcyl, -rcyltraj) ** 2 + oa(gridz, -zcyltraj) ** 2)
-    hall = np.multiply.outer(np.ones(gridrcyl.shape), hsmooth)
-    wall = sphkernel(distall, hall, nu)
-    if eqsymfac == 2:
-        # the kernel of the mirror image (rcyl, -z) of each tracer
-        wall += sphkernel(np.sqrt(oa(gridrcyl, -rcyltraj) ** 2 + oa(gridz, zcyltraj) ** 2), hall, nu)
-    weight = wall * (mtraj / rho2dhat)
-    # --replacedyn reads bin_state to find the cells of the dynamical ejecta, also for --nodyn. Thus bin_state takes
-    # the weights of the excluded tracers
-    bsinterpol = np.sum(weight * bstraj, axis=interpol_axis) / (np.sum(weight, axis=interpol_axis) + 1.0e-100)
-    wall[..., isexcludedtraj] = 0.0
-    weight[..., isexcludedtraj] = 0.0
-    weinor = (weight.T / (np.sum(weight, axis=interpol_axis) + 1.0e-100).T).T
-    hint = np.sum(weinor * hsmooth, axis=interpol_axis)
+    gridshape = gridrcyl.shape
+    ncells = math.prod(gridshape)
+    if ncellsperblock is None:
+        # each array of the pairs of a cell and a tracer holds 4e6 values (32 MB), and not ncells times ntraj values
+        ncellsperblock = max(1, 4_000_000 // ntraj)
+    # the rows of a block are cells in the C order of the grid. Each value of a cell comes from its own row, thus the
+    # blocks give the values of one array for the full grid
+    gridrcyl_flat, gridz_flat = np.ravel(gridrcyl), np.ravel(gridz)
+    bsinterpol, hint, rho2d, qinterpol, yeinterpol, sumwallmass = (np.empty(ncells) for _ in range(6))
+    xint = np.empty((ncomp, ncells))
+    # the flat index of the cell, the index of the tracer, and wloc of each pair with wloc > 1e-20
+    contribcells: list[npt.NDArray[np.intp]] = []
+    contribtrajs: list[npt.NDArray[np.intp]] = []
+    contribfracs: list[npt.NDArray[np.float64]] = []
+    for firstcell in range(0, ncells, ncellsperblock):
+        cells = slice(firstcell, min(firstcell + ncellsperblock, ncells))
+        hall = np.multiply.outer(np.ones(gridrcyl_flat[cells].shape), hsmooth)
+        wall = sphkernel(
+            np.sqrt(oa(gridrcyl_flat[cells], -rcyltraj) ** 2 + oa(gridz_flat[cells], -zcyltraj) ** 2), hall, nu
+        )
+        if eqsymfac == 2:
+            # the kernel of the mirror image (rcyl, -z) of each tracer
+            wall += sphkernel(
+                np.sqrt(oa(gridrcyl_flat[cells], -rcyltraj) ** 2 + oa(gridz_flat[cells], zcyltraj) ** 2), hall, nu
+            )
+        weight = wall * (mtraj / rho2dhat)
+        # --replacedyn reads bin_state to find the cells of the dynamical ejecta, also for --nodyn. Thus bin_state
+        # takes the weights of the excluded tracers
+        bsinterpol[cells] = np.sum(weight * bstraj, axis=1) / (np.sum(weight, axis=1) + 1.0e-100)
+        wall[:, isexcludedtraj] = 0.0
+        weight[:, isexcludedtraj] = 0.0
+        weinor = weight / (np.sum(weight, axis=1, keepdims=True) + 1.0e-100)
+        hint[cells] = np.sum(weinor * hsmooth, axis=1)
+        qinterpol[cells] = np.sum(weinor * qtraj, axis=1)
+        yeinterpol[cells] = np.sum(weinor * yetraj, axis=1)
+
+        # wloc is the weight of each particle in each cell, normalised over the particles of the cell. The mass of the
+        # particle is a factor of the cell density, thus wloc must also hold it
+        wloc = wall * mtraj * rho2dtraj / rho2dhat
+        rho2d[cells] = np.sum(wloc, axis=1)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            wloc /= rho2d[cells, np.newaxis]
+        blockcells, blocktrajs = np.nonzero(wloc > 1.0e-20)
+        contribcells.append(blockcells + firstcell)
+        contribtrajs.append(blocktrajs)
+        contribfracs.append(wloc[blockcells, blocktrajs])
+
+        wallmass = wall * mtraj
+        xint[:, cells] = np.tensordot(xtraj.T, wallmass, axes=(1, 1))
+        sumwallmass[cells] = np.sum(wallmass, axis=1)
+
+    bsinterpol, hint, rho2d, qinterpol, yeinterpol, sumwallmass = (
+        values.reshape(gridshape) for values in (bsinterpol, hint, rho2d, qinterpol, yeinterpol, sumwallmass)
+    )
+    xint = xint.reshape((ncomp, *gridshape))
 
     # ... density
-    rho2d = np.sum(wall * mtraj * rho2dtraj / rho2dhat, axis=interpol_axis)
-    rhoint = np.zeros(rho2d.shape)
     if model_dim == 2:
         rhoint = rho2d / (
             2.0 * np.pi * np.clip(gridrcyl, 0.5 * hint, None)
         )  # limiting to 0.5*h seems to prevent artefacts near the axis
-        xint = np.tensordot(xtraj.T, wall * mtraj, axes=(1, 2)) / (np.sum(wall * mtraj, axis=2) + 1e-100)
+        xint /= sumwallmass + 1e-100
     else:
         rhoint = rho2d / (2.0 * np.pi * gridrcyl)
-        xint = np.tensordot(xtraj.T, wall * mtraj, axes=(1, 3)) / (2.0 * np.pi * gridrcyl)
+        xint /= 2.0 * np.pi * gridrcyl
     assert np.amax(rhoint) > 0, "Model is empty after interpolating!"
-    # ... temperature
-    qinterpol = np.sum(weinor * qtraj, axis=interpol_axis)
-    yeinterpol = np.sum(weinor * yetraj, axis=interpol_axis)
 
     # the 2D cylindrical grid holds one half of an equatorially symmetric model. The 3D grid and each spherical grid
     # hold both halves
@@ -493,6 +558,19 @@ def get_grid(
     # renormalise so that the interpolated mass equals the sum of the particle masses
     dmgrid = rhoint * volgrid  # either 2D or 3D
     print("Total mass after interpolation (but BEFORE renormalisation):", np.sum(dmgrid) / msol * gridsymfac)
+    fractionoutside, outsiderule = get_tracer_fraction_outside_grid(
+        rcyltraj,
+        zcyltraj,
+        vmax_cmps * t_model_init_s,
+        "spherical" if sphericaledges_cm is not None else "cylindrical2d" if model_dim == 2 else "cartesian3d",
+    )
+    # the lines of the total mass below give the mass of both halves of a model with equatorial symmetry
+    keptmass_msun = eqsymfac * np.where(isexcludedtraj, 0.0, mtraj) / msol
+    print(
+        f"{np.sum(fractionoutside * keptmass_msun):.4g} Msun of the {np.sum(keptmass_msun):.4g} Msun of the tracers is"
+        f" outside the grid. {outsiderule}. The renormalisation to the tracer mass gives this mass to the cells inside"
+        " the grid"
+    )
     # a grid that holds both halves of a model with equatorial symmetry holds two times the mass of the tracers
     rescfac = (eqsymfac // gridsymfac) * np.sum(mtraj) / np.sum(dmgrid)
     if model_dim == 2:
@@ -516,7 +594,6 @@ def get_grid(
         for k in np.arange(ncomp):
             xint[k, :, :] *= rescfac
         # ... obtain mass fractions
-        xint = np.copy(xint)
         for m in np.arange(ncomp):
             xint[m, :, :] /= rhoint + 1e-100
 
@@ -546,42 +623,32 @@ def get_grid(
     test = np.where(test > -1, test, 0.0)
     print("(X-1)_max over 2D grid    :", np.amax(np.where(test > -1, abs(test), 0.0)))
 
-    # write file containing the contribution of each trajectory to each interpolated grid cell.
-    # wloc is the weight of each particle in each cell, normalised over the particles of the cell.
-    # The mass of the particle is a factor of the cell density above, thus wloc must also hold it
-    wloc = wall * mtraj * rho2dtraj / rho2dhat
-    with np.errstate(divide="ignore", invalid="ignore"):
-        wloc /= np.sum(wloc, axis=-1, keepdims=True)
-    cellhasmass = dmgrid > (1e-100 * mtot)
-    if sphericaledges_cm is not None:
-        # the radial index of a cell changes fastest, then the polar index, then the azimuthal index
-        cellids = (np.arange(dmgrid.size).reshape(dmgrid.shape, order="F") + 1)[..., np.newaxis]
-    elif model_dim == 2:
-        nvr, nvz = gridrcyl.shape
-        # the rows run over nz, then nr, then the particle id, thus put nz first
-        wloc = wloc.transpose((1, 0, 2))
-        cellhasmass = cellhasmass.T
+    # the contribution of each tracer to each cell that holds mass
+    contribcell = np.concatenate(contribcells)
+    cellhasmass = np.ravel(dmgrid > (1e-100 * mtot))[contribcell]
+    contribcell = contribcell[cellhasmass]
+    contribtraj = np.concatenate(contribtrajs)[cellhasmass]
+    contribfrac = np.concatenate(contribfracs)[cellhasmass]
+    if sphericaledges_cm is not None or model_dim == 3:
+        # the first index of the grid changes fastest in the cell ids, e.g. x of a Cartesian grid, and r of a
+        # spherical grid
+        cellids = np.arange(ncells).reshape(gridshape, order="F") + 1
+    else:
+        nvr, nvz = gridshape
         # map_to_artis reflects a grid with equatorial symmetry in z, thus row iz of the half grid is row nvz + iz
         # of the full grid
         zrowoffset = nvz if eqsymfac == 2 else 0
-        cellids = ((zrowoffset + np.arange(nvz))[:, np.newaxis] * nvr + np.arange(nvr)[np.newaxis, :] + 1)[
-            ..., np.newaxis
-        ]
-    else:
-        nx, ny, nz = (np.arange(n) for n in grid_dims)
-        cellids = (
-            nz[np.newaxis, np.newaxis, :] * grid_dims[0] * grid_dims[1]
-            + ny[np.newaxis, :, np.newaxis] * grid_dims[0]
-            + nx[:, np.newaxis, np.newaxis]
-            + 1
-        )[..., np.newaxis]
-    contributes = cellhasmass[..., np.newaxis] & (wloc > 1.0e-20)
-    contribindices = np.nonzero(contributes)
+        cellids = (zrowoffset + np.arange(nvz))[np.newaxis, :] * nvr + np.arange(nvr)[:, np.newaxis] + 1
+    contribcellid = np.ravel(cellids)[contribcell]
+    if sphericaledges_cm is None and model_dim == 2:
+        # the rows run over nz, then nr, then the particle id. The stable sort keeps the particle order in each cell
+        roworder = np.argsort(contribcellid, kind="stable")
+        contribcellid, contribtraj, contribfrac = contribcellid[roworder], contribtraj[roworder], contribfrac[roworder]
 
     dfparticlecontribs = pl.DataFrame({
-        "particleid": trajids[contribindices[-1]],
-        "cellindex": np.broadcast_to(cellids, contributes.shape)[contribindices],
-        "frac_of_cellmass": wloc[contribindices],
+        "particleid": trajids[contribtraj],
+        "cellindex": contribcellid,
+        "frac_of_cellmass": contribfrac,
     }).with_columns(frac_of_cellmass_includemissing=pl.col("frac_of_cellmass"))
 
     if model_dim == 2:
@@ -848,11 +915,7 @@ def map_to_spherical_artis_model(
     tracers have rotational symmetry around the z axis, thus all the cells of one r and one cos(theta) have equal
     values.
     """
-    for flag, value in (
-        ("--replacedyn", args.replacedyn),
-        ("--perturb3Dmodel", args.perturb3Dmodel),
-        ("--mergecells", args.mergecells),
-    ):
+    for flag, value in (("--replacedyn", args.replacedyn), ("--perturb3Dmodel", args.perturb3Dmodel)):
         if value:
             exit_with_error(
                 f"{flag} reads the cells of a cylindrical grid or a Cartesian grid, and --coordinates is"
@@ -927,6 +990,33 @@ def map_to_spherical_artis_model(
     return dfmodel, dfelabundances, modelmeta, dfgridcontributions
 
 
+def get_dyn_mass_scaling(
+    mass_before_msun: float, mass_after_msun: float, mass_scaled_msun: float, scaledcells: str, helptext: str
+) -> float:
+    """Return the density factor of the scaled cells that gives the model the total mass before the replacement.
+
+    The other cells keep their density. The command stops if the scaled cells hold no mass. It also stops if the other
+    cells hold the total mass before the replacement or more, because the factor is then not above 0.
+    """
+    if not mass_scaled_msun > 0.0:
+        exit_with_error(
+            f"The {scaledcells} hold no mass. Thus no factor of their density gives the model its mass of"
+            f" {mass_before_msun:.4g} Msun before the replacement",
+            helptext,
+        )
+    mass_other_msun = mass_after_msun - mass_scaled_msun
+    mass_target_msun = mass_before_msun - mass_other_msun
+    # the densities after the replacement are Float32, thus the mass sums of equal densities differ by the rounding
+    if not mass_target_msun > 1e-6 * mass_before_msun:
+        exit_with_error(
+            f"The cells other than the {scaledcells} hold {mass_other_msun:.4g} Msun. The model held"
+            f" {mass_before_msun:.4g} Msun before the replacement. Thus no density above 0 of the {scaledcells} gives"
+            " that mass",
+            f"{helptext}. --nodyn takes the dynamical ejecta out of the mass before the replacement",
+        )
+    return mass_target_msun / mass_scaled_msun
+
+
 # function added by Luke and Gerrit
 def map_to_artis(
     model_dim: int,
@@ -945,7 +1035,7 @@ def map_to_artis(
     z3d: npt.NDArray[np.floating] | None = None,
     bin_state: npt.NDArray[np.floating] | None = None,
     replacedyn: str | None = None,
-    bs_thr: float = 0.5,
+    bs_thr: float = REPLACETHR_DEFAULT,
     global_dyn_scale: bool = False,
     local_dyn_scale: npt.NDArray[np.floating] | None = None,
     interpolate: bool = False,
@@ -1107,8 +1197,15 @@ def map_to_artis(
             print(f"Interpolate with dynamical ejecta using model {replacedyn}...")
             # define resc_factor if required
             resc_factor = 1.0
-            if M_2Ddyn:
+            if M_2Ddyn is not None:
                 mass_dyn = dyn_model.select((pl.col("rho") * pl.col("volume") * pl.col("bin_state")).sum()).item()
+                if not mass_dyn > 0.0:
+                    exit_with_error(
+                        "The model of --replacedyn gives no mass to the cells. Thus no factor of its density gives the"
+                        f" {M_2Ddyn:.4g} Msun of --interpolrescale",
+                        "Remove --interpolrescale, or give a model of --replacedyn with mass in the cells of the"
+                        " dynamical ejecta",
+                    )
 
                 resc_factor = M_2Ddyn * msol / mass_dyn
                 print(f"Scaling factor to obtain 2D dynamical ejecta mass: {resc_factor}")
@@ -1120,27 +1217,28 @@ def map_to_artis(
             )
             dfmodel = dfmodel.with_columns([dfweights.get_column(col) for col in dfweights.columns])
 
-            # interpolate q and Ye and threshold small values
-            dfmodel = dfmodel.with_columns([
-                dyn_model.get_column("q").alias("dyn_q"),
-                dyn_model.get_column("Ye").alias("dyn_Ye"),
-            ])
-            dfmodel = dfmodel.with_columns([
-                (pl.col("beta_3D") * pl.col("dyn_q") + pl.col("beta_2D") * pl.col("q")).alias("q"),
-                (pl.col("beta_3D") * pl.col("dyn_Ye") + pl.col("beta_2D") * pl.col("Ye")).alias("Ye"),
-            ])
-            dfmodel = dfmodel.drop(["dyn_q", "dyn_Ye"])
-            dfmodel = dfmodel.with_columns([
-                pl.when(pl.col("q") < 1e-10).then(0).otherwise(pl.col("q")).alias("q"),
-                pl.when(pl.col("Ye") < 1e-10).then(0).otherwise(pl.col("Ye")).alias("Ye"),
-            ])
+            # interpolate q and Ye and threshold small values. A zero is a real value, thus the output keeps q or Ye
+            # only if the model of --replacedyn holds it, as in align_composition_columns
+            mixedcols = [col for col in ("q", "Ye") if col in dyn_model.columns]
+            for col in ("q", "Ye"):
+                if col not in mixedcols:
+                    print_warning(f"{col} is missing from one model, thus the output holds no {col}")
+            dfmodel = dfmodel.drop(col for col in ("q", "Ye") if col not in mixedcols).with_columns(
+                dyn_model.get_column(col).alias(f"dyn_{col}") for col in mixedcols
+            )
+            dfmodel = dfmodel.with_columns(
+                (pl.col("beta_3D") * pl.col(f"dyn_{col}") + pl.col("beta_2D") * pl.col(col)).alias(col)
+                for col in mixedcols
+            ).drop(f"dyn_{col}" for col in mixedcols)
+            dfmodel = dfmodel.with_columns(
+                pl.when(pl.col(col) < 1e-10).then(0).otherwise(pl.col(col)).alias(col) for col in mixedcols
+            )
 
             # properly empty cells
-            dfmodel = dfmodel.with_columns([
-                pl.when(pl.col("rho") == 0.0).then(0).otherwise(pl.col("q")).alias("q"),
-                pl.when(pl.col("rho") == 0.0).then(0).otherwise(pl.col("Ye")).alias("Ye"),
-                pl.when(pl.col("rho") == 0.0).then(0).otherwise(pl.col("X_Fegroup")).alias("X_Fegroup"),
-            ])
+            dfmodel = dfmodel.with_columns(
+                pl.when(pl.col("rho") == 0.0).then(0).otherwise(pl.col(col)).alias(col)
+                for col in (*mixedcols, "X_Fegroup")
+            )
             # write the "replaced" ejecta to separate model files for a plot and a consistency check
             # 1) 3D dynamical ejecta weighted but not scaled
             dyn_model = dyn_model.join(
@@ -1213,12 +1311,17 @@ def map_to_artis(
 
             # perform mass scalings
             if global_dyn_scale:
-                Delta_M = M_tot_before_replacing - M_tot_after_replacing
                 dyn_DF = dfmodel.filter(pl.col("inputcellid").is_in(id_list))
                 M_dyn_prev = (dyn_DF.select((pl.col("rho") * pl.col("volume")).sum()).item()) / msol
                 print(f"  Dynamical ejecta mass after replacing: {M_dyn_prev} Msun")
 
-                global_mass_scaling = (M_dyn_prev + Delta_M) / M_dyn_prev
+                global_mass_scaling = get_dyn_mass_scaling(
+                    M_tot_before_replacing,
+                    M_tot_after_replacing,
+                    M_dyn_prev,
+                    "replaced cells",
+                    "Give a lower --replacethr, or a model of --replacedyn with mass in the replaced cells",
+                )
                 print(f"  Rescale replaced dynamical ejecta globally by {global_mass_scaling}..")
 
                 dfmodel = dfmodel.with_columns([
@@ -1234,7 +1337,6 @@ def map_to_artis(
 
             elif local_dyn_scale is not None:
                 v_min, v_max = local_dyn_scale
-                Delta_M = M_tot_before_replacing - M_tot_after_replacing
 
                 mask = (pl.col("bin_state") > bs_thr) & (pl.col("vel_r_mid_on_c").is_between(v_min, v_max))
                 v_range_id_list = dfmodel.filter(mask).select("inputcellid").to_series().to_list()
@@ -1243,7 +1345,13 @@ def map_to_artis(
                 M_dyn_vrange_prev = (dyn_DF_vrange.select((pl.col("rho") * pl.col("volume")).sum()).item()) / msol
                 print(f"  Dynamical ejecta mass after replacing: {M_dyn_vrange_prev} Msun")
 
-                local_mass_scaling = (M_dyn_vrange_prev + Delta_M) / M_dyn_vrange_prev
+                local_mass_scaling = get_dyn_mass_scaling(
+                    M_tot_before_replacing,
+                    M_tot_after_replacing,
+                    M_dyn_vrange_prev,
+                    f"replaced cells from v = {v_min}c to {v_max}c",
+                    "Give --localdynscale a range of velocities that holds more replaced cells",
+                )
                 print(
                     f"  Rescale replaced dynamical ejecta locally by {local_mass_scaling} from v={v_min} to {v_max}.."
                 )
@@ -1403,7 +1511,6 @@ def merge_neighbour_cells(
     # create new grid
     Delta_r = r_max_snap / N_cell_r_new
     Delta_z = 2 * r_max_snap / N_cell_z_new  # account for positive and negative z-values
-    assert np.isclose(Delta_r, Delta_z, rtol=1e-20), "New grid cells not quadratic"
     r_mid_grid = np.array([(i + 0.5) * Delta_r for i in range(N_cell_r_new)])
     z_mid_grid = np.array([-r_max_snap + (i + 0.5) * Delta_z for i in range(N_cell_z_new)])
 
@@ -1432,9 +1539,6 @@ def merge_neighbour_cells(
 
     # now map the abundances
     dictabunds = {}
-    element_abbrevs_list = [get_elsymbol(Z) for Z in range(1, 101)]  # Keep full list as in your code
-    element_abbrevs_list_titled = [abbrev.title() for abbrev in element_abbrevs_list]
-    el_mass_fracs = np.zeros((len(element_abbrevs_list), new_numb_cells))
     dictelabunds = {"inputcellid": np.array(range(1, new_numb_cells + 1))}
 
     nuclide_columns = [col for col in dfmodel.columns if col.startswith("X_")][1:]
@@ -1442,13 +1546,9 @@ def merge_neighbour_cells(
     for nuclide in nuclide_columns:
         new_X_arr = remap_field(nuclide)
         dictabunds[nuclide] = new_X_arr
-        el = "".join([i for i in nuclide[2:] if not i.isdigit()])
-        if el in element_abbrevs_list_titled:
-            el_idx = element_abbrevs_list_titled.index(el)
-            el_mass_fracs[el_idx] += new_X_arr
-
-    for i, el in enumerate(element_abbrevs_list_titled):
-        dictelabunds[f"X_{el}"] = el_mass_fracs[i]
+        # the element columns have the names of get_nuclide_and_element_massfracs, also for an element above Z = 100
+        elcol = f"X_{get_elsymbol(get_atomic_number(nuclide))}"
+        dictelabunds[elcol] = dictelabunds[elcol] + new_X_arr if elcol in dictelabunds else new_X_arr
 
     if "X_Fegroup" not in dfmodel_out.columns:
         dfmodel_out = dfmodel_out.with_columns(pl.lit(1.0).alias("X_Fegroup"))
@@ -1507,7 +1607,7 @@ def apply_density_perturbations(
     if pert_model[0] == "sinusoidal":
         assert len(pert_model) == 3, "Incomplete data provided for sinusoidal perturbations"
         A = float(pert_model[1])  # relative amplitude
-        d = float(pert_model[2])  # fraction of c in velocity space
+        d = float(pert_model[2])  # half the period, in units of c
 
         # apply sinusoidal density perturbations
         x = np.linspace(-vmax + Delta_v / 2, vmax - Delta_v / 2, N_x)
@@ -1605,7 +1705,7 @@ def addargs(parser: argparse.ArgumentParser) -> None:
 
     parser.add_argument(
         "-interpolrescale",
-        type=float,
+        type=positive_float_arg,
         default=None,
         help=(
             "Scale so that dynamical ejecta mass matches 2D dynamical ejecta again."
@@ -1616,8 +1716,9 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "-replacethr",
         type=float,
-        default=0.5,
-        help="Threshold in the binary state variable for replacing dynamical ejecta with the 3D model",
+        default=None,
+        help="Threshold in the binary state variable for replacing dynamical ejecta with the 3D model"
+        f" (default: {REPLACETHR_DEFAULT})",
     )
 
     parser.add_argument(
@@ -1664,8 +1765,8 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         nargs="+",
         help=(
             "Apply density perturbations to the 3D model. Give the mode and its parameters as separate values:"
-            " sinusoidal A d (A is the relative amplitude and d is the period in units of c), or random A"
-            " (A is the maximum relative change)"
+            " sinusoidal A d, or random A. For sinusoidal, A is the relative amplitude, and the period is 2d, with d"
+            " in units of c. For random, A is the maximum relative change"
         ),
     )
 
@@ -1703,10 +1804,58 @@ def resolve_grid_arguments(args: argparse.Namespace) -> None:
         raise ValueError(msg)
 
 
+def stop_at_options_with_no_effect(args: argparse.Namespace) -> None:
+    """Stop for an option that the other options make inactive.
+
+    Such an option gives a model that is different from the requested model. map_to_artis applies the options of
+    --replacedyn to a cartesian3d grid only. It reads --replacethr, --globaldynscale, and --localdynscale only if it
+    replaces the cells, and it reads --interpolrescale only with --interpolate. merge_neighbour_cells merges the cells
+    of a cylindrical2d grid only.
+    """
+    replacesdynamicalejecta = args.coordinates == "cartesian3d" and bool(args.replacedyn)
+    replacesnotinterpolates = "--replacedyn and --coordinates cartesian3d, without --interpolate"
+    for flag, isgiven, hasaneffect, requirement in (
+        ("--interpolate", args.interpolate, replacesdynamicalejecta, "--replacedyn and --coordinates cartesian3d"),
+        (
+            "--interpolrescale",
+            args.interpolrescale is not None,
+            replacesdynamicalejecta and args.interpolate,
+            "--replacedyn, --interpolate, and --coordinates cartesian3d",
+        ),
+        (
+            "--replacethr",
+            args.replacethr is not None,
+            replacesdynamicalejecta and not args.interpolate,
+            replacesnotinterpolates,
+        ),
+        (
+            "--globaldynscale",
+            args.globaldynscale,
+            replacesdynamicalejecta and not args.interpolate,
+            replacesnotinterpolates,
+        ),
+        (
+            "--localdynscale",
+            args.localdynscale is not None,
+            replacesdynamicalejecta and not args.interpolate and not args.globaldynscale,
+            f"{replacesnotinterpolates} and without --globaldynscale",
+        ),
+        (
+            "--mergecells",
+            args.mergecells is not None,
+            args.coordinates == "cylindrical2d",
+            "--coordinates cylindrical2d",
+        ),
+    ):
+        if isgiven and not hasaneffect:
+            exit_with_error(f"{flag} has an effect only with {requirement}", f"Remove {flag}, or change the options")
+
+
 def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None = None, **kwargs: t.Any) -> None:
     """Prepare data for an ARTIS kilonova calculation from end-to-end hydro models."""
     args = parse_cli_args(addargs, __doc__, args, argsraw, kwargs)
     resolve_grid_arguments(args)
+    stop_at_options_with_no_effect(args)
     for line in get_cell_width_lines(args.coordinates, args.ncoordgrid, float(args.vmax_on_c), "c"):
         print(line)
 
@@ -1829,7 +1978,7 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
             y3d=y3d,
             z3d=z3d,
             bin_state=bsinterpol,
-            bs_thr=float(args.replacethr),
+            bs_thr=REPLACETHR_DEFAULT if args.replacethr is None else float(args.replacethr),
             replacedyn=args.replacedyn,
             global_dyn_scale=args.globaldynscale,
             local_dyn_scale=args.localdynscale,
