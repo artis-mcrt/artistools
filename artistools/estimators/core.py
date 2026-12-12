@@ -711,6 +711,22 @@ def text_is_older_than_cache(pqmetadata: Mapping[str, str] | None, textsource_mt
         return False
 
 
+def allranks_text_is_older_than_a_batch_cache(folderpath: Path | str, textsource_mtime: float | None) -> bool:
+    """Return True when the estimator file of all ranks is older than the text of a cache of a batch.
+
+    An earlier artistools version made the caches of the batches from the files of the ranks. A user can later remove
+    these files and keep an older file of all ranks. An example is a file that the script of ARTIS combined while the
+    job still ran. A conversion of that file removes the caches of the batches and keeps fewer timesteps. Thus the
+    caches of the batches stay in use.
+    """
+    if get_allranks_parquetpath(folderpath).is_file():
+        return False
+    return any(
+        text_is_older_than_cache(read_parquet_metadata_or_none(batchcache), textsource_mtime)
+        for batchcache in Path(folderpath).glob("estimbatch*.out.parquet*")
+    )
+
+
 def allranks_parquet_is_current(folderpath: Path | str) -> bool:
     """Return True when the reader takes the data of a job folder from its cache of all the estimators.
 
@@ -751,8 +767,10 @@ def get_allranks_timesteps(folderpath: Path | str) -> tuple[int, ...] | None:
             .to_list()
         )
 
-    textfile, _, _ = get_estimator_textsource(folderpath, (), get_rankfile_stats(folderpath))
-    return None if textfile is None else tuple(estimtimesteps(textfile))
+    textfile, textsource_mtime, _ = get_estimator_textsource(folderpath, (), get_rankfile_stats(folderpath))
+    if textfile is None or allranks_text_is_older_than_a_batch_cache(folderpath, textsource_mtime):
+        return None
+    return tuple(estimtimesteps(textfile))
 
 
 # The minimum size of one text batch. 1 GiB of the text of a 3D kilonova model gives a table of about 0.35 GB. On a
@@ -910,8 +928,8 @@ def sort_timestep_parts(timestepparts: TimestepParts, schema: pl.Schema) -> None
 def get_parts_schema(timestepparts: TimestepParts) -> pl.Schema:
     """Return the columns of all the parts of a conversion, in the order of the cache.
 
-    The conversion takes the schema before it drops an incomplete last timestep. A column that only that timestep writes
-    then stays in the cache with zeros, as a column that only some cells write does.
+    The conversion takes the schema before it drops the incomplete last timesteps. A column that only those timesteps
+    write then stays in the cache with zeros, as a column that only some cells write does.
     """
     columntypes: dict[str, pl.DataType] = {"timestep": pl.Int32(), "modelgridindex": pl.Int32()}
     for parts in timestepparts.values():
@@ -995,16 +1013,18 @@ def convert_unchanged_text_to_parts(
     return timestepparts, state._replace(textsource_mtime=0.0), textfiles, textsize
 
 
-def drop_incomplete_last_timestep(
+def drop_incomplete_last_timesteps(
     timestepparts: TimestepParts, runfolder: Path, nonempty_cellcounts: Mapping[int, int] | None
 ) -> None:
-    """Remove the parts of the last timestep when it holds fewer cells than a complete timestep.
+    """Remove the parts of the last timesteps that hold fewer cells than a complete timestep.
 
     Each timestep holds a row for each cell that holds matter. A job that stopped during the write of a timestep leaves
     that timestep with the cells of some ranks only. The next job writes the timestep again after the restart, thus the
-    reader loses no data. nonempty_cellcounts gives the count of cells that hold matter for each rank. The sum is the
-    same for each number of ranks, thus it also finds an incomplete timestep in a job of only one timestep. Without
-    these counts, the other timesteps of the job give the count.
+    reader loses no data. A file of a rank that is shorter than the others leaves more than one such timestep.
+
+    nonempty_cellcounts gives the count of cells that hold matter for each rank. The sum is the same for each number of
+    ranks, thus it also finds an incomplete timestep in a job of only one timestep. Without these counts, the other
+    timesteps of the job give the count.
     """
     if not timestepparts:
         return
@@ -1015,15 +1035,22 @@ def drop_incomplete_last_timestep(
         complete_cellcount = max(cellcounts.values())
     else:
         return
-    lasttimestep = max(cellcounts)
-    if cellcounts[lasttimestep] >= complete_cellcount:
+    incompletetimesteps: list[int] = []
+    for timestep in sorted(cellcounts, reverse=True):
+        if cellcounts[timestep] >= complete_cellcount:
+            break
+        incompletetimesteps.insert(0, timestep)
+    if not incompletetimesteps:
         return
 
+    counttexts = ", ".join(f"{timestep} ({cellcounts[timestep]})" for timestep in incompletetimesteps)
     print_warning(
-        f"{runfolder}: timestep {lasttimestep} holds {cellcounts[lasttimestep]} of {complete_cellcount} cells. The job"
-        " stopped during the write of this timestep, or it still writes it, thus artistools drops it."
+        f"{runfolder}: a complete timestep holds {complete_cellcount} cells, and the last timesteps hold fewer:"
+        f" {counttexts}. The job stopped during the write of the text, a file of a rank is short, or the job still"
+        " writes the text. Thus artistools drops these timesteps."
     )
-    del timestepparts[lasttimestep]
+    for timestep in incompletetimesteps:
+        del timestepparts[timestep]
 
 
 def write_estimator_cache(
@@ -1121,7 +1148,7 @@ def get_estimators_parquetfile(
                     nonempty_cellcounts = {
                         rank: count for rank, count in nonempty_cellcounts.items() if rank in readranks
                     }
-                drop_incomplete_last_timestep(timestepparts, state.runfolder, nonempty_cellcounts)
+                drop_incomplete_last_timesteps(timestepparts, state.runfolder, nonempty_cellcounts)
                 sort_timestep_parts(timestepparts, schema)
 
             print(f"Took {time.perf_counter() - time_start:.1f} s. Writing parquet file...", end="", flush=True)
@@ -1717,7 +1744,10 @@ def get_estimator_batch_states(
 
         allranks_parquetpath = get_allranks_parquetpath(runfolder)
         batchcaches = tuple(sorted(runfolder.glob("estimbatch*.out.parquet*")))
-        if textsource[0] is None and batchcaches and not allranks_parquetpath.is_file():
+        allranks_text_is_older = textsource[0] is not None and allranks_text_is_older_than_a_batch_cache(
+            runfolder, textsource[1]
+        )
+        if (textsource[0] is None or allranks_text_is_older) and batchcaches and not allranks_parquetpath.is_file():
             # an earlier artistools version made the caches of the batches. They stay in use while they are all
             # current, or while some files of the ranks are absent, e.g. in a model folder that is partly archived. A
             # conversion then rebuilds only the stale batches. Otherwise the whole folder goes into one cache
@@ -1737,6 +1767,11 @@ def get_estimator_batch_states(
                 for batchindex, mpiranks in mpirank_groups
             ]
             if not textsource[2] or all(not state.rebuild and state.parquetfile.is_file() for state in batchstates):
+                if allranks_text_is_older:
+                    print_warning(
+                        f"{runfolder}: {ALLRANKS_TEXTFILENAME} is older than the text of the caches of the batches,"
+                        " thus artistools keeps these caches."
+                    )
                 states.extend(batchstates)
                 continue
 

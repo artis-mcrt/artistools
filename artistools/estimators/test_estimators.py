@@ -1297,6 +1297,40 @@ def test_current_batch_caches_stay_and_a_stale_one_makes_the_cache_of_all_ranks(
     pltest.assert_frame_equal(dfconverted, dfexpected, check_column_order=False)
 
 
+def test_an_older_file_of_all_ranks_keeps_the_newer_batch_caches(
+    tmp_path: Path,
+    get_cell_texts: Callable[[str], list[str]],
+    write_zstd_frames: Callable[[Path, Sequence[str]], None],
+    copy_model_inputs: Callable[[Path, Path, Sequence[str]], None],
+) -> None:
+    """The user removed the files of the ranks, and the folder keeps the batch caches and an older file of all ranks.
+
+    The conversion of the older file removed the batch caches, thus the scan lost each timestep after that file.
+    """
+    from artistools.estimators.core import CACHEVERSION
+    from artistools.misc import get_runfolder_timesteps
+    from artistools.misc import write_parquet_atomic
+
+    copy_model_inputs(modelpath, tmp_path, ["estimators_0000.out"])
+    rankfile = tmp_path / "estimators_0000.out"
+    batchcache = tmp_path / "estimbatch00_0000_0000.out.parquet.tmp"
+    dfbatch = at.rustext.estimparse(tmp_path, 0, 0).with_columns(pl.col("timestep", "modelgridindex").cast(pl.Int32))
+    write_parquet_atomic(
+        dfbatch, batchcache, metadata={"cacheversion": str(CACHEVERSION), "textsource_mtime": "5000.0"}
+    )
+    allranksfile = tmp_path / "estimators_allranks.out.zst"
+    write_zstd_frames(allranksfile, get_cell_texts(rankfile.read_text(encoding="utf-8"))[:40])
+    os.utime(allranksfile, (1000.0, 1000.0))
+    rankfile.unlink()
+    get_runfolder_timesteps.cache_clear()
+
+    ntimesteps = dfbatch["timestep"].n_unique()
+    assert len(get_runfolder_timesteps(tmp_path)) == ntimesteps
+    assert at.estimators.scan_estimators(tmp_path).collect()["timestep"].n_unique() == ntimesteps
+    assert batchcache.is_file()
+    assert not (tmp_path / "estimators_allranks.out.parquet").exists()
+
+
 def test_conversion_drops_an_incomplete_last_timestep(
     tmp_path: Path,
     get_cell_texts: Callable[[str], list[str]],
@@ -1330,6 +1364,37 @@ def test_conversion_drops_an_incomplete_last_timestep(
     assert dfestim.height == 2 * (len(celltexts) - 1)
     # the conversion clears the timesteps that the process read before it, thus the list agrees with the cache
     assert lasttimestep not in get_runfolder_timesteps(tmp_path)
+
+
+def test_conversion_drops_each_incomplete_timestep_of_a_short_rank_file(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    get_cell_texts: Callable[[str], list[str]],
+    write_zstd_frames: Callable[[Path, Sequence[str]], None],
+    copy_model_inputs: Callable[[Path, Path, Sequence[str]], None],
+) -> None:
+    """A file of a rank that is shorter than the others leaves more than one last timestep with some cells only.
+
+    The conversion dropped only the last timestep, thus the timesteps before it kept half of the cells.
+    """
+    copy_model_inputs(modelpath, tmp_path, [])
+    celltexts = get_cell_texts((modelpath / "estimators_0000.out").read_text(encoding="utf-8"))
+
+    # two cells in each timestep, and the last three timesteps hold the first cell only
+    shorttimesteps = range(len(celltexts) - 3, len(celltexts))
+    texts = [
+        relabel_cell(celltext, modelgridindex)
+        for timestep, celltext in enumerate(celltexts)
+        for modelgridindex in ((0,) if timestep in shorttimesteps else (0, 1))
+    ]
+    write_zstd_frames(tmp_path / "estimators_allranks.out.zst", texts)
+
+    at.estimators.scan_estimators(tmp_path).collect()
+    dfestim = pl.read_parquet(tmp_path / "estimators_allranks.out.parquet")
+    assert dfestim["timestep"].n_unique() == len(celltexts) - 3
+    assert dfestim.height == 2 * (len(celltexts) - 3)
+    warning = capsys.readouterr().err
+    assert all(f"{timestep} (1)" in warning for timestep in shorttimesteps)
 
 
 @pytest.mark.parametrize(
@@ -2222,6 +2287,24 @@ def test_scan_estimators_filters_codecomparison(tmp_path: Path, monkeypatch: pyt
     assert np.isclose(dfone["Te"].item(), 6200.0)
 
 
+def test_codecomparison_shell_with_no_ion_fractions(toy_codecomparison_model: str, tmp_path: Path) -> None:
+    """A row of an ionfrac file that gives only the velocity gives NaN to each ion of that shell.
+
+    The TARDIS files of toy06 give such a row for each shell with no nickel. The reader stopped with an AssertionError.
+    """
+    (tmp_path / "ccdata" / "toymodel" / "ionfrac_ni_toymodel_toycode.txt").write_text(
+        "#NTIMES: 1\n#NSTAGES: 2\n#TIMES[d]: 10.0\n#\n#TIME: 10.0\n#NVEL: 3\n#vel_mid[km/s] ni0 ni1\n"
+        "1000.0 0.25 0.75\n2000.0   \n3000.0 0.5 0.5\n"
+    )
+
+    estimators = at.codecomparison.read_reference_estimators(toy_codecomparison_model)
+
+    assert np.isclose(estimators[0, 0]["nnion_Ni_II"], 0.75e6)
+    assert math.isnan(estimators[0, 1]["nnion_Ni_I"])
+    assert math.isnan(estimators[0, 1]["nnion_Ni_II"])
+    assert np.isclose(estimators[0, 2]["nnion_Ni_I"], 0.5 * 3e6)
+
+
 @mock.patch.object(mplax.Axes, "plot", side_effect=mplax.Axes.plot, autospec=True)
 def test_plot_codecomparison_single_epoch(
     mockplot: mock.MagicMock, tmp_path: Path, toy_codecomparison_model: str
@@ -2735,8 +2818,8 @@ def build_classic_restart_model(
     # a classic log of one element and no ion, thus a row of the estimators holds no ion population
     (tmp_path / "output_0-0.txt").write_text("[input.c]   element Z = 26\n", encoding="utf-8")
 
-    # each row gives a cell index, TR, Te, W, TJ, and then the nine rates that the reader takes from the end
-    rows = "\n".join(" ".join([str(mgi), "5000", "4000", "0.5", "4500", *["0.0"] * 9]) for mgi in (0, 1))
+    # each row gives a cell index, TR, Te, W, TJ, grey_depth, the eight rates, and energy_deposition
+    rows = "\n".join(" ".join([str(mgi), "5000", "4000", "0.5", "4500", "0", *["0.0"] * 9]) for mgi in (0, 1))
     for folder in ("job0", "job1"):
         (tmp_path / folder).mkdir()
         (tmp_path / folder / "estimators_0000.out").write_text(rows + "\n")
@@ -2793,10 +2876,10 @@ def write_classic_3d_estimators(
     (folder / "output_0-0.txt").write_text("[input.c]   element Z = 26\n", encoding="utf-8")
     (folder / "job0").mkdir()
     (folder / "job0" / "output_0-0.txt").write_text("[debug] update_packets: updating packet 0 for timestep 0\n")
-    # each row gives a cell index, TR, Te, W, TJ, and then the nine rates that the reader takes from the end
+    # each row gives a cell index, TR, Te, W, TJ, grey_depth, the eight rates, and energy_deposition
     (folder / "job0" / "estimators_0000.out").write_text(
         "".join(
-            " ".join([str(classicindex), "5000", str(te), "0.5", "4500", *["0.0"] * 9]) + "\n"
+            " ".join([str(classicindex), "5000", str(te), "0.5", "4500", "0", *["0.0"] * 9]) + "\n"
             for classicindex, te in enumerate(te_of_classicindex)
         )
     )
@@ -2882,6 +2965,79 @@ def test_classic_estimators_read_a_real_model() -> None:
     assert np.isclose(firstcell["nnelement_Fe"], sum(feiondensities), rtol=1e-9, atol=0.0)
     # add_derived_estimator_columns derives nntot, thus the reader must not carry its own copy
     assert "nntot" not in firstcell
+
+
+def copy_classic_1d_model(
+    folder: Path, edit_rows: Callable[[list[list[str]]], list[list[str]]], *, lastbreak: bool = True
+) -> Path:
+    """Copy the classic 1D model to a folder, and give each estimator file the rows that edit_rows returns.
+
+    lastbreak=False writes no line break after the last row.
+    """
+    import shutil
+
+    shutil.copytree(CLASSIC1DPATH, folder)
+    for estimfile in sorted(folder.glob("*/estimators_????.out.zst")):
+        with at.zopen(estimfile) as fin:
+            rows = [line.split() for line in fin if line.split()]
+        text = "".join(" ".join(row) + "\n" for row in edit_rows(rows))
+        estimfile.with_suffix("").write_text(text if lastbreak else text.removesuffix("\n"))
+        estimfile.unlink()
+    return folder
+
+
+def test_classic_rows_of_a_force_lte_build_give_no_rates(tmp_path: Path) -> None:
+    """A build with FORCE_LTE writes the populations and energy_deposition, and no rates.
+
+    The reader took the last nine numbers of each row as the rates, thus a population became heating_ff.
+    """
+    from artistools.atomic import get_ionstages_from_outputfile
+    from artistools.estimators.estimators_classic import read_classic_estimators
+
+    fullestimators = read_classic_estimators(CLASSIC1DPATH)
+    assert fullestimators is not None
+    nions = sum(len(ion_stages) for ion_stages in get_ionstages_from_outputfile(CLASSIC1DPATH).values())
+
+    ltemodel = copy_classic_1d_model(tmp_path / "model", lambda rows: [[*row[: 6 + nions], row[-1]] for row in rows])
+    estimators = read_classic_estimators(ltemodel)
+
+    assert estimators is not None
+    assert estimators.keys() == fullestimators.keys()
+    ltecell, fullcell = estimators[10, 1], fullestimators[10, 1]
+    assert not any(key.startswith(("heating_", "cooling_")) for key in ltecell)
+    assert ltecell == {key: value for key, value in fullcell.items() if not key.startswith(("heating_", "cooling_"))}
+    assert fullcell["energy_deposition"] > 0.0
+
+
+def test_classic_cut_last_row_is_left_out(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """A job that stopped during the write of a row leaves a last row with fewer numbers.
+
+    The reader took the last nine numbers of that row as the rates, thus a population became heating_ff.
+    """
+    from artistools.estimators.estimators_classic import read_classic_estimators
+
+    fullestimators = read_classic_estimators(CLASSIC1DPATH)
+    assert fullestimators is not None
+    lasttimestep = max(timestep for timestep, _ in fullestimators)
+
+    # each file holds one cell, thus the cut leaves out the last timestep of each cell
+    cutmodel = copy_classic_1d_model(tmp_path / "cut", lambda rows: [*rows[:-1], rows[-1][:-2]])
+    estimators = read_classic_estimators(cutmodel)
+
+    assert estimators is not None
+    assert estimators == {key: value for key, value in fullestimators.items() if key[0] != lasttimestep}
+    assert "the reader skips it" in capsys.readouterr().err
+
+    # a cut inside the last number keeps the count of the numbers, and the row then has no line break
+    nobreakmodel = copy_classic_1d_model(
+        tmp_path / "nobreak", lambda rows: [*rows[:-1], [*rows[-1][:-1], rows[-1][-1][:2]]], lastbreak=False
+    )
+    assert read_classic_estimators(nobreakmodel) == estimators
+
+    # a row of a different length before the last row shows an unknown format
+    badmodel = copy_classic_1d_model(tmp_path / "bad", lambda rows: [rows[0][:-2], *rows[1:]])
+    with pytest.raises(ValueError, match="line 1 has"):
+        read_classic_estimators(badmodel)
 
 
 def test_classicartis_on_a_modern_model_names_the_difference() -> None:
@@ -5400,7 +5556,7 @@ def test_classic_restart_repeats_its_first_timestep(
 
     def get_rows(temperature: str) -> str:
         return "".join(
-            " ".join([str(mgi), "5000", temperature, "0.5", "4500", *["0.0"] * 9]) + "\n"
+            " ".join([str(mgi), "5000", temperature, "0.5", "4500", "0", *["0.0"] * 9]) + "\n"
             for _ in range(2)
             for mgi in (0, 1)
         )
@@ -5414,6 +5570,40 @@ def test_classic_restart_repeats_its_first_timestep(
     assert sorted(estimators) == [(timestep, mgi) for timestep in range(3) for mgi in (14, 15)]
     assert np.isclose(estimators[1, 14]["Te"], 4000.0)
     assert np.isclose(estimators[2, 14]["Te"], 9000.0)
+
+
+def test_classic_restart_after_a_stop_in_the_update_of_the_grid(
+    tmp_path: Path, copy_model_inputs: Callable[[Path, Path, Sequence[str]], None]
+) -> None:
+    """A job that stopped during the update of the grid leaves rows of a timestep after the restart point.
+
+    sn3d moves the restart point when the update of the grid ends. Thus the later job writes timesteps 1 and 2 again,
+    and the reader stopped with a ValueError for timestep 2. The later job continues from its own packets, thus its
+    rows of timestep 2 stay.
+    """
+    from artistools.estimators.estimators_classic import read_classic_estimators
+
+    modelpath = build_classic_restart_model(tmp_path, copy_model_inputs, secondfolderfirsttimestep=1)
+    (tmp_path / "job0" / "output_0-0.txt").write_text("[debug] update_packets: updating packet 0 for timestep 0\n")
+
+    def get_rows(temperature: str, cellsoftimesteps: Sequence[Sequence[int]]) -> str:
+        return "".join(
+            " ".join([str(mgi), "5000", temperature, "0.5", "4500", "0", *["0.0"] * 9]) + "\n"
+            for cells in cellsoftimesteps
+            for mgi in cells
+        )
+
+    # the earlier job wrote timesteps 0 and 1, and then the row of the first cell of timestep 2
+    (tmp_path / "job0" / "estimators_0000.out").write_text(get_rows("4000", [(0, 1), (0, 1), (0,)]))
+    (tmp_path / "job1" / "estimators_0000.out").write_text(get_rows("9000", [(0, 1), (0, 1), (0, 1)]))
+
+    estimators = read_classic_estimators(modelpath)
+    assert estimators is not None
+    # the classic indices 0 and 1 are cells 14 and 15, the first two cells of model.txt with matter
+    assert sorted(estimators) == [(timestep, mgi) for timestep in range(4) for mgi in (14, 15)]
+    assert np.isclose(estimators[1, 14]["Te"], 4000.0)
+    assert np.isclose(estimators[2, 14]["Te"], 9000.0)
+    assert np.isclose(estimators[2, 15]["Te"], 9000.0)
 
 
 @mock.patch.object(mplax.Axes, "plot", side_effect=mplax.Axes.plot, autospec=True)

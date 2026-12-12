@@ -574,6 +574,23 @@ def test_interactive_session_keeps_an_empty_last_subplot(
     assert make_viewer("estimators", [*tokens, "--interactive"]).values.subplots == subplots
 
 
+def test_interactive_session_keeps_a_plot_against_time_over_all_the_timesteps(
+    make_viewer: Callable[[str, list[str]], interactive.EstimatorViewer], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The next start opens a plot against time over all the timesteps again, also from the working folder.
+
+    The command of such a plot gives no time and no -x. A window for such a command starts with a snapshot, thus the
+    next start showed a snapshot against the velocity.
+    """
+    monkeypatch.chdir(modelpath_classic_3d)
+    viewer = make_viewer("estimators", ["Te", "-t", "5", "--interactive"])
+    assert apply_values(viewer, viewer.set_xvariable(viewer.values, "time")) is None
+    assert viewer.get_plot_tokens() == ["Te"]
+    again = make_viewer("estimators", [*interactive.get_session_tokens(viewer), "--interactive"])
+    assert again.values == viewer.values
+    assert again.get_plot_tokens() == ["Te", str(Path.cwd())]
+
+
 def test_interactive_leaves_out_an_expression_subplot(
     make_viewer: Callable[[str, list[str]], interactive.EstimatorViewer],
 ) -> None:
@@ -1043,6 +1060,43 @@ def test_interactive_cells_apply_only_where_cell_selects_the_cells(
     assert viewer.step_cell(1) is not None
 
 
+def test_interactive_cells_stay_inside_the_direction_range(
+    make_viewer: Callable[[str, list[str]], interactive.EstimatorViewer],
+) -> None:
+    """The cell steps and the cell of a new geometry mode stay inside the direction range of the options.
+
+    The list of the cells held each cell with matter. A step then went to a cell outside the range of --costhetamin,
+    and plotestimators found no data for that cell.
+    """
+    tokens = ["Te", str(modelpath_classic_3d), "-t", "5", "--costhetamin", "0.9", "--interactive"]
+    viewer = make_viewer("estimators", tokens)
+    lzmodel, modelmeta = at.inputmodel.scan_modeldata(modelpath_classic_3d)
+    incells = (
+        at.inputmodel
+        .add_derived_cols_to_modeldata(lzmodel, modelmeta=modelmeta)
+        .filter(pl.col("rho") > 0.0, pl.col("vel_z_mid_on_c") >= 0.9 * pl.col("vel_r_mid_on_c"))
+        .collect()["modelgridindex"]
+        .sort()
+        .to_list()
+    )
+    assert 0 < len(incells) < len(viewer.modeldata.cells)
+
+    viewer.values = viewer.set_xvariable(viewer.values, "time")
+    steppedcells = []
+    while (values := viewer.step_cell(1)) is not None:
+        viewer.values = values
+        steppedcells.append(int(values.cells))
+    assert steppedcells == incells
+    assert apply_values(viewer, viewer.values) is None
+
+    viewer.values = interactive.set_geometry_mode(viewer, viewer.values, "alongaxis")
+    assert interactive.set_geometry_mode(viewer, viewer.values, "cells").cells == str(incells[0])
+
+    # with no direction range, the steps go through each cell with matter
+    viewer.values = dc.replace(viewer.values, otheroptions=())
+    assert viewer.step_cell(-1) == dc.replace(viewer.values, cells=str(viewer.modeldata.cells[-1]))
+
+
 def test_interactive_subplot_types_and_suggestions(
     make_viewer: Callable[[str, list[str]], interactive.EstimatorViewer],
 ) -> None:
@@ -1108,6 +1162,10 @@ def test_interactive_subplot_types_and_suggestions(
     assert subplotcards.remove_subplot_item((("Te",), ("gamma_NT", "Fe II")), 1, 1) == (("Te",), ("gamma_NT",))
     assert subplotcards.remove_subplot_item((("Te", "TR"),), 0, 0) == (("TR",),)
     assert subplotcards.get_command_items(("gamma_NT", "yscale=log"), columns) == ("yscale=log",)
+    # the card of such a subplot keeps its type, and it shows no chip
+    assert subplotcards.get_card_seriestype(("gamma_NT", "yscale=log"), columns) == "gamma_NT"
+    assert subplotcards.get_chip_items(("gamma_NT", "yscale=log"), columns) == []
+    assert subplotcards.change_subplot_type(("gamma_NT",), "gamma_NT", columns) == ("gamma_NT",)
 
     for subplot in (
         subplotcards.change_subplot_type(populations, "gamma_NT", columns),

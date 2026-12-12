@@ -57,7 +57,9 @@ from artistools.estimators.subplotcards import get_first_common_variable
 from artistools.estimators.subplotcards import get_linewidthscale
 from artistools.estimators.subplotcards import move_poptype_to_subplots
 from artistools.inputmodel import add_derived_cols_to_modeldata
+from artistools.inputmodel import get_cell_direction_selection
 from artistools.inputmodel import get_modelmeta
+from artistools.inputmodel import resolve_cell_direction_range
 from artistools.inputmodel import scan_modeldata
 from artistools.misc import call_in_child_process
 from artistools.misc import exit_with_error
@@ -69,6 +71,7 @@ from artistools.misc import get_runfolders
 from artistools.misc import get_time_range
 from artistools.misc import get_time_range_text
 from artistools.misc import get_timestep_times
+from artistools.misc import has_mirror_plane
 from artistools.misc import is_remote_path
 from artistools.misc import on_model_host
 from artistools.misc import parse_cli_args
@@ -506,6 +509,7 @@ def reload_model_data(viewer: "EstimatorViewer", modeldata: ModelData) -> None:
     """
     oldvalidtimesteps = viewer.modeldata.validtimesteps
     viewer.modeldata = modeldata
+    viewer.listedcells.clear()
     # the model can hold new data, thus the next plot reads it
     viewer.lastdata = None
     values = viewer.values
@@ -600,6 +604,47 @@ def get_geometry_description(tokens: "Sequence[str]", modelmeta: "Mapping[str, t
     return read_snapshot_args(tokens, partial(get_cell_selection_description, modelmeta=modelmeta)) or ""
 
 
+def get_session_tokens(viewer: "EstimatorViewer") -> list[str]:
+    """Return the command that opens the window again at the next start.
+
+    A command with no folder reads the working folder, and the next start can be in a different folder. The full path
+    of the working folder takes the place of the folder in the command. The path cannot go at the end, because a
+    folder after an empty -plot removes that -plot.
+    """
+    # a window for a command with no time and no cell starts with a snapshot. Thus the command of a plot against time
+    # over all the timesteps gives -x
+    givex = is_evolution(viewer.values) and not viewer.get_time_tokens(viewer.values)
+    return viewer.get_plot_tokens(modeltoken=viewer.modeltoken or str(Path.cwd()), givex=givex)
+
+
+def read_listed_cells(viewer: "EstimatorViewer", otheroptions: OptionRows) -> list[int]:
+    """Return the cells of the model in the direction range of the options, or each cell for no range.
+
+    A range that plotestimators rejects keeps each cell, and the plot then gives the message. A 1D model has no
+    direction of a cell, and the cells of a code comparison file are shells.
+    """
+    if viewer.dimensions == 1 or path_is_codecomparison(viewer.modelpath):
+        return viewer.modeldata.cells
+    mirrored = has_mirror_plane(viewer.modelmeta)
+    directionrange = read_snapshot_args(
+        get_option_row_tokens(otheroptions),
+        partial(
+            resolve_cell_direction_range,
+            modelpath=viewer.modelpath,
+            quiet=True,
+            dimensions=viewer.dimensions,
+            mirrored=mirrored,
+        ),
+    )
+    if directionrange is None:
+        return viewer.modeldata.cells
+    lzmodel, modelmeta = scan_modeldata(viewer.modelpath)
+    dfcells = add_derived_cols_to_modeldata(lzmodel, modelmeta=modelmeta)
+    selection = get_cell_direction_selection(directionrange, dfcells.collect_schema().names())
+    selectedcells = set(dfcells.filter(selection).select("modelgridindex").collect()["modelgridindex"].to_list())
+    return [cell for cell in viewer.modeldata.cells if cell in selectedcells]
+
+
 def set_geometry_mode(viewer: "EstimatorViewer", values: "ControlValues", mode: str) -> "ControlValues":
     """Return the values with a new selection of the cells.
 
@@ -624,10 +669,9 @@ def set_geometry_mode(viewer: "EstimatorViewer", values: "ControlValues", mode: 
         changes["--dimensionreduce"] = ("2",)
     elif mode == "projection":
         changes["--projection"] = oldprojection
-    cells = (
-        (values.cells or (str(viewer.modeldata.cells[0]) if viewer.modeldata.cells else "")) if mode == "cells" else ""
-    )
     newrows = set_row_values(rows, changes)
+    listedcells = viewer.get_listed_cells(newrows)
+    cells = (values.cells or (str(listedcells[0]) if listedcells else "")) if mode == "cells" else ""
     newvalues = replace_option_rows(viewer, dc.replace(values, cells=cells), newrows)
     if mode in IMAGE_MODES:
         return viewer.set_xvariable(newvalues, viewer.get_default_xvariable(newrows, timegiven=True))
@@ -762,6 +806,8 @@ class EstimatorViewer:
 
         # the default -x of a command depends on its time and its other options, thus each set has one result
         self.defaultxvariables: dict[tuple[bool, OptionRows], str] = {}
+        # the cells of the cell controls for each set of options, see get_listed_cells
+        self.listedcells: dict[OptionRows, list[int]] = {}
         timegiven = time_is_given(args)
         isimage = args.slice is not None or args.dimensionreduce == 2 or args.projection is not None
         # plotestimators plots all the cells against time when the command gives no time. On a large model that plot
@@ -835,6 +881,18 @@ class EstimatorViewer:
             self.defaultxvariables[key] = get_default_xvariable([*timetokens, *get_option_row_tokens(otheroptions)])
         return self.defaultxvariables[key]
 
+    def get_listed_cells(self, otheroptions: OptionRows | None = None) -> list[int]:
+        """Return the cells that the cell controls step through for the options, or for the current options.
+
+        --dirbin, --costhetamin, and --costhetamax select the cells in a range of directions. plotestimators finds no
+        data for a cell outside that range, thus the list holds only the cells in the range.
+        """
+        if otheroptions is None:
+            otheroptions = self.values.otheroptions
+        if otheroptions not in self.listedcells:
+            self.listedcells[otheroptions] = read_listed_cells(self, otheroptions)
+        return self.listedcells[otheroptions]
+
     def get_time_tokens(self, values: ControlValues) -> list[str]:
         """Return the --timestep option of the values, or no option for a plot against time over all the timesteps."""
         if is_evolution(values) and (values.first, values.last) == (
@@ -844,14 +902,17 @@ class EstimatorViewer:
             return []
         return ["--timestep", str(values.first) if values.first == values.last else f"{values.first}-{values.last}"]
 
-    def get_plot_tokens(self, values: ControlValues | None = None, modeltoken: str | None = None) -> list[str]:
+    def get_plot_tokens(
+        self, values: ControlValues | None = None, modeltoken: str | None = None, *, givex: bool = False
+    ) -> list[str]:
         """Return the plotestimators arguments of the values, or of the current values if the caller gives none.
 
         The first subplot comes before the folder, e.g. "Te TR mymodel", and each other subplot follows --plot at the
         end. A --plot takes each word up to the next flag, thus nothing can follow the last --plot. The command gives
         each subplot also when the subplots are the default of plotestimators. The command then states the plot in
         full, and a later change of the default does not change it. modeltoken replaces the folder of the command,
-        e.g. the full path of the working folder for the next start.
+        e.g. the full path of the working folder for the next start. With givex, the command gives -x also when -x
+        has the default value.
         """
         if values is None:
             values = self.values
@@ -863,7 +924,7 @@ class EstimatorViewer:
         tokens = [*(subplots[0] if firstpositional else ()), *([modeltoken] if modeltoken else [])]
         timetokens = self.get_time_tokens(values)
         tokens += timetokens
-        if values.x != self.get_default_xvariable(values.otheroptions, timegiven=bool(timetokens)):
+        if givex or values.x != self.get_default_xvariable(values.otheroptions, timegiven=bool(timetokens)):
             tokens += ["-x", values.x]
         if values.cells:
             tokens += get_option_tokens("--cell", values.cells)
@@ -954,16 +1015,17 @@ class EstimatorViewer:
         A plot of all the cells, or of a list of cells, moves to the first or the last cell. If --cell does not select
         the cells of the plot, e.g. for a plane, the result is None.
         """
-        if not self.modeldata.cells or not cells_apply(self.values):
+        listedcells = self.get_listed_cells()
+        if not listedcells or not cells_apply(self.values):
             return None
         cell = get_single_cell(self.values.cells)
-        if cell is not None and cell in self.modeldata.cells:
-            position = self.modeldata.cells.index(cell) + step
-            if not 0 <= position < len(self.modeldata.cells):
+        if cell is not None and cell in listedcells:
+            position = listedcells.index(cell) + step
+            if not 0 <= position < len(listedcells):
                 return None
         else:
-            position = 0 if step > 0 else len(self.modeldata.cells) - 1
-        return dc.replace(self.values, cells=str(self.modeldata.cells[position]))
+            position = 0 if step > 0 else len(listedcells) - 1
+        return dc.replace(self.values, cells=str(listedcells[position]))
 
     def set_xvariable(self, values: ControlValues, xvariable: str) -> ControlValues:
         """Return the values with a new -x variable.
@@ -1283,7 +1345,8 @@ def open_window(
     axisbox.setToolTip(helptexts.get("axis", ""))
     coneanglelabel = QtWidgets.QLabel("Full angle:")
     coneanglebox = QtWidgets.QDoubleSpinBox()
-    coneanglebox.setRange(1.0, 180.0)
+    # the command takes a full angle above 180°, which selects more than one half of the model
+    coneanglebox.setRange(1.0, 360.0)
     coneanglebox.setSuffix("°")
     coneanglebox.setDecimals(1)
     coneanglebox.setKeyboardTracking(False)
@@ -1501,16 +1564,15 @@ def open_window(
     ]
 
     def set_ranges() -> None:
-        """Give the sliders the number of valid timesteps and the number of cells of the model.
+        """Give the time sliders the number of valid timesteps. show_values gives the cell slider its range.
 
         A shorter range clamps the value of a slider. The handler of the slider must not change the values of the
         viewer then, and show_values gives each slider its value.
         """
         nvalid = len(viewer.modeldata.validtimesteps)
-        with blocked_signals([timeslider, widthslider, cellslider]):
+        with blocked_signals([timeslider, widthslider]):
             timeslider.setRange(0, nvalid - 1)
             widthslider.setRange(1, nvalid)
-            cellslider.setRange(0, max(len(viewer.modeldata.cells) - 1, 0))
         set_trange_steps(max(nvalid - 1, 1))
 
     set_ranges()
@@ -1546,7 +1608,9 @@ def open_window(
         axisparameters.setVisible(geometrymode in {"alongaxis", "cone"})
         for widget in (coneanglelabel, coneanglebox):
             widget.setVisible(geometrymode == "cone")
-        axisbox.setCurrentText((get_row_values(rows, "--axis") or (viewer.parser.get_default("axis"),))[0])
+        axis = (get_row_values(rows, "--axis") or (viewer.parser.get_default("axis"),))[0]
+        # a bare axis name, e.g. z, names the + side, as resolve_slice_axis reads it
+        axisbox.setCurrentText(axis if axis.startswith(("+", "-")) else f"+{axis}")
         with contextlib.suppress(ValueError):
             coneangle = get_row_values(rows, "--coneangle") or (str(viewer.parser.get_default("coneangle")),)
             set_spin_value(coneanglebox, float(coneangle[0]))
@@ -1593,8 +1657,11 @@ def open_window(
         set_edit_text(timeedit, get_time_text(viewer.tmids, values))
         timestepslabel.setText(viewer.get_time_range_text())
         set_edit_text(celledit, values.cells)
-        if (cell := get_single_cell(values.cells)) is not None and cell in viewer.modeldata.cells:
-            cellslider.setValue(viewer.modeldata.cells.index(cell))
+        # the options can change the direction range, and then the list of the cells
+        listedcells = viewer.get_listed_cells()
+        cellslider.setRange(0, max(len(listedcells) - 1, 0))
+        if (cell := get_single_cell(values.cells)) is not None and cell in listedcells:
+            cellslider.setValue(listedcells.index(cell))
         celllabel.setText(viewer.get_cell_text())
         xbox.setCurrentText(values.x)
         xunit = get_xunit_text(viewer.xlimitscale, values.x)
@@ -1702,15 +1769,16 @@ def open_window(
         if not is_evolution(viewer.values):
             return get_next_play_time(viewer)
         # -cell does not select the cells of some plots, e.g. of a plane
-        if not viewer.modeldata.cells or not cells_apply(viewer.values):
+        listedcells = viewer.get_listed_cells()
+        if not listedcells or not cells_apply(viewer.values):
             return None
-        return viewer.step_cell(1) or dc.replace(viewer.values, cells=str(viewer.modeldata.cells[0]))
+        return viewer.step_cell(1) or dc.replace(viewer.values, cells=str(listedcells[0]))
 
     continue_play = connect_play(window, timecontrols, queue, get_play_values)
 
     def on_cell(position: int) -> None:
-        if viewer.modeldata.cells:
-            apply(dc.replace(viewer.values, cells=str(viewer.modeldata.cells[position])))
+        if listedcells := viewer.get_listed_cells():
+            apply(dc.replace(viewer.values, cells=str(listedcells[position])))
 
     def on_celledit() -> None:
         celledit.setModified(False)
@@ -1937,7 +2005,7 @@ def open_window(
         """
         values = viewer.values
         if is_evolution(values):
-            cells = list(viewer.modeldata.cells)
+            cells = list(viewer.get_listed_cells(values.otheroptions))
             # -cell does not select the cells of some plots, e.g. of a plane
             if not cells or not cells_apply(values):
                 return 1, lambda _index: viewer.get_plot_tokens(values)
@@ -1989,12 +2057,6 @@ def open_window(
         },
     )
     set_drop_handler(window, on_drop)
-
-    # the window keeps its command at a quit, and the next start opens the window again
-    def get_session_tokens() -> list[str]:
-        # a command with no folder reads the working folder, and the next start can be in a different folder. The
-        # folder takes the place of the folder of the command, because a folder after an empty -plot removes that -plot
-        return viewer.get_plot_tokens(modeltoken=viewer.modeltoken or str(Path.cwd()))
 
     timeslider.valueChanged.connect(on_time)
     widthslider.valueChanged.connect(on_width)
@@ -2057,7 +2119,13 @@ def open_window(
     )
 
     finish_viewer_window(
-        viewerwindow, windows, viewer, queue, get_session_tokens, on_closed, viewer.get_fitted_figwidthscale
+        viewerwindow,
+        windows,
+        viewer,
+        queue,
+        partial(get_session_tokens, viewer),
+        on_closed,
+        viewer.get_fitted_figwidthscale,
     )
     show_values()
     return None
