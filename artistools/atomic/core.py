@@ -92,10 +92,19 @@ def parse_adata(
                 tuple[float, float, int, str | None, npt.NDArray[np.void] | None, npt.NDArray[np.void] | None]
             ] = []
             for levelindex in range(level_count):
-                strlevelnumber, strenergy_ev, strg, tail = read_level_line(fadata, Z, ion_stage).split(maxsplit=3)
-                strtransition_count, _, namefield = tail.partition(" ")
+                levelline = read_level_line(fadata, Z, ion_stage)
+                try:
+                    strlevelnumber, strenergy_ev, strg, tail = levelline.split(maxsplit=3)
+                    strtransition_count, _, namefield = tail.partition(" ")
+                    inputlevelnumber = int(strlevelnumber)
+                    energy_ev, statweight, transition_count = float(strenergy_ev), float(strg), int(strtransition_count)
+                except ValueError as exc:
+                    msg = (
+                        f"adata.txt: Z={Z} ion_stage={ion_stage} has the level line {levelline.strip()!r}, but a level"
+                        " line needs the level number, the energy, the statistical weight, and the transition count"
+                    )
+                    raise ValueError(msg) from exc
 
-                inputlevelnumber = int(strlevelnumber)
                 if inputlevelnumber != levelindex + firstlevelnumber:
                     levelstr = "the first level" if levelindex == 0 else f"level {levelindex + 1}"
                     msg = (
@@ -108,16 +117,11 @@ def parse_adata(
                 # one-based inputlevelnumber, which would attach each level the next level's cross-sections
                 phixstargetlist, phixstable = phixsdict.get((Z, ion_stage, levelindex), (None, None))
 
-                # artisatomic writes the name of the level in a field of a fixed width, then a comment.
-                # A level name holds no space, thus the first word of the field is the name. A level
-                # with no name leaves the field blank. Such a field starts with a space
-                levelname = "" if (not namefield or namefield[0].isspace()) else namefield.split(maxsplit=1)[0]
-
                 level_list.append((
-                    float(strenergy_ev),
-                    float(strg),
-                    int(strtransition_count),
-                    levelname,
+                    energy_ev,
+                    statweight,
+                    transition_count,
+                    get_level_name(namefield),
                     phixstargetlist,
                     phixstable,
                 ))
@@ -150,16 +154,29 @@ def parse_adata(
                 read_level_line(fadata, Z, ion_stage)
 
 
+def get_level_name(namefield: str) -> str:
+    """Return the name of a level from the text after the transition count of its line in adata.txt.
+
+    artisatomic writes the name as the rest of the line, and a name can hold spaces, e.g. "4p6.5s 2S,enpercm=0.0,j=0.5".
+    A version before 2026-08-06 wrote a name of CMFGEN in a field of 27 characters, and the data of Nahar could follow
+    it. A level with no name of CMFGEN left the field blank.
+    """
+    if namefield[:1].isspace():
+        return ""
+    return re.split(r"\s+Nahar: ", namefield, maxsplit=1)[0].strip()
+
+
 def read_level_line(fadata: t.IO[str], atomic_number: int, ion_stage: int) -> str:
     """Return the next level line of adata.txt, or raise ValueError at the end of the file.
 
-    A file that a copy cut short otherwise lost the ions after the cut with no message.
+    ARTIS skips the empty lines and the comment lines between the levels (get_noncommentline in input.h). A file that a
+    copy cut short otherwise lost the ions after the cut with no message.
     """
-    if line := fadata.readline():
-        return line
-
-    msg = f"adata.txt ends inside the levels of Z={atomic_number} ion_stage={ion_stage}. The file is not complete"
-    raise ValueError(msg)
+    try:
+        return readnoncommentline(fadata)
+    except EOFError as exc:
+        msg = f"adata.txt ends inside the levels of Z={atomic_number} ion_stage={ion_stage}. The file is not complete"
+        raise ValueError(msg) from exc
 
 
 def get_first_level_number(modelpath: Path | str) -> int:
