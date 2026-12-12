@@ -1602,6 +1602,34 @@ def test_flux_contributions_filter_the_bins_beyond_the_wavelength_window() -> No
     assert np.allclose(flambda_total_window, flambda_total_full[nu_select], rtol=1e-12, atol=0.0)
 
 
+def test_filter_moves_the_flux_of_not_set_into_the_wavelength_window() -> None:
+    """The series NOT SET stays until the filter runs, because the filter moves flux from the bins beyond the window.
+
+    The bins of this window have no flux of NOT SET before the filter. The function removed the series first, thus the
+    total was 87 percent below the filtered spectrum near one end of the window.
+    """
+    from artistools.misc import moving_average_filter
+
+    filterfunc = functools.partial(moving_average_filter, n=5)
+    contributions, flambda_total, arraylambda = at.spectra.get_flux_contributions(
+        modelpath_classic_3d,
+        20,
+        20,
+        filterfunc=filterfunc,
+        use_lastemissiontype=False,
+        lambda_min=6700.0,
+        lambda_max=6800.0,
+    )
+
+    dfspectrum = at.spectra.scan_spectra(modelpath_classic_3d, 20, 20)[-1].collect().sort("nu")
+    fnu_filtered = filterfunc(dfspectrum["f_nu"].cast(pl.Float64).to_numpy())
+    arraylambda_spectrum = dfspectrum["lambda_angstroms"].to_numpy()
+    flambda_filtered = fnu_filtered * dfspectrum["nu"].to_numpy() / arraylambda_spectrum
+    expected = np.interp(arraylambda, arraylambda_spectrum[::-1], flambda_filtered[::-1])
+    assert np.allclose(flambda_total, expected, rtol=1e-4, atol=0.0)
+    assert "NOT SET" in {contribution.linelabel for contribution in contributions}
+
+
 def test_spectra_get_flux_contributions_from_packets(benchmark: BenchmarkFixture) -> None:
     lambdamin = 200.0
     lambdamax = 20000.0
@@ -4537,6 +4565,30 @@ def test_virtual_average_sums_the_rank_files_of_each_model(tmp_path: Path) -> No
     assert all((folder / "vspecpol_total-0.out").is_file() for folder in folders[2:])
     with pytest.raises(ValueError, match="no remote model"):
         atspectra.make_averaged_vspecfiles([Path("host:/models/first"), Path("host:/models/second")])
+
+
+@pytest.mark.parametrize("incompletemodel", [0, 1])
+def test_virtual_average_sums_the_rank_files_if_one_total_is_absent(tmp_path: Path, incompletemodel: int) -> None:
+    """An absent total gives a new sum, also if the model folder holds the totals of the other observers.
+
+    The average took the observers from the files of the first model. Thus an absent total of the first model gave one
+    average too few with no message, and an absent total of a later model gave a FileNotFoundError.
+    """
+    header = "0 1.5 2.5 1.5 2.5 1.5 2.5\n"
+    folders = [tmp_path / "first", tmp_path / "second"]
+    for folder, flux in zip(folders, (1.0, 3.0), strict=True):
+        observertable = f"{header}1000 {flux} {flux} 0 0 0 0\n2000 {flux} {flux} 0 0 0 0\n"
+        write_vspecpol_rank_files(folder, [observertable * 2])
+        # two observer directions, each with one spectrum
+        (folder / "vpkt.txt").write_text("2\n1.0 -1.0\n0.0 0.0\n0\n0 0 0\n0\n0 1e6 5.0\n0\n", encoding="utf-8")
+        atspectra.make_virtual_spectra_summed_file(folder)
+    (folders[incompletemodel] / "vspecpol_total-1.out").unlink()
+
+    atspectra.make_averaged_vspecfiles(folders)
+
+    for observer_index in (0, 1):
+        averaged = np.loadtxt(folders[0] / f"vspecpol_averaged-{observer_index}.out")
+        np.testing.assert_allclose(averaged[1:, 1:3], 2.0, rtol=1e-12, atol=0.0)
 
 
 @pytest.mark.parametrize("firstranktimes", ["1 2", "1.5 2"])

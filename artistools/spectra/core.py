@@ -83,7 +83,6 @@ from artistools.misc import read_wsv
 from artistools.misc import resolve_modelpath
 from artistools.misc import split_multitable_dataframe
 from artistools.misc import warn_direction_bin_noise
-from artistools.misc import without_compressed_extension
 from artistools.misc import write_file_atomic
 from artistools.misc import XUnit
 from artistools.packets import filter_packets_dirbin
@@ -1098,9 +1097,11 @@ def get_vspecpol_total_file(modelpath: Path | str, totalname: str) -> Path:
 def make_averaged_vspecfiles(modelpaths: Sequence[Path]) -> None:
     """Average the vspecpol_total files of several models into one vspecpol_averaged file per observer direction.
 
-    The first model gives the observer directions, and it gets the output files. The function sums the rank files of a
-    model with no totals or with old totals, as a plot of the virtual packets does. Then it examines the time grid and
-    the frequency grid of every observer direction before it writes the first file.
+    The first model gives the observer directions, and it gets the output files. Its vpkt.txt gives their number, thus
+    the average has no gap if a total is absent. A folder with no vpkt.txt, e.g. a copy with the totals alone, gives
+    the directions of its files. The function sums the rank files of a model if a total is absent or old, as a plot of
+    the virtual packets does. Then it examines the time grid and the frequency grid of every observer direction before
+    it writes the first file.
     """
     remotepaths = [str(modelpath) for modelpath in modelpaths if is_remote_path(modelpath)]
     if remotepaths:
@@ -1110,22 +1111,26 @@ def make_averaged_vspecfiles(modelpaths: Sequence[Path]) -> None:
         )
         raise ValueError(msg)
 
-    def get_mtime(path: Path) -> float:
-        return path.stat().st_mtime
-
-    for modelpath in modelpaths:
-        totalfiles = list(Path(modelpath).glob("vspecpol_total-*.out*"))
-        # the oldest total decides if a new sum is necessary, because one sum writes the files of all the observers
-        oldesttotalname = (
-            without_compressed_extension(min(totalfiles, key=get_mtime)).name if totalfiles else "vspecpol_total-0.out"
-        )
-        get_vspecpol_total_file(modelpath, oldesttotalname)
-
     # a plain file and its compressed sibling give one observer direction
     observer_indices = sorted({
         int(vspecfile.name.removeprefix("vspecpol_total-").split(".", 1)[0])
         for vspecfile in Path(modelpaths[0]).glob("vspecpol_total-*.out*")
     })
+    if not observer_indices or Path(modelpaths[0], "vpkt.txt").is_file():
+        vpktconfig = get_vpkt_config(Path(modelpaths[0]))
+        observer_indices = list(range(vpktconfig["nobsdirections"] * vpktconfig["nspectraperobs"]))
+
+    def get_mtime_of_total(totalfile: Path) -> float:
+        """Return the time stamp of a total file, or minus infinity for an absent file."""
+        existingfile = firstexisting_or_none(
+            totalfile.name, folder=totalfile.parent, tryzipped=True, search_subfolders=False
+        )
+        return -math.inf if existingfile is None else existingfile.stat().st_mtime
+
+    for modelpath in modelpaths:
+        # an absent total or the oldest total decides if a sum is necessary, because one sum writes all the totals
+        totalfiles = [Path(modelpath, f"vspecpol_total-{observer_index}.out") for observer_index in observer_indices]
+        get_vspecpol_total_file(modelpath, min(totalfiles, key=get_mtime_of_total).name)
 
     # the times have 6 significant figures in the file, thus two equal grids can differ by 5e-6.
     # Two adjacent bins of a grid differ by more than 1e-3
@@ -1491,8 +1496,8 @@ def get_emabs_average(
     return total / (tdeltas.sum() * len(dfemabs_of_dbin))
 
 
-# the emission files and the spectrum files round each value to a few digits. On the test models, the sum of the
-# series of emissiontrue.out or emission.out differs from spec.out by less than 5e-8 of the flux
+# the emission files and the spectrum files round each value to 6 significant figures. Thus the sum of the series of
+# emissiontrue.out or emission.out differs from spec.out by a maximum of 1e-5 in each bin. The test models give 8.3e-6
 MIN_NOTSET_FLUX_FRACTION: t.Final = 1e-5
 
 
@@ -1515,7 +1520,8 @@ def get_notset_emission(
     RPKT_BOUNDBOUND_THERMALISATION_PROBABILITY gives no type. Thus the series of a file can sum to less than the
     spectrum. A plot from the packets gives these packets the series NOT SET. This function calculates the series
     NOT SET as the spectrum minus the sum of the series of the file. The arrays hold each bin of the frequency grid,
-    and nu_select gives the bins of the x range, which give the fraction in the log.
+    and nu_select gives the bins of the x range, which give the fraction in the log. A filter moves flux between bins,
+    thus flux in any bin gives the series. get_flux_contribution_tuples removes it if the x range has none of its flux.
     """
     spectrumbin = -1 if directionbin is None else directionbin
     dfspectrum = scan_spectra(
@@ -1539,13 +1545,13 @@ def get_notset_emission(
         dfspectrum.select("nu", pl.col("f_nu").cast(pl.Float64)).collect().sort("nu")["f_nu"].to_numpy()
     )
     fnu_notset = fnu_spectrum - np.sum([fnu_emission for _, fnu_emission, _ in series], axis=0)
+    if not np.any(fnu_notset > MIN_NOTSET_FLUX_FRACTION * fnu_spectrum):
+        return None
+
     flux_spectrum = float(np.trapezoid(fnu_spectrum[nu_select], x=arraynu[nu_select]))
-    # a spectrum with no flux in the x range gave nan for the fraction, and a series NOT SET of zeros
-    if flux_spectrum <= 0.0:
-        return None
-    notsetfraction = float(np.trapezoid(fnu_notset[nu_select], x=arraynu[nu_select])) / flux_spectrum
-    if notsetfraction <= MIN_NOTSET_FLUX_FRACTION:
-        return None
+    flux_notset = float(np.trapezoid(fnu_notset[nu_select], x=arraynu[nu_select]))
+    if flux_notset <= MIN_NOTSET_FLUX_FRACTION * flux_spectrum:
+        return fnu_notset
 
     reason = (
         "these packets have no thermal emission record"
@@ -1553,7 +1559,7 @@ def get_notset_emission(
         else "these packets have no last emission type"
     )
     print(
-        f"  {100 * notsetfraction:.1f}% of the flux has no column in {emissionfilename}, because {reason}."
+        f"  {100 * flux_notset / flux_spectrum:.1f}% of the flux has no column in {emissionfilename}, because {reason}."
         " The series NOT SET holds the spectrum minus the sum of the other series."
     )
     return fnu_notset
@@ -1871,6 +1877,8 @@ def get_flux_contribution_tuples(
 
     The filter takes each bin of the series. Then the function keeps the bins of nu_select, and None keeps every bin. A
     filter of the bins of the x range alone gave other values at the ends of the range than the filter of scan_spectra.
+
+    The function removes the series NOT SET if its filtered flux in the x range is only the rounding of the files.
     """
     selected = slice(None) if nu_select is None else nu_select
     arraynu_selected = arraynu[selected]
@@ -1903,6 +1911,12 @@ def get_flux_contribution_tuples(
             )
         )
 
+    flux_emission_total = abs(float(np.trapezoid(array_flambda_emission_total, x=arraylambda_selected)))
+    contribution_list = [
+        row
+        for row in contribution_list
+        if row.linelabel != "NOT SET" or row.fluxcontrib > MIN_NOTSET_FLUX_FRACTION * flux_emission_total
+    ]
     return contribution_list, array_flambda_emission_total
 
 
