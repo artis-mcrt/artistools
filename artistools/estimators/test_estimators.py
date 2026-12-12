@@ -1412,7 +1412,7 @@ def test_each_scan_takes_the_same_text_of_a_job_folder_with_an_older_file_of_all
     rankfile = jobfolder / "estimators_0001.out"
     rankfile.write_text("".join(relabel_cell(celltext, 1) for celltext in celltexts[:2]), encoding="utf-8")
     dfbatch = at.rustext.estimparse(jobfolder, 1, 1).with_columns(
-        pl.col("timestep", "modelgridindex").cast(pl.Int32), Te=pl.lit(2000.0, pl.Float32)
+        pl.col("timestep", "modelgridindex").cast(pl.Int32), Te=pl.lit(9000.0, pl.Float32)
     )
     rankfile.unlink()
     metadata = {"cacheversion": str(CACHEVERSION), "textsource_mtime": "5000.0"}
@@ -1442,6 +1442,8 @@ def test_each_scan_takes_the_same_text_of_a_job_folder_with_an_older_file_of_all
     write_zstd_frames(restartfolder / "estimators_allranks.out.zst", restarttexts)
     dfall = scan_cells(None)
     assert dfall["timestep"].to_list() == [0, 0, 1, 1]
+    # the batch cache holds 9000 K
+    assert dfall["Te"].max() != pytest.approx(9000.0)
     iscell1, istimestep1 = pl.col("modelgridindex") == 1, pl.col("timestep") == 1
     pltest.assert_frame_equal(scan_cells(1), dfall.filter(iscell1))
     pltest.assert_frame_equal(scan_cells(None, timestep=1), dfall.filter(istimestep1))
@@ -1450,8 +1452,8 @@ def test_each_scan_takes_the_same_text_of_a_job_folder_with_an_older_file_of_all
     # each batch now has a cache, thus the batch caches win over the cache of the older file
     dfbatch0 = dfbatch.with_columns(modelgridindex=pl.lit(0, pl.Int32))
     write_parquet_atomic(dfbatch0, jobfolder / "estimbatch00_0000_0000.out.parquet", metadata=metadata)
-    assert scan_cells(None)["Te"].to_list() == [2000.0] * 4
-    assert scan_cells(1, timestep=1)["Te"].to_list() == [2000.0]
+    assert scan_cells(None)["Te"].to_list() == [9000.0] * 4
+    assert scan_cells(1, timestep=1)["Te"].to_list() == [9000.0]
 
 
 def test_conversion_drops_an_incomplete_last_timestep(
