@@ -14,9 +14,12 @@ import numpy as np
 from artistools.misc import clear_reload_caches
 from artistools.misc import is_remote_path
 from artistools.misc import on_model_host
+from artistools.misc import path_is_codecomparison
 from artistools.misc import print_error
+from artistools.misc import resolve_modelpath
 from artistools.plottools import apply_dark_colours
 from artistools.plottools import DARKMODE_COLOURS
+from artistools.plottools import ExponentLabelFormatter
 from artistools.plottools import LABELWIDTH_INCHES
 from artistools.plottools import make_room_for_title
 from artistools.plottools import plain_label
@@ -79,6 +82,7 @@ if t.TYPE_CHECKING:
     from matplotlib.backend_bases import FigureCanvasBase
     from matplotlib.backend_bases import MouseEvent
     from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
+    from matplotlib.lines import Line2D
     from PySide6 import QtCore
     from PySide6 import QtWidgets
 
@@ -117,6 +121,13 @@ def reload_models(
     """
 
     def read() -> None:
+        # the controls of the window read the caches, thus the caches stay when no folder is there to read again
+        if not any(
+            is_remote_path(modelfolder) or path_is_codecomparison(modelfolder) or Path(modelfolder).is_dir()
+            for modelfolder in modelfolders
+        ):
+            msg = f"No model folder exists: {', '.join(str(modelfolder) for modelfolder in modelfolders)}"
+            raise FileNotFoundError(msg)
         clear_reload_caches(("estimators",) if estimatorsonly else ("estimators", "output"))
         # the call above cleared the caches of this process, thus only the host of a remote model has caches to clear
         for modelfolder in modelfolders:
@@ -129,7 +140,10 @@ def reload_models(
         if message is not None:
             show_error(f"The viewer cannot reload the models: {message}")
             return
-        on_reloaded()
+        # an error in the thread of the window, e.g. for a folder that went away, showed only in the terminal
+        if (message := run_command_step(on_reloaded, quiet=False)) is not None:
+            show_error(f"The viewer cannot reload the models: {message}")
+            return
         queue.redraw()
 
     if not queue.run_task(lambda: run_command_step(read, quiet=False), "Reload in progress...", on_done):
@@ -165,6 +179,17 @@ class ViewerWindow(t.NamedTuple):
     panellayout: "QtWidgets.QVBoxLayout"
     # the timer that starts a new fit of the width of the figure when a resize stops
     fittimer: "QtCore.QTimer"
+
+
+def get_model_document(
+    paths: "Sequence[str]", modelfolders: "Sequence[Path]", is_reference: "Callable[[str], bool]"
+) -> tuple[Path, str]:
+    """Return the folder of the first model, and the title of the window, which gives the name of each model.
+
+    A command with no path reads the model of the working folder, thus modelfolders then gives the name.
+    """
+    names = [resolve_modelpath(path).name for path in paths if not is_reference(path)]
+    return modelfolders[0], ", ".join(names or [resolve_modelpath(modelfolders[0]).name])
 
 
 def start_viewer_window(
@@ -1036,27 +1061,60 @@ def hide_readout_tag(window: "QtCore.QObject") -> None:
         tag.hide()
 
 
-def get_line_readouts(axis: "mplax.Axes", x: float) -> list[str]:
+def get_line_value(line: "Line2D", x: float) -> float | None:
+    """Return the y value of a drawn line at x, or None if the line has a gap there or does not reach x.
+
+    The figure draws a straight line between two points in the scale of each axis, thus the function interpolates in
+    the logarithm on a log axis. A point with no logarithm gives a gap, as a point that is not finite does.
+    """
+    axis = line.axes
+    assert axis is not None
+    islogx, islogy = axis.get_xscale() == "log", axis.get_yscale() == "log"
+    with np.errstate(divide="ignore", invalid="ignore"):
+        xdata, ydata, xvalue = (
+            np.log10(values) if islog else values
+            for values, islog in (
+                (np.asarray(line.get_xdata(), dtype=float), islogx),
+                (np.asarray(line.get_ydata(), dtype=float), islogy),
+                (np.asarray(x, dtype=float), islogx),
+            )
+        )
+    isdrawn = np.isfinite(xdata) & np.isfinite(ydata)
+    left, right = np.minimum(xdata[:-1], xdata[1:]), np.maximum(xdata[:-1], xdata[1:])
+    # a step line has a vertical segment at the edge of each bin, which has no single value
+    segments = np.flatnonzero(isdrawn[:-1] & isdrawn[1:] & (left < right) & (left <= xvalue) & (xvalue <= right))
+    if not segments.size:
+        return None
+    # at the edge of two bins, the bin after the edge gives the value
+    start = segments[-1]
+    fraction = (xvalue - xdata[start]) / (xdata[start + 1] - xdata[start])
+    value = float(ydata[start] + fraction * (ydata[start + 1] - ydata[start]))
+    return 10.0**value if islogy else value
+
+
+def get_line_readouts(axis: "mplax.Axes", x: float, firstlinelabel: str | None = None) -> list[str]:
     """Return the value at x of each labelled line of the axes, as "value label".
 
-    A line with a label that starts with "_" is not a series of the legend. If no line has a label, the first line
-    takes the label of the y axis. A subplot of one variable gives no label to its line.
+    A line with a label that starts with "_" is not a series of the legend. firstlinelabel names the first line of the
+    axes if the legend takes its name from a different source. With None, the first line takes the label of the y axis
+    if no line has a label. A subplot of one variable gives no label to its line. With "", each line keeps its label.
     """
-    lines = [line for line in axis.get_lines() if np.asarray(line.get_xdata()).size >= 2]
-    labelledlines = [line for line in lines if not str(line.get_label()).startswith("_")]
-    parts: list[str] = []
-    for line in labelledlines or lines[:1]:
-        label = plain_label(str(line.get_label()) if labelledlines else axis.get_ylabel())
-        xdata, ydata = np.asarray(line.get_xdata(), dtype=float), np.asarray(line.get_ydata(), dtype=float)
-        finite = np.isfinite(xdata) & np.isfinite(ydata)
-        xdata, ydata = xdata[finite], ydata[finite]
-        if xdata.size < 2:
-            continue
-        # a step line has two points at each edge of a bin, and a stable sort keeps them in the order of the line
-        order = np.argsort(xdata, kind="stable")
-        if xdata[order[0]] <= x <= xdata[order[-1]]:
-            parts.append(f"{np.interp(x, xdata[order], ydata[order]):.4g} {label}")
-    return parts
+    # the line of an axhline has its x values in the coordinates of the axes, and it is no series
+    lines = [line for line in axis.get_lines() if line.get_transform().contains_branch_seperately(axis.transData)[0]]
+    labels = ["" if (label := str(line.get_label())).startswith("_") else label for line in lines]
+    if lines and firstlinelabel:
+        labels[0] = firstlinelabel
+    elif lines and firstlinelabel is None and not any(labels):
+        formatter = axis.yaxis.get_major_formatter()
+        # the value already holds the power of ten that the formatter writes in the label
+        labels[0] = (
+            formatter.labeltemplate.format("") if isinstance(formatter, ExponentLabelFormatter) else axis.get_ylabel()
+        )
+    return [
+        f"{value:.4g} {plain_label(label)}"
+        for line, label in zip(lines, labels, strict=True)
+        if label and (value := get_line_value(line, x)) is not None
+    ]
 
 
 # the readable text of the label or the checkbox of each flag. The tooltip then gives the flag

@@ -5,6 +5,8 @@ import io
 import json
 import os
 import shlex
+import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -21,6 +23,7 @@ import pytest
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 
 import artistools as at
+from artistools.plottools import set_exponent_label
 from artistools.viewertools import application as viewerapplication
 from artistools.viewertools import core as viewercore
 from artistools.viewertools import menus as viewermenus
@@ -289,6 +292,9 @@ def test_session_window_takes_no_option_of_the_settings(monkeypatch: pytest.Monk
     The user can have removed that option in the window, and the restored plot then differed.
     """
     qtcore = pytest.importorskip("PySide6.QtCore", exc_type=ImportError)
+    # reopen_session_windows connects to the signal of the end of the application
+    app = qtcore.QCoreApplication.instance() or qtcore.QCoreApplication([])
+    assert app.property("quittime") is None
     monkeypatch.setattr(viewerapplication, "take_session_windows", lambda: [["mymodel", "-t", "300"]])
 
     def run_at_once(_milliseconds: int, function: "Callable[[], None]") -> None:
@@ -298,6 +304,54 @@ def test_session_window_takes_no_option_of_the_settings(monkeypatch: pytest.Monk
     open_window = mock.Mock(return_value=None)
     viewerapplication.reopen_session_windows(open_window, [])
     open_window.assert_called_once_with(["mymodel", "-t", "300"], [], newwindow=False)
+
+
+def test_quit_keeps_the_session_windows_that_did_not_open(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A quit while the windows of the last session open must keep the other windows for the next start."""
+    pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
+    from PySide6 import QtCore
+
+    app = QtCore.QCoreApplication.instance() or QtCore.QCoreApplication([])
+    saved: list[list[str]] = []
+    monkeypatch.setattr(viewerapplication, "take_session_windows", lambda: [["model1"], ["model2"], ["model3"]])
+    monkeypatch.setattr(viewerapplication, "add_session_window", saved.append)
+
+    def quit_in_window(*_args: t.Any, **_kwargs: t.Any) -> None:
+        app.setProperty("quittime", 0.0)
+        app.quit()
+
+    open_window = mock.Mock(side_effect=quit_in_window)
+    try:
+        viewerapplication.reopen_session_windows(open_window, [])
+        app.exec()
+    finally:
+        app.setProperty("quittime", None)
+    open_window.assert_called_once_with(["model1"], [], newwindow=False)
+    assert saved == [["model2"], ["model3"]]
+
+
+def test_interrupt_quits_the_event_loop() -> None:
+    """Ctrl-C in the terminal must quit a viewer, also while no Python code runs in the event loop."""
+    pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
+    from PySide6 import QtCore
+
+    app = QtCore.QCoreApplication.instance() or QtCore.QCoreApplication([])
+    handler = signal.getsignal(signal.SIGINT)
+    # the second timer ends a loop that the signal did not end
+    interrupt = threading.Timer(0.1, signal.raise_signal, [signal.SIGINT])
+    latequit = QtCore.QTimer()
+    latequit.setSingleShot(True)
+    latequit.timeout.connect(lambda: app.exit(1))
+    try:
+        viewerapplication.quit_at_interrupt(t.cast("t.Any", app))
+        interrupt.start()
+        latequit.start(20000)
+        assert app.exec() == 0
+    finally:
+        latequit.stop()
+        interrupt.join()
+        signal.set_wakeup_fd(-1)
+        signal.signal(signal.SIGINT, handler)
 
 
 def test_series_label_that_the_command_cannot_give() -> None:
@@ -1238,6 +1292,29 @@ def test_direction_data_follows_the_files_and_the_data_source(tmp_path: Path) ->
         assert has_data(folder, "vpkt", lightcurveres, "", frompackets=True) == hascache
 
 
+def test_direction_data_of_gamma_rays_ignores_the_files_of_the_r_packets(
+    make_viewer: Callable[[str, list[str]], t.Any],
+) -> None:
+    """A direction bin of the gamma rays needs the packets files, also if the model has spec_res.out.
+
+    The window enabled the direction bins from the files of the r-packets, and the plot then failed.
+    """
+    # the model has light_curve_res.out, spec_res.out, and the packets files
+    viewer = make_viewer("lightcurve", [str(modelpath_classic_3d)])
+    uvoirvalues = viewer.values
+    for gamma, frompackets, expected in ((False, False, True), (True, False, False), (True, True, True)):
+        viewer.values = dc.replace(uvoirvalues, gamma=gamma, frompackets=frompackets)
+        assert viewer.has_direction_data(modelpath_classic_3d, "bin") == expected
+
+    viewer = make_viewer("spectra", [str(modelpath_classic_3d), "-t", "5"])
+    uvoirvalues = viewer.values
+    for gamma, datasource, expected in ((False, "text", True), (True, "text", False), (True, "auto", True)):
+        viewer.values = dc.replace(uvoirvalues, gamma=gamma, datasource=datasource)
+        assert viewer.has_direction_data(modelpath_classic_3d, "bin") == expected
+    # the packets files are not in this folder, thus Auto has no data
+    assert not viewer.has_direction_data(at.get_path("testdata") / "test-classicmode_1d", "bin")
+
+
 def test_series_styles_keep_the_values_after_the_paths() -> None:
     """A style value of a series that the command adds after the paths, e.g. --obsspec, must stay on that series."""
     rows = (("--label", ("A", "B", "R")),)
@@ -1278,6 +1355,100 @@ def test_series_order_keeps_the_residual_series() -> None:
     assert move((("--residualbaselineseries", ("1",)),), ("a", "a", "b"), ("b", "a", "a")) == (
         ("--residualbaselineseries", ("2",)),
     )
+    # the index counts the drawn series, and here each model gives two direction bins and the reference file gives one
+    paths, newpaths = ("a", "ref.txt", "b"), ("b", "a", "ref.txt")
+    for old, new in (("1", "3"), ("2", "4"), ("3", "0"), ("5", "5")):
+        assert move((("--residualbaselineseries", (old,)),), paths, newpaths, None, ([2, 1, 2], [2, 2, 1])) == (
+            ("--residualbaselineseries", (new,)),
+        )
+
+
+@pytest.mark.parametrize(
+    ("kind", "options"),
+    [
+        ("spectra", ["-t", "20", "--plotviewingangle", "0", "1"]),
+        ("lightcurve", ["--plotviewingangle", "0", "1", "--plotcmf"]),
+        # the two rates of fission read one column, and each one gives a curve if the column exists
+        ("lightcurve", ["--deposition", "gamma", "fission", "--emission", "gamma", "fission"]),
+        # the model has no nuclides.out, thus the command draws no curve of a nuclide
+        ("lightcurve", ["--topnucs", "2", "--plotcmf"]),
+    ],
+)
+def test_drawn_series_counts_agree_with_the_plot(
+    kind: str, options: list[str], make_viewer: Callable[[str, list[str]], t.Any]
+) -> None:
+    """The count of the series of each path must agree with the series that the command gives to the residual panel."""
+    module = importlib.import_module(f"artistools.{kind}.interactive")
+    plotmodule = importlib.import_module(module.draw_plot.__module__)
+    reference = "sn2011fe_PTF11kly_20120822_norm.txt" if kind == "spectra" else "AT2017gfo_smarttetal2017.txt"
+    with mock.patch.object(plotmodule, "draw_residual_panel", side_effect=plotmodule.draw_residual_panel) as mockpanel:
+        viewer = make_viewer(kind, [str(modelpath_classic_3d), reference, *options, "--residual"])
+    residualseries = mockpanel.call_args.args[2]
+    counts = module.get_drawn_series_counts(viewer.values)
+    assert counts[0] > 1
+    assert counts[1] == 1
+    assert sum(counts) == len(residualseries)
+
+
+def test_option_rows_of_a_moved_series_stay_in_the_command() -> None:
+    """The command must keep the dashed line style and a label that is the name of a model folder after a move.
+
+    argparse read the "--" of the style as the end of the options. It also read the label at the end as a model path.
+    """
+    parser = viewercore.make_parser(importlib.import_module("artistools.spectra.plotspectra").addargs)
+    paths = ("a", str(modelpath))
+    rows = (("--linestyle", ("--", "-.")), ("--label", (str(modelpath), "A")))
+    for baserows in (rows, viewercore.move_series_styles(rows, paths, paths[::-1])):
+        for options in (("-t", "300"), ()):
+            basetokens = [*paths, *viewercore.get_option_row_tokens(baserows)]
+            args = viewerwidgets.parse_command_tokens(parser, viewercore.make_command_tokens(basetokens, options))
+            assert args is not None
+            assert [str(path) for path in args.specpath] == list(paths)
+            swap = baserows != rows
+            assert args.linestyle == (["dashdot", "dashed"] if swap else ["dashed", "dashdot"])
+            assert args.label == (["A", str(modelpath)] if swap else [str(modelpath), "A"])
+
+
+def test_copied_command_quotes_a_word_that_zsh_expands() -> None:
+    """The command must quote a word that starts with "=", because zsh reads =word as the path of a program."""
+    tokens = ["artistools", "--label", "=model", "=my model", "it's", "--linestyle=--"]
+    command = viewercore.join_command(tokens)
+    assert shlex.split(command) == tokens
+    assert command.startswith("artistools --label '=model' '=my model' ")
+
+
+def test_pointer_readout_agrees_with_the_drawn_lines() -> None:
+    """The readout must give the value of the line that the figure shows at the pointer, and no value in a gap."""
+    axis = mplfig.Figure().add_subplot()
+    xvalues = [1.0, 100.0, 1e4, 1e6, 1e8]
+    axis.plot(xvalues, [1.0, 1e4, np.nan, 1.0, 100.0], label="series")
+    axis.axhline(0.5, label="a level")
+    for scale, expected in (("log", "100 series"), ("linear", "910 series")):
+        axis.set(xscale=scale, yscale=scale)
+        assert viewerwindow.get_line_readouts(axis, 10.0) == [expected]
+        # the line has a gap on each side of the value that is not finite
+        assert viewerwindow.get_line_readouts(axis, 1000.0) == []
+        assert viewerwindow.get_line_readouts(axis, 1e5) == []
+        assert viewerwindow.get_line_readouts(axis, 1e9) == []
+
+
+def test_pointer_readout_gives_the_power_of_ten_one_time() -> None:
+    """The label of the y axis must leave out the power of ten, because the value holds it already."""
+    fig = mplfig.Figure()
+    FigureCanvasAgg(fig)
+    axis = fig.add_subplot()
+    axis.plot([1.0, 3.0], [2e-10, 2e-10])
+    axis.set_ylabel("Flux [{}erg/s]")
+    set_exponent_label(axis)
+    fig.canvas.draw()
+    assert "10^" in axis.get_ylabel()
+    assert viewerwindow.get_line_readouts(axis, 2.0) == ["2e-10 Flux [erg/s]"]
+    # a reference spectrum has a label, and the legend of an emission plot names the first line
+    axis.plot([1.0, 3.0], [1e-10, 1e-10], label="reference")
+    assert viewerwindow.get_line_readouts(axis, 2.0, "Spectrum") == ["2e-10 Spectrum", "1e-10 reference"]
+    # with --hidenetspectrum, the reference spectrum can be the first line of the frame
+    axis.get_lines()[0].remove()
+    assert viewerwindow.get_line_readouts(axis, 2.0, "") == ["1e-10 reference"]
 
 
 def test_viewer_queue_draws_the_waiting_values_after_an_error_of_the_controls() -> None:
@@ -1354,6 +1525,39 @@ def test_viewer_queue_polls_a_task_that_after_draw_starts() -> None:
         wait_until(app, lambda: queue_is_idle(queue))
     assert rendered == [1, 2]
     queue.close()
+
+
+@pytest.mark.parametrize("kind", ["spectra", "lightcurve"])
+def test_viewer_reload_of_a_removed_folder_gives_an_error(
+    kind: str, tmp_path: Path, make_viewer: Callable[[str, list[str]], t.Any]
+) -> None:
+    """Reload Data must name the folder that the user moved or deleted, and it must keep the plot.
+
+    The window gave no message. An IndexError showed only in the terminal.
+    """
+    modelfolder = tmp_path / "mymodel"
+    modelfolder.mkdir()
+    for filename in ("input.txt", "timesteps.out", "light_curve.out", "spec.out", "model.txt", "abundances.txt"):
+        for filepath in modelpath_classic_3d.glob(f"{filename}*"):
+            shutil.copy(filepath, modelfolder)
+    viewer = make_viewer(kind, [str(modelfolder), *(["-t", "5"] if kind == "spectra" else [])])
+    modelfolder.rename(tmp_path / "othername")
+
+    def run_task(task: Callable[[], str | None], _statustext: str, on_done: Callable[[str | None], None]) -> bool:
+        on_done(task())
+        return True
+
+    queue, show_error = mock.Mock(run_task=run_task), mock.Mock()
+    on_reload = viewerwindow.make_reload_handler(
+        queue, lambda: [modelfolder], lambda: viewer.load_models([str(modelfolder)]), mock.Mock(), show_error
+    )
+    on_reload()
+    show_error.assert_called_once()
+    assert str(modelfolder) in show_error.call_args.args[0]
+    queue.redraw.assert_not_called()
+    # the window shows its values again after the error, and the text of the time reads the timesteps of the model
+    if kind == "spectra":
+        assert viewer.get_time_range_text()
 
 
 def test_viewer_cancel_keeps_the_status_of_a_task() -> None:

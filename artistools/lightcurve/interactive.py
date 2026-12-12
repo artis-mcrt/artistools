@@ -4,7 +4,6 @@ import argparse
 import contextlib
 import dataclasses as dc
 import math
-import shlex
 import typing as t
 from functools import partial
 from pathlib import Path
@@ -12,7 +11,9 @@ from types import MappingProxyType
 
 import matplotlib.figure as mplfig
 import numpy as np
+import polars as pl
 
+from artistools.atomic import scan_nuclides
 from artistools.lightcurve.core import find_bol_reflightcurve_file
 from artistools.lightcurve.core import path_is_reference_lightcurve
 from artistools.lightcurve.plotlightcurve import addargs
@@ -34,10 +35,10 @@ from artistools.lightcurve.plotlightcurve import RefusedOption
 from artistools.lightcurve.plotlightcurve import resolve_plot_args
 from artistools.misc import exit_with_error
 from artistools.misc import get_artis_model_folders
+from artistools.misc import get_model_folder
 from artistools.misc import get_timestep_times
 from artistools.misc import parse_cli_args
 from artistools.misc import print_warning
-from artistools.misc import resolve_modelpath
 from artistools.misc import scan_deposition
 from artistools.paths import get_path
 from artistools.viewertools.core import exit_for_other_actions
@@ -48,6 +49,8 @@ from artistools.viewertools.core import get_figure_option_tokens
 from artistools.viewertools.core import get_given_dpi
 from artistools.viewertools.core import get_option_row_tokens
 from artistools.viewertools.core import get_option_tokens
+from artistools.viewertools.core import get_series_model_folders
+from artistools.viewertools.core import join_command
 from artistools.viewertools.core import keep_figwidthscale
 from artistools.viewertools.core import make_command_tokens
 from artistools.viewertools.core import make_parser
@@ -58,6 +61,7 @@ from artistools.viewertools.core import parse_viewer_tokens
 from artistools.viewertools.core import SLIDER_STEPS
 from artistools.viewertools.menus import add_default_options
 from artistools.viewertools.menus import add_window_actions
+from artistools.viewertools.menus import set_window_document
 from artistools.viewertools.menus import show_plot_menu
 from artistools.viewertools.menus import ViewerCommand
 from artistools.viewertools.sections import add_direction_section
@@ -90,6 +94,7 @@ from artistools.viewertools.window import connect_plot_mouse
 from artistools.viewertools.window import DrawQueue
 from artistools.viewertools.window import finish_viewer_window
 from artistools.viewertools.window import get_line_readouts
+from artistools.viewertools.window import get_model_document
 from artistools.viewertools.window import get_plot_mouse_help_rows
 from artistools.viewertools.window import make_readout_tag
 from artistools.viewertools.window import make_reload_handler
@@ -291,6 +296,44 @@ def get_energy_rate_column_names(dest: str, particle: str) -> tuple[str, ...]:
     return (columns[dest][particle],) if particle in columns[dest] else ()
 
 
+def get_drawn_series_counts(values: "ControlValues") -> list[int]:
+    """Return the count of the curves that plotlightcurves draws for each light curve, in the order of the command.
+
+    A model gives its light curves and its energy rates. A reference light curve gives one curve. The thermalisation
+    ratios go on a different panel, thus they do not count.
+    """
+    ratecolumns = [
+        column
+        for dest in ENERGYRATEDESTS
+        if dest != "thermalisation"
+        for particle in getattr(values, dest)
+        for column in get_energy_rate_column_names(dest, particle)
+    ]
+    lightcurvecount = max(1, len(values.directionbins)) * (2 if values.plotcmf else 1)
+
+    def get_nuclide_count(path: str) -> int:
+        """Return the count of the nuclides of --topnucs. plotlightcurves draws none without nuclides.out."""
+        if not values.topnucs:
+            return 0
+        with contextlib.suppress(FileNotFoundError):
+            return min(values.topnucs, scan_nuclides(get_model_folder(path)).select(pl.len()).collect().item())
+        return 0
+
+    def get_rate_count(path: str) -> int:
+        """Return the count of the energy rates that deposition.out of the model gives."""
+        if not ratecolumns:
+            return 0
+        modelcolumns = get_energy_rate_columns([get_model_folder(path)])
+        return sum(column in modelcolumns for column in ratecolumns)
+
+    return [
+        1
+        if path_is_reference_lightcurve(path)
+        else lightcurvecount * (1 + get_nuclide_count(path)) + get_rate_count(path)
+        for path in values.lightcurves
+    ]
+
+
 def sort_particles(particles: "set[str] | Sequence[str]") -> tuple[str, ...]:
     """Return the particles in the order of the command and of the legend."""
     return tuple(particle for particle in DEPOSITIONCHOICES if particle in particles)
@@ -389,7 +432,7 @@ def read_loaded_models(lightcurves: "Sequence[str | Path]") -> LoadedModels:
 
     The time controls cover the timesteps of all the models. A reference light curve has no model.
     """
-    modelfolders = get_artis_model_folders(lightcurves)
+    modelfolders = get_series_model_folders(lightcurves)
     return LoadedModels(
         modelfolders=tuple(modelfolders),
         timebounds=(
@@ -543,7 +586,7 @@ class LightCurveViewer:
 
     def get_command(self) -> str:
         """Return the command that draws the plot of the values."""
-        return shlex.join(["artistools", "plotlightcurves", *self.get_plot_tokens()])
+        return join_command(["artistools", "plotlightcurves", *self.get_plot_tokens()])
 
     def get_refused_options(self, values: ControlValues) -> list[RefusedOption]:
         """Return the options of the values that plotlightcurves refuses together with a different option."""
@@ -577,6 +620,21 @@ class LightCurveViewer:
         elif choice.kind != "vpkt" and values.directionkind == "vpkt" and self.observerfrompackets:
             newvalues = dc.replace(newvalues, frompackets=False)
         return self.drop_refused_options(newvalues)
+
+    def has_direction_data(self, modelfolder: Path | str, kind: str) -> bool:
+        """Return True if a model gives the plot of a direction bin of a kind with the current data source.
+
+        ARTIS writes no light curve of the gamma packets for each direction bin, thus only the packets files give it.
+        The observers of the virtual packets always read the packets, thus that kind takes --frompackets. --topnucs
+        also reads the packets.
+        """
+        return model_has_direction_data(
+            Path(modelfolder),
+            kind,
+            () if self.values.gamma else ("light_curve_res.out",),
+            "",
+            frompackets=self.values.frompackets or self.values.topnucs > 0 or kind == "vpkt",
+        )
 
     def get_energy_rate_reason(self, dest: str, particle: str) -> str | None:
         """Return why no model of the plot gives an energy rate of a particle, or None if a model gives it."""
@@ -646,13 +704,11 @@ def open_window(
     viewer = LightCurveViewer(
         add_default_options(make_parser(addargs), tokens) if newwindow else tokens, mplfig.Figure()
     )
-    # a command with no path reads the model of the working folder
-    modelnames = [
-        resolve_modelpath(path).name for path in viewer.values.lightcurves if not path_is_reference_lightcurve(path)
-    ] or [resolve_modelpath(viewer.models.modelfolders[0]).name]
-    viewerwindow = start_viewer_window(
-        APPLICATION_NAME, viewer, windows, (viewer.models.modelfolders[0], ", ".join(modelnames))
-    )
+
+    def get_document() -> tuple[Path, str]:
+        return get_model_document(viewer.values.lightcurves, viewer.models.modelfolders, path_is_reference_lightcurve)
+
+    viewerwindow = start_viewer_window(APPLICATION_NAME, viewer, windows, get_document())
     if isinstance(viewerwindow, str):
         return viewerwindow
     window, canvas, plotarea, panellayout, fittimer = viewerwindow
@@ -746,14 +802,7 @@ def open_window(
         lambda: (get_direction_choice(viewer.values), False),
         lambda choice: on_direction(choice),  # ruff:ignore[unnecessary-lambda]
         lambda message: show_error(message),  # ruff:ignore[unnecessary-lambda]
-        # the observers of the virtual packets always read the packets, thus that kind takes --frompackets
-        lambda modelfolder, kind: model_has_direction_data(
-            Path(modelfolder),
-            kind,
-            ("light_curve_res.out",),
-            "",
-            frompackets=viewer.values.frompackets or kind == "vpkt",
-        ),
+        viewer.has_direction_data,
     )
 
     _, energygrid = add_section(panellayout, "Energy rates")
@@ -841,6 +890,7 @@ def open_window(
         logtrange = (math.log10(max(viewer.models.timebounds[0], 1e-3)), math.log10(viewer.models.timebounds[1]))
         # the direction bins come from the new first model
         set_direction_model(viewer.models.modelfolders[0])
+        set_window_document(window, *get_document())
         shownmodels = viewer.models.lightcurves
 
     def to_position(value: float) -> int:
@@ -1036,19 +1086,21 @@ def open_window(
     def apply_lightcurves(lightcurves: "Sequence[str]", sourceindices: "Sequence[int | None] | None" = None) -> None:
         """Read the models of a new list of light curves, and apply the list."""
         viewer.load_models(lightcurves)
-        # each series style option, e.g. -label, stays on its light curve
-        values = dc.replace(
-            viewer.values,
-            lightcurves=tuple(lightcurves),
-            otheroptions=move_series_styles(
-                viewer.values.otheroptions, viewer.values.lightcurves, lightcurves, sourceindices
-            ),
-        )
+        oldvalues = viewer.values
+        values = dc.replace(oldvalues, lightcurves=tuple(lightcurves))
         # a new first model can have no data for a kind of viewing direction, e.g. the observers of the virtual packets.
         # set_direction also removes the --frompackets that the viewer gave to the observers
         if values.directionkind not in viewer.models.directionkinds:
             values = viewer.set_direction(values, DirectionChoice(kind="", bins=(), usedegrees=values.usedegrees))
-        apply(values)
+        # each series style option, e.g. --label, stays on its light curve
+        otheroptions = move_series_styles(
+            oldvalues.otheroptions,
+            oldvalues.lightcurves,
+            lightcurves,
+            sourceindices,
+            (get_drawn_series_counts(oldvalues), get_drawn_series_counts(values)),
+        )
+        apply(dc.replace(values, otheroptions=otheroptions))
 
     show_series_rows = add_series_list(
         lightcurvegrid,
