@@ -509,7 +509,7 @@ Possible errors:
 - Only a model that wrote the files `nlte_*.out` has these data. artistools needs minutes to read a large model. Thus
   give a time step and the cells.
 - A row with `level` = -1 is a superlevel. It holds the levels above the highest NLTE level of its ion, up to the last
-  level that ARTIS keeps. The top ion has only its ground level.
+  level that ARTIS keeps. With the option `SINGLE_LEVEL_TOP_ION`, the top ion has only its ground level.
 - The sum of `n_NLTE` over the levels of an ion can be different from `nnion_`. Use `nnion_` for the ion fraction.
 
 ## Model data: the cells of `model.txt`
