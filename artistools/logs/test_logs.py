@@ -882,6 +882,15 @@ def test_read_time_taken_keeps_the_times_before_a_cut(capsys: pytest.CaptureFixt
     assert "job0/output_1-0.txt.gz in logfiles.tar.zst is unreadable" in " ".join(capsys.readouterr().err.split())
 
 
+def test_plotlogfiles_refuses_one_file_for_two_models(tmp_path: Path) -> None:
+    """Two models can have one name, and the file of the second model then replaced the file of the first."""
+    with pytest.raises(ValueError, match="Two figures of this command get the path"):
+        at.logs.plotlogfiles.main(
+            argsraw=[], modelpath=[modelpath_classic_3d] * 2, outputfile=tmp_path / "logs_{modelname}.pdf"
+        )
+    assert not list(tmp_path.iterdir())
+
+
 def test_plotlogfiles_output_template_names_a_field_that_the_command_does_not_give(tmp_path: Path) -> None:
     """The command plotlogfiles refuses a field of -o that it does not give, and {} still takes the model name.
 
