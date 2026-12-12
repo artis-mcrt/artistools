@@ -524,6 +524,9 @@ def get_folder_log_ranks(folder: Path) -> list[int]:
             })
     except FileNotFoundError:
         return []
+    except PermissionError:
+        print_warning(f"{folder} is not readable, thus the command reads no log of this folder")
+        return []
 
 
 def get_partial_log_summary(dfmessages: pl.DataFrame) -> pl.DataFrame:

@@ -355,14 +355,7 @@ class FrameSet:
     gifduration: float | None = None
 
     def finish(self, framepaths: "Sequence[str | Path]", args: argparse.Namespace) -> Path | str | None:
-        """Combine the frames into the product, for a run that combines them, and give its path.
-
-        A -o name with a field that has one value for two frames gives these frames one path, and the later frame
-        replaces the earlier frame. Thus such a command gives an error and no product.
-        """
-        raise_if_frame_paths_repeat(
-            framepaths, "Give -o a folder, or a name with a field that differs for each frame, e.g. {timestep}"
-        )
+        """Combine the frames into the product, for a run that combines them, and give its path."""
         if not self.combines:
             return None
 
@@ -424,12 +417,15 @@ def resolve_frameset_paths(
     return FrameSet(frametemplate, productpath, combines, gifduration)
 
 
-def raise_if_frame_paths_repeat(framepaths: Sequence[str | Path], hint: str) -> None:
+def raise_if_frame_paths_repeat(
+    framepaths: Sequence[str | Path],
+    hint: str = "Give -o a folder, or a name with a field that differs for each frame, e.g. {timestep}",
+) -> None:
     """Raise a ValueError if two frames of a run get one path.
 
     A name with a field can still give two frames one path, e.g. frame_{timemindays:.0f}.pdf for two times in one day.
-    The later frame then replaces the earlier frame, thus a command calls this before it draws the first frame, if
-    it can. hint tells the user how to give each frame its own path.
+    The later frame then replaces the earlier frame, thus a command calls this before it draws the first frame. hint
+    tells the user how to give each frame its own path.
     """
     seenpaths: set[str] = set()
     for framepath in map(str, framepaths):

@@ -528,7 +528,11 @@ def test_comparetogsinetwork_takes_particles_with_no_network_data(tmp_path: Path
 def test_comparetogsinetwork_cell_with_no_particle_shows_artis_alone(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A selected cell with no pair of particle and cell has a mass of zero, and a division by it stopped the plot."""
+    """A selected cell can have no pair of particle and cell, thus the mass of its pairs is zero.
+
+    A sum over no pairs gives an abundance of zero at each time, and the plot then showed that line as network data. A
+    division by the mass of the pairs stops the plot.
+    """
     import argparse
 
     from artistools.gsinetwork import comparetogsinetwork
@@ -544,15 +548,17 @@ def test_comparetogsinetwork_cell_with_no_particle_shows_artis_alone(
     comparetogsinetwork.plot_cell_abund_evolution(
         tmp_path,
         dfpairs,
-        pl.DataFrame({"particleid": [1]}),
-        [1.0],
+        pl.DataFrame({"particleid": [1], "Sr": [[0.1, 0.2]]}, schema_overrides={"Sr": pl.Array(pl.Float32, 2)}),
+        [1.0, 2.0],
         ["Sr"],
         None,
         tmp_path / "abundance.pdf",
         1,
         parser.parse_args([]),
     )
-    assert "No particle with network data is in model cell 1" in capsys.readouterr().err
+    captured = capsys.readouterr()
+    assert "[no GSINET]" in captured.out
+    assert "No particle with network data is in model cell 1" in captured.err
     assert (tmp_path / "abundance.pdf").is_file()
 
 

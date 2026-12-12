@@ -452,7 +452,8 @@ def plot_cell_abund_evolution(
     """Plot the abundance evolution of one model cell, comparing ARTIS to the nuclear network trajectories."""
     df_gsi_abunds = None
     if dfpairs is not None and dfparticledata is not None:
-        print(f"Calculating abundances in model cell {mgi} from the individual particle abundances")
+        cellstext = f"model cell {mgi}" if mgi >= 0 else "all the model cells"
+        print(f"Calculating abundances in {cellstext} from the individual particle abundances")
         dfpartcontrib_thiscell = dfpairs.filter(pl.col("modelgridindex") == mgi) if mgi >= 0 else dfpairs
         # normfactor is the mass of the cells of this plot, which can be a part of the model. The mass of a cell repeats
         # in each of its pairs, thus the sum takes its first pair
@@ -474,7 +475,7 @@ def plot_cell_abund_evolution(
                 len(arr_time_gsi_days),
             )
         else:
-            print_warning(f"No particle with network data is in model cell {mgi}, thus the plot shows ARTIS alone")
+            print_warning(f"No particle with network data is in {cellstext}, thus the plot shows ARTIS alone")
 
     fig, axesgrid = make_frame_figure(rows=len(arr_species), aspect=0.383, sharex=False)
     axes = axesgrid[:, 0]
