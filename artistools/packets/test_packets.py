@@ -1659,6 +1659,80 @@ def test_filterpackets_keeps_a_file_with_no_escaped_rpkt(tmp_path: Path, capsys:
     assert f"{packetsfile}: no escaped r-packets, thus the filter keeps the file" in capsys.readouterr().out
 
 
+def copy_artisoptions(modelpath: Path) -> None:
+    """Copy the artisoptions.h of the 3D test model, which gives MPKTS, the packet count of each packets file."""
+    (modelpath / "artisoptions.h").write_bytes(
+        (at.get_path("testdata") / "test-classicmode_3d" / "artisoptions.h").read_bytes()
+    )
+
+
+@pytest.mark.parametrize("cut", ["inside_last_value", "at_line_end", "after_header", "compressed"])
+def test_filterpackets_changes_no_file_of_a_model_with_a_cut_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], cut: str
+) -> None:
+    """A cut packets file can have a complete copy of its rank, and the filter removes such copies and the caches.
+
+    A cut inside the last value keeps each value of the last line, but not the line end. A cut at a line end keeps
+    fewer packets than MPKTS of artisoptions.h. A cut after the header line gave an AssertionError with no text, and a
+    cut .zst file gave an EOFError. The exit status tells a script that the filter skipped the model.
+    """
+    import gzip
+
+    modelpath = make_filterpackets_model(tmp_path)
+    packetsfolder = modelpath / "packets"
+    packetsfile = packetsfolder / "packets00_0001.out"
+    completetext = packetsfile.read_bytes()
+    if cut == "inside_last_value":
+        packetsfile.write_bytes(completetext.removesuffix(b"\n"))
+    elif cut == "after_header":
+        packetsfile.write_bytes(completetext.splitlines(keepends=True)[0])
+    elif cut == "compressed":
+        zstdfile = packetsfolder / "packets00_0000.out.zst"
+        zstdfile.write_bytes(zstdfile.read_bytes()[:-1000])
+    else:
+        copy_artisoptions(modelpath)
+        packetsfile.write_bytes(b"".join(completetext.splitlines(keepends=True)[:-100]))
+    with gzip.open(packetsfolder / "packets00_0001.out.gz", mode="wb") as fgzip:
+        fgzip.write(completetext)
+    at.packets.core.get_packets_rankbatch_parquetpath(modelpath, (0, 1), 0, virtual=False).write_bytes(b"cache")
+    contents_before = {path.name: path.read_bytes() for path in packetsfolder.iterdir()}
+
+    with pytest.raises(SystemExit) as exitinfo:
+        at.packets.filterpackets.main(argsraw=[str(modelpath), "-f"])
+
+    assert exitinfo.value.code == 1
+    assert {path.name: path.read_bytes() for path in packetsfolder.iterdir()} == contents_before
+    assert f"The filter changes no file of {modelpath}, because a packets file is not complete" in " ".join(
+        capsys.readouterr().err.split()
+    )
+
+
+def test_filterpackets_takes_an_options_file_with_an_expression(tmp_path: Path) -> None:
+    """The value of MPKTS can be an expression of C++, and its packet count is then not known."""
+    modelpath = make_filterpackets_model(tmp_path)
+    (modelpath / "artisoptions.h").write_text("constexpr int MPKTS = 1000 * 960;\n", encoding="utf-8")
+
+    at.packets.filterpackets.main(argsraw=[str(modelpath), "-f"])
+
+    assert (modelpath / "packets" / "packets00_0001.out.zst").is_file()
+
+
+def test_filterpackets_changes_no_filtered_file(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """A filtered file holds fewer packets than MPKTS of artisoptions.h, but it is complete."""
+    modelpath = make_filterpackets_model(tmp_path)
+    copy_artisoptions(modelpath)
+    at.packets.filterpackets.main(argsraw=[str(modelpath), "-f"])
+    contents_filtered = {path.name: path.read_bytes() for path in (modelpath / "packets").iterdir()}
+    capsys.readouterr()
+
+    at.packets.filterpackets.main(argsraw=[str(modelpath), "-f"])
+
+    assert {path.name: path.read_bytes() for path in (modelpath / "packets").iterdir()} == contents_filtered
+    captured = capsys.readouterr()
+    assert "The filter changes none of the 2 packets files" in captured.out
+    assert "not complete" not in captured.err
+
+
 @pytest.mark.benchmark
 def test_plotspherical(tmp_path: Path) -> None:
     at.packets.plotspherical.main(argsraw=[], modelpath=modelpath, outputfile=tmp_path)
@@ -1802,6 +1876,24 @@ def test_plotspherical_gif(tmp_path: Path) -> None:
     ]
     with Image.open(tmp_path / "sphericalplot.gif") as gif:
         assert getattr(gif, "n_frames", 1) == 3
+
+
+def test_plotspherical_frames_of_short_timesteps_get_separate_paths(tmp_path: Path) -> None:
+    """Two short timesteps can have the same times to two decimals, and one frame then replaced the other."""
+    import argparse
+
+    timeranges = [(0.1001, 0.1031), (0.1031, 0.1049)]
+    args = argparse.Namespace(outputfile=tmp_path, makegif=False)
+
+    _, framepaths = at.packets.plotspherical.get_frame_paths(args, timeranges, "pdf")
+
+    assert [Path(framepath).name for framepath in framepaths] == [
+        "plotspherical_0.100-0.103d.pdf",
+        "plotspherical_0.103-0.105d.pdf",
+    ]
+    args.outputfile = tmp_path / "frame_{timemindays:.2f}.pdf"
+    with pytest.raises(ValueError, match="Two figures of this command get the path"):
+        at.packets.plotspherical.get_frame_paths(args, timeranges, "pdf")
 
 
 @mock.patch.object(mplax.Axes, "pcolormesh", side_effect=mplax.Axes.pcolormesh, autospec=True)

@@ -417,6 +417,24 @@ def resolve_frameset_paths(
     return FrameSet(frametemplate, productpath, combines, gifduration)
 
 
+def raise_if_frame_paths_repeat(
+    framepaths: Sequence[str | Path],
+    hint: str = "Give -o a folder, or a name with a field that differs for each frame, e.g. {timestep}",
+) -> None:
+    """Raise a ValueError if two frames of a run get one path.
+
+    A name with a field can still give two frames one path, e.g. frame_{timemindays:.0f}.pdf for two times in one day.
+    The later frame then replaces the earlier frame, thus a command calls this before it draws the first frame. hint
+    tells the user how to give each frame its own path.
+    """
+    seenpaths: set[str] = set()
+    for framepath in map(str, framepaths):
+        if framepath in seenpaths:
+            msg = f"Two figures of this command get the path {framepath}, thus one replaces the other. {hint}"
+            raise ValueError(msg)
+        seenpaths.add(framepath)
+
+
 def open_file(filepath: Path | str) -> None:
     """Open a file in the application that the platform gives it."""
     if sys.platform == "win32":

@@ -44,6 +44,7 @@ from artistools.misc import output_data
 from artistools.misc import parse_cli_args
 from artistools.misc import parse_range_list
 from artistools.misc import print_saved
+from artistools.misc import raise_if_frame_paths_repeat
 from artistools.misc import resolve_frameset_paths
 from artistools.plottools import addarg_cellvelocity
 from artistools.plottools import make_frame_figure
@@ -366,6 +367,12 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
         framename="plotradfield_cell{cell:05d}_ts{timestep:03d}.pdf",
         combines=len(modelgridindexlist) * len(timesteplist) > 1,
     )
+    framepaths = {
+        (cell, timestep): format_frame_path(frameset.frametemplate, cell=cell, timestep=timestep)
+        for cell in modelgridindexlist
+        for timestep in timesteplist
+    }
+    raise_if_frame_paths_repeat(list(framepaths.values()))
 
     # one query of the model gives the velocity of every cell. A query in each frame ran the derivation
     # of the model columns again for each cell and timestep
@@ -383,7 +390,7 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
     for modelgridindex in modelgridindexlist:
         radfielddata_cell = radfielddata_allcells.filter(pl.col("modelgridindex") == modelgridindex)
         for timestep in timesteplist:
-            outputfile = format_frame_path(frameset.frametemplate, cell=modelgridindex, timestep=timestep)
+            outputfile = framepaths[modelgridindex, timestep]
             if plot_celltimestep(
                 modelpath,
                 radfielddata_cell,

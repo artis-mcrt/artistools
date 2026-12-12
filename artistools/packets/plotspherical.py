@@ -41,6 +41,7 @@ from artistools.misc import parse_cli_args
 from artistools.misc import parse_range_list
 from artistools.misc import print_theta_phi_definitions
 from artistools.misc import print_warning
+from artistools.misc import raise_if_frame_paths_repeat
 from artistools.misc import resolve_frameset_paths
 from artistools.packets.core import add_derived_columns_lazy
 from artistools.packets.core import addarg_maxpacketfiles
@@ -453,19 +454,23 @@ def write_frames(
     time_ranges: Sequence[tuple[float | None, float | None, str]],
     timeranges: Sequence[tuple[float, float]],
     frameset: "FrameSet",
-    outformat: str,
+    framepaths: Sequence[str],
 ) -> tuple[list[str], list[pl.DataFrame]]:
     """Draw and save the figure of each time range, and return the paths of the frames and the tables of the maps.
 
-    The tables are empty unless --print-data or --write-data asks for them.
+    framepaths gives the path of each frame. The tables are empty unless --print-data or --write-data asks for them.
     """
     makestables = getattr(args, "print_data", False) or getattr(args, "write_data", False)
     outputfilenames: list[str] = []
     dfmaptables: list[pl.DataFrame] = []
-    for timebin, ((_tstart, _tend, label), timerange) in enumerate(zip(time_ranges, timeranges, strict=True)):
+    ndecimals = get_time_decimals(timeranges)
+    for timebin, ((_tstart, _tend, label), timerange, outfilename) in enumerate(
+        zip(time_ranges, timeranges, framepaths, strict=True)
+    ):
         # the resolved range, not the requested one: resolve_time_range replaces a bound that the
         # command line left open, thus a requested bound can be absent and can name another time
-        print(f"Plotting spherical map for {timerange[0]:.2f}-{timerange[1]:.2f} days {label}")
+        timetext = f"{timerange[0]:.{ndecimals}f}-{timerange[1]:.{ndecimals}f} days"
+        print(f"Plotting spherical map for {timetext} {label}")
         fig, axes = plot_spherical(
             dfdirbins.filter(pl.col("timebin") == timebin),
             plotvars=args.plotvars,
@@ -479,15 +484,8 @@ def write_frames(
         if makestables:
             dfmaptables.append(get_map_table(axes, args.plotvars, args.nphibins, timerange))
 
-        timemindays, timemaxdays = timerange
         if not args.notitle:
-            axes[0].set_title(
-                f"{timemindays:.2f}-{timemaxdays:.2f} days{f' ({condition})' if condition else ''}", loc="left", pad=0
-            )
-
-        outfilename = format_frame_path(
-            frameset.frametemplate, timemindays=timemindays, timemaxdays=timemaxdays, outformat=outformat
-        )
+            axes[0].set_title(f"{timetext}{f' ({condition})' if condition else ''}", loc="left", pad=0)
 
         # the suffix of the file name sets the format. The default name takes the suffix of -format
         save_figure(fig, outfilename, dpi=args.dpi, pad_inches=0.0, args=args, isframe=frameset.combines)
@@ -573,6 +571,90 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("-f", dest="format", choices=["pdf", "png"], help=argparse.SUPPRESS)
 
 
+def check_estimator_columns(dfestimators: pl.LazyFrame, plotvars: Sequence[str]) -> None:
+    """Stop with an error if the estimators do not give a column of an nnelement_ plot variable."""
+    estimatorcolumns = dfestimators.collect_schema().names()
+    if missing := [var for var in plotvars if var.startswith("nnelement_") and var not in estimatorcolumns]:
+        elementcolumns = [column for column in estimatorcolumns if column.startswith("nnelement_")]
+        exit_with_error(
+            f"The estimators of the model give no {', '.join(missing)}",
+            f"Give the variable of an element of the model: {', '.join(elementcolumns)}"
+            if elementcolumns
+            else f"These estimators hold the density of no element. Give one of {', '.join(PLOTVARS)}",
+        )
+
+
+def get_requested_time_ranges(args: argparse.Namespace) -> list[tuple[float | None, float | None, str]]:
+    """Return the requested time range and the label of each frame.
+
+    --timestep gives one frame for each timestep, also with --makegif. Without --timestep, --makegif gives one frame
+    for each timestep inside --timemin and --timemax. Without --timestep and --makegif, the command draws one frame
+    from --timemin to --timemax, and a bound of None takes the valid range of the observer.
+    """
+    tstarts = get_timestep_times(args.modelpath, loc="start")
+    tends = get_timestep_times(args.modelpath, loc="end")
+    if args.timestep is not None:
+        timesteps = parse_range_list(str(args.timestep), dictvars={"last": len(tstarts) - 1})
+        if outofrange := [ts for ts in timesteps if not 0 <= ts < len(tstarts)]:
+            exit_with_error(
+                f"--timestep gives {outofrange}, but the model has the timesteps 0 to {len(tstarts) - 1}",
+                "Give timesteps in that range",
+            )
+    elif args.makegif:
+        timesteps = [
+            ts
+            for ts, (tstart, tend) in enumerate(zip(tstarts, tends, strict=True))
+            if (args.timemin is None or tstart >= args.timemin) and (args.timemax is None or tend <= args.timemax)
+        ]
+        if not timesteps:
+            exit_with_error(
+                "No timestep is inside --timemin and --timemax, thus the gif has no frame",
+                f"The timesteps of the model go from {tstarts[0]:.2f} to {tends[-1]:.2f} days",
+            )
+    else:
+        return [(args.timemin, args.timemax, "")]
+    return [(tstarts[ts], tends[ts], f"timestep {ts}") for ts in timesteps]
+
+
+def get_time_decimals(timeranges: Sequence[tuple[float, float]]) -> int:
+    """Return the smallest number of decimals, from 2 to 6, that gives each time range its own text.
+
+    A short timestep can have the times of a different timestep to two decimals.
+    """
+    return next(
+        (
+            ndecimals
+            for ndecimals in range(2, 6)
+            if len({f"{tmin:.{ndecimals}f}-{tmax:.{ndecimals}f}" for tmin, tmax in timeranges}) == len(timeranges)
+        ),
+        6,
+    )
+
+
+def get_frame_paths(
+    args: argparse.Namespace, timeranges: Sequence[tuple[float, float]], outformat: str
+) -> tuple["FrameSet", list[str]]:
+    """Return the frame set and the path of each frame, or raise a ValueError for a repeated path."""
+    ndecimals = get_time_decimals(timeranges)
+    # one product comes out of the frames of a gif, thus the frames land beside it
+    frameset = resolve_frameset_paths(
+        args.outputfile,
+        framecount=len(timeranges),
+        framename=f"plotspherical_{{timemindays:.{ndecimals}f}}-{{timemaxdays:.{ndecimals}f}}d.{{outformat}}",
+        productname="sphericalplot.gif" if args.makegif else None,
+        combines=args.makegif,
+        gifduration=1000 / 1.5,
+    )
+    framepaths = [
+        format_frame_path(frameset.frametemplate, timemindays=tmin, timemaxdays=tmax, outformat=outformat)
+        for tmin, tmax in timeranges
+    ]
+    raise_if_frame_paths_repeat(
+        framepaths, "Give -o a name with a field that differs for each frame, e.g. -o 'frame_{timemindays:.3f}.pdf'"
+    )
+    return frameset, framepaths
+
+
 def main(args: argparse.Namespace | None = None, argsraw: list[str] | None = None, **kwargs: t.Any) -> None:
     """Plot direction maps based on escaped packets."""
     args = parse_cli_args(addargs, __doc__, args, argsraw, kwargs)
@@ -591,48 +673,22 @@ def main(args: argparse.Namespace | None = None, argsraw: list[str] | None = Non
         if any(var in {"temperature", "temperature_sigma"} or var.startswith("nnelement_") for var in args.plotvars)
         else None
     )
+    if dfestimators is not None:
+        check_estimator_columns(dfestimators, args.plotvars)
 
     nprocs_read, dfpackets = scan_packets(
         args.modelpath, args.maxpacketfiles, packet_type="TYPE_ESCAPE", escape_type="TYPE_RPKT"
     )
     dfpackets = add_derived_columns_lazy(dfpackets, modelpath=args.modelpath)
 
-    tstarts = get_timestep_times(args.modelpath, loc="start")
-    tends = get_timestep_times(args.modelpath, loc="end")
-    if args.makegif:
-        time_ranges = [
-            (tstart, tend, f"timestep {ts}")
-            for ts, (tstart, tend) in enumerate(zip(tstarts, tends, strict=False))
-            if ((args.timemin is None or tstart >= args.timemin) and (args.timemax is None or tend <= args.timemax))
-        ]
-        outformat = "png"
-    elif args.timestep is not None:
-        timesteps = parse_range_list(str(args.timestep), dictvars={"last": len(tstarts) - 1})
-        if outofrange := [ts for ts in timesteps if not 0 <= ts < len(tstarts)]:
-            exit_with_error(
-                f"--timestep gives {outofrange}, but the model has the timesteps 0 to {len(tstarts) - 1}",
-                "Give timesteps in that range",
-            )
-        time_ranges = [(tstarts[ts], tends[ts], f"timestep {ts}") for ts in timesteps]
-        outformat = args.format or "pdf"
-    else:
-        time_ranges = [(args.timemin, args.timemax, "")]
-        outformat = args.format or "pdf"
+    time_ranges = get_requested_time_ranges(args)
+    outformat = "png" if args.makegif else args.format or "pdf"
 
     print_theta_phi_definitions()
 
-    # one product comes out of the frames of a gif, thus the frames land beside it
-    frameset = resolve_frameset_paths(
-        args.outputfile,
-        framecount=len(time_ranges),
-        framename="plotspherical_{timemindays:.2f}-{timemaxdays:.2f}d.{outformat}",
-        productname="sphericalplot.gif" if args.makegif else None,
-        combines=args.makegif,
-        gifduration=1000 / 1.5,
-    )
-
     # tstart and tend are requested, but the actual plotted time range may be different
     timeranges = [resolve_time_range(args.modelpath, dfpackets, tstart, tend) for tstart, tend, _ in time_ranges]
+    frameset, framepaths = get_frame_paths(args, timeranges, outformat)
 
     # one pass over the packets gives the map of every frame
     dfdirbins, condition = bin_packets_by_direction(
@@ -649,7 +705,7 @@ def main(args: argparse.Namespace | None = None, argsraw: list[str] | None = Non
     )
 
     outputfilenames, dfmaptables = write_frames(
-        args, dfdirbins, condition, time_ranges, timeranges, frameset, outformat
+        args, dfdirbins, condition, time_ranges, timeranges, frameset, framepaths
     )
     productpath = frameset.finish(outputfilenames, args)
     if dfmaptables:

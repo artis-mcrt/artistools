@@ -8,12 +8,16 @@ from pathlib import Path
 from artistools.misc import addarg_force
 from artistools.misc import addarg_modelpath
 from artistools.misc import confirm_overwrite
+from artistools.misc import exit_with_error
+from artistools.misc import get_artis_option
+from artistools.misc import get_decompress_errors
 from artistools.misc import get_file_copies
 from artistools.misc import get_model_folder
 from artistools.misc import get_nprocs
 from artistools.misc import normalize_path_list
 from artistools.misc import parse_cli_args
 from artistools.misc import print_detail
+from artistools.misc import print_warning
 from artistools.misc import with_compressed_extension
 from artistools.misc import without_compressed_extension
 from artistools.misc import write_file_atomic
@@ -82,14 +86,24 @@ def filter_packets_file(packetsfile: Path, modelfolder: Path, fout: t.IO[bytes] 
     """Count the packets and the escaped r-packets of a packets file.
 
     With fout, the function also writes the comment lines and the lines of the escaped r-packets to fout as zstd.
+    ARTIS ends each line with a line end. Thus the function raises a ValueError for a last line with no line end, and
+    for a packet line with fewer values than the header. Such a file is not complete.
     """
-    columns = get_packets_text_columns(packetsfile, modelfolder)
+    try:
+        columns = get_packets_text_columns(packetsfile, modelfolder)
+    except AssertionError:
+        # a cut in the header or in the first packet gives two different numbers of columns
+        raise_cut_packets_file(packetsfile)
+    if "escape_type_id" not in columns:
+        # an empty file, or a cut in the only line
+        raise_cut_packets_file(packetsfile)
     type_id_index = columns.index("type_id")
     escape_type_id_index = columns.index("escape_type_id")
     # a packet line has more than 30 columns, thus the split stops after the two columns that the filter reads
     maxsplit = max(type_id_index, escape_type_id_index) + 1
     keptlines: list[str] = []
     packets_in = packets_kept = chars_in = chars_kept = 0
+    line = lastpacketline = ""
     with zopen(packetsfile, mode="rt", encoding="utf-8") as fpackets:
         for line in fpackets:
             linesplit = line.split(maxsplit=maxsplit)
@@ -97,6 +111,9 @@ def filter_packets_file(packetsfile: Path, modelfolder: Path, fout: t.IO[bytes] 
                 if fout is not None:
                     keptlines.append(line.removesuffix("\n"))
                 continue
+            if len(linesplit) <= maxsplit:
+                raise_cut_packets_file(packetsfile)
+            lastpacketline = line
             packets_in += 1
             chars_in += len(line)
             if (linesplit[type_id_index], linesplit[escape_type_id_index]) == ESCAPED_RPKT_TYPES:
@@ -108,10 +125,92 @@ def filter_packets_file(packetsfile: Path, modelfolder: Path, fout: t.IO[bytes] 
                 write_zstd_lines(fout, keptlines, compression_level=ZSTD_LEVEL)
                 keptlines.clear()
 
+    # after the loop, line holds the last line of the file. A cut inside the last value keeps each value of the line,
+    # thus only the missing line end shows the cut
+    lastlinehasnoend = bool(line) and not line.endswith("\n")
+    lastpackethasfewervalues = bool(lastpacketline) and len(lastpacketline.split()) < len(columns)
+    if lastlinehasnoend or lastpackethasfewervalues:
+        raise_cut_packets_file(packetsfile)
+
     if fout is not None and keptlines:
         write_zstd_lines(fout, keptlines, compression_level=ZSTD_LEVEL)
 
     return PacketCounts(packets_in, packets_kept, chars_in, chars_kept)
+
+
+def raise_cut_packets_file(packetsfile: Path) -> t.NoReturn:
+    """Raise the ValueError of a packets file that is not complete."""
+    msg = (
+        f"The file {packetsfile} has a line with fewer values than the header, or its last line has no line end."
+        " Possibly ARTIS still writes the file, or a program still copies it, or the end of the file is missing"
+    )
+    raise ValueError(msg)
+
+
+def get_written_packet_count(modelfolder: Path, rank: int) -> int | None:
+    """Return the number of packets that ARTIS writes for a rank, or None if the number is not known.
+
+    MPKTS of artisoptions.h is the number of packets of each rank. NUM_PACKETS is the number of packets of all the
+    ranks, and rank r gets a share as get_range_chunk of ARTIS gives it. ARTIS writes each packet of the rank, except
+    an escaped gamma packet with KEEP_ESCAPED_GAMMAS = false. Thus the function cannot know the number of packets of
+    such a model. The text of an option can also be an expression of C++, e.g. 1000 * 960, and its value is then not
+    known.
+    """
+    from artistools.catalog import parse_packet_count
+
+    if get_artis_option(modelfolder, "KEEP_ESCAPED_GAMMAS") == "false":
+        return None
+    mpkts = get_artis_option(modelfolder, "MPKTS")
+    optiontext = get_artis_option(modelfolder, "NUM_PACKETS") if mpkts is None else mpkts
+    if optiontext is None:
+        return None
+    try:
+        packetcount = parse_packet_count(optiontext)
+    except ValueError:
+        return None
+    if mpkts is not None:
+        return packetcount
+    rankcount, extrapackets = divmod(packetcount, get_nprocs(modelfolder))
+    return rankcount + (1 if rank < extrapackets else 0)
+
+
+def count_packets_of_model(modelfolder: Path, packetsfiles: dict[int, Path]) -> dict[int, PacketCounts] | None:
+    """Return the counts of each packets file, or None if a file that the filter changes is not complete.
+
+    A file with fewer packets than get_written_packet_count is not complete. A file that holds only escaped r-packets
+    can have fewer packets, e.g. a file that the filter changed before. The filter does not change such a file, thus
+    the count does not apply to it. A cut file can have a complete copy, e.g. a .gz file, and a batch cache can hold
+    its packets. The filter removes these, thus a model with a file that is not complete gets no change.
+    """
+    countsofrank: dict[int, PacketCounts] = {}
+    hascutfile = False
+    for rank, packetsfile in packetsfiles.items():
+        try:
+            counts = filter_packets_file(packetsfile, modelfolder)
+        except (OSError, EOFError, UnicodeDecodeError, *get_decompress_errors()) as exc:
+            print_warning(f"The file {packetsfile} is unreadable ({exc})")
+            hascutfile = True
+            continue
+        except ValueError as exc:
+            print_warning(str(exc))
+            hascutfile = True
+            continue
+        writtencount = get_written_packet_count(modelfolder, rank)
+        if writtencount is not None and counts.packets_kept < counts.packets_in < writtencount:
+            print_warning(
+                f"The file {packetsfile} holds {counts.packets_in} packets, but artisoptions.h gives {writtencount}"
+                f" packets for rank {rank}. Possibly ARTIS still writes the file, or a program still copies it, or"
+                " the end of the file is missing, or artisoptions.h is not the file of this model"
+            )
+            hascutfile = True
+        countsofrank[rank] = counts
+    if hascutfile:
+        print_warning(
+            f"The filter changes no file of {modelfolder}, because a packets file is not complete. A cut file can have"
+            " a complete copy, e.g. a .gz file, and the filter removes such copies"
+        )
+        return None
+    return countsofrank
 
 
 def write_filtered_packets_file(packetsfile: Path, modelfolder: Path) -> Path:
@@ -169,16 +268,16 @@ class FilteredFileSizes(t.NamedTuple):
 
 
 def filter_and_report_packets_file(
-    packetsfile: Path, modelfolder: Path, dry_run: bool, parquetcache: Path | None
+    packetsfile: Path, modelfolder: Path, counts: PacketCounts, dry_run: bool, parquetcache: Path | None
 ) -> FilteredFileSizes | None:
     """Filter one packets file, or only count its packets with dry_run, and print the result.
 
-    The function returns None for a file that the filter does not change. With dry_run, size_out is an estimate
-    from the fraction of the text that the filter keeps. The function removes parquetcache before it replaces the
-    file, thus a stop after the replacement leaves no cache of the removed packets. The function removes parquetcache
-    again after the replacement, because a reader in another process can make the cache again during the write.
+    counts holds the packet counts of the file, from filter_packets_file. The function returns None for a file that the
+    filter does not change. With dry_run, size_out is an estimate from the fraction of the text that the filter keeps.
+    The function removes parquetcache before it replaces the file, thus a stop after the replacement leaves no cache
+    of the removed packets. The function removes parquetcache again after the replacement, because a reader in
+    another process can make the cache again during the write.
     """
-    counts = filter_packets_file(packetsfile, modelfolder)
     if counts.packets_kept == counts.packets_in:
         print(f"{packetsfile}: only escaped r-packets")
         return None
@@ -224,7 +323,11 @@ def print_filter_summary(results: "Sequence[FilteredFileSizes]", nfiles: int, dr
 
 
 def filter_packets_of_models(modelfolders: "Sequence[Path]", dry_run: bool, force: bool) -> None:
-    """Filter the packets files of each model, or only count their packets with dry_run."""
+    """Filter the packets files of each model, or only count their packets with dry_run.
+
+    A model with a file that is not complete gets no change. The command then gives a failing exit status after it
+    filters the other models, as gzip does, thus a script sees the problem.
+    """
     packetsfiles_of_model = {modelfolder: get_packets_files(modelfolder) for modelfolder in modelfolders}
     packetsfiles = [path for packetsfiles in packetsfiles_of_model.values() for path in packetsfiles.values()]
     if not packetsfiles:
@@ -240,14 +343,26 @@ def filter_packets_of_models(modelfolders: "Sequence[Path]", dry_run: bool, forc
         )
 
     results: list[FilteredFileSizes] = []
+    skippedmodels: list[Path] = []
     for modelfolder, packetsfiles_of_rank in packetsfiles_of_model.items():
+        countsofrank = count_packets_of_model(modelfolder, packetsfiles_of_rank)
+        if countsofrank is None:
+            skippedmodels.append(modelfolder)
+            continue
         parquetcaches = get_rebuildable_packets_caches(modelfolder, packetsfiles_of_rank)
         for rank, packetsfile in packetsfiles_of_rank.items():
-            result = filter_and_report_packets_file(packetsfile, modelfolder, dry_run, parquetcaches.get(rank))
+            result = filter_and_report_packets_file(
+                packetsfile, modelfolder, countsofrank[rank], dry_run, parquetcaches.get(rank)
+            )
             if result is not None:
                 results.append(result)
 
     print_filter_summary(results, len(packetsfiles), dry_run)
+    if skippedmodels:
+        exit_with_error(
+            f"The filter changed no file of {', '.join(str(folder) for folder in skippedmodels)}",
+            "Replace each packets file that is not complete, then run the command again",
+        )
 
 
 def addargs(parser: argparse.ArgumentParser) -> None:

@@ -149,6 +149,55 @@ def test_corehours_counts_the_link_to_a_log_one_time(tmp_path: Path, capsys: pyt
     assert "Tasks:" not in table
 
 
+def test_corehours_reads_the_last_line_of_an_artis_before_2024() -> None:
+    """The last line of an ARTIS before v2024.04.26 gives the wallclock hours and the MPI processes as CPUs.
+
+    The command read only the CPU hours from that line, thus a log with no nprocs line gave no wallclock hours and no
+    tasks.
+    """
+    from artistools.logs.corehours import get_run_core_hours
+
+    run = get_run_core_hours([
+        "Initialising...\n",
+        "sn3d finished at 1700000000 (this job wallclock hours 45.90 * 960 CPUs = 44064.0 CPU hours)\n",
+    ])
+    assert np.isclose(run.core_hours or 0.0, 44064.0)
+    assert np.isclose(run.wallclock_hours or 0.0, 45.9)
+    assert run.ntasks == 960
+
+
+def test_corehours_ignores_a_link_with_no_target(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """A script compressed the rank-0 log, thus the link of sn3d in the model folder has no target.
+
+    The command took the model folder as the job folder of another run with no rank-0 log, thus the totals of the
+    JSON became null.
+    """
+    import gzip
+    import json
+
+    import artistools.__main__
+
+    modelfolder = tmp_path / "model"
+    (modelfolder / "job_from_ts0000").mkdir(parents=True)
+    (modelfolder / "job_from_ts0000" / "output_0-0.txt.gz").write_bytes(
+        gzip.compress(
+            b"2026-10-15T09:00:00Z sn3d launched\n"
+            b"2026-10-15T09:00:00Z Simulation propagates 100 packets on this rank (total 400 with nprocs 4)\n"
+            b"2026-10-15T11:00:00Z sn3d finished (job: pktprop ts 0 to ts 9 grid-preprop, 2.000 wallclock hours"
+            b" * 4 processes * 1 threads = 8.000 core hours)\n"
+        )
+    )
+    (modelfolder / "output_0-0.txt").symlink_to(Path("job_from_ts0000", "output_0-0.txt"))
+
+    artistools.__main__.main(argsraw=["corehours", str(modelfolder), "--json"])
+    captured = capsys.readouterr()
+    corehours = json.loads(captured.out)
+    assert "no rank-0 log" not in captured.err
+    assert len(corehours["jobs"]) == 1
+    assert np.isclose(corehours["total_core_hours"], 8.0)
+    assert corehours["tasks"] == 4
+
+
 def test_logsummary_reads_a_run_that_stopped_before_its_estimators(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], read_data_file: Callable[[Path | io.StringIO], pl.DataFrame]
 ) -> None:
@@ -667,6 +716,34 @@ def test_log_reader_finds_a_message_on_the_line_of_a_timestep(tmp_path: Path) ->
     assert read_log_messages(logfile).select("level", "modelgridindex").rows() == [("warning", 4)]
 
 
+def test_log_reader_takes_a_failed_assertion_and_a_fatal_tag_as_errors(tmp_path: Path) -> None:
+    """The commands check and logsummary counted no error for a failed assertion or a [fatal] tag.
+
+    ARTIS writes a failed assertion with no tag, and ARTIS before artis-mcrt/artis#474 tagged a fatal error with
+    [fatal]. The reader also found no cell in 'mgi 7'.
+    """
+    from artistools.logs.core import read_log_messages
+
+    logfile = tmp_path / "output_0-0.txt"
+    logfile.write_text(
+        "timestep 3: time before update grid 0.1 (tstart + tdelta/2) 2.0 days\n"
+        "[warning] NLTE (Spencer-Fano/Te/pops) solver mgi 7 timestep 3 iteration 2: failed to converge\n"
+        "\n[rank 2] grid.cc:123: failed assertion `rho > 0` in function void grid::read()\n"
+        "update_grid.cc:45: failed assertion `T_e > 0' in function update_grid\n"
+        "[fatal] read_grid_restart_data: read cellnumber 5, expected cellnumber 6\n",
+        encoding="utf-8",
+    )
+    dfmessages = read_log_messages(logfile)
+    assert dfmessages.select("level", "timestep", "modelgridindex").rows() == [
+        ("warning", 3, 7),
+        ("error", 3, None),
+        ("error", 3, None),
+        ("error", 3, None),
+    ]
+    # the message keeps the rank, the file, and the line of the assertion
+    assert dfmessages["message"][1].startswith("[rank 2] grid.cc:123: failed assertion")
+
+
 def test_logsummary_keeps_identical_logs_of_two_run_folders(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], read_data_file: Callable[[Path | io.StringIO], pl.DataFrame]
 ) -> None:
@@ -730,6 +807,73 @@ def test_logfiles_write_data_holds_the_plotted_times(
         dfpage = dftable.filter(pl.col("timestep") == timestep).sort("mpirank")
         assert dfpage["mpirank"].to_list() == list(mpirank)
         assert np.allclose(dfpage[f"{call.kwargs['label']}_s"].to_numpy(), timetaken, rtol=1e-12, atol=0)
+
+
+@mock.patch.object(mplax.Axes, "plot", side_effect=mplax.Axes.plot, autospec=True)
+def test_plotlogfiles_reads_the_logs_in_the_archive(
+    mockplot: mock.MagicMock, tmp_path: Path, write_log_archive: Callable[[Path, dict[str, str]], None]
+) -> None:
+    """tar_rm_logs.sh of ARTIS keeps only the rank-0 log of each job folder, and the archive holds the other logs.
+
+    The command read only the log files. Thus each line had the point of rank 0 alone, and each page was blank.
+    """
+    modelfolder = tmp_path / "model"
+    (modelfolder / "job0").mkdir(parents=True)
+    rank0text = (modelpath_classic_3d / "job0" / "output_0-0.txt").read_text(encoding="utf-8")
+    (modelfolder / "job0" / "output_0-0.txt").write_text(rank0text, encoding="utf-8")
+    with at.zopen(modelpath_classic_3d / "job0" / "output_1-0.txt.zst") as frank1:
+        rank1text = frank1.read()
+    write_log_archive(
+        modelfolder / "logfiles.tar.zst", {"job0/output_0-0.txt": rank0text, "job0/output_1-0.txt.zst": rank1text}
+    )
+
+    at.logs.plotlogfiles.main(argsraw=[], modelpath=[modelfolder], outputfile=tmp_path / "logfiles.pdf")
+
+    assert mockplot.call_args_list
+    assert {tuple(call.args[1]) for call in mockplot.call_args_list} == {(0, 1)}
+
+
+def test_plotlogfiles_takes_the_ranks_of_a_timestep_from_one_job(
+    tmp_path: Path, write_log_archive: Callable[[Path, dict[str, str]], None]
+) -> None:
+    """A restart repeats timestep 5, and the archive holds the logs of the first job only.
+
+    The archived logs came after all the log files. Thus rank 0 took its time from the first job, and rank 1 took its
+    time from the second job.
+    """
+    from artistools.logs.plotlogfiles import read_model_time_taken
+
+    def get_logtext(rank: int, seconds: int) -> str:
+        return f"timestep 5: time after update packets on all processes (rank {rank} took {seconds}s, waited 0s)\n"
+
+    # the lexical order puts job10 before job9
+    for jobname, seconds, ranks in (("job9", 100, (0,)), ("job10", 200, (0, 1))):
+        (tmp_path / jobname).mkdir()
+        for rank in ranks:
+            (tmp_path / jobname / f"output_{rank}-0.txt").write_text(
+                get_logtext(rank, seconds + rank), encoding="utf-8"
+            )
+    write_log_archive(
+        tmp_path / "logfiles.tar.zst",
+        {"job9/output_0-0.txt": get_logtext(0, 100), "job9/output_1-0.txt.zst": get_logtext(1, 101)},
+    )
+
+    assert read_model_time_taken(tmp_path)["update_packets"] == {5: {0: 100.0, 1: 101.0}}
+
+
+def test_read_time_taken_keeps_the_times_before_a_cut(capsys: pytest.CaptureFixture[str]) -> None:
+    """One cut log in the archive raised an EOFError, and plotlogfiles then gave no plot of the other logs."""
+    import gzip
+
+    with at.zopen(modelpath_classic_3d / "job0" / "output_1-0.txt.zst") as flog:
+        logbytes = gzip.compress(flog.read().encode())
+
+    complete = at.logs.core.read_time_taken([("job0/output_1-0.txt.gz", logbytes)])["update_packets"]
+    cut = at.logs.core.read_time_taken([("job0/output_1-0.txt.gz", logbytes[: len(logbytes) // 2])])["update_packets"]
+
+    assert 0 < len(cut) < len(complete)
+    assert cut == {timestep: complete[timestep] for timestep in cut}
+    assert "job0/output_1-0.txt.gz in logfiles.tar.zst is unreadable" in " ".join(capsys.readouterr().err.split())
 
 
 def test_plotlogfiles_output_template_names_a_field_that_the_command_does_not_give(tmp_path: Path) -> None:

@@ -239,6 +239,21 @@ def test_comparetogsinetwork_write_data_gives_the_drawn_series(
     assert set(dfabund["source"]) == {"ARTIS"}
 
 
+def test_comparetogsinetwork_species_take_the_symbols_of_artis() -> None:
+    """A species in lower case, e.g. sr89, found no nniso_sr89 column, thus the plot showed no ARTIS data.
+
+    The neutron n1 keeps its lower case symbol, and a name that is not an element or a nuclide stops the command. Two
+    spellings of one species gave two columns with one name, and polars then raised a DuplicateError.
+    """
+    from artistools.gsinetwork.comparetogsinetwork import get_species_names
+
+    assert get_species_names(["sr89", "fe", "NI56", "n1", "Cf254"]) == ["Sr89", "Fe", "Ni56", "n1", "Cf254"]
+    assert get_species_names(["sr89", "Fe", "Sr89"]) == ["Sr89", "Fe"]
+    for name in ("Xx", "Sr-89"):
+        with pytest.raises(SystemExit):
+            get_species_names([name])
+
+
 def test_particledata_holds_the_last_abundance_after_the_network_ends(tmp_path: Path) -> None:
     """A time after the last network step has no step above it, and the abundance must then stay at its end value.
 
@@ -508,6 +523,43 @@ def test_comparetogsinetwork_takes_particles_with_no_network_data(tmp_path: Path
 
     assert dfpairs.is_empty()
     assert dfparticledata.is_empty()
+
+
+def test_comparetogsinetwork_cell_with_no_particle_shows_artis_alone(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A selected cell can have no pair of particle and cell, thus the mass of its pairs is zero.
+
+    A sum over no pairs gives an abundance of zero at each time, and the plot then showed that line as network data. A
+    division by the mass of the pairs stops the plot.
+    """
+    import argparse
+
+    from artistools.gsinetwork import comparetogsinetwork
+
+    parser = argparse.ArgumentParser()
+    comparetogsinetwork.addargs(parser)
+    dfpairs = pl.DataFrame({
+        "particleid": [1],
+        "modelgridindex": [0],
+        "frac_of_cellmass": [1.0],
+        "cellmass_on_mtot": [1.0],
+    })
+    comparetogsinetwork.plot_cell_abund_evolution(
+        tmp_path,
+        dfpairs,
+        pl.DataFrame({"particleid": [1], "Sr": [[0.1, 0.2]]}, schema_overrides={"Sr": pl.Array(pl.Float32, 2)}),
+        [1.0, 2.0],
+        ["Sr"],
+        None,
+        tmp_path / "abundance.pdf",
+        1,
+        parser.parse_args([]),
+    )
+    captured = capsys.readouterr()
+    assert "[no GSINET]" in captured.out
+    assert "No particle with network data is in model cell 1" in captured.err
+    assert (tmp_path / "abundance.pdf").is_file()
 
 
 def test_abundance_correction_factors_need_the_grid_file_of_a_1d_model(

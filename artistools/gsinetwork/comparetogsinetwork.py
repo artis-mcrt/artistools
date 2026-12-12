@@ -3,6 +3,7 @@
 import argparse
 import contextlib
 import math
+import re
 import string
 import typing as t
 from collections.abc import Sequence
@@ -15,6 +16,7 @@ import polars as pl
 
 from artistools.atomic import get_atomic_number
 from artistools.atomic import get_composition_data
+from artistools.atomic import get_elsymbol
 from artistools.constants import amu_g
 from artistools.constants import day_to_s
 from artistools.constants import geometric_time_to_s
@@ -448,27 +450,32 @@ def plot_cell_abund_evolution(
     args: argparse.Namespace,
 ) -> None:
     """Plot the abundance evolution of one model cell, comparing ARTIS to the nuclear network trajectories."""
+    df_gsi_abunds = None
     if dfpairs is not None and dfparticledata is not None:
-        print(f"Calculating abundances in model cell {mgi} from the individual particle abundances")
+        cellstext = f"model cell {mgi}" if mgi >= 0 else "all the model cells"
+        print(f"Calculating abundances in {cellstext} from the individual particle abundances")
         dfpartcontrib_thiscell = dfpairs.filter(pl.col("modelgridindex") == mgi) if mgi >= 0 else dfpairs
-        # the cells of this plot can be a part of the model, thus a normalisation factor is necessary. Each
-        # cell has one mass, thus the sum takes the first pair of each cell
-        frac_of_cellmass_sum, normfactor = dfpartcontrib_thiscell.select(
-            pl.col("frac_of_cellmass").sum(),
+        # normfactor is the mass of the cells of this plot, which can be a part of the model. The mass of a cell repeats
+        # in each of its pairs, thus the sum takes its first pair
+        particlemass_on_mtot, normfactor = dfpartcontrib_thiscell.select(
+            (pl.col("frac_of_cellmass") * pl.col("cellmass_on_mtot")).sum(),
             pl.col("cellmass_on_mtot").filter(pl.col("modelgridindex").is_first_distinct()).sum(),
         ).row(0)
-        print(f"frac_of_cellmass_sum: {frac_of_cellmass_sum} (can be < 1.0 because of missing particles)")
-
-        assert arr_time_gsi_days is not None
-        df_gsi_abunds = sum_weighted_particle_arrays(
-            dfpartcontrib_thiscell,
-            dfparticledata,
-            pl.col("frac_of_cellmass") * pl.col("cellmass_on_mtot") / normfactor,
-            arr_species,
-            len(arr_time_gsi_days),
-        )
-    else:
-        df_gsi_abunds = None
+        if normfactor > 0.0:
+            print(
+                f"The particles give {particlemass_on_mtot / normfactor:.4f} of the mass of the cells. A missing"
+                " particle gives a value below 1"
+            )
+            assert arr_time_gsi_days is not None
+            df_gsi_abunds = sum_weighted_particle_arrays(
+                dfpartcontrib_thiscell,
+                dfparticledata,
+                pl.col("frac_of_cellmass") * pl.col("cellmass_on_mtot") / normfactor,
+                arr_species,
+                len(arr_time_gsi_days),
+            )
+        else:
+            print_warning(f"No particle with network data is in {cellstext}, thus the plot shows ARTIS alone")
 
     fig, axesgrid = make_frame_figure(rows=len(arr_species), aspect=0.383, sharex=False)
     axes = axesgrid[:, 0]
@@ -699,6 +706,22 @@ def get_dfcontribsparticledata(
     return dfpairs, allparticledata
 
 
+def get_species_names(species: Sequence[str]) -> list[str]:
+    """Return each name of an element or a nuclide with the symbol that ARTIS uses, e.g. Sr89 for sr89.
+
+    The estimators name a nuclide with this symbol, e.g. nniso_Sr89. Thus a name in lower case, e.g. sr89, gives no
+    ARTIS data. Two spellings of one species, e.g. sr89 and Sr89, give one name.
+    """
+    names: list[str] = []
+    for name in species:
+        namematch = re.fullmatch(r"([A-Za-z]+)(\d*)", name)
+        atomic_number = get_atomic_number(name) if namematch is not None else -1
+        if namematch is None or atomic_number < 0:
+            exit_with_error(f"'{name}' is not an element or a nuclide", "Give an element or a nuclide, e.g. Sr or Sr89")
+        names.append(f"{get_elsymbol(atomic_number)}{namematch.group(2)}")
+    return list(dict.fromkeys(names))
+
+
 def plot_qdot_abund_modelcells(
     modelpath: Path,
     merger_root: Path,
@@ -868,6 +891,7 @@ def addargs(parser: argparse.ArgumentParser) -> None:
 def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None = None, **kwargs: t.Any) -> None:
     """Compare the energy release and abundances from ARTIS to the GSI Network calculation."""
     args = parse_cli_args(addargs, __doc__, args, argsraw, kwargs)
+    args.species = get_species_names(args.species)
 
     print(f"Selected species: {' '.join(args.species)}")
     plot_qdot_abund_modelcells(

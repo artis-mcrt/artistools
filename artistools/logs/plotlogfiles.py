@@ -8,7 +8,10 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import polars as pl
 
-from artistools.logs.core import get_logfiles
+from artistools.logs.core import get_archived_log_folder
+from artistools.logs.core import get_logs_with_archive
+from artistools.logs.core import LOG_ARCHIVE_NAME
+from artistools.logs.core import read_archived_logs
 from artistools.logs.core import read_time_taken
 from artistools.misc import addarg_darkmode
 from artistools.misc import addarg_data_output
@@ -21,11 +24,13 @@ from artistools.misc import format_frame_path
 from artistools.misc import get_model_folder
 from artistools.misc import get_model_logname
 from artistools.misc import get_model_name
+from artistools.misc import natural_sort_key
 from artistools.misc import normalize_path_list
 from artistools.misc import open_file
 from artistools.misc import output_data
 from artistools.misc import parse_cli_args
 from artistools.misc import print_saved
+from artistools.misc import raise_if_frame_paths_repeat
 from artistools.plottools import apply_darkmode
 from artistools.plottools import make_frame_figure
 from artistools.plottools import set_legend
@@ -47,6 +52,26 @@ def get_time_taken_table(dfdrawnlines: Sequence[pl.DataFrame]) -> pl.DataFrame:
         .pivot(on="stage", index=["timestep", "mpirank"], values="time_s")
         .sort(["timestep", "mpirank"])
     )
+
+
+def read_model_time_taken(modelfolder: Path) -> dict[str, dict[int, dict[int, float]]]:
+    """Return the times of the stages of each rank, as read_time_taken does, from the logs and the log archive.
+
+    After the last timestep, tar_rm_logs.sh of ARTIS puts the logs into logfiles.tar.zst and keeps only the log of
+    rank 0 in each job folder. A restart repeats a timestep of the job before it, and read_time_taken keeps the first
+    time of a rank. Thus the logs come in the order of the jobs, and the ranks of a timestep then show one job.
+    """
+    logfiles, archivedlogs = get_logs_with_archive(modelfolder, None)
+    if not archivedlogs:
+        return read_time_taken(logfiles)
+    logsoffolder: dict[Path, list[Path | tuple[str, bytes]]] = {}
+    for logfile in logfiles:
+        logsoffolder.setdefault(logfile.parent, []).append(logfile)
+    for logname, logbytes in read_archived_logs(modelfolder / LOG_ARCHIVE_NAME, archivedlogs):
+        logsoffolder.setdefault(get_archived_log_folder(modelfolder, logname), []).append((logname, logbytes))
+    # the model folder comes last, as in find_logs
+    folders = sorted(logsoffolder, key=lambda folder: (folder == modelfolder, natural_sort_key(folder)))
+    return read_time_taken(log for folder in folders for log in logsoffolder[folder])
 
 
 def make_plot(
@@ -81,7 +106,8 @@ def make_plot(
                 if timestep not in bytimestep:
                     continue
                 mpirank, timetaken = zip(*sorted(bytimestep[timestep].items()), strict=True)
-                axis.plot(mpirank, timetaken, label=stage)
+                # matplotlib draws nothing for a line of one point, e.g. for a run of one rank
+                axis.plot(mpirank, timetaken, label=stage, marker="o" if len(mpirank) == 1 else None)
                 if makestable:
                     dfdrawnlines.append(
                         pl.DataFrame(
@@ -138,13 +164,18 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
             "Give a name with the field {modelname}, e.g. -o plotlogfiles_{modelname}.pdf",
         )
 
-    for modelpath in modelpaths:
-        modelname = get_model_name(modelpath)
-        logfiledict = read_time_taken(get_logfiles(get_model_folder(modelpath), None))
+    modelnames = [get_model_name(modelpath) for modelpath in modelpaths]
+    # {0} is the field of the earlier default name
+    modeloutputfiles = [format_frame_path(outputfile, modelname, modelname=modelname) for modelname in modelnames]
+    raise_if_frame_paths_repeat(
+        modeloutputfiles,
+        "Two models have the same name. Plot each model with its own command, or give each model a different name in"
+        " the plotlabel.txt of its model folder",
+    )
+    for modelpath, modelname, modeloutputfile in zip(modelpaths, modelnames, modeloutputfiles, strict=True):
         make_plot(
-            logfiledict,
-            # {0} is the field of the earlier default name
-            outputfile=format_frame_path(outputfile, modelname, modelname=modelname),
+            read_model_time_taken(get_model_folder(modelpath)),
+            outputfile=modeloutputfile,
             modelname=modelname,
             modellogname=get_model_logname(modelpath),
             args=args,
