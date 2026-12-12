@@ -2876,6 +2876,11 @@ def test_read_rank_outputfiles_takes_the_packet_events_of_a_timestep_from_one_jo
     # a restart repeats the propagation, thus the last folder with a timestep gives all its packet events
     assert get_folders_of_timesteps() == [(0, [0]), *((timestep, [2, 2]) for timestep in range(1, 6))]
 
+    # the last folder has no event in cell 0 at timestep 1, thus the event of the first folder is not in the result
+    (tmp_path / "job2" / "macroatom_0000.out").write_text("timestep modelgridindex value\n1 1 2\n", encoding="utf-8")
+    dfcell = read_rank_outputfiles(tmp_path, "macroatom_{mpirank:04d}.out", modelgridindex=0)
+    assert dfcell.rows() == [(0, 0, 0), (2, 0, 0), (3, 0, 1), (4, 0, 1)]
+
 
 def test_read_rank_outputfiles_reads_a_model_with_no_estimator_files(tmp_path: Path) -> None:
     """A model with nlte files and no estimator files gives its rows. plotnltepops -exc-temperature needs this.
@@ -4416,6 +4421,23 @@ def test_read_rank_outputfiles_skips_a_file_of_all_ranks_with_no_complete_line(
     dfout = modelinfo.read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out", cachefilename="nltecache.parquet")
     assert dfout["nnlevel"].to_list() == pytest.approx([1.0, 2.0])
     assert f"{filename} is empty" in capsys.readouterr().err
+
+
+def test_read_rank_outputfiles_keeps_the_row_before_a_last_line_of_spaces(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A last line of spaces holds no data. The conversion to the cache took the row before it as the cut line."""
+    from artistools.misc import modelinfo
+
+    write_rank_output_model(tmp_path, {".": [(0, 0, 0.5), (1, 0, 10.5)]})
+    (tmp_path / "nlte_0000.out").rename(tmp_path / "nlte_allranks.out")
+    with (tmp_path / "nlte_allranks.out").open("a", encoding="utf-8") as fout:
+        fout.write("  ")
+
+    monkeypatch.setattr(modelinfo, "MIN_TEXT_BYTES_FOR_RANK_CACHE", 1)
+    for cachefilename in (None, "nltecache.parquet"):
+        dfout = modelinfo.read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out", cachefilename=cachefilename)
+        assert dfout["nnlevel"].to_list() == pytest.approx([0.5, 10.5])
 
 
 @pytest.mark.parametrize("filename", ["nlte_0000.out.xz", "nlte_allranks.out.xz"])

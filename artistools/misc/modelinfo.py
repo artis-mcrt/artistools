@@ -1576,10 +1576,13 @@ def read_rank_outputfiles(
     # memory of a read small. The filter keeps the header line, which starts with "timestep modelgridindex"
     leadingfields = pl.col("line").str.extract_groups(r"^[ \t]*(?<timestep>[^ \t]+)[ \t]+(?<cell>[^ \t]+)")
     rowconditions: list[pl.Expr] = []
+    # with no estimator file, only the rows of all the cells show which job folder repeats a timestep. Thus the filter
+    # of the cells comes after the selection of the folder of the packet events
+    readscells = selectedcells if heldtimesteps_of_folder or not holdspacketevents else []
     if selectedtimesteps:
         rowconditions.append(leadingfields.struct.field("timestep").is_in([str(ts) for ts in selectedtimesteps]))
-    if selectedcells:
-        rowconditions.append(leadingfields.struct.field("cell").is_in([str(mgi) for mgi in selectedcells]))
+    if readscells:
+        rowconditions.append(leadingfields.struct.field("cell").is_in([str(mgi) for mgi in readscells]))
     line_filter = (
         (leadingfields.struct.field("timestep") == "timestep") | pl.all_horizontal(rowconditions)
         if rowconditions
@@ -1601,7 +1604,7 @@ def read_rank_outputfiles(
         ]
     cacheconditions: list[pl.Expr] = [
         *([pl.col("timestep").is_in(selectedtimesteps)] if selectedtimesteps else []),
-        *([pl.col("modelgridindex").is_in(selectedcells)] if selectedcells else []),
+        *([pl.col("modelgridindex").is_in(readscells)] if readscells else []),
     ]
 
     dfsoffiles: list[pl.DataFrame] = []
@@ -1674,6 +1677,9 @@ def read_rank_outputfiles(
             folderorder = pl.col("folderindex") + pl.when(ispaircomplete).then(0).otherwise(foldercount)
             givingfolder = folderorder.min().over(["timestep", "modelgridindex"]) % foldercount
         dfout = dfout.filter(pl.col("folderindex") == givingfolder)
+
+    if readscells != selectedcells:
+        dfout = dfout.filter(pl.col("modelgridindex").is_in(selectedcells))
 
     return dfout.drop("folderindex")
 
@@ -1749,12 +1755,13 @@ def get_cut_line_warning(filepath: Path) -> str:
 
 
 def plain_file_has_cut_line(filepath: Path) -> bool:
-    """Return True if a text file that is not compressed holds text and does not end with a line end."""
+    """Return True if a text file that is not compressed holds text after its last line end.
+
+    The readers drop a blank line. Thus a last line of spaces is no cut line, and the line before it is complete.
+    """
     with filepath.open("rb") as fin:
-        if fin.seek(0, os.SEEK_END) == 0:
-            return False
-        fin.seek(-1, os.SEEK_END)
-        return fin.read(1) != b"\n"
+        fin.seek(max(0, fin.seek(0, os.SEEK_END) - 4096))
+        return bool(fin.read().rpartition(b"\n")[2].strip())
 
 
 def write_complete_lines_of_cut_file(filepath: Path, destpath: Path) -> bool:
