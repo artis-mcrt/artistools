@@ -2036,10 +2036,12 @@ def test_levelpopulation_takes_the_bins_of_the_axis() -> None:
     """
     timestep = 54
     tmid = float(at.get_timestep_times(modelpath, loc="mid")[timestep])
+    # the order of the rows does not give the index of a cell
     modeldata = pl.DataFrame({
-        "vel_r_min_kmps": [0.0, 1000.0, 3000.0],
-        "vel_r_max_kmps": [1000.0, 3000.0, 6000.0],
-        "volume": [1.0, 3.0, 10.0],
+        "modelgridindex": [2, 0, 1],
+        "vel_r_min_kmps": [3000.0, 0.0, 1000.0],
+        "vel_r_max_kmps": [6000.0, 1000.0, 3000.0],
+        "volume": [10.0, 1.0, 3.0],
     })
     dfnltepops = pl.DataFrame({
         "Z": 26,

@@ -1144,7 +1144,7 @@ def get_estimators_parquetfile(
 
 @on_model_host
 def get_levelpop_modeldata(modelpath: Path) -> tuple[pl.DataFrame, float]:
-    """Return the shell velocities [km/s] and the volume of each cell, and the time [d] of the model.
+    """Return the index, the shell velocities [km/s], and the volume of each cell, and the time [d] of the model.
 
     A level population plot reads only these columns of the model, thus the host of a remote model sends no other.
     Only a 1D model gives the shell velocities.
@@ -1152,7 +1152,10 @@ def get_levelpop_modeldata(modelpath: Path) -> tuple[pl.DataFrame, float]:
     lzmodel, modelmeta = scan_modeldata(modelpath)
     modeldata = (
         add_derived_cols_to_modeldata(lzmodel, modelmeta=modelmeta)
-        .select(cs.by_name("vel_r_min_kmps", "vel_r_max_kmps", "volume", require_all=False))
+        .select(
+            pl.col("modelgridindex").cast(pl.Int64),
+            cs.by_name("vel_r_min_kmps", "vel_r_max_kmps", "volume", require_all=False),
+        )
         .collect()
     )
     return modeldata, float(modelmeta["t_model_init_days"])

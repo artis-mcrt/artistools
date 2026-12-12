@@ -1039,16 +1039,15 @@ def get_levelpop_plans(
         "volumefactor": [float(arr_volumefactor[timestep]) for timestep in timestepslist],
         "tdelta": [float(arr_tdelta[timestep]) for timestep in timestepslist],
     })
-    # the row of a cell in the model data has the index of the cell. dN/dv takes the number in the cell for each unit
-    # of the width in velocity of the shell. The mean of the cells of a bin then takes the width as the weight. Thus it
-    # gives the number in the bin for each unit of velocity. The mean of a number density takes the volume
-    dfmodelcells = modeldata.with_row_index("modelgridindex").with_columns(pl.col("modelgridindex").cast(pl.Int64))
+    # dN/dv takes the number in the cell for each unit of the width in velocity of the shell. The mean of the cells of a
+    # bin then takes the width as the weight. Thus it gives the number in the bin for each unit of velocity. The mean of
+    # a number density takes the volume
     if seriestype == "levelpopulation_dn_on_dvel":
         deltav = pl.col("vel_r_max_kmps") - pl.col("vel_r_min_kmps")
-        dfcellfactors = dfmodelcells.select("modelgridindex", factor=pl.col("volume") / deltav, cellweight=deltav)
+        dfcellfactors = modeldata.select("modelgridindex", factor=pl.col("volume") / deltav, cellweight=deltav)
         cellweightname = "velocity width of the shell"
-    elif "volume" in dfmodelcells.columns:
-        dfcellfactors = dfmodelcells.select("modelgridindex", factor=pl.lit(1.0), cellweight=pl.col("volume"))
+    elif "volume" in modeldata.columns:
+        dfcellfactors = modeldata.select("modelgridindex", factor=pl.lit(1.0), cellweight=pl.col("volume"))
         cellweightname = "cell volume"
     else:
         dfcellfactors = pl.DataFrame({"modelgridindex": dfxofmgi["modelgridindex"], "factor": 1.0, "cellweight": 1.0})
@@ -2223,7 +2222,7 @@ def get_zero_start_query(xvariable: str, estimators: pl.LazyFrame, args: argpars
     """
     if getattr(args, "logscalex", False) or xvariable not in {"velocity", "beta"}:
         return None
-    # the edges of the inner cells of a 3D grid have rounding errors, e.g. a vel_r_min of 327 cm/s in place of 0
+    # the edges of the inner cells of a 2D or a 3D grid can have rounding errors, e.g. a vel_r_min of 327 cm/s
     isinnercell = pl.col("vel_r_min") <= INNERCELL_EDGE_TOLERANCE * pl.col("vel_r_max")
     return estimators.filter(isinnercell).select(pl.col("xvalue_binned").max())
 
