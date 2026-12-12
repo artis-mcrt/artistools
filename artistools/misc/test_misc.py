@@ -995,6 +995,10 @@ def test_get_file_metadata(tmp_path: Path) -> None:
     (tmp_path / "zerorv.txt.meta.yml").write_text("a_v: 1.0\nr_v: 0\n")
     assert at.misc.get_file_metadata(tmp_path / "zerorv.txt") == {"a_v": 1.0}
 
+    # an a_v of zero gave an r_v of zero, and the extinction law then gave a flux of NaN
+    (tmp_path / "zeroav.txt.meta.yml").write_text("a_v: 0\ne_bminusv: 0.3\n")
+    assert "r_v" not in at.misc.get_file_metadata(tmp_path / "zeroav.txt")
+
     # no metadata file present -> empty dict
     (tmp_path / "nometa.txt").write_text("data")
     assert at.misc.get_file_metadata(tmp_path / "nometa.txt") == {}

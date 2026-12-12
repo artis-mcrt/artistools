@@ -477,12 +477,12 @@ def normalise_whitespace(
         )
 
 
-def get_comment_column_names(filepath: Path, comment_prefix: str) -> list[str] | None:
+def get_comment_column_names(filepath: Path, comment_prefix: str, separator: str | None = None) -> list[str] | None:
     """Return the column names in the comment lines at the start of a file, or None if the first line is no comment.
 
     The first comment line gives the names. A file can start with a different comment, e.g. a citation. Thus, when the
-    first line has a different count of words from the data, the next comment line with that count gives them. A line
-    of units can follow the names, and it has the same count.
+    first line has a different count of names from the data, the next comment line with that count gives them. A line
+    of units can follow the names, and it has the same count. A separator of None separates the columns at whitespace.
     """
     leadingcomments: list[list[str]] = []
     datacolumncount: int | None = None
@@ -491,9 +491,10 @@ def get_comment_column_names(filepath: Path, comment_prefix: str) -> list[str] |
         for line in fin:
             text = line.strip()
             if text.startswith(comment_prefix):
-                leadingcomments.append(text.removeprefix(comment_prefix).split())
+                names = text.removeprefix(comment_prefix).split(separator)
+                leadingcomments.append([name.strip() for name in names])
             elif text:
-                datacolumncount = len(text.split(comment_prefix, 1)[0].split())
+                datacolumncount = len(text.split(comment_prefix, 1)[0].split(separator))
                 break
             elif not leadingcomments:
                 return None
@@ -796,7 +797,8 @@ def get_file_metadata_cached(metafile: Path, metatext: str | None) -> dict[str, 
             )
             del metadata["r_v"]
         if "a_v" in metadata and "e_bminusv" in metadata and "r_v" not in metadata:
-            if metadata["e_bminusv"] != 0:
+            # an a_v of 0 is no extinction, and R_V would be 0. With no r_v, the data gets no correction
+            if metadata["a_v"] != 0 and metadata["e_bminusv"] != 0:
                 metadata["r_v"] = metadata["a_v"] / metadata["e_bminusv"]
             elif metadata["a_v"] != 0:
                 print_warning(

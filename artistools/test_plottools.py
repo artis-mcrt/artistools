@@ -512,8 +512,9 @@ def test_set_legend_gives_the_legend_room_clear_of_the_data(yscale: str) -> None
 def test_set_legend_room_does_not_depend_on_the_count_of_draws() -> None:
     """The room starts from the y limits of the code at each draw, thus each draw gives the same top.
 
-    A panel of ratios sets the limits 0 and 1. The first move showed a ratio above 1, and the next draw moved the top
-    again. A window and a save draw a different number of times. A zoom gives new limits of the code.
+    A panel of ratios sets the limits 0 and 1. The first move shows a ratio above 1 under the legend, thus the same
+    draw must move the top again. A window and a save draw a different number of times. A zoom gives new limits of the
+    code.
     """
     fig = mplfig.Figure(figsize=(5.0, 3.5))
     canvas = FigureCanvasAgg(fig)
@@ -526,7 +527,12 @@ def test_set_legend_room_does_not_depend_on_the_count_of_draws() -> None:
 
     canvas.draw()
     firsttop = ax.get_ylim()[1]
-    assert firsttop > 1.0, "the legend needs room above the data"
+    legend = ax.get_legend()
+    assert legend is not None
+    frame = at.plottools.get_legend_frame(legend, canvas.get_renderer())
+    assert ax.transAxes.inverted().transform(ax.transData.transform((10.0, 1.1)))[1] < frame.y0, (
+        "the legend must be clear of the ratio that the limits of the code cut off"
+    )
     for _ in range(3):
         canvas.draw()
         assert np.isclose(ax.get_ylim()[1], firsttop, rtol=1e-12, atol=0.0)
@@ -534,6 +540,14 @@ def test_set_legend_room_does_not_depend_on_the_count_of_draws() -> None:
     ax.set_ylim(0.0, 3.0)
     canvas.draw()
     assert np.allclose(ax.get_ylim(), (0.0, 3.0), rtol=1e-12, atol=0.0)
+
+    # no small count of moves clears the legend of a curve that rises far above a zoom, thus the zoom must not widen
+    # with each move
+    ax.plot(xvalues, (xvalues / 9.0) ** 40, label="steep")
+    ax.set_ylim(0.0, 1.0)
+    canvas.draw()
+    onemove = 1.0 / (frame.y0 - 0.05)
+    assert 1.0 < ax.get_ylim()[1] < onemove
 
 
 def test_set_legend_room_leaves_out_full_width_spans() -> None:

@@ -729,6 +729,9 @@ def get_fitted_legend_columns(ax: mplax.Axes, legendkwargs: dict[str, t.Any]) ->
 # the space between the data and a legend, in units of the font size of the legend
 LEGEND_GAP_FONTSIZES: t.Final = 0.5
 
+# the maximum count of the moves of one limit in one draw, see LegendRoom
+MAX_LEGEND_MOVES: t.Final = 3
+
 
 class LegendRoom(mplartist.Artist):
     """An artist that draws nothing and gives each legend of set_legend room clear of the data.
@@ -737,10 +740,14 @@ class LegendRoom(mplartist.Artist):
     the start of each draw, after the code gave the axes its data and its limits, and before the axes draw. A save,
     a window, and a viewer all draw the figure, thus the rule applies to each of them.
 
-    Each draw starts from the y limits that the code gave, and not from the limits of the last move. A move can show
-    data that the limits of the code cut off, e.g. a ratio above 1. The next draw then moved the limit again. Thus
-    the limit depended on the count of draws. A limit that differs from the last move, e.g. after a zoom in a window,
-    is the new limit of the code.
+    Each draw starts from the y limits that the code gave, and not from the limits of the last move. Thus the result
+    does not depend on the count of draws. A limit that differs from the last move, e.g. after a zoom in a window, is
+    the new limit of the code.
+
+    A move can show data that the limits of the code cut off, e.g. a ratio above 1. The legend can cover this data,
+    thus the draw moves the limit again, up to MAX_LEGEND_MOVES times. A curve that goes far above the limits of a zoom
+    stays under the legend after each move. The draw then makes only the first move, which keeps the limits nearest to
+    the zoom.
     """
 
     def __init__(self) -> None:
@@ -759,8 +766,16 @@ class LegendRoom(mplartist.Artist):
             if ax.get_ylim() == movedlimits:
                 ax.set_ylim(codelimits, auto=None)
         startlimits = {ax: ax.get_ylim() for ax, _ in self.rooms}
-        for _, make_room in self.rooms:
-            make_room(renderer)
+        for ax, make_room in self.rooms:
+            limits = ax.get_ylim()
+            for _ in range(MAX_LEGEND_MOVES + 1):
+                limitsbeforemove = ax.get_ylim()
+                make_room(renderer)
+                if ax.get_ylim() == limitsbeforemove:
+                    break
+            else:
+                ax.set_ylim(limits, auto=None)
+                make_room(renderer)
         self.movedlimits = {
             ax: (limits, ax.get_ylim()) for ax, limits in startlimits.items() if ax.get_ylim() != limits
         }
@@ -871,11 +886,13 @@ def make_room_for_legend(
         return
     # a point is 1/72 inch
     gap = LEGEND_GAP_FONTSIZES * legend.prop.get_size_in_points() / 72.0 * fig.dpi / ax.bbox.height
+    # a move puts the data at the gap. Without a tolerance, a rounding error there looks like a new overlap
+    overlapgap = gap - 1e-6
 
     def get_overlap() -> "tuple[mpltransforms.Bbox, tuple[float, float] | None]":
         frame = get_legend_frame(legend, renderer)
         yrange = get_data_fraction_range(ax, frame.x0, frame.x1)
-        overlaps = yrange is not None and yrange[1] > frame.y0 - gap and yrange[0] < frame.y1 + gap
+        overlaps = yrange is not None and yrange[1] > frame.y0 - overlapgap and yrange[0] < frame.y1 + overlapgap
         return frame, yrange if overlaps else None
 
     frame, yrange = get_overlap()
