@@ -50,8 +50,19 @@ def texifyterm(strterm: str) -> str:
     return strtermtex.replace("$$", "")
 
 
-# a configuration and a term with no underscore between them, e.g. "1s2s1Se[0]" or "4s21Se[0]"
-JOINED_CONFIGURATION_AND_TERM: t.Final = re.compile(r"(\d+[a-z]\S*)(\d[A-Z][eo]?(?:\[[^\]]+\])?)")
+# a configuration and a term with no underscore between them, e.g. "1s2s1Se[0]", "4s21Se[0]", or "3d3(2D)1Pbo[1]"
+JOINED_CONFIGURATION_AND_TERM: t.Final = re.compile(r"(\d+[a-z]\S*)(\d[A-Z][a-z]?[eo]?(?:\[[^\]]+\])?)")
+
+
+def split_configuration_and_term(levelname: str) -> tuple[str, str]:
+    """Return the configuration and the term of a level name, e.g. "3s2_13w" and "2W" for "3s2_13w2W".
+
+    The configuration is empty for a name in an unknown format.
+    """
+    configuration, separator, term = levelname.strip().rpartition("_")
+    if joinedname := JOINED_CONFIGURATION_AND_TERM.fullmatch(term):
+        return f"{configuration}{separator}{joinedname[1]}", joinedname[2]
+    return configuration, term
 
 
 def texifyconfiguration(levelname: str) -> str:
@@ -60,15 +71,12 @@ def texifyconfiguration(levelname: str) -> str:
     A name in a different format, e.g. "5s2 1S,enpercm=0.0,j=0.0", stays as plain text. Its digits have no known
     meaning, and a superscript for each number gave text that matplotlib cannot draw.
     """
-    levelname = levelname.strip()
-    front, separator, lastpart = levelname.rpartition("_")
-    if joinedname := JOINED_CONFIGURATION_AND_TERM.fullmatch(lastpart):
-        levelname = f"{front}{separator}{joinedname[1]}_{joinedname[2]}"
-    elif not separator:
-        return levelname.replace("$", r"\$")
+    configuration, strterm = split_configuration_and_term(levelname)
+    if not configuration:
+        return levelname.strip().replace("$", r"\$")
 
     # the underscore gets confused with LaTeX subscript operator, so switch it to the hash symbol
-    strout = "#".join(levelname.split("_")[:-1]) + "#"
+    strout = configuration.replace("_", "#") + "#"
     for strorbitalocc in re.findall(r"[0-9][a-z][0-9]?[#(]", strout):
         n, lchar, occ = re.split(r"([a-z])", strorbitalocc)
         lastchar = "(" if occ.endswith("(") else "#"
@@ -79,7 +87,6 @@ def texifyconfiguration(levelname: str) -> str:
     for parentterm in re.findall(r"\([0-9][A-Z][^)]?\)", strout):
         parentermtex = f"({texifyterm(parentterm.strip('()'))})"
         strout = strout.replace(parentterm, parentermtex)
-    strterm = levelname.split("_")[-1]
     strout += " " + texifyterm(strterm)
 
     return strout.replace("#", "").replace("$$", "")

@@ -530,15 +530,27 @@ def test_nltepops_superlevel_takes_the_nlevelsmax_of_compositiondata(tmp_path: P
 
 @pytest.mark.parametrize(
     ("configlist", "expected_marked"),
-    [(["", ""], [False, False]), (["a5D", "a5D"], [False, False]), (["3d6_5D", "3d6_3P"], [False, True])],
+    [
+        (["", ""], [False, False]),
+        (["a5D", "a5D"], [False, False]),
+        (["3d6_5D", "3d6_3P"], [False, True]),
+        # names with no underscore between the configuration and the term, e.g. of S IV and Ca II
+        (["3s2_13w2W", "3s2_14w2W"], [False, False]),
+        (["3p6_3d2De[3/2]", "3p6_3d2De[5/2]"], [False, True]),
+    ],
 )
-def test_config_labels_of_names_with_no_term(configlist: list[str], expected_marked: list[bool]) -> None:
+def test_config_labels_mark_a_repeated_configuration(configlist: list[str], expected_marked: list[bool]) -> None:
     """A blank level name or a name with no underscore has no term, thus it never takes the mark of a repeat.
 
-    The labels split each name at the underscore, thus two such names in sequence gave an IndexError.
+    The labels split each name at the underscore, thus two such names in sequence gave an IndexError. The part after
+    the underscore can also hold the last orbital. Its label then had a double superscript, and the save stopped.
     """
+    from matplotlib.mathtext import MathTextParser
+
     labels = at.nltepops.plotnltepops.get_config_labels(configlist)
     assert [label.startswith('" ') for label in labels] == expected_marked
+    for label in labels:
+        MathTextParser("agg").parse(label)
 
 
 @pytest.mark.parametrize(
@@ -549,6 +561,8 @@ def test_config_labels_of_names_with_no_term(configlist: list[str], expected_mar
         ("1s2s1Se[0]", r"1s2s $^{1}$S$_{0}$"),
         ("4s21Se[0]", r"4s$^{2}$ $^{1}$S$_{0}$"),
         ("3s2_19w2W", r"3s$^{2}$19w $^{2}$W"),
+        # the term of a level of Cr V has the letter b
+        ("3p5_3d3(2D)1Pbo[1]", r"3p$^{5}$3d$^{3}$($^{2}$D) $^{1}$P$^{\rm o}_{1}$"),
         # names of other data sets than CMFGEN, e.g. of Sr II, La III, and Yb III
         ("4p6.5s 2S,enpercm=0.0,j=0.5", "4p6.5s 2S,enpercm=0.0,j=0.5"),
         ("1,even,{  5p- 2  5p+ 4  5d- 1 }", "1,even,{  5p- 2  5p+ 4  5d- 1 }"),

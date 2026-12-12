@@ -65,6 +65,7 @@ from artistools.misc import time_days_range_arg
 from artistools.misc import TIME_UNIT_HELP
 from artistools.nltepops.core import add_lte_pops
 from artistools.nltepops.core import read_nltepops
+from artistools.nltepops.core import split_configuration_and_term
 from artistools.nltepops.core import texifyconfiguration
 from artistools.nltepops.core import texifyterm
 from artistools.plottools import addarg_cellvelocity
@@ -273,9 +274,8 @@ def get_config_labels(configlist: Sequence[str]) -> list[str]:
     configtexlist: list[str] = []
     prevconfiguration = ""
     for config in configlist:
-        # a level name is the configuration, an underscore, and the term. A blank name or a name with no
-        # underscore gives an empty configuration, thus such a name never shows a mark
-        configuration, _, term = config.rpartition("_")
+        # a blank name or a name in an unknown format gives an empty configuration, thus it never shows a mark
+        configuration, term = split_configuration_and_term(config)
         if configuration and configuration == prevconfiguration:
             configtexlist.append('" ' + texifyterm(term))
         else:
