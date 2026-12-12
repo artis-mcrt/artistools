@@ -162,9 +162,9 @@ def test_interactive_continuous_range_keeps_its_bounds(
     assert interactive.get_timedays_token(viewer, viewer.values) == "4.89898-5.218358"
     # one limit alone keeps its value
     viewer = make_viewer(
-        "spectra", [str(modelpath_classic_3d), "--timemin", "6.2", "--notimeclamp", "--plotinvalidpart"]
+        "spectra", [str(modelpath_classic_3d), "--timemax", "3.16", "--notimeclamp", "--plotinvalidpart"]
     )
-    assert np.isclose(viewer.values.centre - viewer.values.width / 2.0, 6.2)
+    assert np.isclose(viewer.values.centre + viewer.values.width / 2.0, 3.16)
 
 
 def test_interactive_continuous_width_is_never_zero(
