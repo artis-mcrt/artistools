@@ -1900,6 +1900,26 @@ def test_plotspherical_gif(tmp_path: Path) -> None:
         assert getattr(gif, "n_frames", 1) == 3
 
 
+def test_plotspherical_gif_takes_the_frames_of_timestep() -> None:
+    """--makegif ignored --timestep, and a gif with no timestep in its time range wrote no file and gave no error."""
+    import argparse
+
+    def get_frame_labels(**kwargs: str | float | None) -> list[str]:
+        args = argparse.Namespace(**{
+            "modelpath": modelpath,
+            "makegif": True,
+            "timestep": None,
+            "timemin": None,
+            "timemax": None,
+            **kwargs,
+        })
+        return [label for _, _, label in at.packets.plotspherical.get_requested_time_ranges(args)]
+
+    assert get_frame_labels(timestep="24,25") == ["timestep 24", "timestep 25"]
+    with pytest.raises(SystemExit):
+        get_frame_labels(timemin=250.1, timemax=250.2)
+
+
 def test_plotspherical_frames_of_short_timesteps_get_separate_paths(tmp_path: Path) -> None:
     """Two short timesteps can have the same times to two decimals, and one frame then replaced the other."""
     import argparse
