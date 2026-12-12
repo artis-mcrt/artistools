@@ -17,7 +17,6 @@ from collections.abc import Sequence
 from pathlib import Path
 from unittest import mock
 
-import matplotlib as mpl
 import matplotlib.figure as mplfig
 import numpy as np
 import pytest
@@ -39,11 +38,6 @@ if t.TYPE_CHECKING:
 
 modelpath = at.get_path("testdata") / "testmodel"
 modelpath_classic_3d = at.get_path("testdata") / "test-classicmode_3d"
-
-
-# tests of this module make a QCoreApplication, which stays in the process. pyplot then selected its Qt backend in a
-# later test, and a widget with no QApplication stops the process
-mpl.use("agg")
 
 
 def wait_until(app: "QtCore.QCoreApplication", is_done: Callable[[], bool]) -> None:
