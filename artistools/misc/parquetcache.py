@@ -112,7 +112,7 @@ def write_is_in_progress(path: Path) -> bool:
     """Return True if a process holds the write lock of a temporary file or of a parts folder.
 
     A platform without flock gives False. A parts folder of an artistools version before 2026-12 has no lock file, thus
-    it also gives False.
+    it also gives False. A file that the user cannot open gives True, because the write of a different user can run.
     """
     try:
         import fcntl
@@ -120,6 +120,9 @@ def write_is_in_progress(path: Path) -> bool:
         return False
     try:
         fd = os.open(path / PARTS_FOLDER_LOCK_NAME if path.is_dir() else path, os.O_RDONLY)
+    except PermissionError:
+        # only the owner can open a parts folder, thus only the owner can delete a leftover one
+        return True
     except OSError:
         return False
     try:

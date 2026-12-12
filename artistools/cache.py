@@ -10,6 +10,7 @@ keeps it unless the user gives --include-only-copies.
 """
 
 import argparse
+import contextlib
 import os
 import re
 import shutil
@@ -111,10 +112,15 @@ def find_cache_files(modelfolder: Path) -> tuple[list[Path], list[Path], list[Pa
 
 
 def get_size_bytes(path: Path) -> int:
-    """Return the size of a file, or the total size of the files in a folder."""
-    if path.is_dir():
-        return sum(child.stat().st_size for child in path.rglob("*") if child.is_file())
-    return path.stat().st_size
+    """Return the size of a file, or the total size of the files in a folder.
+
+    A conversion that runs deletes its temporary files, thus a file that is gone counts as zero bytes.
+    """
+    sizebytes = 0
+    for filepath in path.rglob("*") if path.is_dir() else [path]:
+        with contextlib.suppress(FileNotFoundError):
+            sizebytes += filepath.stat().st_size if filepath.is_file() else 0
+    return sizebytes
 
 
 def get_cache_table(modelfolder: Path) -> pl.DataFrame:
@@ -325,8 +331,8 @@ def delete_caches(modelfolder: Path, force: bool, include_only_copies: bool) -> 
     caches, leftovers, inprogress = find_cache_files(modelfolder)
     if inprogress:
         print_warning(
-            f"A conversion runs now and writes {len(inprogress)} temporary files, e.g. {inprogress[0]}. artistools does"
-            " not delete them"
+            f"{len(inprogress)} temporary files belong to a conversion that runs now or to a different user, e.g."
+            f" {inprogress[0]}. artistools does not delete them"
         )
     onlycopies = get_only_copies(modelfolder, caches)
     for cachepath, reason in onlycopies.items():
