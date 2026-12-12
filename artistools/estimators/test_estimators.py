@@ -3060,6 +3060,24 @@ def test_scan_estimators_finds_the_classic_format_with_no_flag() -> None:
     )
 
 
+def test_remote_estimator_source_applies_the_row_limit_before_the_filter() -> None:
+    """Polars gives the row limit of head().filter() to the IO source as n_rows, which applies before the predicate.
+
+    The reader on the host applied the filter first, and it then gave the first rows that the filter kept. On a local
+    path, the reader on the host runs in this process.
+    """
+    from artistools.estimators.core import scan_remote_estimators
+
+    dfremote = scan_remote_estimators(modelpath, None, [40, 41], classicartis=False, join_modeldata=False)
+    dflocal = at.estimators.scan_estimators(modelpath, timestep=[40, 41])
+    # the first row is of timestep 40, thus the filter of head(1) keeps no row
+    islater = pl.col("timestep") == 41
+    assert dfremote.head(1).filter(islater).collect().is_empty()
+    pltest.assert_frame_equal(
+        dfremote.filter(islater).head(1).collect(), dflocal.filter(islater).head(1).collect(), abs_tol=0.0
+    )
+
+
 def test_makegif_opens_the_gif_and_no_frame(tmp_path: Path) -> None:
     """--open must open the product of the command and not each frame that the product holds.
 
