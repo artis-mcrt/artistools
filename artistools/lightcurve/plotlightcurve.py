@@ -2359,6 +2359,8 @@ def get_refused_options(args: argparse.Namespace) -> list[RefusedOption]:
     refused: list[RefusedOption] = []
     isobserver = args.plotvspecpol is not None
     otherplotflag = get_other_plot_flag(args)
+    # resolve_plot_args sets args.gamma for the old spelling, and the message names the option that the user gave
+    gammaoption = "--escape-type TYPE_GAMMA" if args.escape_type == "TYPE_GAMMA" else "--gamma"
     # the comoving frame energy of the packets gives a luminosity, which has no magnitude. The virtual packets hold
     # the energy of their observer in the rest frame only
     if args.plotcmf and args.magnitude:
@@ -2396,7 +2398,7 @@ def get_refused_options(args: argparse.Namespace) -> list[RefusedOption]:
             RefusedOption(
                 "--gamma",
                 "ARTIS makes the virtual packets from the r-packets, thus an observer has no gamma-ray light curve",
-                "Remove --plotvspecpol or --gamma",
+                f"Remove --plotvspecpol or {gammaoption}",
             )
         )
     if otherplotflag is not None:
@@ -2410,14 +2412,14 @@ def get_refused_options(args: argparse.Namespace) -> list[RefusedOption]:
             if isgiven
         )
         refused.extend(
-            RefusedOption(flag, f"{flag} has no effect on the plot of {otherplotflag}", f"Remove {flag}")
-            for flag, isgiven in (
+            RefusedOption(flag, f"{option} has no effect on the plot of {otherplotflag}", f"Remove {option}")
+            for flag, option, isgiven in (
                 # these plots read the light curves and the spectra of the R-packets in the rest frame
-                ("--gamma", args.gamma),
-                ("--plotcmf", args.plotcmf),
-                ("--title", args.title),
+                ("--gamma", gammaoption, args.gamma),
+                ("--plotcmf", "--plotcmf", args.plotcmf),
+                ("--title", "--title", args.title),
             )
-            if isgiven and all(option.flag != flag for option in refused)
+            if isgiven and all(other.flag != flag for other in refused)
         )
     elif args.use_pellet_decay_time and not isobserver and not (args.frompackets or args.topnucs):
         refused.append(

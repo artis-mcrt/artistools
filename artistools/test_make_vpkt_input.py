@@ -165,6 +165,20 @@ def test_make_vpkt_input_value_of_the_command_line_sets_its_flag(
     assert {attr for attr in flagattrs if getattr(newconfig, attr)} == {flagattr}
 
 
+@pytest.mark.parametrize("option", ["vspec-tmin", "vgrid-tmin"])
+def test_make_vpkt_input_value_after_the_end_of_its_range_gives_a_message(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], option: str
+) -> None:
+    """A start after the end of the default range sets the flag, and the command then stops and writes no file."""
+    outfile = tmp_path / "vpkt.txt"
+    with pytest.raises(SystemExit):
+        at.make_vpkt_input.main(argsraw=[f"-{option}", "2", "-o", str(outfile), "--non-interactive"])
+    stderr = capsys.readouterr().err
+    assert f"--{option}" in stderr
+    assert f"--{option.replace('tmin', 'tmax')}" in stderr
+    assert not outfile.exists()
+
+
 def test_make_vpkt_input_interactive_edit() -> None:
     """An empty reply keeps the current value, and an invalid reply is asked again."""
     replies = iter([

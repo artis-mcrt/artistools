@@ -137,7 +137,7 @@ def fatal_config_error(config: VpktConfig) -> str | None:
     if config.override_tminmax and not config.vspec_tmin_in_days < config.vspec_tmax_in_days:
         return (
             f"The time window [{fmtnum(config.vspec_tmin_in_days)}, {fmtnum(config.vspec_tmax_in_days)}] d is empty."
-            " The start must be before the end"
+            " The start (--vspec-tmin) must be before the end (--vspec-tmax)"
         )
 
     # ARTIS reads the ranges of the velocity grid map only when the map is on
@@ -159,7 +159,8 @@ def fatal_config_error(config: VpktConfig) -> str | None:
         if not config.tmin_vgrid_in_days < config.tmax_vgrid_in_days:
             return (
                 f"The velocity grid map time range [{fmtnum(config.tmin_vgrid_in_days)},"
-                f" {fmtnum(config.tmax_vgrid_in_days)}] d is empty. The start must be before the end"
+                f" {fmtnum(config.tmax_vgrid_in_days)}] d is empty. The start (--vgrid-tmin) must be before the end"
+                " (--vgrid-tmax)"
             )
         if not config.vgrid_lambda_ranges:
             return "The velocity grid map needs at least one wavelength range"
@@ -461,6 +462,9 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
             config = edit_config_interactively(config)
         else:
             print("stdin is not a terminal, so keeping the settings above without prompting")
+
+    if fatalerror := fatal_config_error(config):
+        exit_with_error(fatalerror, f"Correct the settings. The command did not write {outputfile}")
 
     outputfile.write_text(format_vpkt_input(config), encoding="utf-8")
     print_saved(outputfile)

@@ -319,6 +319,7 @@ def test_band_magnitude_of_a_filter_with_uneven_steps_takes_each_spectrum_bin(ba
         modelpath, [bandname], timemin=times[40] - 0.01, timemax=times[49] + 0.01
     )[bandname]
     # the trapezoidal rule on the two grids of the product of two linear functions has an error of up to 0.011 mag
+    # at these times, and of up to 0.018 mag at all the times of the model
     assert np.allclose([magnitude for _, magnitude in bandpoints], expected, rtol=0.0, atol=0.02)
 
 
@@ -3628,6 +3629,7 @@ def test_options_that_change_nothing_give_a_warning(capsys: pytest.CaptureFixtur
     ("options", "refusedflag"),
     [
         (["--filter", "bol", "--gamma"], "--gamma"),
+        (["--filter", "B", "-escape_type", "TYPE_GAMMA"], "--escape-type TYPE_GAMMA"),
         (["--filter", "B", "--plotcmf"], "--plotcmf"),
         (["--colour-evolution", "B-V", "--title", "My title"], "--title"),
         (["--plot-hesma-model", "model.dat"], "--plot-hesma-model"),
