@@ -282,7 +282,10 @@ def print_species_masses(dfmodel: pl.LazyFrame, args: argparse.Namespace, mass_m
     # ARTIS does not decay the free neutrons and keeps no abundance of them, thus this table leaves them out
     abundcolumns = [
         column
-        for column in dfmodel.select(cs.starts_with("X_") - cs.by_name("X_Fegroup")).collect_schema().names()
+        for column in dfmodel
+        .select(cs.starts_with("X_") - cs.by_name("X_Fegroup", require_all=False))
+        .collect_schema()
+        .names()
         if get_atomic_number(column) != 0
     ]
 
@@ -341,7 +344,12 @@ def print_species_masses(dfmodel: pl.LazyFrame, args: argparse.Namespace, mass_m
             "of M_tot_rho, but can be < 100% if stable isotopes not tracked)",
         )
 
-    mass_msun_fegroup = dfmodel.select(pl.col("X_Fegroup").dot(pl.col("mass_g"))).collect().item() / Msun_to_g
+    # sn3d reads a model.txt with no column X_Fegroup, and it then gives 0 to the Fe-group mass fraction of each cell
+    mass_msun_fegroup = (
+        dfmodel.select(pl.col("X_Fegroup").dot(pl.col("mass_g"))).collect().item() / Msun_to_g
+        if "X_Fegroup" in dfmodel.collect_schema().names()
+        else 0.0
+    )
     print_product(
         args,
         f"  {'M_Fegroup':19s} {mass_msun_fegroup:7.5f} MSun"
@@ -350,14 +358,14 @@ def print_species_masses(dfmodel: pl.LazyFrame, args: argparse.Namespace, mass_m
 
     print_product(
         args,
-        f"  {'M_lanthanide_isosum':19s} {mass_msun_lanthanides:7.5f} MSun"
-        f" ({mass_msun_lanthanides / mass_msun_rho * 100:6.2f}% of M_tot_rho)",
+        f"  {'M_lanthanides':19s} {mass_msun_lanthanides:7.5f} MSun"
+        f" ({mass_msun_lanthanides / mass_msun_rho * 100:6.2f}% of M_tot_rho, sum of the elements La to Lu)",
     )
 
     print_product(
         args,
-        f"  {'M_actinide_isosum':19s} {mass_msun_actinides:7.5f} MSun"
-        f" ({mass_msun_actinides / mass_msun_rho * 100:6.2f}% of M_tot_rho)",
+        f"  {'M_actinides':19s} {mass_msun_actinides:7.5f} MSun"
+        f" ({mass_msun_actinides / mass_msun_rho * 100:6.2f}% of M_tot_rho, sum of the elements Ac to Lr)",
     )
 
     def sortkey(tup_species_mass_g: tuple[str, float]) -> tuple[int, int, str] | tuple[float, str]:
