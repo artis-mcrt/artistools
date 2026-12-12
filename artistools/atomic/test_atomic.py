@@ -30,10 +30,51 @@ def test_get_levels() -> None:
     assert math.isclose(fe2_levels.item(0, "energy_ev"), 0.0, abs_tol=1e-6)
     assert math.isclose(fe2_levels.item(2822, "energy_ev"), 23.048643, abs_tol=1e-6)
 
-    # a level name holds no space. An earlier reader cut the name at the fifth field, thus the name kept
-    # the comment of artisatomic that follows the name
+    # the data of Nahar follow the padded name in this file, and they are not a part of the name
     assert fe2_levels.item(0, "levelname") == "3d6(5D)4s_a6De[9/2]"
     assert all(" " not in levelname for levelname in fe2_levels["levelname"])
+
+
+@pytest.mark.parametrize(
+    ("leveltext", "levelname"),
+    [
+        (" 3d6_4s2_a5De[4]            Nahar: 5De index 1 'Eqv st (0S ) 0s  a5D '", "3d6_4s2_a5De[4]"),
+        # a name with two inner spaces in a padded field
+        (" 2s22p3 (4So) 5g  z3Go      ", "2s22p3 (4So) 5g  z3Go"),
+        (" 4p6.5s 2S,enpercm=0.0,j=0.5", "4p6.5s 2S,enpercm=0.0,j=0.5"),
+        (" 1,even,{  4f- 6  4f+ 8 }", "1,even,{  4f- 6  4f+ 8 }"),
+        # a level of the Nahar data alone leaves the field of the name blank
+        ("                            Nahar: 7Se index 1 '3d64s  (6D ) 4d  a7S '", ""),
+        (" ", ""),
+        ("", ""),
+    ],
+)
+def test_parse_adata_keeps_each_word_of_a_level_name(leveltext: str, levelname: str) -> None:
+    """The reader kept the first word alone, thus the 1110 levels of Sr I shared 346 names."""
+    import io
+
+    from artistools.atomic.core import parse_adata
+
+    ((_, _, _, _, dflevels),) = parse_adata(io.StringIO(f"26 1 1 7.9\n    1  0.0    9.000  448{leveltext}\n"), {}, None)
+    assert dflevels["levelname"].to_list() == [levelname]
+
+
+@pytest.mark.parametrize("ionlist", [None, [(26, 2)]])
+def test_parse_adata_skips_comments_between_levels(ionlist: list[tuple[int, int]] | None) -> None:
+    """ARTIS skips an empty line and a comment line between two levels. The reader stopped, or lost the next ion."""
+    import io
+
+    from artistools.atomic.core import parse_adata
+
+    text = "\n".join(
+        f"26 {ion_stage} 2 7.9\n# a comment\n1 0.0 9.0 1 ground\n\n  # a comment\n2 1.5 7.0 1 first"
+        for ion_stage in (1, 2)
+    )
+    ions = {
+        (Z, ion_stage): dflevels["levelname"].to_list()
+        for Z, ion_stage, _, _, dflevels in parse_adata(io.StringIO(text), {}, ionlist)
+    }
+    assert ions == {ion: ["ground", "first"] for ion in ionlist or [(26, 1), (26, 2)]}
 
 
 def test_read_transitiondata_xz_high_preset(tmp_path: Path) -> None:
