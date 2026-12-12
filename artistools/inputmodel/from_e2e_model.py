@@ -48,7 +48,6 @@ from artistools.misc import addarg_output
 from artistools.misc import confirm_overwrite
 from artistools.misc import exit_with_error
 from artistools.misc import parse_cli_args
-from artistools.misc import positive_float_arg
 from artistools.misc import print_warning
 
 t_model_init_s = 0.1 * day_to_s  # snapshot time is fixed by the npz files
@@ -1705,7 +1704,7 @@ def addargs(parser: argparse.ArgumentParser) -> None:
 
     parser.add_argument(
         "-interpolrescale",
-        type=positive_float_arg,
+        type=float,
         default=None,
         help=(
             "Scale so that dynamical ejecta mass matches 2D dynamical ejecta again."
@@ -1804,8 +1803,8 @@ def resolve_grid_arguments(args: argparse.Namespace) -> None:
         raise ValueError(msg)
 
 
-def stop_at_options_with_no_effect(args: argparse.Namespace) -> None:
-    """Stop for an option that the other options make inactive.
+def stop_at_unusable_options(args: argparse.Namespace) -> None:
+    """Stop for an option that the other options make inactive, and for a mass of --interpolrescale that is not above 0.
 
     Such an option gives a model that is different from the requested model. map_to_artis applies the options of
     --replacedyn to a cartesian3d grid only. It reads --replacethr, --globaldynscale, and --localdynscale only if it
@@ -1849,13 +1848,19 @@ def stop_at_options_with_no_effect(args: argparse.Namespace) -> None:
     ):
         if isgiven and not hasaneffect:
             exit_with_error(f"{flag} has an effect only with {requirement}", f"Remove {flag}, or change the options")
+    # an argparse type does not examine the number of a Python keyword, and a mass of 0 removes the dynamical ejecta
+    if args.interpolrescale is not None and not 0.0 < args.interpolrescale < math.inf:
+        exit_with_error(
+            f"--interpolrescale needs a finite mass above 0 Msun, and not {args.interpolrescale}",
+            "Give the mass of the 2D dynamical ejecta in Msun",
+        )
 
 
 def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None = None, **kwargs: t.Any) -> None:
     """Prepare data for an ARTIS kilonova calculation from end-to-end hydro models."""
     args = parse_cli_args(addargs, __doc__, args, argsraw, kwargs)
     resolve_grid_arguments(args)
-    stop_at_options_with_no_effect(args)
+    stop_at_unusable_options(args)
     for line in get_cell_width_lines(args.coordinates, args.ncoordgrid, float(args.vmax_on_c), "c"):
         print(line)
 

@@ -3522,6 +3522,28 @@ def test_from_e2e_model_interpolation_with_a_donor_without_q_or_ye(
             np.testing.assert_allclose(dfmodel[col], value, rtol=1e-6)
 
 
+@pytest.mark.parametrize("mass_msun", [0.0, -0.01, math.nan])
+def test_from_e2e_model_interpolrescale_needs_a_mass_above_zero(
+    mass_msun: float, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A mass that is not above 0 stops the command, also when a script gives it as a number.
+
+    A mass of 0 removed the dynamical ejecta from the model, and a negative mass gave negative densities.
+    """
+    from artistools.inputmodel import from_e2e_model
+
+    with pytest.raises(SystemExit):
+        from_e2e_model.main(
+            argsraw=[],
+            npz="none.npz",
+            replacedyn="none",
+            coordinates="cartesian3d",
+            interpolate=True,
+            interpolrescale=mass_msun,
+        )
+    assert "--interpolrescale needs a finite mass above 0" in capsys.readouterr().err
+
+
 def test_dyn_mass_scaling_gives_the_mass_before_the_replacement() -> None:
     """The factor gives the model its mass before the replacement, and a factor of zero or less stops the command.
 
