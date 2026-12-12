@@ -73,6 +73,10 @@ ARTIS calculates the ionisation and the level populations of an element in one o
   recombination. The ionisation rate is the photoionisation and the collisional ionisation of the ground level, plus
   the non-thermal ionisation. The recombination rate is the radiative recombination at Te.
 
+The option `FORCE_SAHA_ION_BALANCE` selects the elements that keep the ionisation balance of the Saha equation, also in
+a cell out of LTE. For an element with NLTE levels, the NLTE solution then gives only the level populations inside each
+ion. The rates of ionisation and recombination do not set the ion fractions of such an element.
+
 A **superlevel** holds all the levels of an ion above its NLTE levels. The NLTE solution gives the population of the
 superlevel. Inside the superlevel, the level populations follow the Boltzmann distribution at Te. With
 `LTEPOP_EXCITATION_USE_TJ`, the Boltzmann distribution uses TJ in place of Te. The levels of an element with no NLTE
