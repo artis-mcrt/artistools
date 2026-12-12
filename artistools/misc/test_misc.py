@@ -800,6 +800,29 @@ def test_read_wsv_prefers_uncompressed_file(tmp_path: Path) -> None:
     pltest.assert_frame_equal(dfheader, pl.DataFrame({"freshA": [1], "freshB": [2]}))
 
 
+def test_read_wsv_takes_the_header_comment_after_a_citation(tmp_path: Path) -> None:
+    """A bolometric reference light curve can start with a citation, and its column names come in the next comment.
+
+    The first comment gave the names. A citation of 7 words gave a SchemaError for the 4 columns of the data.
+    """
+    filepath = tmp_path / "bol.txt"
+    filepath.write_text(
+        "# Waxman et al. (2018), MNRAS 481, 3423\n"
+        "#time_days luminosity_erg/s luminosity_errminus_erg/s luminosity_errplus_erg/s\n"
+        "0.5 7.82e41 9.6e40 2.9e40\n"
+    )
+    dfdata = at.misc.read_wsv(filepath, has_header=False, comment_prefix="#", header_from_comment=True)
+    assert dfdata.columns == ["time_days", "luminosity_erg/s", "luminosity_errminus_erg/s", "luminosity_errplus_erg/s"]
+
+    # a line of units after the names has the same count of words, and the names come first
+    filepath.write_text("# Waxman et al. (2018), MNRAS 481, 3423\n#time_days lum\n#days erg/s\n1 2\n")
+    assert at.misc.read_wsv(filepath, comment_prefix="#", header_from_comment=True).columns == ["time_days", "lum"]
+
+    # a first comment with the count of the columns gives the names, also when a later comment has the same count
+    filepath.write_text("#a b\n#c d\n1 2\n")
+    assert at.misc.read_wsv(filepath, comment_prefix="#", header_from_comment=True).columns == ["a", "b"]
+
+
 def test_read_wsv_all_null_inference_sample(tmp_path: Path) -> None:
     """A column whose first 10000 rows are all null tokens must still infer as numeric from the later rows."""
     filepath = tmp_path / "nullsample.txt"
@@ -962,6 +985,15 @@ def test_get_file_metadata(tmp_path: Path) -> None:
     (tmp_path / "ebv.txt").write_text("data")
     (tmp_path / "ebv.txt.meta.yml").write_text("a_v: 2.0\nr_v: 4.0\n")
     assert at.misc.get_file_metadata(tmp_path / "ebv.txt")["e_bminusv"] == pytest.approx(0.5)
+
+    # a source with no extinction gives no R_V. The division gave a ZeroDivisionError, also for a caller of the label
+    (tmp_path / "noext.txt").write_text("data")
+    (tmp_path / "noext.txt.meta.yml").write_text("label: no extinction\na_v: 0\ne_bminusv: 0\n")
+    assert "r_v" not in at.misc.get_file_metadata(tmp_path / "noext.txt")
+
+    # the extinction law divides by R_V, thus an r_v of zero gave a flux of infinity. An a_v alone gives no R_V
+    (tmp_path / "zerorv.txt.meta.yml").write_text("a_v: 1.0\nr_v: 0\n")
+    assert at.misc.get_file_metadata(tmp_path / "zerorv.txt") == {"a_v": 1.0}
 
     # no metadata file present -> empty dict
     (tmp_path / "nometa.txt").write_text("data")
@@ -2168,8 +2200,23 @@ def test_get_timestep_of_timedays(tmp_path: Path) -> None:
     assert at.get_timestep_of_timedays(tmp_path, 150) == 4
 
     # the message names the range that the model covers, so that the user can correct the value
-    with pytest.raises(ValueError, match=r"No timestep of this model covers 500 days.*100\.00 to 150\.00 days"):
+    with pytest.raises(ValueError, match=r"No timestep of this model covers 500 days.*100 to 150 days"):
         at.get_timestep_of_timedays(tmp_path, 500)
+
+
+def test_get_timestep_of_timedays_takes_the_end_of_a_rounded_timesteps_out(tmp_path: Path) -> None:
+    """The end of the last timestep is a time of the model, also with the rounded times of timesteps.out.
+
+    ARTIS writes timesteps.out with 6 significant digits. Thus tstart plus twidth gave 349.99967 for an end of 350
+    days, and the command refused the end time that its message gave.
+    """
+    (tmp_path / "timesteps.out").write_text(
+        "#timestep tstart_days tmid_days twidth_days\n0 347.653 348.238 1.17172\n1 348.824 349.412 1.17567\n"
+    )
+
+    assert at.get_timestep_of_timedays(tmp_path, 350) == 1
+    with pytest.raises(ValueError, match="No timestep of this model covers 351 days"):
+        at.get_timestep_of_timedays(tmp_path, 351)
 
 
 def test_scan_deposition(tmp_path: Path) -> None:
@@ -2494,6 +2541,33 @@ def test_get_time_range_without_clamping_inside_the_outer_half_timesteps(tmp_pat
         at.misc.get_time_range(tmp_path, timedays_range_str="90-95", clamp_to_timesteps=False)
 
 
+def test_get_time_range_refuses_a_reversed_range_and_a_range_with_no_width(tmp_path: Path) -> None:
+    """A caller divides by the width of the range in days.
+
+    Without the clamp, 130-120 gave a negative width and a plot of zeros, and 130-130 gave a width of zero.
+    """
+    write_timesteps_out(tmp_path)
+
+    for clamp in (True, False):
+        with pytest.raises(ValueError, match="starts after its end"):
+            at.misc.get_time_range(tmp_path, timedays_range_str="130-120", clamp_to_timesteps=clamp)
+
+    with pytest.raises(ValueError, match="has no width"):
+        at.misc.get_time_range(tmp_path, timedays_range_str="130-130", clamp_to_timesteps=False)
+
+    # -timemin and -timemax reach the same bounds
+    with pytest.raises(ValueError, match="has no width"):
+        at.misc.get_time_range(tmp_path, timemin=130, timemax=130, clamp_to_timesteps=False)
+    with pytest.raises(ValueError, match="starts after its end"):
+        at.misc.get_time_range(tmp_path, timemin=130, timemax=125, clamp_to_timesteps=False)
+
+    # a bound that only touches the model gives the result of a time outside it. An error stopped a plot of several
+    # models, and the plot must skip this model alone
+    for clamp in (True, False):
+        assert at.misc.get_time_range(tmp_path, timemin=150, clamp_to_timesteps=clamp)[:2] == (-1, -1)
+        assert at.misc.get_time_range(tmp_path, timemax=100, clamp_to_timesteps=clamp)[:2] == (-1, -1)
+
+
 def test_get_time_range_timesteps_without_clamping(tmp_path: Path) -> None:
     """A timestep range gives no times in days, so the timestep bounds must be used even when not clamping."""
     write_timesteps_out(tmp_path)
@@ -2629,6 +2703,8 @@ def test_check_time_selection_refuses_two_ways_to_name_one_range() -> None:
         [".", "-timedays", "250-300", "-timemin", "280"],
         [".", "-timestep", "40", "-timedays", "300"],
         [".", "-timedays", "250-300", "-timemax", "280"],
+        # plotspectra replaced -timedays with the first time of the list, and gave no message
+        [".", "-timedayslist", "280", "300", "-timedays", "290"],
     ):
         with pytest.raises(SystemExit) as excinfo:
             at.misc.check_time_selection(parser, parser.parse_args(argsraw), argsraw)
@@ -3331,9 +3407,25 @@ def test_resolve_frameset_paths(tmp_path: Path) -> None:
     assert (tmp_path / "results.v1").is_dir()
 
     # a merge names its own product, thus a folder gives no name to it
-    frameset = at.misc.resolve_frameset_paths(tmp_path / "m", framecount=2, framename=framename, combines=True)
+    frameset = at.misc.resolve_frameset_paths(
+        tmp_path / "m", framecount=2, framename="plot_{timestep:03d}.pdf", combines=True
+    )
     assert frameset.productpath is None
-    assert frameset.frametemplate == tmp_path / "m" / framename
+    assert frameset.frametemplate == tmp_path / "m" / "plot_{timestep:03d}.pdf"
+    assert frameset.combines
+
+    # a merge reads pdf files, thus png frames stay separate files. pypdf gave a traceback when it read them
+    frameset = at.misc.resolve_frameset_paths(
+        tmp_path / "r_{timestep}.png", framecount=2, framename="plot_{timestep:03d}.pdf", combines=True
+    )
+    assert frameset.frametemplate == tmp_path / "r_{timestep}.png"
+    assert not frameset.combines
+
+    # the command gives the format of a suffix with a field, and it merges only pdf frames
+    frameset = at.misc.resolve_frameset_paths(
+        tmp_path / "m", framecount=2, framename="plot_{timestep}.{format}", combines=True
+    )
+    assert frameset.combines
 
     # a -o path that has a file extension names the merged product, and the frames go beside it
     frameset = at.misc.resolve_frameset_paths(tmp_path / "merged.pdf", framecount=2, framename=framename, combines=True)

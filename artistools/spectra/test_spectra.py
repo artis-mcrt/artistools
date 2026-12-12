@@ -3077,8 +3077,10 @@ def test_plotspectra_refuses_a_quantity_that_the_series_lacks(
     """
     import artistools.__main__
 
+    # -timedayslist gives the time of each panel, and a -t beside it gives a different error
+    timeargs = [] if "-timedayslist" in extraargs else ["-t", "300"]
     with pytest.raises(SystemExit):
-        artistools.__main__.main(argsraw=["plotspectra", str(modelpath), "-t", "300", *extraargs])
+        artistools.__main__.main(argsraw=["plotspectra", str(modelpath), *timeargs, *extraargs])
     assert message in capsys.readouterr().err
 
 
@@ -3445,6 +3447,19 @@ def test_single_time_skips_a_model_that_does_not_hold_it(tmp_path: Path, capsys:
 
     assert len(list(tmp_path.glob("*.pdf"))) == 1
     assert "no timestep covers 300 days" in capsys.readouterr().err
+
+
+def test_model_covers_the_rounded_end_of_timesteps_out(tmp_path: Path) -> None:
+    """The time that the message gives as the end of the model is a time of the model, also with rounded times.
+
+    The 6 significant digits of timesteps.out give an end of 349.99967 days. plotspectra then refused -t 350, and its
+    message gave 350.00 days as the end.
+    """
+    (tmp_path / "timesteps.out").write_text(
+        "#timestep tstart_days tmid_days twidth_days\n0 347.653 348.238 1.17172\n1 348.824 349.412 1.17567\n"
+    )
+    assert at.spectra.core.model_covers_timedays(tmp_path, "350")
+    assert not at.spectra.core.model_covers_timedays(tmp_path, "351")
 
 
 def test_multispecplot_keeps_the_colour_of_the_first_bin_on_each_panel(tmp_path: Path) -> None:

@@ -477,6 +477,33 @@ def normalise_whitespace(
         )
 
 
+def get_comment_column_names(filepath: Path, comment_prefix: str) -> list[str] | None:
+    """Return the column names in the comment lines at the start of a file, or None if the first line is no comment.
+
+    The first comment line gives the names. A file can start with a different comment, e.g. a citation. Thus, when the
+    first line has a different count of words from the data, the next comment line with that count gives them. A line
+    of units can follow the names, and it has the same count.
+    """
+    leadingcomments: list[list[str]] = []
+    datacolumncount: int | None = None
+    # a comment can hold a byte that is not valid UTF-8, thus replace such a byte as the read of the lines also does
+    with zopen(filepath, errors="replace") as fin:
+        for line in fin:
+            text = line.strip()
+            if text.startswith(comment_prefix):
+                leadingcomments.append(text.removeprefix(comment_prefix).split())
+            elif text:
+                datacolumncount = len(text.split(comment_prefix, 1)[0].split())
+                break
+            elif not leadingcomments:
+                return None
+
+    if not leadingcomments:
+        return None
+
+    return next((names for names in leadingcomments if len(names) == datacolumncount), leadingcomments[0])
+
+
 def read_wsv(
     filename: Path | str,
     *,
@@ -500,8 +527,9 @@ def read_wsv(
     "nan" or "NA", becomes null, and it does not make the column a string column.
 
     When columns is given, the function parses and returns only those columns, in the given order, which
-    saves memory on a wide file. When header_from_comment is set and the first line is a comment, its words
-    (after comment_prefix) become the column names. This covers a file whose header line is a comment.
+    saves memory on a wide file. When header_from_comment is True and the first line is a comment, the words of a
+    comment become the column names. get_comment_column_names selects that comment. This covers a file whose header
+    line is a comment.
     line_filter is an expression on the column "line" of the raw text, and the function keeps only the lines for
     which it is true. It must keep the header line. A filter that drops most lines before the parse saves the
     memory of a large file.
@@ -509,12 +537,8 @@ def read_wsv(
     filepath = with_compressed_sibling(filename)
     if header_from_comment:
         assert comment_prefix is not None
-        # the comment holds the column names, and it can hold a byte that is not valid UTF-8, thus
-        # replace such a byte here as the read of the lines below also does
-        with zopen(filepath, errors="replace") as fin:
-            first_line = fin.readline()
-        if first_line.lstrip().startswith(comment_prefix):
-            new_columns = first_line.lstrip().removeprefix(comment_prefix).split()
+        if (commentcolumns := get_comment_column_names(filepath, comment_prefix)) is not None:
+            new_columns = commentcolumns
             has_header = False
 
     with polars_error_note(filepath):
@@ -763,8 +787,22 @@ def get_file_metadata_cached(metafile: Path, metatext: str | None) -> dict[str, 
     """Return the metadata from the text of a metadata file, and keep it for the next caller."""
 
     def add_derived_metadata(metadata: dict[str, t.Any]) -> dict[str, t.Any]:
+        # R_V = A_V / E(B-V). A divisor of zero gives no value, and a caller that reads only the label must not fail
+        if metadata.get("r_v") == 0:
+            # the extinction law divides by R_V, thus this value gave a flux of infinity or NaN
+            print_warning(
+                f"{metafile} gives r_v 0, and the extinction law divides by R_V. Thus artistools ignores this value."
+                " The correction for the extinction needs a_v and e_bminusv, or one of them and a different r_v"
+            )
+            del metadata["r_v"]
         if "a_v" in metadata and "e_bminusv" in metadata and "r_v" not in metadata:
-            metadata["r_v"] = metadata["a_v"] / metadata["e_bminusv"]
+            if metadata["e_bminusv"] != 0:
+                metadata["r_v"] = metadata["a_v"] / metadata["e_bminusv"]
+            elif metadata["a_v"] != 0:
+                print_warning(
+                    f"{metafile} gives a_v {metadata['a_v']} and e_bminusv 0, thus R_V = A_V / E(B-V) has no value."
+                    " The data gets no correction for the extinction"
+                )
         elif "e_bminusv" in metadata and "r_v" in metadata and "a_v" not in metadata:
             metadata["a_v"] = metadata["e_bminusv"] * metadata["r_v"]
         elif "a_v" in metadata and "r_v" in metadata and "e_bminusv" not in metadata:

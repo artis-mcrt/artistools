@@ -2910,7 +2910,9 @@ def model_covers_timedays(
     tstart_first = get_timestep_times(modelpath, loc="start")[0]
     tend_last = get_timestep_times(modelpath, loc="end")[-1]
     rangelow, rangehigh = dayrange
-    if rangehigh >= tstart_first and rangelow <= tend_last:
+    # the 6 significant digits of timesteps.out can put tend_last below the true end, as in get_timestep_of_timedays
+    startsbeforeend = rangelow <= tend_last or math.isclose(rangelow, tend_last, rel_tol=1e-5)
+    if rangehigh >= tstart_first and startsbeforeend:
         try:
             get_time_range(modelpath, timedays_range_str=timedays, clamp_to_timesteps=clamp_to_timesteps)
         except ValueError as exc:
