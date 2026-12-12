@@ -513,6 +513,24 @@ def test_a_velocity_line_with_no_value_in_the_inner_cells_does_not_go_to_zero() 
     assert plotestimators.extend_line_to_its_ends(innerline, None, None)["xvalue_binned"].to_list() == [500.0, 1500.0]
 
 
+def test_a_line_of_one_point_has_a_marker() -> None:
+    """One outer shell gives a velocity line of one point, which has no length. Thus the plot showed no data."""
+    args = argparse.Namespace(markers=False)
+    for pointcount, hasmarker in ((1, True), (2, False)):
+        yvalues = [5000.0] * pointcount
+        dflinepoints = pl.DataFrame({
+            "xvalue_binned": [1400.0 + 100.0 * index for index in range(pointcount)],
+            "yvalue_binned": yvalues,
+            "yvalue_binned_min": yvalues,
+            "yvalue_binned_max": yvalues,
+        })
+        fig, ax = plt.subplots()
+        plotestimators.draw_series(dflinepoints, None, ax, "Te", args, zerostartx=500.0)
+        (line,) = ax.lines
+        assert (line.get_marker() == ".") is hasmarker
+        plt.close(fig)
+
+
 def test_histogram_breaks_the_line_at_a_gap_between_bins() -> None:
     """--histogram draws each bin across its edges, and a gap between two bins breaks the line and the area."""
     from artistools.estimators.plotestimators import draw_series
@@ -5276,6 +5294,12 @@ def test_multiplot_leaves_out_a_timestep_with_no_estimators(
         argsraw=[], modelpath=tmp_path, outputfile=outputfolder, plotlist=[["Te"]], timestep="9-12", makegif=True
     )
     assert [path.name for path in outputfolder.glob("*.gif")] == ["plotestimators_evolution_ts009-ts010.gif"]
+
+    # one timestep with estimators also gives a gif. --makegif wrote only the PNG file of that frame
+    at.estimators.plot(
+        argsraw=[], modelpath=tmp_path, outputfile=outputfolder, plotlist=[["Te"]], timestep="10-12", makegif=True
+    )
+    assert (outputfolder / "plotestimators_evolution_ts010-ts010.gif").is_file()
 
 
 def test_image_of_a_run_that_stopped_early_names_the_timesteps_with_estimators(

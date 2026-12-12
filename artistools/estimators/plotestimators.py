@@ -504,6 +504,10 @@ def draw_series(
     xvalues_binned = dflinepoints.get_column("xvalue_binned")
     yvalues_binned = dflinepoints.get_column("yvalue_binned")
 
+    if dflinepoints.height == 1 and not args.markers:
+        # a line of one point has no length, thus only a marker shows it, e.g. one outer shell of a velocity plot
+        plotkwargs.setdefault("marker", ".")
+
     (plotobj,) = ax.plot(xvalues_binned, yvalues_binned, label=label, **plotkwargs)
     color = plotobj.get_color()
 
@@ -1040,8 +1044,9 @@ def get_levelpop_plans(
         "tdelta": [float(arr_tdelta[timestep]) for timestep in timestepslist],
     })
     # dN/dv takes the number in the cell for each unit of the width in velocity of the shell. The mean of the cells of a
-    # bin then takes the width as the weight. Thus it gives the number in the bin for each unit of velocity. The mean of
-    # a number density takes the volume
+    # bin then takes the width as the weight. Thus it is the number in these cells divided by the sum of their widths. A
+    # cell is in the bin of its mid-point, thus this sum can differ from the bin width. The mean of a number density
+    # takes the volume
     if seriestype == "levelpopulation_dn_on_dvel":
         deltav = pl.col("vel_r_max_kmps") - pl.col("vel_r_min_kmps")
         dfcellfactors = modeldata.select("modelgridindex", factor=pl.col("volume") / deltav, cellweight=deltav)
@@ -3793,7 +3798,7 @@ def write_figures(args: argparse.Namespace, figures: "Sequence[LineFigureData | 
             if args.makegif
             else None
         ),
-        combines=len(figures) > 1 and (args.makegif or args.format == "pdf"),
+        combines=args.makegif or (len(figures) > 1 and args.format == "pdf"),
         gifduration=1000.0 if args.makegif else None,
     )
     outputfiles, dftables = zip(*(make_figure(figuredata, args, frameset) for figuredata in figures), strict=True)
