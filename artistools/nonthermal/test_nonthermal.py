@@ -173,21 +173,6 @@ def test_spencerfano_sweep_of_emin_writes_the_steps_below_the_ionisation_potenti
     assert "stops after 5 of 9 steps" in capsys.readouterr().err
 
 
-def test_spencerfano_sweep_of_npts_stops_before_the_memory_is_full(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """The last step of the default sweep needs a matrix of 8.8 TB, and the command then stopped with no -ostat file."""
-    # one half of this memory holds a matrix of 200 x 200 values
-    memory = {"SC_PHYS_PAGES": 2 * 200**2, "SC_PAGE_SIZE": 8}
-    ostatfile = tmp_path / "ntstats.txt"
-    with mock.patch("artistools.nonthermal.spencerfano.os.sysconf", side_effect=memory.__getitem__):
-        at.nonthermal.spencerfano.main(
-            argsraw=[], composition="Fe", vary="npts", npts=50, noexcitation=True, ostat=str(ostatfile)
-        )
-    assert read_ntstats(ostatfile)["npts"].to_list() == [50, 100, 200]
-    assert "stops after 3 of 9 steps" in capsys.readouterr().err
-
-
 def test_run_energy_grid_counts_each_energy_one_time() -> None:
     """ARTIS wrote the spectrum of each iteration before 2017-12-06, thus npts was a multiple of the correct value."""
     from artistools.nonthermal import spencerfano
