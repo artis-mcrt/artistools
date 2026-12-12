@@ -1,3 +1,4 @@
+import re
 import typing as t
 from collections.abc import Callable
 from pathlib import Path
@@ -59,6 +60,20 @@ def test_hesma_plots_take_the_times_and_the_tables_of_each_file(
         xarr, yarr = get_plot_xy(callargs)
         assert np.allclose(xarr, [3000.0, 4000.0])
         assert np.allclose(yarr, np.array([1.0, 3.0]) * 1e-10, rtol=1e-6, atol=0.0)
+
+
+def test_hesma_vspecfiles_hold_each_virtual_spectrum(tmp_path: Path) -> None:
+    """The file holds each of the ten virtual spectra, and each label names one observer.
+
+    The ten observers of the model have the same cos(theta). The file held five spectra with equal labels.
+    """
+    at.hesma_scripts.main(argsraw=["vspecfiles", str(at.get_path("testdata") / "vspecpolmodel"), "-o", str(tmp_path)])
+    (hesmafile,) = tmp_path.glob("*_vspec_res.dat")
+    lines = hesmafile.read_text(encoding="utf-8").splitlines()
+    labels = re.findall(r"'([^']+)'", lines[0])
+    assert len(set(labels)) == len(labels) == 10
+    # the header line of each table starts with the column name 0
+    assert sum(line.startswith("0 ") for line in lines) == 10
 
 
 def test_hesma_width_luminosity_roundtrip(tmp_path: Path) -> None:

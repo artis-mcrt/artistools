@@ -1,6 +1,7 @@
 """Draw a 3D visualisation of an ARTIS model, with the direction bins as vectors around it."""
 
 import argparse
+import importlib.util
 import typing as t
 from collections.abc import Sequence
 from pathlib import Path
@@ -16,6 +17,7 @@ from artistools.misc import addarg_data_output
 from artistools.misc import addarg_modelpath
 from artistools.misc import addarg_output
 from artistools.misc import addarg_show
+from artistools.misc import exit_with_error
 from artistools.misc import get_dirbin_centre_direction
 from artistools.misc import get_viewingdirectionbincount
 from artistools.misc import import_optional
@@ -69,6 +71,12 @@ def viewing_angles_visualisation(args: argparse.Namespace) -> None:
     not give. --print-data and --write-data give the plotted data as text.
     """
     outfile = str(args.outputfile)
+    # plotly makes an image with kaleido. Test for it before the command reads the model
+    if not outfile.endswith("html") and importlib.util.find_spec("kaleido") is None:
+        exit_with_error(
+            f"The image {outfile} needs the package kaleido, which is not installed",
+            "Install it with: uv pip install kaleido. A name that ends in html needs no such package",
+        )
 
     px = import_optional("plotly.express")
     go = import_optional("plotly.graph_objects")
@@ -147,7 +155,8 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         parser,
         kind="file",
         defaultname="plotviewingangles.html",
-        helptext="The name of the output file. A name that holds 'html' gives an html file with the animation",
+        helptext="The name of the output file. A name that ends in 'html' gives an html file with the animation."
+        " An image, e.g. png or pdf, needs the package kaleido",
     )
     parser.add_argument("-isomin", type=float, help="The smallest density of the colour scale")
     parser.add_argument("-isomax", type=float, help="The largest density of the colour scale")
