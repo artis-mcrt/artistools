@@ -610,6 +610,18 @@ def add_artis_transition_columns(pldftransitions: pl.DataFrame, pldflevels: pl.D
     )
 
 
+def get_levels_of_lines(dftransitions: pl.DataFrame) -> pl.DataFrame:
+    """Return each level that is the lower or the upper level of a line, with its energy and its statistical weight.
+
+    A line list gives no index of a level, thus one pair of an energy and a statistical weight identifies one level.
+    Each level then counts one time in the partition function, also when many lines share it.
+    """
+    return pl.concat([
+        dftransitions.select(energy_ev=pl.col("lower_energy_ev"), g=pl.col("lower_statweight")),
+        dftransitions.select(energy_ev=pl.col("upper_energy_ev"), g=pl.col("upper_statweight")),
+    ]).unique()
+
+
 def get_ion_spectra(
     xvalues: npt.NDArray[np.floating],
     ionlist: Sequence[tuple[int, int]],
@@ -626,6 +638,20 @@ def get_ion_spectra(
     """
     yvalues = np.zeros((len(conditions.temperature_list), len(ionlist), len(xvalues)))
     depcoeffs: dict[tuple[int, int], float] = {}
+    if args.atomicdatabase != "artis":
+        assumption = (
+            f"The {args.atomicdatabase} line list holds only the levels of its lines. Each LTE series takes the"
+            " partition function Z as the sum over these levels. This Z is a lower limit, thus the line fluxes are"
+            " upper limits"
+        )
+        if len(conditions.temperature_list) > 1 and not args.normalised:
+            print_warning(
+                f"{assumption}. The error of Z changes with the temperature, thus the ratio of two series also has an"
+                " error. Give --normalised to compare the shapes alone"
+            )
+        else:
+            print_detail(assumption)
+    levelsource = "levels of the ARTIS atomic data" if args.atomicdatabase == "artis" else "levels of the lines"
 
     iterdict: Iterable[Mapping[str, t.Any]] = (
         adata.iter_rows(named=True)
@@ -661,16 +687,25 @@ def get_ion_spectra(
         if pldftransitions.is_empty():
             continue
 
-        pldflevels = None
         if args.atomicdatabase == "artis":
             assert isinstance(ion["levels"], pl.DataFrame | pl.LazyFrame)
             pldflevels = ion["levels"].lazy().collect()
             pldftransitions = add_artis_transition_columns(pldftransitions, pldflevels)
+        else:
+            pldflevels = get_levels_of_lines(pldftransitions)
+            lowestenergy_ev = float(pldflevels.select(pl.col("energy_ev").min()).item())
+            if lowestenergy_ev > 0.0:
+                print_warning(
+                    f"The {args.atomicdatabase} line list has no line of the ground level of"
+                    f" {get_ionstring(ionid[0], ionid[1], style='spectral')}. The lowest level of its lines has an"
+                    f" energy of {lowestenergy_ev:.3g} eV. Thus Z can be too small by many orders of magnitude, and"
+                    " the line fluxes too large by the same factor"
+                )
 
         pldftransitions = pldftransitions.sort(by="lambda_angstroms")
         print(f"  {pldftransitions.height} plottable transitions")
 
-        ltepartfunc = get_lte_partfunc(pldflevels, conditions.vardict["Te"]) if pldflevels is not None else 1.0
+        ltepartfunc = get_lte_partfunc(pldflevels, conditions.vardict["Te"])
         pldftransitions = add_upper_lte_pop(
             pldftransitions.with_columns(
                 flux_factor=(pl.col("upper_energy_ev") - pl.col("lower_energy_ev")) * pl.col("A")
@@ -686,7 +721,6 @@ def get_ion_spectra(
         for seriesindex, temperature in enumerate(conditions.temperature_list):
             if temperature == "NOTEMPNLTE":
                 popcolumnname = "upper_pop_nlte"
-                assert pldflevels is not None
                 dftransitions = add_nlte_pop(pldftransitions, pldflevels, conditions, ionid)
                 depcoeffs |= get_line_departure_coeffs(dftransitions, ionid)
 
@@ -695,12 +729,10 @@ def get_ion_spectra(
             else:
                 T_exc = conditions.vardict[temperature]
                 popcolumnname = f"upper_pop_lte_{T_exc:.0f}K"
+                partfunc = get_lte_partfunc(pldflevels, T_exc)
+                print(f"  LTE at {T_exc:.0f} K: Z = {partfunc:.4g}, the sum over {pldflevels.height} {levelsource}")
                 dftransitions = add_upper_lte_pop(
-                    pldftransitions,
-                    T_exc,
-                    conditions.ionpopdict[ionid],
-                    get_lte_partfunc(pldflevels, T_exc) if pldflevels is not None else 1.0,
-                    columnname=popcolumnname,
+                    pldftransitions, T_exc, conditions.ionpopdict[ionid], partfunc, columnname=popcolumnname
                 )
 
             if args.print_lines:

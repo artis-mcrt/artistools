@@ -1215,11 +1215,14 @@ def read_estimator_rows_on_host(
     import io
 
     estimators = get_remote_source_query(modelpath, source)
+    # polars gives n_rows as a slice of the source before the predicate, e.g. for head(20).filter()
+    if n_rows is not None:
+        estimators = estimators.head(n_rows)
     if predicate is not None:
         estimators = estimators.filter(pl.Expr.deserialize(io.BytesIO(predicate)))
     if with_columns is not None:
         estimators = estimators.select(with_columns)
-    return (estimators if n_rows is None else estimators.head(n_rows)).collect()
+    return estimators.collect()
 
 
 def read_remote_estimator_rows(

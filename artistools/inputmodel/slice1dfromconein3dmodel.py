@@ -79,8 +79,9 @@ def get_cone_shells(
 ) -> list[dict[str, float]]:
     """Return the density and the normalised composition of each spherical shell of the cone.
 
-    The shells end at the first empty shell, because the outer shells have no mass. Ye and q are mass-weighted means
-    over the cells of a shell, as in dimension_reduce_model, and tracercount is the sum.
+    The shells end at the first empty shell after a shell with mass, because the outer shells have no mass. An empty
+    shell before the first shell with mass, e.g. in a hollow core, gets rho = 0 and zero mass fractions. Ye and q are
+    mass-weighted means over the cells of a shell, as in dimension_reduce_model, and tracercount is the sum.
     """
     nshells = len(cone1d_bins) - 1
     massweightedcols = [col for col in ("Ye", "q") if col in cone.columns]
@@ -109,6 +110,7 @@ def get_cone_shells(
     )
 
     shellrows: list[dict[str, float]] = []
+    hasmass = False
     for i, shell in enumerate(dfshells.iter_rows(named=True)):
         total_mass_g = float(shell["total_mass_g"])
         total_volume = float(shell["total_volume"])
@@ -123,6 +125,18 @@ def get_cone_shells(
                 "different grid spacing (using --coneshellspacingexponent or --nshells) or increase --coneangle\n"
                 "to ensure at least one cell midpoint is contained within the cone limits of the shell\n"
             )
+            if not hasmass:
+                # sn3d reads a shell with rho = 0 as empty, and the shells after it keep their mass
+                logprint(
+                    f"Shell {i + 1} is empty and inside the first shell with mass. The 1D model keeps it with rho = 0"
+                    " and zero mass fractions."
+                )
+                shellrows.append(
+                    {"inputcellid": i + 1, "r_bin_max_boundary": cone1d_bins[i + 1], "rho": 0.0}
+                    | dict.fromkeys([*speciescols, *massweightedcols], 0.0)
+                    | ({"tracercount": shell["tracercount"]} if "tracercount" in shell else {})
+                )
+                continue
             # Cells exist but all have density=0. The warning goes to the standard error, because
             # --quiet hides the standard output alone, and this warning names shells that go away.
             logprint(
@@ -144,7 +158,7 @@ def get_cone_shells(
         composition = {species: shell[species] / total_mass_g for species in speciescols}
 
         # Sum all composition values to ensure compositions are normalised to 1 in 3D model
-        if i == 0:
+        if not hasmass:
             logprint(
                 "\nSumming all mass weighted compositions in the shells. If these values significantly\n"
                 "deviate from 1 there could be an issue with the input model. The compositions for each\n"
@@ -182,7 +196,11 @@ def get_cone_shells(
             | {col: shell[col] / total_mass_g for col in massweightedcols}
             | ({"tracercount": shell["tracercount"]} if "tracercount" in shell else {})
         )
+        hasmass = True
 
+    if not hasmass:
+        msg = "The cone holds no cell with density, thus the 1D model has no mass. Give a larger --coneangle"
+        raise ValueError(msg)
     return shellrows
 
 
