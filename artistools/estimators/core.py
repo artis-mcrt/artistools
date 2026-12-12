@@ -561,7 +561,7 @@ def get_estimator_cache_only_copy_state(
     if textfile is None and not complete:
         return [rank for rank in mpiranks if rank not in rankfile_stats], False
     if not allranks:
-        return [], textfile is not None and allranks_text_is_older_than_a_batch_cache(runfolder, textsource_mtime)
+        return [], textfile is not None and bool(get_batch_caches_newer_than_allranks(runfolder, textsource_mtime))
     return [], text_is_older_than_cache(pqmetadata, textsource_mtime)
 
 
@@ -714,18 +714,32 @@ def text_is_older_than_cache(pqmetadata: Mapping[str, str] | None, textsource_mt
         return False
 
 
-def allranks_text_is_older_than_a_batch_cache(folderpath: Path | str, textsource_mtime: float | None) -> bool:
-    """Return True when the estimator file of all ranks is older than the text of a cache of a batch.
+def get_batch_caches_newer_than_allranks(folderpath: Path | str, textfile_mtime: float | None) -> list[Path]:
+    """Return each cache of a batch with newer text than the estimator file of all ranks and the cache of all ranks.
 
     An earlier artistools version made the caches of the batches from the files of the ranks. A user can later remove
     these files and keep an older file of all ranks. An example is a file that the script of ARTIS combined while the
-    job still ran. A conversion of that file removes the caches of the batches and keeps fewer timesteps. Thus the
-    caches of the batches stay in use.
+    job still ran. That file holds fewer timesteps, thus the caches of the batches stay in use. textfile_mtime is the
+    time of the file of all ranks.
     """
-    return any(
-        text_is_older_than_cache(read_parquet_metadata_or_none(batchcache), textsource_mtime)
-        for batchcache in Path(folderpath).glob("estimbatch*.out.parquet*")
-    )
+    batchcaches = sorted(Path(folderpath).glob("estimbatch*.out.parquet*"))
+    if not batchcaches:
+        return []
+    allranks_mtime = textfile_mtime
+    allranksmetadata = read_parquet_metadata_or_none(get_allranks_parquetpath(folderpath))
+    if allranksmetadata is not None and text_is_older_than_cache(allranksmetadata, textfile_mtime):
+        allranks_mtime = float(allranksmetadata["textsource_mtime"])
+    return [
+        batchcache
+        for batchcache in batchcaches
+        if text_is_older_than_cache(read_parquet_metadata_or_none(batchcache), allranks_mtime)
+    ]
+
+
+def get_parquet_timesteps(parquetfilepath: Path) -> tuple[int, ...]:
+    """Return the sorted timesteps of a cache of the estimators."""
+    dftimesteps = pl.scan_parquet(parquetfilepath, glob=False).select("timestep").unique().sort("timestep").collect()
+    return tuple(dftimesteps["timestep"].to_list())
 
 
 def allranks_parquet_is_current(folderpath: Path | str) -> bool:
@@ -751,30 +765,23 @@ def allranks_parquet_is_current(folderpath: Path | str) -> bool:
 def get_allranks_timesteps(folderpath: Path | str) -> tuple[int, ...] | None:
     """Return the timesteps of the cache of all the estimators, or of the estimator file of all ranks.
 
-    The function reads a current cache first. A stale cache can hold fewer timesteps than the text, e.g. while ARTIS
-    still runs, thus the function then reads the file of all ranks. None says that the folder has neither, thus the
-    caller reads the caches of the batches or the files of the ranks. The tuple keeps the repeated timestep of a
-    restart.
+    A cache of a batch can hold newer text than both, and its timesteps then win. The function reads a current cache
+    before the text. A stale cache can hold fewer timesteps than the text, e.g. while ARTIS still runs, thus the
+    function then reads the file of all ranks. None says that the folder has neither, thus the caller reads the caches
+    of the batches or the files of the ranks. The tuple keeps the repeated timestep of a restart.
     """
-    if allranks_parquet_is_current(folderpath):
-        return tuple(
-            pl
-            .scan_parquet(get_allranks_parquetpath(folderpath), glob=False)
-            .select("timestep")
-            .unique()
-            .sort("timestep")
-            .collect()
-            .to_series()
-            .to_list()
-        )
+    textfile = None
+    # the files of the ranks need one stat each, thus a folder with no file of all ranks skips this check
+    if get_allranks_textfile(folderpath) is not None:
+        textfile, textsource_mtime, _ = get_estimator_textsource(folderpath, (), get_rankfile_stats(folderpath))
+        if textfile is not None and (
+            newerbatchcaches := get_batch_caches_newer_than_allranks(folderpath, textsource_mtime)
+        ):
+            return get_parquet_timesteps(newerbatchcaches[0])
 
-    textfile, textsource_mtime, _ = get_estimator_textsource(folderpath, (), get_rankfile_stats(folderpath))
-    if textfile is None or (
-        not get_allranks_parquetpath(folderpath).is_file()
-        and allranks_text_is_older_than_a_batch_cache(folderpath, textsource_mtime)
-    ):
-        return None
-    return tuple(estimtimesteps(textfile))
+    if allranks_parquet_is_current(folderpath):
+        return get_parquet_timesteps(get_allranks_parquetpath(folderpath))
+    return None if textfile is None else tuple(estimtimesteps(textfile))
 
 
 # The minimum size of one text batch. 1 GiB of the text of a 3D kilonova model gives a table of about 0.35 GB. On a
@@ -1757,10 +1764,10 @@ def get_estimator_batch_states(
 
         allranks_parquetpath = get_allranks_parquetpath(runfolder)
         batchcaches = tuple(sorted(runfolder.glob("estimbatch*.out.parquet*")))
-        allranks_text_is_older = textsource[0] is not None and allranks_text_is_older_than_a_batch_cache(
-            runfolder, textsource[1]
+        allranks_text_is_older = textsource[0] is not None and bool(
+            get_batch_caches_newer_than_allranks(runfolder, textsource[1])
         )
-        if (textsource[0] is None or allranks_text_is_older) and batchcaches and not allranks_parquetpath.is_file():
+        if allranks_text_is_older or (textsource[0] is None and batchcaches and not allranks_parquetpath.is_file()):
             # an earlier artistools version made the caches of the batches. They stay in use while they are all
             # current, or while some files of the ranks are absent, e.g. in a model folder that is partly archived. A
             # conversion then rebuilds only the stale batches. Otherwise the whole folder goes into one cache

@@ -144,6 +144,11 @@ def test_write_spectra_leaves_out_a_timestep_with_no_spectrum(tmp_path: Path) ->
     assert lines[2] == f"#TIMES[d]: {float(dfspec.columns[1]):.2f}"
     assert all(len(line.split()) == 2 for line in lines if not line.startswith("#"))
 
+    # an output with no spectrum is of no use, thus the file of an earlier write stays
+    with pytest.raises(SystemExit):
+        write_spectra(stoppedmodel, [lasttimestep], outputpath)
+    assert outputpath.read_text(encoding="utf-8").splitlines() == lines
+
 
 def test_writecomparisondata_keeps_a_tiny_ion_fraction(tmp_path: Path) -> None:
     """An ion fraction below 1e-38 must keep its digits.

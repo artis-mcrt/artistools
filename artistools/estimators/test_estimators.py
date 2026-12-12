@@ -1341,7 +1341,7 @@ def test_an_older_file_of_all_ranks_does_not_remove_the_newer_batch_caches(
     """A batch that the scan needs has no cache, thus the scan reads the older file of all ranks.
 
     The conversion of that file removed the caches of the other batches, which held newer data. "cache delete" also
-    removed each batch cache beside an older file of all ranks.
+    removed each batch cache beside an older file of all ranks. With a damaged first cache, the scan found no timestep.
     """
     from artistools.cache import main as cachemain
     from artistools.estimators.core import CACHEVERSION
@@ -1350,8 +1350,10 @@ def test_an_older_file_of_all_ranks_does_not_remove_the_newer_batch_caches(
     copy_model_inputs(modelpath, tmp_path, ["estimators_0000.out"])
     rankfile = tmp_path / "estimators_0000.out"
     dfbatch = at.rustext.estimparse(tmp_path, 0, 0).with_columns(pl.col("timestep", "modelgridindex").cast(pl.Int32))
-    batchcaches = [tmp_path / f"estimbatch{ranks}.out.parquet" for ranks in ("01_0100_0199", "02_0200_0299")]
-    # the text of the first cache is as old as the file of all ranks, but a scan needs all the caches of the folder
+    damagedcache = tmp_path / "estimbatch01_0100_0199.out.parquet"
+    damagedcache.write_bytes(b"damaged")
+    batchcaches = [tmp_path / f"estimbatch{ranks}.out.parquet" for ranks in ("02_0200_0299", "03_0300_0399")]
+    # the text of the first of these is as old as the file of all ranks, but a scan needs all the caches of the folder
     for batchcache, textmtime in zip(batchcaches, ("1000.0", "5000.0"), strict=True):
         write_parquet_atomic(
             dfbatch, batchcache, metadata={"cacheversion": str(CACHEVERSION), "textsource_mtime": textmtime}
@@ -1368,6 +1370,58 @@ def test_an_older_file_of_all_ranks_does_not_remove_the_newer_batch_caches(
     cachemain(argsraw=["delete", "-f", str(tmp_path)])
     assert all(batchcache.is_file() for batchcache in batchcaches)
     assert not (tmp_path / "estimators_allranks.out.parquet").exists()
+
+
+def test_the_cache_of_an_older_file_of_all_ranks_does_not_hide_the_newer_batch_caches(
+    tmp_path: Path,
+    get_cell_texts: Callable[[str], list[str]],
+    write_zstd_frames: Callable[[Path, Sequence[str]], None],
+    copy_model_inputs: Callable[[Path, Path, Sequence[str]], None],
+) -> None:
+    """A scan of all the cells converts the older file of all ranks, because the batch of rank 0 has no cache.
+
+    A later scan of a cell of rank 1 then took that new cache, which holds fewer timesteps than the cache of rank 1.
+    """
+    import artistools.estimators.core
+    from artistools.estimators.core import CACHEVERSION
+    from artistools.misc import get_runfolder_timesteps
+    from artistools.misc import write_parquet_atomic
+
+    def batched_by_one(values: Sequence[int], _n: int, *, strict: bool) -> list[tuple[int, ...]]:
+        assert not strict
+        return [(value,) for value in values]
+
+    def get_ranks(_modelpath: Path, modelgridindex: Sequence[int] | None = None, **_kwargs: t.Any) -> Sequence[int]:
+        return (0, 1) if modelgridindex is None else modelgridindex
+
+    copy_model_inputs(modelpath, tmp_path, [])
+    celltexts = get_cell_texts((modelpath / "estimators_0000.out").read_text(encoding="utf-8"))
+    rankfile = tmp_path / "estimators_0001.out"
+    rankfile.write_text("".join(relabel_cell(celltext, 1) for celltext in celltexts[:2]), encoding="utf-8")
+    dfbatch = at.rustext.estimparse(tmp_path, 1, 1).with_columns(pl.col("timestep", "modelgridindex").cast(pl.Int32))
+    rankfile.unlink()
+    write_parquet_atomic(
+        dfbatch,
+        tmp_path / "estimbatch01_0001_0001.out.parquet",
+        metadata={"cacheversion": str(CACHEVERSION), "textsource_mtime": "5000.0"},
+    )
+    allranksfile = tmp_path / "estimators_allranks.out.zst"
+    write_zstd_frames(allranksfile, [relabel_cell(celltexts[0], modelgridindex) for modelgridindex in (0, 1)])
+    os.utime(allranksfile, (1000.0, 1000.0))
+
+    def get_timesteps(modelgridindex: int | None) -> list[int]:
+        get_runfolder_timesteps.cache_clear()
+        with (
+            mock.patch.object(artistools.estimators.core, "get_mpiranklist", side_effect=get_ranks),
+            mock.patch.object(artistools.estimators.core, "batched", side_effect=batched_by_one),
+        ):
+            dfestim = at.estimators.scan_estimators(tmp_path, modelgridindex=modelgridindex).collect()
+        return dfestim["timestep"].unique().sort().to_list()
+
+    assert get_timesteps(1) == [0, 1]
+    assert get_timesteps(None) == [0]
+    assert (tmp_path / "estimators_allranks.out.parquet").is_file()
+    assert get_timesteps(1) == [0, 1]
 
 
 def test_conversion_drops_an_incomplete_last_timestep(

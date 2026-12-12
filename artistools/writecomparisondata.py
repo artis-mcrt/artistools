@@ -85,6 +85,11 @@ def write_spectra(modelpath: str | Path, selected_timesteps: Sequence[int], outf
     times = [float(colname) for colname in dfspec.columns[1:]]
     # sn3d writes a column for each timestep that it finished. The estimators of a stopped run can hold one more
     if missing := sorted(ts for ts in selected_timesteps if ts >= len(times)):
+        if len(missing) == len(selected_timesteps):
+            exit_with_error(
+                f"{modelpath}: spec.out holds no spectrum for the timesteps {', '.join(map(str, missing))}",
+                "Give --selected-timesteps that spec.out holds",
+            )
         print_warning(
             f"spec.out holds no spectrum for timesteps {missing}, thus artistools leaves them out of {outfilepath.name}"
         )
