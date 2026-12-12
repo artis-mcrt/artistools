@@ -2820,6 +2820,19 @@ def test_timedayslist_keeps_the_legend_and_the_colour_of_each_series(
     plt.close(fig)
 
 
+def test_legend_keeps_two_series_of_one_panel_with_the_same_label_and_colour() -> None:
+    """The legend removes an entry that an earlier panel gave, and it keeps each entry of one panel."""
+    fig, axes = plt.subplots(2)
+    for linestyle in ("solid", "dashed", "dashed"):
+        axes[0].plot([0, 1], [0, 1], label="model", color="red", linestyle=linestyle)
+    for linestyle in ("solid", "dotted"):
+        axes[1].plot([0, 1], [0, 1], label="model", color="red", linestyle=linestyle)
+    handles, labels = plotspectra.get_legend_entries_of_panels(list(axes))
+    assert labels == ["model"] * 4
+    assert handles == [*axes[0].get_lines(), axes[1].get_lines()[1]]
+    plt.close(fig)
+
+
 def get_saved_axes(**plotargs: t.Any) -> list[mplax.Axes]:
     """Return the axes of the figure that plotspectra saves, for a test that reads the axis properties."""
     savedaxes: list[mplax.Axes] = []
@@ -4175,6 +4188,10 @@ def test_spectrum_summary_keeps_the_sign_of_a_stokes_flux() -> None:
     for order in (slice(None), slice(None, None, -1)):
         integratedflux = atspectra.print_integrated_flux(flambdas[order], lambdas[order])
         assert np.isclose(integratedflux, expectedflux, rtol=1e-12, atol=0.0)
+
+    # two parts of a reference spectrum can overlap, and the integral must count the overlap one time
+    overlappinglambdas = np.array([1000.0, 2000.0, 3000.0, 2000.0, 3000.0, 4000.0])
+    assert np.isclose(atspectra.print_integrated_flux(np.ones(6), overlappinglambdas), 3000.0, rtol=1e-12, atol=0.0)
 
 
 def test_summary_table_agrees_with_the_summary_lines(

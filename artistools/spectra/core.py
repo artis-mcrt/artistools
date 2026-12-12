@@ -2748,15 +2748,14 @@ def print_integrated_flux(
     the flux density times the width of each bin. The range goes from the first bin edge to the last bin edge. With
     None, the flux is the trapezoidal integral over the points.
 
-    The flux keeps the sign of the flux density, because a Stokes flux Q or U can be negative. Thus each width
-    is positive, also where x decreases from one point to the next. For example, the frequency decreases where the
-    wavelength increases.
+    The flux keeps the sign of the flux density, because a Stokes flux Q or U can be negative. Thus the integral goes
+    from the lower end of x to the upper end, also for points in decreasing order. A step back in x, e.g. where two
+    parts of a reference spectrum overlap, subtracts its flux.
     """
     flux_density = np.nan_to_num(arr_df_on_dx, nan=0.0)
     if arr_delta_x is None:
-        integrated_flux = float(
-            np.sum(0.5 * (flux_density[1:] + flux_density[:-1]) * np.abs(np.diff(np.asarray(arr_x))))
-        )
+        direction = -1.0 if arr_x[-1] < arr_x[0] else 1.0
+        integrated_flux = direction * float(np.trapezoid(flux_density, x=arr_x))
         methodtext = "trapezoidal rule"
     else:
         integrated_flux = float(np.sum(flux_density * np.abs(np.asarray(arr_delta_x))))

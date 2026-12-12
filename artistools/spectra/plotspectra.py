@@ -1222,9 +1222,8 @@ def draw_dirbin_spectra(
                 .with_columns(lambda_angstroms=pl.col("x"))
             )
 
-        # --binflux takes the mean of each group of bins, which decreases the peak. Thus the scale comes after
-        # --binflux. A Stokes flux Q or U can be negative over the full x range, and a division by the largest value
-        # then changed its sign
+        # the scale comes after --binflux, because the mean of a group of bins decreases the peak. A Stokes flux can be
+        # negative over the full x range, and the absolute value keeps its sign
         if scale_to_peak:
             dfspectrum = dfspectrum.with_columns(y=pl.col("y") / pl.col("y").abs().max() * scale_to_peak)
 
@@ -1382,9 +1381,7 @@ def make_spectrum_plot(
         seriesdata: list[tuple[str, pl.DataFrame]] | None = None
         otherlines: list[Line2D] = []
         if path_is_reference_spectrum(specpath):
-            # each panel of --multispecplot gets the same line, thus the table takes the line of the first panel. A
-            # reference spectrum keeps the colour that resolve_series_styles gives it, thus each reference spectrum has
-            # a different colour
+            # each panel of --multispecplot gets the same line, thus the table takes the line of the first panel
             plotkwargs = get_series_plotkwargs(args, seriesindex, defaultlinewidth=1.1)
             otherlines = [
                 plot_reference_spectrum_for_args(
@@ -1833,7 +1830,9 @@ def get_spectrum_of_shell_plot(
     assert len(array_flambda_all) == len(array_flambda_shells)
     deltalambdas = dfspectrum["delta_lambda"].to_numpy()
     fluxall = get_flux_of_bins(array_flambda_all, deltalambdas)
-    outsidefraction = 1.0 - get_flux_of_bins(array_flambda_shells, deltalambdas) / fluxall if fluxall > 0.0 else 0.0
+    fluxratio = get_flux_of_bins(array_flambda_shells, deltalambdas) / fluxall if fluxall > 0.0 else 1.0
+    # the sum with 0.0 changes a negative zero of the rounding error to zero
+    outsidefraction = round(1.0 - fluxratio, 4) + 0.0
     print_detail(
         "The line Spectrum is the spectrum of all the packets of the selection, and not the sum of the shells. The"
         f" packets outside all the shells give {outsidefraction:.2%} of the flux of the line Spectrum. The flux is the"
@@ -2129,21 +2128,29 @@ def make_plot_figure(
 
 
 def get_legend_entries_of_panels(axes: Sequence[mplax.Axes]) -> tuple[list[Artist], list[str]]:
-    """Return the legend entries of all the panels, with one entry for each label and colour.
+    """Return the legend entries of all the panels, without the entries that an earlier panel gave.
 
     A model that does not cover the epoch of the first panel of --timedayslist gives its entry on a later panel. A
-    reference spectrum and a filter curve go on each panel with the same label and colour.
+    reference spectrum and a filter curve go on each panel with the same label, colour, and line style. Two series of
+    one panel can also have the same label and colour, thus each entry of one panel stays.
     """
     handles: list[Artist] = []
     labels: list[str] = []
-    seenentries: set[tuple[str, str]] = set()
+    earlierentries: set[tuple[str, ...]] = set()
     for axis in axes:
+        panelentries: set[tuple[str, ...]] = set()
         for handle, label in zip(*axis.get_legend_handles_labels(), strict=True):
-            entry = (label, mplcolors.to_hex(handle.get_color()) if isinstance(handle, Line2D) else "")
-            if entry not in seenentries:
-                seenentries.add(entry)
+            linestyle = (
+                (mplcolors.to_hex(handle.get_color()), str(handle.get_linestyle()))
+                if isinstance(handle, Line2D)
+                else ()
+            )
+            entry = (label, *linestyle)
+            panelentries.add(entry)
+            if entry not in earlierentries:
                 handles.append(handle)
                 labels.append(label)
+        earlierentries |= panelentries
     return handles, labels
 
 
@@ -3099,6 +3106,11 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
         return
 
     if args.output_spectra:
+        if not args.modelspecpaths:
+            exit_with_error(
+                "--output-spectra writes the spectra of ARTIS models, and the command gives only reference spectra",
+                "Give the path of an ARTIS model",
+            )
         # -o names the folder of the files, and no -o keeps them in the spectra folder of the model
         outputfile = Path(args.outputfile) if args.outputfile else None
         if outputfile is not None and outputfile.suffixes and not outputfile.is_dir():

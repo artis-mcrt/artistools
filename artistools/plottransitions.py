@@ -693,6 +693,14 @@ def get_ion_spectra(
             pldftransitions = add_artis_transition_columns(pldftransitions, pldflevels)
         else:
             pldflevels = get_levels_of_lines(pldftransitions)
+            lowestenergy_ev = float(pldflevels.select(pl.col("energy_ev").min()).item())
+            if lowestenergy_ev > 0.0:
+                print_warning(
+                    f"The {args.atomicdatabase} line list has no line of the ground level of"
+                    f" {get_ionstring(ionid[0], ionid[1], style='spectral')}. The lowest level of its lines has an"
+                    f" energy of {lowestenergy_ev:.3g} eV. Thus Z can be too small by many orders of magnitude, and"
+                    " the line fluxes too large by the same factor"
+                )
 
         pldftransitions = pldftransitions.sort(by="lambda_angstroms")
         print(f"  {pldftransitions.height} plottable transitions")
