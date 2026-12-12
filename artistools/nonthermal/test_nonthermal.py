@@ -1,5 +1,6 @@
 import argparse
 import math
+from collections.abc import Callable
 from pathlib import Path
 from unittest import mock
 
@@ -66,6 +67,7 @@ def test_spencerfano_excitation(tmp_path: Path) -> None:
     - The top ion of each element in the estimators has no ionisation. Ni has less than 1e-8 of nntot, thus it has no
       ionisation.
     - A lower level of nlte_*.out has its NLTE population.
+    - The density of the nuclei includes the top ions. The x_e that the solver printed was 7 percent too large.
     """
     pynonthermal = pytest.importorskip("pynonthermal")
     ostatfile = tmp_path / "ntstats.txt"
@@ -93,6 +95,10 @@ def test_spencerfano_excitation(tmp_path: Path) -> None:
         (27, 2),
         (27, 3),
     }
+
+    solver = mockinit.call_args.args[0]
+    nntot = at.estimators.read_estimators(modelpath, timestep=54, modelgridindex=0)[54, 0]["nntot"]
+    assert solver.get_n_ion_tot() == pytest.approx(nntot, rel=1e-6)
 
     dfnltepops = at.nltepops.read_nltepops(modelpath, timestep=54, modelgridindex=0)
     nltepop_fe2_level1 = dfnltepops.filter(pl.col("Z") == 26, pl.col("ion_stage") == 2, pl.col("level") == 1)["n_NLTE"]
@@ -154,6 +160,44 @@ def test_spencerfano_ostat_takes_a_changing_ion_list(tmp_path: Path) -> None:
     assert dfstats["frac_sum"].to_numpy() == pytest.approx(1.0, abs=0.1)
 
 
+def test_spencerfano_sweep_of_emin_writes_the_steps_below_the_ionisation_potential(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The solver takes no emin above an ionisation potential, and the command then stopped with no -ostat file."""
+    ostatfile = tmp_path / "ntstats.txt"
+    at.nonthermal.spencerfano.main(
+        argsraw=[], composition="Fe", vary="emin", emin=2, npts=50, noexcitation=True, ostat=str(ostatfile)
+    )
+    # the lowest ionisation potential of Fe III is 34.75 eV
+    assert read_ntstats(ostatfile)["emin"].to_list() == [2, 4, 8, 16, 32]
+    assert "stops after 5 of 9 steps" in capsys.readouterr().err
+
+
+def test_spencerfano_sweep_of_npts_stops_before_the_memory_is_full(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The last step of the default sweep needs a matrix of 8.8 TB, and the command then stopped with no -ostat file."""
+    # one half of this memory holds a matrix of 200 x 200 values
+    memory = {"SC_PHYS_PAGES": 2 * 200**2, "SC_PAGE_SIZE": 8}
+    ostatfile = tmp_path / "ntstats.txt"
+    with mock.patch("artistools.nonthermal.spencerfano.os.sysconf", side_effect=memory.__getitem__):
+        at.nonthermal.spencerfano.main(
+            argsraw=[], composition="Fe", vary="npts", npts=50, noexcitation=True, ostat=str(ostatfile)
+        )
+    assert read_ntstats(ostatfile)["npts"].to_list() == [50, 100, 200]
+    assert "stops after 3 of 9 steps" in capsys.readouterr().err
+
+
+def test_run_energy_grid_counts_each_energy_one_time() -> None:
+    """ARTIS wrote the spectrum of each iteration before 2017-12-06, thus npts was a multiple of the correct value."""
+    from artistools.nonthermal import spencerfano
+
+    dfspec = at.misc.read_rank_outputfiles(modelpath, "nonthermalspec_{mpirank:04d}.out", timestep=54, modelgridindex=0)
+    with mock.patch.object(spencerfano, "read_rank_outputfiles", return_value=pl.concat([dfspec] * 3)):
+        rungrid = spencerfano.get_run_energy_grid(modelpath, timestep=54, modelgridindex=0)
+    assert rungrid == pytest.approx((1.0, 999.512, 2048))
+
+
 @pytest.mark.parametrize("x_e", [0.0, 0.01, 0.5, 1.0, 1.5, 2.0, 3.7, 26.0])
 def test_ionpops_for_electronfraction(x_e: float) -> None:
     """The ion populations must average to x_e free electrons per nucleus, for x_e above one as well as below.
@@ -176,17 +220,35 @@ def test_ionpops_for_electronfraction(x_e: float) -> None:
     assert n_e / nntot == pytest.approx(x_e)
 
 
-def test_spencerfano_makeplot_with_element_composition(tmp_path: Path) -> None:
+def test_spencerfano_makeplot_with_element_composition(
+    tmp_path: Path, read_data_file: Callable[[Path], pl.DataFrame]
+) -> None:
     """--makeplot with a non-ARTIS -composition names the plot file after the element.
 
     The default file name holds a timestep field and a time field, which stay None without an
     ARTIS model. Thus the format stopped with TypeError before this test existed.
+
+    The table of --write-data gives the energy of each channel, thus its integral is the fraction of the solution.
     """
+    ostatfile = tmp_path / "ntstats.txt"
     at.nonthermal.spencerfano.main(
-        argsraw=[], composition="He", x_e=0.5, makeplot=True, npts=200, noexcitation=True, outputfile=tmp_path
+        argsraw=[],
+        composition="He",
+        x_e=0.5,
+        makeplot=True,
+        npts=200,
+        noexcitation=True,
+        outputfile=tmp_path,
+        ostat=str(ostatfile),
+        write_data=True,
     )
 
     assert (tmp_path / "spencerfano_He.pdf").is_file()
+    dfsolution = read_data_file(tmp_path / "spencerfano_He.txt")
+    assert dfsolution.height == 200
+    energystep_ev = dfsolution["energy_ev"][1] - dfsolution["energy_ev"][0]
+    frac_ionization = dfsolution["d_frac_ionization_per_ev"].sum() * energystep_ev
+    assert frac_ionization == pytest.approx(read_ntstats(ostatfile)["frac_ionization"].item(), abs=1e-3)
 
 
 def test_spencerfano_solves_an_ion_stage_above_xx(tmp_path: Path) -> None:

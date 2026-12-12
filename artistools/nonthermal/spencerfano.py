@@ -2,6 +2,7 @@
 
 import argparse
 import math
+import os
 import typing as t
 from collections.abc import Mapping
 from collections.abc import Sequence
@@ -596,6 +597,12 @@ def add_ions_to_solver(
             sf.set_temperature(conditions.T_e)
             sf.set_atomic_data(adata_polars=adata)
 
+    # the top ion and a bare nucleus have no ionisation, but the solver must count them in the density of the nuclei.
+    # That density gives the x_e and the effective ionisation potentials that the solver prints
+    for Z in dict.fromkeys(Z for Z, _ in ions):
+        ion_densities = {ion_stage: conditions.ionpopdict[Z, ion_stage] for Z_ion, ion_stage in ions if Z_ion == Z}
+        sf.add_element(Z, ion_densities=ion_densities, builtin_channels=False)
+
     ionisedions: set[tuple[int, int]] = set()
     for Z, ion_stage in ions:
         nnion = conditions.ionpopdict[Z, ion_stage]
@@ -608,7 +615,7 @@ def add_ions_to_solver(
             continue
 
         if artiscell is None or artiscell.topionstages.get(Z) != ion_stage:
-            sf.add_ionisation(Z, ion_stage, nnion)
+            sf.add_ionisation(Z, ion_stage, None)
             ionisedions.add((Z, ion_stage))
 
         if adata is not None:
@@ -619,7 +626,7 @@ def add_ions_to_solver(
                 else None
             )
             if levelpops is None:
-                sf.add_ion_excitation(Z, ion_stage, nnion)
+                sf.add_ion_excitation(Z, ion_stage)
             else:
                 assert artiscell is not None
                 add_ion_excitation_with_level_pops(
@@ -739,7 +746,8 @@ def get_run_energy_grid(modelpath: Path, timestep: int, modelgridindex: int) -> 
         return None
     if dfspec.is_empty():
         return None
-    energies_ev = dfspec["energy_ev"].to_numpy()
+    # ARTIS versions before 2017-12-06 write the spectrum of each iteration, thus an energy can have many rows
+    energies_ev = dfspec["energy_ev"].unique().to_numpy()
     return float(energies_ev.min()), float(energies_ev.max()), len(energies_ev)
 
 
@@ -763,6 +771,40 @@ def resolve_energy_grid(args: argparse.Namespace, modelpath: Path) -> None:
         f"  The energy grid has {args.npts} points from {args.emin} to {args.emax} eV. A value that the command does"
         f" not give comes from {gridsource}"
     )
+
+
+def get_memory_shortage(npts: int) -> str | None:
+    """Return the reason why the matrix of the solver does not fit in the memory, or None if it fits.
+
+    The solver holds a matrix of npts x npts values of 8 bytes, and the limit is one half of the memory of the computer.
+    """
+    matrixbytes = npts**2 * 8
+    memorybytes = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+    if matrixbytes <= memorybytes / 2:
+        return None
+    return (
+        f"The matrix of {npts} energy points needs {matrixbytes / 1e9:.1f} GB, which is more than one half of the"
+        f" {memorybytes / 1e9:.1f} GB of memory"
+    )
+
+
+def plot_solution(sf: "pynt.SpencerFanoSolver", args: argparse.Namespace, outputfile: str) -> None:
+    """Plot the electron spectrum and the energy of each deposition channel, and give the data of the two frames."""
+    fig, axesgrid = make_frame_figure(args, rows=2, fullwidth=False)
+    sf.plot_spec_channels(axes=axesgrid[:, 0])
+    axesgrid[0, 0].set_xlabel("")
+    set_legend(axesgrid[1, 0], args)
+
+    # the figure shows each column times the energy: log10 for the spectrum, and a peak of one for the channels
+    dfsolution = pl.DataFrame({
+        "energy_ev": sf.engrid_mid,
+        "y_per_cm2_per_s_per_ev": sf.yvec,
+        "d_frac_ionization_per_ev": sf.get_d_etaion_by_d_en_vec(),
+        "d_frac_excitation_per_ev": sf.get_d_etaexcitation_by_d_en_vec(),
+        "d_frac_heating_per_ev": sf.get_d_etaheating_by_d_en_vec(),
+    })
+    output_data(args, {"": dfsolution}, outputfile)
+    save_figure(fig, outputfile, args=args)
 
 
 def solve_step(
@@ -805,7 +847,7 @@ def solve_step(
         x_e = conditions.nne / conditions.nntot
 
         if args.makeplot:
-            sf.plot_spec_channels(outputfilename=get_plot_filename(args, step))
+            plot_solution(sf, args, get_plot_filename(args, step))
 
         # the energy fractions are the product of the command, thus --quiet keeps them. The solver prints its
         # analysis as progress messages
@@ -868,7 +910,20 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
     ostatrows: list[dict[str, float]] = []
     for step in range(stepcount):
         conditions = artisconditions if artisconditions is not None else get_element_conditions(args, step, stepcount)
-        if (ostatrow := solve_step(args, modelpath, conditions, step)) is not None:
+        # each step doubles emin or npts, thus a step that the solver cannot solve is the end of the sweep
+        sweepend = get_memory_shortage(get_sweep_parameters(args, step)[2]) if step > 0 else None
+        ostatrow = None
+        if sweepend is None:
+            try:
+                ostatrow = solve_step(args, modelpath, conditions, step)
+            except ValueError as exc:
+                if step == 0 or args.vary != "emin":
+                    raise
+                sweepend = str(exc)
+        if sweepend is not None:
+            print_warning(f"The sweep of {args.vary} stops after {step} of {stepcount} steps. {sweepend}")
+            break
+        if ostatrow is not None:
             ostatrows.append(ostatrow)
 
     if args.ostat:
