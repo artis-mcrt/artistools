@@ -481,18 +481,26 @@ def test_a_velocity_line_with_no_value_in_the_inner_cells_does_not_go_to_zero() 
     """A velocity line of the inner cell goes to zero. A line that starts further out stops at its first point.
 
     Each velocity line went to zero. Thus a series with no value in the inner cells drew a flat line over these cells,
-    and so did each line of a selection of outer cells.
+    and so did each line of a selection of outer cells. The inner cells of a 3D grid have a vel_r_min of some hundred
+    cm/s from rounding, e.g. each cell of the half axis -x, and their lines go to zero also.
     """
     args = argparse.Namespace(logscalex=False)
-    estimators = pl.LazyFrame({"vel_r_min": [0.0, 1.0e8, 2.0e8], "xvalue_binned": [500.0, 1500.0, 2500.0]})
-    zerostartquery = plotestimators.get_zero_start_query("velocity", estimators, args)
-    assert zerostartquery is not None
-    zerostartx = zerostartquery.collect().item()
-    assert zerostartx == pytest.approx(500.0, rel=0.0, abs=0.0)
 
-    outercellsquery = plotestimators.get_zero_start_query("velocity", estimators.filter(pl.col("vel_r_min") > 0), args)
-    assert outercellsquery is not None
-    assert outercellsquery.collect().item() is None
+    def get_zerostartx(estimators: pl.LazyFrame) -> float | None:
+        zerostartquery = plotestimators.get_zero_start_query("velocity", estimators, args)
+        assert zerostartquery is not None
+        zerostartx: float | None = zerostartquery.collect().item()
+        return zerostartx
+
+    estimators = pl.LazyFrame({
+        "vel_r_min": [0.0, 566.0, 1.0e8, 2.0e8],
+        "vel_r_max": [1.0e8, 1.0e8, 2.0e8, 3.0e8],
+        "xvalue_binned": [499.0, 500.0, 1500.0, 2500.0],
+    })
+    zerostartx = get_zerostartx(estimators)
+    assert zerostartx == pytest.approx(500.0, rel=0.0, abs=0.0)
+    assert get_zerostartx(estimators.filter(pl.col("vel_r_min") > 0.0)) == zerostartx
+    assert get_zerostartx(estimators.filter(pl.col("vel_r_min") > 1.0e6)) is None
 
     innerline = pl.DataFrame({"xvalue_binned": [500.0, 1500.0], "yvalue_binned": [5.0, 6.0]})
     outerline = pl.DataFrame({"xvalue_binned": [1500.0], "yvalue_binned": [7.0]})
@@ -5260,6 +5268,12 @@ def test_multiplot_leaves_out_a_timestep_with_no_estimators(
     assert "ts009" in outputfile.name
     assert "ts010" in outputfile.name
     assert "no row for 2 of the 4 timesteps, from 11 to 12" in capsys.readouterr().err
+
+    # the name of the gif gave the requested timesteps 9 to 12
+    at.estimators.plot(
+        argsraw=[], modelpath=tmp_path, outputfile=outputfolder, plotlist=[["Te"]], timestep="9-12", makegif=True
+    )
+    assert [path.name for path in outputfolder.glob("*.gif")] == ["plotestimators_evolution_ts009-ts010.gif"]
 
 
 def test_image_of_a_run_that_stopped_early_names_the_timesteps_with_estimators(

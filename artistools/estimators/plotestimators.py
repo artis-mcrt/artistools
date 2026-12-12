@@ -4,6 +4,7 @@ Examples are temperatures, populations, heating/cooling rates.
 """
 
 import argparse
+import contextlib
 import math
 import re
 import string
@@ -334,6 +335,9 @@ class SubplotSettings(t.TypedDict, total=False):
 # the edges of two adjacent bins can differ by a rounding error, e.g. of a float32 column or of a sum of timestep
 # widths. An edge near zero has a large relative error, thus the tolerance is this fraction of a bin width
 HISTOGRAM_EDGE_TOLERANCE: t.Final = 1e-4
+
+# a cell whose inner velocity is below this fraction of its outer velocity touches the centre of the model
+INNERCELL_EDGE_TOLERANCE: t.Final = 1e-3
 
 
 def get_weighted_mean_expr(values: pl.Expr, weights: pl.Expr) -> pl.Expr:
@@ -891,7 +895,9 @@ def get_average_excitation_plans(
             )
         iontuples.append(iontuple)
     # the ions of more than one element keep the colours of their elements, as in get_multi_ion_series_plans
-    colorbyion = colorbyion and len({atomic_number for atomic_number, _ in iontuples}) == 1
+    if colorbyion and len({atomic_number for atomic_number, _ in iontuples}) > 1:
+        colorbyion = False
+        settings["elementcolours"] = True
 
     estimatorcolumns = estimators.collect_schema().names()
     dftexc = estimators.select("timestep", "modelgridindex", T_exc=pl.col(temperaturecolumn))
@@ -1022,7 +1028,7 @@ def get_levelpop_plans(
     )
     if dfxofmgi.height != dfxofmgi["modelgridindex"].n_unique():
         exit_with_error(
-            "A level population plot draws one point for each cell, thus the horizontal axis must"
+            "A level population plot takes one value from each cell, thus the horizontal axis must"
             " give one value for each cell",
             "Give -x velocity or -x modelgridindex. A time axis gives one value for each timestep.",
         )
@@ -1054,19 +1060,26 @@ def get_levelpop_plans(
     plans = []
     for paramvalue in params:
         paramsplit = paramvalue.split()
+        iontuple: tuple[int, int] | int = -1
         # the NLTE populations give the superlevel the index -1
-        if len(paramsplit) != 3 or not (paramsplit[2].isdigit() or paramsplit[2] == "-1"):
+        if len(paramsplit) == 3 and (paramsplit[2].isdecimal() or paramsplit[2] == "-1"):
+            with contextlib.suppress(ValueError):
+                iontuple = get_ion_tuple(f"{paramsplit[0]} {paramsplit[1]}")
+        if isinstance(iontuple, int):
             exit_with_error(
                 f"'{paramvalue}' does not name a level of an ion",
                 f'Give the ion and the index of the level, e.g. --plot {seriestype} "Fe II 0" for the level 0 of Fe II.'
                 " The index -1 gives the superlevel",
             )
-        atomic_number = get_atomic_number(paramsplit[0])
-        ion_stage = decode_roman_numeral(paramsplit[1])
+        atomic_number, ion_stage = iontuple
         levelindex = int(paramsplit[2])
 
         ionlevels = get_ion_levels(Path(modelpath), atomic_number, ion_stage)
-        assert ionlevels is not None
+        if ionlevels is None:
+            exit_with_error(
+                f"The atomic data of the model has no levels of {paramsplit[0]} {paramsplit[1]}",
+                "The file compositiondata.txt gives the ions of the model",
+            )
         ionlabel = get_ionstring(atomic_number, ion_stage, style="chargelatex")
         if levelindex == -1:
             label = f"{ionlabel} superlevel"
@@ -1080,14 +1093,25 @@ def get_levelpop_plans(
 
         print(f"get_levelpop_plans {label}")
 
+        dflevelpops = dfnltepops_allions.filter(
+            (pl.col("Z") == atomic_number) & (pl.col("ion_stage") == ion_stage) & (pl.col("level") == levelindex)
+        )
+        if dflevelpops.is_empty():
+            superlevelhint = (
+                ". A level above the highest NLTE level is a part of the superlevel, which has the index -1"
+                if levelindex != -1
+                else ""
+            )
+            print_warning(
+                f"The NLTE populations of the plot hold no row for '{paramvalue}', thus its line has no points"
+                f"{superlevelhint}"
+            )
+
         # a cell that holds no matter has no NLTE row at a timestep, thus the mean of a cell takes the durations of the
         # timesteps that hold a row of the cell. A cell with no row at all gives no point
         dfseries = (
-            dfnltepops_allions
+            dflevelpops
             .lazy()
-            .filter(
-                (pl.col("Z") == atomic_number) & (pl.col("ion_stage") == ion_stage) & (pl.col("level") == levelindex)
-            )
             .select(pl.col("modelgridindex").cast(pl.Int64), pl.col("timestep").cast(pl.Int64), "n_NLTE")
             # the first row of a repeated cell and timestep stays
             .unique(subset=["modelgridindex", "timestep"], keep="first", maintain_order=True)
@@ -2191,17 +2215,17 @@ def get_figure_summary_table(figuredata: "LineFigureData | ImageFigureData", arg
 
 
 def get_zero_start_query(xvariable: str, estimators: pl.LazyFrame, args: argparse.Namespace) -> pl.LazyFrame | None:
-    """Return a query of the first x of a line that goes to zero, or None for a plot with no such line.
+    """Return a query of the first x of a line to zero, or None for a plot with no such line.
 
-    The value of the inner cell holds down to zero velocity, thus a velocity line of that cell goes to zero. The inner
-    cell has vel_r_min = 0, and a 2D or a 3D model has no vel_r_min. Thus there the lowest x value of the plot gives
-    the inner cell. A line with no value in the inner cell stops at its first point. A log axis does not show zero.
+    The value of an inner cell holds down to zero velocity, thus a velocity line of that cell goes to zero. A 3D model
+    can have eight inner cells. A line with no value in an inner cell stops at its first point. A log axis does not
+    show zero.
     """
     if getattr(args, "logscalex", False) or xvariable not in {"velocity", "beta"}:
         return None
-    if "vel_r_min" in estimators.collect_schema().names():
-        estimators = estimators.filter(pl.col("vel_r_min") <= 0.0)
-    return estimators.select(pl.col("xvalue_binned").min())
+    # the edges of the inner cells of a 3D grid have rounding errors, e.g. a vel_r_min of 327 cm/s in place of 0
+    isinnercell = pl.col("vel_r_min") <= INNERCELL_EDGE_TOLERANCE * pl.col("vel_r_max")
+    return estimators.filter(isinnercell).select(pl.col("xvalue_binned").max())
 
 
 def get_line_figure_data(
@@ -3747,9 +3771,7 @@ def prepare_snapshot(
     return estimators, panels
 
 
-def write_figures(
-    args: argparse.Namespace, figures: "Sequence[LineFigureData | ImageFigureData]", timesteps_included: list[int]
-) -> None:
+def write_figures(args: argparse.Namespace, figures: "Sequence[LineFigureData | ImageFigureData]") -> None:
     """Draw the figures, and write one file for each frame.
 
     With --multiplot each timestep gives one frame. artistools then joins the frames into a gif or into
@@ -3761,13 +3783,17 @@ def write_figures(
         framename = IMAGEFRAMENAME
     else:
         framename = SNAPSHOTFRAMENAME
-    # a gif or a merged PDF file holds every frame, thus many figures make one product
-    firstts, lastts = timesteps_included[0], timesteps_included[-1]
+    # a gif or a merged PDF file holds every frame, thus many figures make one product. A timestep with no estimators
+    # has no frame, thus the frames give the timesteps of the name
     frameset = resolve_frameset_paths(
         args.outputfile,
         framecount=len(figures),
         framename=framename,
-        productname=f"plotestimators_evolution_ts{firstts:03d}-ts{lastts:03d}.gif" if args.makegif else None,
+        productname=(
+            f"plotestimators_evolution_{figures[0].framefields['timestep']}-{figures[-1].framefields['timestep']}.gif"
+            if args.makegif
+            else None
+        ),
         combines=len(figures) > 1 and (args.makegif or args.format == "pdf"),
         gifduration=1000.0 if args.makegif else None,
     )
@@ -4195,4 +4221,4 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
         exit_with_error(str(exc), "The output above names the cells and the timesteps that hold data")
 
     vars(args).update(changedargs)
-    write_figures(args, figures, timesteps_included)
+    write_figures(args, figures)
