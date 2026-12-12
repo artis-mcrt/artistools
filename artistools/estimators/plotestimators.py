@@ -4,6 +4,7 @@ Examples are temperatures, populations, heating/cooling rates.
 """
 
 import argparse
+import contextlib
 import math
 import re
 import string
@@ -68,6 +69,7 @@ from artistools.estimators.plotitems import get_series_variables
 from artistools.estimators.plotitems import get_styles_of_subplots
 from artistools.estimators.plotitems import is_expression_item
 from artistools.estimators.plotitems import is_ionseriestype
+from artistools.estimators.plotitems import is_seriestype
 from artistools.estimators.plotitems import normalise_plotitems
 from artistools.estimators.plotitems import resolve_item_alias
 from artistools.estimators.plotitems import SERIES_LINESTYLES
@@ -334,6 +336,9 @@ class SubplotSettings(t.TypedDict, total=False):
 # widths. An edge near zero has a large relative error, thus the tolerance is this fraction of a bin width
 HISTOGRAM_EDGE_TOLERANCE: t.Final = 1e-4
 
+# a cell whose inner velocity is below this fraction of its outer velocity touches the centre of the model
+INNERCELL_EDGE_TOLERANCE: t.Final = 1e-3
+
 
 def get_weighted_mean_expr(values: pl.Expr, weights: pl.Expr) -> pl.Expr:
     """Return the mean of the values with the weights, or the plain mean when the weights have a sum of 0.
@@ -398,16 +403,17 @@ def get_bin_run_expr() -> pl.Expr:
 
 
 def extend_line_to_its_ends(
-    dflinepoints: pl.DataFrame, startfromzero: bool, xbinwidth: float | None, *, logxbins: bool = False
+    dflinepoints: pl.DataFrame, zerostartx: float | None, xbinwidth: float | None, *, logxbins: bool = False
 ) -> pl.DataFrame:
     """Return the points of the drawn line, with its first point and its last point repeated at its ends.
 
     A binned line runs through bin middles, thus it stops half a bin short. The value holds across the bin, thus the
     line reaches the outer edges and leaves no gap. The bins of a line can have gaps, thus the space between the last
-    two points does not give the width of a bin. startfromzero takes the line to zero on the left. With logxbins,
-    xbinwidth is the width of a bin in ln(x).
+    two points does not give the width of a bin. A line that starts at zerostartx goes to zero on the left. With
+    logxbins, xbinwidth is the width of a bin in ln(x).
     """
     xbinned = dflinepoints.get_column("xvalue_binned")
+    startfromzero = zerostartx is not None and not xbinned.is_empty() and xbinned[0] <= zerostartx
     if xbinwidth and not xbinned.is_empty():
         halfwidth = xbinwidth / 2.0
         lastedge = xbinned[-1] * math.exp(halfwidth) if logxbins else xbinned[-1] + halfwidth
@@ -454,19 +460,17 @@ def xvalue_count_fits_bins_of_largest_interval(xvaluelist: Sequence[float], xdel
     return len(xvaluelist) <= round(xspan / xdeltamax) + 1
 
 
-def get_line_ends(figuredata: "LineFigureData", args: argparse.Namespace) -> tuple[bool, float | None]:
-    """Return whether the lines of the figure start from zero, and the width of each x bin or None.
+def get_line_ends(figuredata: "LineFigureData", args: argparse.Namespace) -> tuple[float | None, float | None]:
+    """Return the first x of a line that goes to zero, and the width of each x bin. Each value can be None.
 
-    With --logscalex, the width is in ln(x), and no line starts from zero, because a log axis does not show zero.
+    get_zero_start_query gives the first x. With --logscalex, the width is in ln(x).
     """
-    xvariable = args.x
     logscalex = getattr(args, "logscalex", False)
-    startfromzero = not logscalex and (xvariable.startswith("velocity") or xvariable == "beta")
     # get_xlist divides the range of the x axis into the bins
     xlow, xhigh = figuredata.xlimits
     if not args.xbins or xlow is None or xhigh is None:
-        return startfromzero, None
-    return startfromzero, (math.log(xhigh) - math.log(xlow) if logscalex else xhigh - xlow) / args.xbins
+        return figuredata.zerostartx, None
+    return figuredata.zerostartx, (math.log(xhigh) - math.log(xlow) if logscalex else xhigh - xlow) / args.xbins
 
 
 def draw_series(
@@ -475,7 +479,7 @@ def draw_series(
     ax: mplax.Axes,
     label: str | None,
     args: argparse.Namespace,
-    startfromzero: bool = False,
+    zerostartx: float | None = None,
     xbinwidth: float | None = None,
     **plotkwargs: t.Any,
 ) -> None:
@@ -495,7 +499,7 @@ def draw_series(
     dflinepoints = (
         get_histogram_steps(dflinepoints)
         if "xbin_lower" in dflinepoints.columns
-        else extend_line_to_its_ends(dflinepoints, startfromzero, xbinwidth, logxbins=getattr(args, "logscalex", False))
+        else extend_line_to_its_ends(dflinepoints, zerostartx, xbinwidth, logxbins=getattr(args, "logscalex", False))
     )
     xvalues_binned = dflinepoints.get_column("xvalue_binned")
     yvalues_binned = dflinepoints.get_column("yvalue_binned")
@@ -599,7 +603,7 @@ def draw_subplot(
     series: Sequence[SeriesData],
     settings: SubplotSettings,
     args: argparse.Namespace,
-    startfromzero: bool,
+    zerostartx: float | None,
     xbinwidth: float | None,
     styles: Mapping[str, Mapping[str, str]],
 ) -> None:
@@ -632,7 +636,7 @@ def draw_subplot(
             ax=ax,
             label=label,
             args=args,
-            startfromzero=startfromzero,
+            zerostartx=zerostartx,
             xbinwidth=xbinwidth,
             **plotkwargs,
         )
@@ -710,7 +714,15 @@ def get_init_abundance_plans(
             linelabel = "$^{56}$Ni"
             linestyle = "--"
         elif speciesstr.lower() in {"ni_stb", "ni_stable"}:
-            expr_yvalue = pl.col(f"{valuetype}Ni") - pl.col(f"{valuetype}Ni56")
+            # model.txt holds the radioactive nickel as Ni56 and Ni57, and the element column holds all the nickel
+            radioactivenicolumns = [
+                f"{valuetype}Ni{massnumber}" for massnumber in (56, 57) if f"{valuetype}Ni{massnumber}" in columnnames
+            ]
+            print_detail(
+                f"Stable Ni is {valuetype}Ni minus the radioactive nickel"
+                f" ({', '.join(radioactivenicolumns) or 'the model holds none'})"
+            )
+            expr_yvalue = pl.col(f"{valuetype}Ni") - pl.sum_horizontal(pl.lit(0.0), *radioactivenicolumns)
             linelabel = "Stable Ni"
         elif speciesstr.lower() in {"co_56", "co56", "56co"}:
             expr_yvalue = pl.col(f"{valuetype}Co56")
@@ -833,6 +845,28 @@ def get_average_ionisation_plans(
     return plans
 
 
+# the dash and the line width of each ion of an element, in the order of the ion stages
+ION_DASHES: t.Final = ((), (3, 1, 1, 1), (1.5, 1.5), (6, 3), (1, 3))
+ION_LINEWIDTHS: t.Final = (1.0, 1.0, 1.0, 0.7, 0.7)
+
+
+def get_ion_series_style(
+    atomic_number: int, variantindex: int, colorbyion: bool, iselement: bool = False
+) -> tuple[t.Any, tuple[float, ...], float]:
+    """Return the colour, the dashes, and the line width of the series of an element, an ion, or an isotope.
+
+    The ions of an element take the colour of the element and a different dash. With colorbyion, the colour separates
+    the ions, thus each ion takes the first dash. variantindex is the place of the series among those of its element.
+    """
+    color = get_elemcolor(atomic_number=atomic_number)
+    styleindex = variantindex
+    if colorbyion:
+        styleindex = 0
+        if not iselement:
+            color = f"C{variantindex % 10}"
+    return color, ION_DASHES[styleindex % len(ION_DASHES)], ION_LINEWIDTHS[styleindex % len(ION_LINEWIDTHS)] * 1.5
+
+
 def get_average_excitation_plans(
     settings: SubplotSettings,
     params: Sequence[str],
@@ -841,13 +875,29 @@ def get_average_excitation_plans(
     estimators: pl.LazyFrame,
     modelpath: str | Path,
     temperaturecolumn: str,
+    colorbyion: bool = False,
     **plotkwargs: t.Any,
 ) -> list[SeriesPlan]:
     """Return the series of the mean excitation energy of each requested ion, weighted by the level populations.
 
-    temperaturecolumn is the column of T_exc that get_averageexcitation_temperature_column gives.
+    temperaturecolumn is the column of T_exc that get_averageexcitation_temperature_column gives. The ions take the
+    styles of an ion series. get_ion_series_style gives these styles.
     """
     settings["ylabel"] = "Average excitation energy [eV]"
+
+    iontuples: list[tuple[int, int]] = []
+    for paramvalue in params:
+        iontuple = get_ion_tuple(paramvalue)
+        if isinstance(iontuple, int):
+            exit_with_error(
+                f"averageexcitation needs an ion, and '{paramvalue}' names an element",
+                'Give an ion, e.g. --plot averageexcitation "Fe II"',
+            )
+        iontuples.append(iontuple)
+    # the ions of more than one element keep the colours of their elements, as in get_multi_ion_series_plans
+    if colorbyion and len({atomic_number for atomic_number, _ in iontuples}) > 1:
+        colorbyion = False
+        settings["elementcolours"] = True
 
     estimatorcolumns = estimators.collect_schema().names()
     dftexc = estimators.select("timestep", "modelgridindex", T_exc=pl.col(temperaturecolumn))
@@ -856,16 +906,8 @@ def get_average_excitation_plans(
     dfnltepops_allions = read_nltepops(modelpath, timestep=timestepslist, modelgridindex=mgilist)
 
     plans = []
-    for paramvalue in params:
+    for paramvalue, (atomic_number, ion_stage) in zip(params, iontuples, strict=True):
         print(f"  Plotting averageexcitation {paramvalue}")
-        iontuple = get_ion_tuple(paramvalue)
-        if isinstance(iontuple, int):
-            exit_with_error(
-                f"averageexcitation needs an ion, and '{paramvalue}' names an element",
-                'Give an ion, e.g. --plot averageexcitation "Fe II"',
-            )
-        atomic_number, ion_stage = iontuple
-
         dfavgexc = get_averageexcitation(
             modelpath, atomic_number, ion_stage, dftexc, dfnltepops=dfnltepops_allions.lazy()
         )
@@ -887,11 +929,15 @@ def get_average_excitation_plans(
             .filter(pl.col("yvalue").is_not_nan() & pl.col("yvalue").is_not_null())
         )
 
+        color, dashes, linewidth = get_ion_series_style(atomic_number, ion_stage - 1, colorbyion)
+        seriesplotkwargs = {"linewidth": linewidth, "color": color} | plotkwargs
+        if seriesplotkwargs.get("linestyle", "solid") != "None":
+            seriesplotkwargs["dashes"] = dashes
         plans.append(
             SeriesPlan(
                 label=paramvalue,
                 dfseries=dfplotdata,
-                plotkwargs={"color": get_elemcolor(atomic_number=atomic_number)} | plotkwargs,
+                plotkwargs=seriesplotkwargs,
                 seriesname=paramvalue,
                 weightname=weightname,
             )
@@ -970,14 +1016,19 @@ def get_levelpop_plans(
         else np.ones(len(arr_tdelta))
     )
 
-    # this series draws one point for each cell, thus the horizontal axis must give one value for
-    # each cell. A time axis gives one value for each timestep instead
+    # this series gives one value for each cell, thus the horizontal axis must give one value for
+    # each cell. A time axis gives one value for each timestep instead. The bin of a cell and its edges for
+    # --histogram come from the x value
     dfxofmgi = (
-        estimators.select(pl.col("modelgridindex").cast(pl.Int64), "xvalue").unique().sort("modelgridindex").collect()
+        estimators
+        .select(pl.col("modelgridindex").cast(pl.Int64), "xvalue", "xvalue_binned", cs.starts_with("xbin_"))
+        .unique()
+        .sort("modelgridindex")
+        .collect()
     )
     if dfxofmgi.height != dfxofmgi["modelgridindex"].n_unique():
         exit_with_error(
-            "A level population plot draws one point for each cell, thus the horizontal axis must"
+            "A level population plot takes one value from each cell, thus the horizontal axis must"
             " give one value for each cell",
             "Give -x velocity or -x modelgridindex. A time axis gives one value for each timestep.",
         )
@@ -988,46 +1039,78 @@ def get_levelpop_plans(
         "volumefactor": [float(arr_volumefactor[timestep]) for timestep in timestepslist],
         "tdelta": [float(arr_tdelta[timestep]) for timestep in timestepslist],
     })
-    # the row of a cell in the model data has the index of the cell. dN/dv takes the number in the cell for each unit
-    # of the width in velocity of the shell
-    dfcellfactors = (
-        modeldata.with_row_index("modelgridindex").select(
-            pl.col("modelgridindex").cast(pl.Int64),
-            "volume",
-            deltav=pl.col("vel_r_max_kmps") - pl.col("vel_r_min_kmps"),
-        )
-        if seriestype == "levelpopulation_dn_on_dvel"
-        else pl.DataFrame({"modelgridindex": dfxofmgi["modelgridindex"], "volume": 1.0, "deltav": 1.0})
-    )
+    # dN/dv takes the number in the cell for each unit of the width in velocity of the shell. The mean of the cells of a
+    # bin then takes the width as the weight. Thus it gives the number in the bin for each unit of velocity. The mean of
+    # a number density takes the volume
+    if seriestype == "levelpopulation_dn_on_dvel":
+        deltav = pl.col("vel_r_max_kmps") - pl.col("vel_r_min_kmps")
+        dfcellfactors = modeldata.select("modelgridindex", factor=pl.col("volume") / deltav, cellweight=deltav)
+        cellweightname = "velocity width of the shell"
+    elif "volume" in modeldata.columns:
+        dfcellfactors = modeldata.select("modelgridindex", factor=pl.lit(1.0), cellweight=pl.col("volume"))
+        cellweightname = "cell volume"
+    else:
+        dfcellfactors = pl.DataFrame({"modelgridindex": dfxofmgi["modelgridindex"], "factor": 1.0, "cellweight": 1.0})
+        cellweightname = "equal weights for each cell"
 
     # one read serves every series of the subplot
     dfnltepops_allions = read_nltepops(modelpath, timestep=timestepslist, modelgridindex=mgilist)
 
     plans = []
     for paramvalue in params:
-        paramsplit = paramvalue.split(" ")
-        atomic_number = get_atomic_number(paramsplit[0])
-        ion_stage = decode_roman_numeral(paramsplit[1])
+        paramsplit = paramvalue.split()
+        iontuple: tuple[int, int] | int = -1
+        # the NLTE populations give the superlevel the index -1
+        if len(paramsplit) == 3 and (paramsplit[2].isdecimal() or paramsplit[2] == "-1"):
+            with contextlib.suppress(ValueError):
+                iontuple = get_ion_tuple(f"{paramsplit[0]} {paramsplit[1]}")
+        if isinstance(iontuple, int):
+            exit_with_error(
+                f"'{paramvalue}' does not name a level of an ion",
+                f'Give the ion and the index of the level, e.g. --plot {seriestype} "Fe II 0" for the level 0 of Fe II.'
+                " The index -1 gives the superlevel",
+            )
+        atomic_number, ion_stage = iontuple
         levelindex = int(paramsplit[2])
 
         ionlevels = get_ion_levels(Path(modelpath), atomic_number, ion_stage)
-        assert ionlevels is not None
-        levelname = ionlevels["levelname"].item(levelindex)
-        label = (
-            f"{get_ionstring(atomic_number, ion_stage, style='chargelatex')} level {levelindex}:"
-            f" {texifyconfiguration(levelname)}"
-        )
+        if ionlevels is None:
+            exit_with_error(
+                f"The atomic data of the model has no levels of {paramsplit[0]} {paramsplit[1]}",
+                "The file compositiondata.txt gives the ions of the model",
+            )
+        ionlabel = get_ionstring(atomic_number, ion_stage, style="chargelatex")
+        if levelindex == -1:
+            label = f"{ionlabel} superlevel"
+        elif levelindex < ionlevels.height:
+            label = f"{ionlabel} level {levelindex}: {texifyconfiguration(ionlevels['levelname'].item(levelindex))}"
+        else:
+            exit_with_error(
+                f"{paramsplit[0]} {paramsplit[1]} has {ionlevels.height} levels, thus it has no level {levelindex}",
+                f"Give a level index from 0 to {ionlevels.height - 1}, or -1 for the superlevel",
+            )
 
         print(f"get_levelpop_plans {label}")
+
+        dflevelpops = dfnltepops_allions.filter(
+            (pl.col("Z") == atomic_number) & (pl.col("ion_stage") == ion_stage) & (pl.col("level") == levelindex)
+        )
+        if dflevelpops.is_empty():
+            superlevelhint = (
+                ". A level above the highest NLTE level is a part of the superlevel, which has the index -1"
+                if levelindex != -1
+                else ""
+            )
+            print_warning(
+                f"The NLTE populations of the plot hold no row for '{paramvalue}', thus its line has no points"
+                f"{superlevelhint}"
+            )
 
         # a cell that holds no matter has no NLTE row at a timestep, thus the mean of a cell takes the durations of the
         # timesteps that hold a row of the cell. A cell with no row at all gives no point
         dfseries = (
-            dfnltepops_allions
+            dflevelpops
             .lazy()
-            .filter(
-                (pl.col("Z") == atomic_number) & (pl.col("ion_stage") == ion_stage) & (pl.col("level") == levelindex)
-            )
             .select(pl.col("modelgridindex").cast(pl.Int64), pl.col("timestep").cast(pl.Int64), "n_NLTE")
             # the first row of a repeated cell and timestep stays
             .unique(subset=["modelgridindex", "timestep"], keep="first", maintain_order=True)
@@ -1039,9 +1122,10 @@ def get_levelpop_plans(
             .sort("modelgridindex")
             .select(
                 "xvalue",
-                yvalue=pl.col("levelpop") * pl.col("volume") / pl.col("deltav"),
-                xvalue_binned=pl.col("xvalue"),
-                celltsweight=pl.lit(1.0),
+                "xvalue_binned",
+                cs.starts_with("xbin_"),
+                yvalue=pl.col("levelpop") * pl.col("factor"),
+                celltsweight=pl.col("cellweight"),
             )
         )
         plans.append(
@@ -1050,7 +1134,7 @@ def get_levelpop_plans(
                 dfseries=dfseries,
                 plotkwargs=plotkwargs.copy(),
                 seriesname=paramvalue,
-                weightname="equal weights for each cell",
+                weightname=f"{cellweightname}, and the time step duration for the mean of a cell",
             )
         )
 
@@ -1119,6 +1203,28 @@ def get_gid_series_name(gid: str) -> str:
     return re.sub(r"\.([0-9a-f]+)\.", lambda match: chr(int(match[1], 16)), escapedname)
 
 
+def get_default_ion_skip_reason(seriestype: str, ionstr: str, estimatorcolumns: Collection[str]) -> str | None:
+    """Return the reason that the default plot list leaves out an element or an ion, or None to keep it.
+
+    averageionisation needs the number density of each ion, and averageexcitation reads the NLTE population files.
+    Every other series reads the column of the ion, e.g. nnion_Sr_II.
+    """
+    atomic_number, ion_stage = get_iontuple(ionstr)
+    if not 1 <= atomic_number < len(get_elsymbolslist()):
+        # the command gives the error for a name that is not an ion
+        return None
+    elsymbol = get_elsymbol(atomic_number)
+    if f"nnelement_{elsymbol}" not in estimatorcolumns:
+        return f"the estimators have no {elsymbol}"
+    if seriestype == "averageionisation":
+        hasions = any(column.startswith(f"nnion_{elsymbol}_") for column in estimatorcolumns)
+        return None if hasions else f"the estimators have no ions of {elsymbol}"
+    if seriestype != "averageexcitation" and ion_stage != "ALL":
+        column = get_column_name(seriestype, atomic_number, ion_stage)[0]
+        return None if column in estimatorcolumns else f"the estimators have no {column}"
+    return None
+
+
 def get_default_plotitem_skip_reason(
     plotitems: t.Any, estimatorcolumns: Collection[str], modelpath: str | Path | None = None
 ) -> str | None:
@@ -1126,6 +1232,7 @@ def get_default_plotitem_skip_reason(
 
     The built-in plot list names particular elements (e.g. Sr), which most models do not contain. This is only
     applied to that default list: an explicitly requested plot item is never dropped, so a typo there still raises.
+    An ion series stays if it has one of its ions. averageionisation and averageexcitation need each element.
     """
     if isinstance(plotitems, pl.Expr) or is_expression_item(plotitems):
         try:
@@ -1141,42 +1248,49 @@ def get_default_plotitem_skip_reason(
         return None if problem is None else problem[0][0].lower() + problem[0][1:]
 
     if isinstance(plotitems, str):
+        variable = VARIABLE_ALIASES.get(plotitems, plotitems)
         # an estimator variable always wins over the element reading of its name, because several estimator names
         # are also element symbols (Te is tellurium, W is tungsten)
-        if plotitems in estimatorcolumns:
+        if variable in estimatorcolumns:
             return None
+        if 1 <= get_iontuple(variable)[0] < len(get_elsymbolslist()):
+            return get_default_ion_skip_reason("populations", variable, estimatorcolumns)
+        return f"the estimators have no {variable}"
 
-        atomic_number = get_iontuple(plotitems)[0]
-        if 1 <= atomic_number < len(get_elsymbolslist()):
-            elsymbol = get_elsymbol(atomic_number)
-            return None if f"nnelement_{elsymbol}" in estimatorcolumns else f"the estimators have no {elsymbol}"
+    if not isinstance(plotitems, (list, tuple)) or not plotitems:
         return None
 
-    if isinstance(plotitems, (list, tuple)):
-        # a polars expression as the first item has no truth value for a comparison with a string
-        seriestype = plotitems[0] if len(plotitems) == 2 and isinstance(plotitems[0], str) else None
+    first = plotitems[0]
+    # a polars expression as the first item has no truth value for a comparison with a string
+    if isinstance(first, str) and get_directive_name(first) is not None:
+        return None
 
+    if (
+        len(plotitems) == 2
+        and isinstance(first, str)
+        and isinstance(plotitems[1], (list, tuple))
+        and (is_seriestype(first, estimatorcolumns) or is_ionseriestype(first, estimatorcolumns, plotitems[1]))
+    ):
         # initabundances/initmasses series read the input model file, not the estimators, so the element names in
         # those items say nothing about which estimator columns exist
-        if seriestype in {"initabundances", "initmasses"}:
+        if first in {"initabundances", "initmasses"} or first.startswith("levelpopulation"):
             return None
-
         # averageexcitation reads the NLTE population files, which a model need not have written
-        if seriestype == "averageexcitation" and modelpath is not None:
-            if not has_nlte_populations(modelpath):
-                return "the model has no NLTE population files (nlte_*.out)"
-            plotitems = plotitems[1]
+        if first == "averageexcitation" and modelpath is not None and not has_nlte_populations(modelpath):
+            return "the model has no NLTE population files (nlte_*.out)"
+        reasons = [get_default_ion_skip_reason(first, ionstr, estimatorcolumns) for ionstr in plotitems[1]]
+        if first in {"averageionisation", "averageexcitation"}:
+            return next((reason for reason in reasons if reason is not None), None)
+        return reasons[0] if reasons and None not in reasons else None
 
-        return next(
-            (
-                reason
-                for item in plotitems
-                if (reason := get_default_plotitem_skip_reason(item, estimatorcolumns, modelpath)) is not None
-            ),
-            None,
-        )
-
-    return None
+    return next(
+        (
+            reason
+            for item in plotitems
+            if (reason := get_default_plotitem_skip_reason(item, estimatorcolumns, modelpath)) is not None
+        ),
+        None,
+    )
 
 
 def get_model_default_plotlist(
@@ -1218,16 +1332,18 @@ def get_ion_series_weight(
     A fraction of the element or of all the nuclei gives the ratio of the totals of a bin when the weight is its
     divisor. A rate for each ion, e.g. gamma_NT, takes the number of the ion as its weight, as averageexcitation does.
     The reader gives 0 for a rate in a cell that holds none of the element, and that weight leaves such a cell out.
-    A population and a rate for each unit of volume, e.g. cooling_coll_Fe_II, take the volume alone.
+    A number density, e.g. nnion_Fe_II, and a rate for each unit of volume, e.g. cooling_coll_Fe_II, take the volume
+    alone. A mass fraction, e.g. init_X_Fe, takes the mass.
     """
     elsymbol = get_elsymbol(atomic_number)
     if seriestype == "populations" and poptype in {"elpop", "totalpop"}:
         nuclei = f"{elsymbol} nuclei" if poptype == "elpop" else "nuclei"
         normfactor = get_population_normfactor(seriestype, poptype, atomic_number)
         return normfactor, f"number of {nuclei} in the cell times time step duration"
-    if seriestype == "populations" or (
-        get_units(get_column_name(seriestype, atomic_number, ion_stage)[0], latex=False) == "erg/s/cm^3"
-    ):
+    column = get_column_name(seriestype, atomic_number, ion_stage)[0]
+    if is_quantity_per_unit_mass(column):
+        return pl.col("rho"), "cell mass times time step duration"
+    if seriestype == "populations" or get_units(column, latex=False) in {"cm^-3", "erg/s/cm^3"}:
         return pl.lit(1.0), "cell volume times time step duration"
 
     popcolumn = get_column_name("populations", atomic_number, ion_stage)[0]
@@ -1332,8 +1448,6 @@ def get_multi_ion_series_plans(
     colorbyion = args.colorbyion and len({atomic_number for (atomic_number, _), _ in ionentries}) == 1
     if args.colorbyion and not colorbyion:
         settings["elementcolours"] = True
-    dashes_list = [(), (3, 1, 1, 1), (1.5, 1.5), (6, 3), (1, 3)]
-    linewidth_list = [1.0, 1.0, 1.0, 0.7, 0.7]
     plans = []
     for seriesindex, ((atomic_number, ion_stage), seriesname) in enumerate(ionentries):
         colname, ionstr = get_column_name(seriestype, atomic_number, ion_stage)
@@ -1393,16 +1507,9 @@ def get_multi_ion_series_plans(
         else:
             variantindex = seriesindex
 
-        color = get_elemcolor(atomic_number=atomic_number)
-        styleindex = variantindex
-        if colorbyion:
-            # the colour separates the ions, thus every series keeps the first style
-            styleindex = 0
-            if ion_stage != "ALL":
-                color = f"C{variantindex % 10}"
-
-        dashes = dashes_list[styleindex % len(dashes_list)]
-        linewidth = linewidth_list[styleindex % len(linewidth_list)] * 1.5
+        color, dashes, linewidth = get_ion_series_style(
+            atomic_number, variantindex, colorbyion, iselement=ion_stage == "ALL"
+        )
 
         if plotkwargs.get("linestyle", "solid") != "None":
             plotkwargs["dashes"] = dashes
@@ -1423,6 +1530,15 @@ def get_multi_ion_series_plans(
         settings["cliplogbottom"] = True
 
     return plans
+
+
+def get_series_label(seriesname: str) -> str:
+    """Return the name of a series for a label of the plot, with the LaTeX name of a variable.
+
+    The text of an expression names its series, and matplotlib reads the text between two $ signs as mathematics, e.g.
+    in pl.col("^heating_.*$") + pl.col("^cooling_.*$"). Thus each $ of an expression stays a plain character.
+    """
+    return seriesname.replace("$", r"\$") if is_expression_item(seriesname) else get_varname_formatted(seriesname)
 
 
 def get_series_plans(
@@ -1448,7 +1564,7 @@ def get_series_plans(
 
     seriesname, variablename, weightvariable = get_series_variables(colexpr, estimatorschema)
 
-    serieslabel = get_varname_formatted(seriesname)
+    serieslabel = get_series_label(seriesname)
     units_string = get_units_string(variablename)
 
     if showlegend:
@@ -1516,7 +1632,9 @@ def get_xlist(
     elif xvariable in {"velocity", "beta"}:
         velcolumn = "vel_r_mid"
         scalefactor = km_to_cm if xvariable == "velocity" else C_cm_per_s
-        estimators = estimators.with_columns(xvalue=(pl.col(velcolumn) / scalefactor))
+        # polars divides a long column and a short column by different methods, and the results can differ in the
+        # last bit. A product with the reciprocal does not, thus one shell keeps one x value in each group_by
+        estimators = estimators.with_columns(xvalue=(pl.col(velcolumn) * (1.0 / scalefactor)))
     else:
         # -x takes any variable of the model as well as the four names above, thus no choices list can
         # hold them. A name that no model gives must still say what the choices are
@@ -1711,8 +1829,8 @@ def get_cell_x_extent(xvariable: str, columns: Collection[str]) -> tuple[pl.Expr
     if xvariable in {"velocity", "beta"}:
         scalefactor = km_to_cm if xvariable == "velocity" else C_cm_per_s
         return (
-            pl.col("vel_r_min") / scalefactor,
-            pl.col("vel_r_max") / scalefactor,
+            pl.col("vel_r_min") * (1.0 / scalefactor),
+            pl.col("vel_r_max") * (1.0 / scalefactor),
             "each cell from its inner to its outer velocity (vel_r_min to vel_r_max of the model)",
         )
     if xvariable == "time":
@@ -1868,7 +1986,15 @@ def get_subplot_plans(
             elif seriestype == "averageexcitation":
                 assert exctemperaturecolumn is not None, "a plot list with averageexcitation has a column of T_exc"
                 plans += get_average_excitation_plans(
-                    settings, params, timestepslist, mgilist, estimators, modelpath, exctemperaturecolumn, **plotkwargs
+                    settings,
+                    params,
+                    timestepslist,
+                    mgilist,
+                    estimators,
+                    modelpath,
+                    exctemperaturecolumn,
+                    colorbyion=args.colorbyion,
+                    **plotkwargs,
                 )
 
             else:
@@ -1985,6 +2111,8 @@ class LineFigureData(t.NamedTuple):
     title: str
     # the fields of the filename, see make_figure
     framefields: dict[str, int | str]
+    # a line that starts at this x goes to zero, see get_zero_start_query. None for no such line
+    zerostartx: float | None = None
 
 
 # the temperatures that ARTIS limits to the range from MINTEMP to MAXTEMP
@@ -2085,6 +2213,20 @@ def get_figure_summary_table(figuredata: "LineFigureData | ImageFigureData", arg
     )
 
 
+def get_zero_start_query(xvariable: str, estimators: pl.LazyFrame, args: argparse.Namespace) -> pl.LazyFrame | None:
+    """Return a query of the first x of a line to zero, or None for a plot with no such line.
+
+    The value of an inner cell holds down to zero velocity, thus a velocity line of that cell goes to zero. A 3D model
+    can have eight inner cells. A line with no value in an inner cell stops at its first point. A log axis does not
+    show zero.
+    """
+    if getattr(args, "logscalex", False) or xvariable not in {"velocity", "beta"}:
+        return None
+    # the edges of the inner cells of a 2D or a 3D grid can have rounding errors, e.g. a vel_r_min of 327 cm/s
+    isinnercell = pl.col("vel_r_min") <= INNERCELL_EDGE_TOLERANCE * pl.col("vel_r_max")
+    return estimators.filter(isinnercell).select(pl.col("xvalue_binned").max())
+
+
 def get_line_figure_data(
     modelpath: Path | str,
     timestepslist: Collection[int] | None,
@@ -2111,8 +2253,11 @@ def get_line_figure_data(
     ]
     temperaturelimits = get_temperature_limits(modelpath)
     queries = [get_subplot_queries(plans, args, temperaturelimits) for plans, _ in subplotplans]
+    seriesqueries = [query for subplotqueries in queries for query in subplotqueries]
+    zerostartquery = get_zero_start_query(xvariable, estimators, args)
     # one collect_all runs the series of all the subplots in parallel
-    frames = pl.collect_all([query for subplotqueries in queries for query in subplotqueries])
+    frames = pl.collect_all([*seriesqueries, *([] if zerostartquery is None else [zerostartquery])])
+    zerostartx = None if zerostartquery is None else frames[len(seriesqueries)].item()
     subplots: list[tuple[list[SeriesData], SubplotSettings]] = []
     firstframe = 0
     for (plans, settings), subplotqueries in zip(subplotplans, queries, strict=True):
@@ -2142,6 +2287,7 @@ def get_line_figure_data(
         xlimits=(xmin, xmax) if xmin != xmax else (None, None),
         title=figure_title,
         framefields=framefields,
+        zerostartx=zerostartx,
     )
 
 
@@ -2173,13 +2319,13 @@ def draw_line_figure(
 
     set_axis_properties(axes, args, xlimits=(*figuredata.xlimits, "-xmin"))
 
-    startfromzero, xbinwidth = get_line_ends(figuredata, args)
+    zerostartx, xbinwidth = get_line_ends(figuredata, args)
     # the data has no series styles, thus a change of style in the window needs no new data
     stylesofsubplots = get_styles_of_subplots(args, len(figuredata.subplots))
     for subplotindex, (ax, (series, settings), styles) in enumerate(
         zip(axes, figuredata.subplots, stylesofsubplots, strict=True)
     ):
-        draw_subplot(ax, subplotindex, series, settings, args, startfromzero, xbinwidth, styles)
+        draw_subplot(ax, subplotindex, series, settings, args, zerostartx, xbinwidth, styles)
         # a stacked subplot puts its lowest label beside the highest label of the subplot below
         prune_log_ticks(ax.yaxis)
 
@@ -2231,7 +2377,7 @@ def get_line_figure_table(figuredata: LineFigureData, args: argparse.Namespace) 
     With --histogram, the line gives each bin one time, with its edges in two more columns, and it repeats no points.
     """
     xcolumn = get_table_xcolumn(args.x)
-    startfromzero, xbinwidth = get_line_ends(figuredata, args)
+    zerostartx, xbinwidth = get_line_ends(figuredata, args)
     dfseriestables: list[pl.DataFrame] = []
     for subplotindex, (seriesdatas, _) in enumerate(figuredata.subplots):
         for series in seriesdatas:
@@ -2240,7 +2386,7 @@ def get_line_figure_table(figuredata: LineFigureData, args: argparse.Namespace) 
                 if "xbin_lower" not in dfline.columns:
                     dfline = extend_line_to_its_ends(
                         dfline.with_columns(bin_centre=pl.lit(value=True)),
-                        startfromzero,
+                        zerostartx,
                         xbinwidth,
                         logxbins=getattr(args, "logscalex", False),
                     )
@@ -2372,11 +2518,11 @@ def get_ion_panel_columns(
 
 
 def is_quantity_per_unit_mass(variablename: str) -> bool:
-    """Return True for a mass fraction or Ye, which a mean must weight with the cell masses.
+    """Return True for a mass fraction, Ye, or the energy release init_q [erg/g], which a mean weights with the mass.
 
     The line of a variable and the pixel of a colour image take the same weight, thus one function gives the rule.
     """
-    return variablename.startswith("init_X_") or variablename in {"Ye", "init_Ye"}
+    return variablename.startswith("init_X_") or variablename in {"Ye", "init_Ye", "init_q"}
 
 
 def get_image_panels(plotlist: list[list[t.Any]], estimatorcolumns: Collection[str], poptype: str) -> list[ImagePanel]:
@@ -2405,7 +2551,7 @@ def get_image_panels(plotlist: list[list[t.Any]], estimatorcolumns: Collection[s
                     )
                 colexpr = pl.col(plotitem) if isinstance(plotitem, str) else plotitem
                 seriesname, variablename, weightvariable = get_series_variables(colexpr, estimatorcolumns)
-                label = f"{get_varname_formatted(seriesname)}{get_units_string(variablename)}"
+                label = f"{get_series_label(seriesname)}{get_units_string(variablename)}"
                 columns.append((colexpr, label, pl.col("rho") if is_quantity_per_unit_mass(weightvariable) else None))
             elif get_directive_name(plotitem[0]) is not None:
                 continue
@@ -3319,9 +3465,9 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         help=(
             "Show each variable as a colour image of the mean along this axis of a 3D model, e.g. --projection z gives"
             " an image in x and y. Each pixel is the mean over one line of cells along the axis. A pixel takes the"
-            " weight of the line plot, which is the volume times the timestep duration. For a mass fraction or Ye,"
-            " the weight also has a factor of the density. For an ion, the weight also has a factor of the number"
-            " density"
+            " weight of the line plot, which is the volume times the timestep duration. For a quantity for each unit"
+            " of mass, e.g. a mass fraction, the weight also has a factor of the density. For an ion fraction or a"
+            " rate for each ion, the weight also has a factor of the number density"
         ),
     )
 
@@ -3624,9 +3770,7 @@ def prepare_snapshot(
     return estimators, panels
 
 
-def write_figures(
-    args: argparse.Namespace, figures: "Sequence[LineFigureData | ImageFigureData]", timesteps_included: list[int]
-) -> None:
+def write_figures(args: argparse.Namespace, figures: "Sequence[LineFigureData | ImageFigureData]") -> None:
     """Draw the figures, and write one file for each frame.
 
     With --multiplot each timestep gives one frame. artistools then joins the frames into a gif or into
@@ -3638,13 +3782,17 @@ def write_figures(
         framename = IMAGEFRAMENAME
     else:
         framename = SNAPSHOTFRAMENAME
-    # a gif or a merged PDF file holds every frame, thus many figures make one product
-    firstts, lastts = timesteps_included[0], timesteps_included[-1]
+    # a gif or a merged PDF file holds every frame, thus many figures make one product. A timestep with no estimators
+    # has no frame, thus the frames give the timesteps of the name
     frameset = resolve_frameset_paths(
         args.outputfile,
         framecount=len(figures),
         framename=framename,
-        productname=f"plotestimators_evolution_ts{firstts:03d}-ts{lastts:03d}.gif" if args.makegif else None,
+        productname=(
+            f"plotestimators_evolution_{figures[0].framefields['timestep']}-{figures[-1].framefields['timestep']}.gif"
+            if args.makegif
+            else None
+        ),
         combines=len(figures) > 1 and (args.makegif or args.format == "pdf"),
         gifduration=1000.0 if args.makegif else None,
     )
@@ -3677,10 +3825,10 @@ def resolve_positional_args(args: argparse.Namespace) -> None:
     endswithfolder = bool(args.plotitems) and item_names_a_folder(str(args.plotitems[-1]))
     lastgroup = args.plotlist[-1] if args.plotlist else None
     if not endswithfolder and isinstance(lastgroup, list) and lastgroup and item_names_a_folder(str(lastgroup[-1])):
-        args.plotitems = [*args.plotitems, lastgroup.pop()]
-        if not lastgroup:
-            # -plot held the folder alone, thus that subplot has no variable of its own
-            args.plotlist.pop()
+        # new lists keep the plot list of a caller of main, which can call main again with it
+        args.plotitems = [*args.plotitems, lastgroup[-1]]
+        # -plot can hold the folder alone, and that subplot then has no variable of its own
+        args.plotlist = [*args.plotlist[:-1], *([lastgroup[:-1]] if len(lastgroup) > 1 else [])]
 
     if plotvars := resolve_positional_modelpath(args, "plotitems"):
         args.plotlist = [plotvars, *(args.plotlist or [])]
@@ -3947,10 +4095,13 @@ def get_figures_data(
         return [figuredata], get_changed_args()
 
     estimators, panels = prepare_snapshot(args, estimators, modelmeta, plotlist)
-    # get_xlist finds a line plot with no row in its statistics query, and an image has no such query. pl.len() lets
-    # projection pushdown read 2 columns
-    if args.dimensionreduce == 2 and estimators.select(pl.len()).collect().item() == 0:
-        raise NoEstimatorRowsError(get_no_rows_message(timesteps_included, args))
+    # get_xlist finds a line plot with no row in its statistics query, and gives the timesteps of the title. An image
+    # has no such query, thus this query gives the timesteps that hold a row. Projection pushdown reads one column
+    timestepswithrows: set[int] | None = None
+    if args.dimensionreduce == 2:
+        timestepswithrows = set(estimators.select(pl.col("timestep").unique()).collect().get_column("timestep"))
+        if not timestepswithrows:
+            raise NoEstimatorRowsError(get_no_rows_message(timesteps_included, args))
 
     # a gif needs one PNG frame for each timestep, because imageio reads PNG. Thus --makegif sets --multiplot and
     # -format png
@@ -3963,6 +4114,11 @@ def get_figures_data(
     frames = [[timestep] for timestep in timesteps_included] if args.multiplot else [timesteps_included]
     figures: list[LineFigureData | ImageFigureData] = []
     skippedtimesteps: list[int] = []
+    if timestepswithrows is not None:
+        # a run that stopped early has no estimators for its last timesteps. An image of such a timestep has no value,
+        # thus each frame takes the timesteps that hold a row, and its title names them
+        skippedtimesteps = [timestep for timestep in timesteps_included if timestep not in timestepswithrows]
+        frames = [heldframe for frame in frames if (heldframe := [ts for ts in frame if ts in timestepswithrows])]
     for frame in frames:
         try:
             figures.append(
@@ -3981,8 +4137,9 @@ def get_figures_data(
 
     if skippedtimesteps:
         print_warning(
-            f"The estimators hold no row for {len(skippedtimesteps)} of the {len(frames)} timesteps, from"
-            f" {min(skippedtimesteps)} to {max(skippedtimesteps)}, thus the plot leaves out their frames."
+            f"The estimators hold no row for {len(skippedtimesteps)} of the {len(timesteps_included)} timesteps, from"
+            f" {min(skippedtimesteps)} to {max(skippedtimesteps)}, thus the plot leaves out"
+            f" {'their frames' if args.multiplot else 'these timesteps'}."
         )
     if not figures:
         raise NoEstimatorRowsError(get_no_rows_message(timesteps_included, args))
@@ -4063,4 +4220,4 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
         exit_with_error(str(exc), "The output above names the cells and the timesteps that hold data")
 
     vars(args).update(changedargs)
-    write_figures(args, figures, timesteps_included)
+    write_figures(args, figures)

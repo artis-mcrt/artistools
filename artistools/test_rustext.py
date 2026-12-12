@@ -44,7 +44,7 @@ def test_estimparse_drops_a_cell_that_a_cut_file_ends_inside(
         (tmp_path / "estimators_0000.out").write_text("".join(celltexts[:-1]) + cutcell, encoding="utf-8")
         dfrank = at.rustext.estimparse(tmp_path, 0, 0)
         assert dfrank.height == 99, cutname
-        pltest.assert_frame_equal(dfrank, dfcomplete.head(99).select(dfrank.columns))
+        pltest.assert_frame_equal(dfrank, dfcomplete.head(99).select(dfrank.columns), abs_tol=0.0)
 
 
 def test_parallel_zstd_reader_gives_the_text_in_the_order_of_the_file(
@@ -73,7 +73,7 @@ def test_parallel_zstd_reader_gives_the_text_in_the_order_of_the_file(
 
     dfzstd = at.rustext.estimparse_allranks(zstdfile)
     assert dfzstd["modelgridindex"].is_sorted()
-    pltest.assert_frame_equal(dfzstd, at.rustext.estimparse_allranks(plainfile), check_column_order=False)
+    pltest.assert_frame_equal(dfzstd, at.rustext.estimparse_allranks(plainfile), check_column_order=False, abs_tol=0.0)
 
 
 def test_estimparse_gives_no_row_for_a_text_with_no_complete_cell(tmp_path: Path) -> None:
