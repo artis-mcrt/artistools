@@ -282,6 +282,11 @@ def test_interactive_xunit_and_references(make_viewer: Callable[[str, list[str]]
     assert np.isclose(float(back.xmin), 2500.0, rtol=1e-3, atol=0.0)
     assert np.isclose(float(back.xmax), 19000.0, rtol=1e-3, atol=0.0)
 
+    # a range of 1 Å keeps its width, and 4 digits gave the same limit at each end
+    inelectronvolts = interactive.convert_xunit(dc.replace(viewer.values, xmin="6562", xmax="6563"), "ev", gamma=False)
+    back = interactive.convert_xunit(inelectronvolts, "angstrom", gamma=False)
+    assert np.allclose([float(back.xmin), float(back.xmax)], [6562.0, 6563.0], rtol=0.0, atol=0.05)
+
     reference = "sn2011fe_PTF11kly_20120822_norm.txt"
     assert apply_values(viewer, dc.replace(inhertz, spectra=(*inhertz.spectra, reference))) is None
     tokens = shlex.split(viewer.get_command())[2:]
@@ -403,7 +408,7 @@ def test_interactive_series_styles_stay_on_their_spectrum(
     assert apply_values(viewer, labelled) is None
     legendlabels = [line.get_label() for line in viewer.axes[0].get_lines()]
     assert legendlabels[1] == "Observed"
-    assert legendlabels[0].startswith("TEST MODEL +300")
+    assert str(legendlabels[0]).startswith("TEST MODEL +300")
     unlabelledrows = viewercore.set_series_rows(labelledrows, oldspectra[:2], reference, {"--label": None})
     assert viewercore.get_row_values(unlabelledrows, "--label") is None
 
@@ -1041,6 +1046,28 @@ def test_viewer_command_keeps_the_time_grid_of_a_later_model() -> None:
     assert reopened.values.timegrid == models[1]
 
 
+@pytest.mark.parametrize(
+    "timetokens", [["-t", "4.50"], ["-t", "6.3"], ["-t", "4.5-5"], ["--timemin", "4", "--timemax", "6"]]
+)
+def test_interactive_window_opens_at_the_time_of_the_command(timetokens: list[str]) -> None:
+    """A window of two models with different timesteps must select the timesteps that the command selects.
+
+    The window took the middle of the range of both models, thus it opened with one more timestep of the first model.
+    """
+    models = [modelpath_classic_3d, at.get_path("testdata") / "test-classicmode_1d"]
+    viewer = interactive.SpectrumViewer([*(str(model) for model in models), *timetokens], mplfig.Figure())
+    timedays = interactive.get_timedays_token(viewer, viewer.values)
+    giventime = (
+        {"timedays_range_str": timetokens[1]}
+        if timetokens[0] == "-t"
+        else {"timemin": timetokens[1], "timemax": timetokens[3]}
+    )
+    for model in models:
+        drawntimesteps = interactive.get_drawn_timesteps(model, {"timedays_range_str": timedays})
+        assert drawntimesteps is not None
+        assert drawntimesteps == interactive.get_drawn_timesteps(model, giventime)
+
+
 def test_interactive_command_reads_one_grid_of_the_models(
     make_viewer: Callable[[str, list[str]], interactive.SpectrumViewer],
 ) -> None:
@@ -1063,10 +1090,23 @@ def test_interactive_command_reads_one_grid_of_the_models(
     assert len(viewer.grid.tmids) == 1
 
 
-def test_interactive_packet_type_drops_a_bin_width_of_a_different_unit() -> None:
-    """A new packet type with a new x unit drops -deltax, as a new x unit does, and keeps a -deltax of the same unit.
+@pytest.mark.parametrize("region", ["en_GB", "de_DE", "es_ES"])
+def test_interactive_bin_width_box_reads_its_own_text(region: str) -> None:
+    """The box of the bin width must read its own text as the same number in each region.
 
-    The window gave the gamma-ray spectrum bins of 20 keV from a -deltax of 20 Å.
+    A German region read "12.5" as 125, thus Return in the box changed the bin width.
+    """
+    qtcore = pytest.importorskip("PySide6.QtCore", exc_type=ImportError)
+    locale = qtcore.QLocale(region)
+    for width in (12.5, 1234.5, 0.0001, 1e-05, 20.0, 123456.75):
+        assert locale.toDouble(interactive.get_bin_width_text(width, locale)) == (width, True)
+
+
+def test_interactive_packet_type_drops_the_bin_width() -> None:
+    """A new packet type drops --deltax, as a new x unit does.
+
+    The window gave the gamma-ray spectrum bins of 20 keV from a --deltax of 20 Å. In the same unit, a --deltax for
+    the narrow range of one spectrum gave 1e8 bins in the range of the other.
     """
     viewer = interactive.SpectrumViewer(
         [str(modelpath), "-t", "300", "-deltax", "20", "--interactive"], mplfig.Figure()
@@ -1075,7 +1115,7 @@ def test_interactive_packet_type_drops_a_bin_width_of_a_different_unit() -> None
     assert (gammavalues.xunit, gammavalues.deltax) == ("kev", "")
     assert not interactive.set_packet_type(gammavalues, gamma=False).deltax
     kevvalues = dc.replace(viewer.values, xunit="kev")
-    assert interactive.set_packet_type(kevvalues, gamma=True).deltax == "20"
+    assert not interactive.set_packet_type(kevvalues, gamma=True).deltax
 
 
 def test_interactive_gamma_packets_drop_a_virtual_packet_observer() -> None:

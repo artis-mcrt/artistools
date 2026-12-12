@@ -1121,17 +1121,17 @@ def get_short_number(value: float, digits: int = 3) -> str:
 SHORT_LIMITS_TOLERANCE: t.Final = 0.01
 
 
-def get_short_limits(low: float, high: float) -> tuple[str, str] | None:
+def get_short_limits(low: float, high: float, *, mindigits: int = 3) -> tuple[str, str] | None:
     """Return the two limits of a range with few significant digits, or None for a range with no width.
 
-    Each limit takes 3 significant digits for a short command, or more digits for a narrow range. 3 digits gave the
+    Each limit takes mindigits significant digits, or more digits for a narrow range. 3 digits gave the
     same limit at each end of a narrow range, and a wider range moved by up to a third of its width. With more
     digits, each limit moves by at most SHORT_LIMITS_TOLERANCE of the width.
     """
     if not low < high:
         return None
     tolerance = SHORT_LIMITS_TOLERANCE * (high - low)
-    for digits in range(3, 18):
+    for digits in range(mindigits, 18):
         lowtext, hightext = get_short_number(low, digits), get_short_number(high, digits)
         if abs(float(lowtext) - low) <= tolerance and abs(float(hightext) - high) <= tolerance:
             return (lowtext, hightext) if float(lowtext) < float(hightext) else None

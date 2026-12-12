@@ -609,6 +609,21 @@ class LightCurveViewer:
             newvalues = dc.replace(newvalues, frompackets=False)
         return self.drop_refused_options(newvalues)
 
+    def has_direction_data(self, modelfolder: Path | str, kind: str) -> bool:
+        """Return True if a model gives the plot of a direction bin of a kind with the current data source.
+
+        ARTIS writes no light curve of the gamma packets for each direction bin, thus only the packets files give it.
+        The observers of the virtual packets always read the packets, thus that kind takes --frompackets. --topnucs
+        also reads the packets.
+        """
+        return model_has_direction_data(
+            Path(modelfolder),
+            kind,
+            () if self.values.gamma else ("light_curve_res.out",),
+            "",
+            frompackets=self.values.frompackets or self.values.topnucs > 0 or kind == "vpkt",
+        )
+
     def get_energy_rate_reason(self, dest: str, particle: str) -> str | None:
         """Return why no model of the plot gives an energy rate of a particle, or None if a model gives it."""
         columns = get_energy_rate_column_names(dest, particle)
@@ -775,14 +790,7 @@ def open_window(
         lambda: (get_direction_choice(viewer.values), False),
         lambda choice: on_direction(choice),  # ruff:ignore[unnecessary-lambda]
         lambda message: show_error(message),  # ruff:ignore[unnecessary-lambda]
-        # the observers of the virtual packets always read the packets, thus that kind takes --frompackets
-        lambda modelfolder, kind: model_has_direction_data(
-            Path(modelfolder),
-            kind,
-            ("light_curve_res.out",),
-            "",
-            frompackets=viewer.values.frompackets or kind == "vpkt",
-        ),
+        viewer.has_direction_data,
     )
 
     _, energygrid = add_section(panellayout, "Energy rates")

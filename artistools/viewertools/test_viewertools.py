@@ -1292,6 +1292,29 @@ def test_direction_data_follows_the_files_and_the_data_source(tmp_path: Path) ->
         assert has_data(folder, "vpkt", lightcurveres, "", frompackets=True) == hascache
 
 
+def test_direction_data_of_gamma_rays_ignores_the_files_of_the_r_packets(
+    make_viewer: Callable[[str, list[str]], t.Any],
+) -> None:
+    """A direction bin of the gamma rays needs the packets files, also if the model has spec_res.out.
+
+    The window enabled the direction bins from the files of the r-packets, and the plot then failed.
+    """
+    # the model has light_curve_res.out, spec_res.out, and the packets files
+    viewer = make_viewer("lightcurve", [str(modelpath_classic_3d)])
+    uvoirvalues = viewer.values
+    for gamma, frompackets, expected in ((False, False, True), (True, False, False), (True, True, True)):
+        viewer.values = dc.replace(uvoirvalues, gamma=gamma, frompackets=frompackets)
+        assert viewer.has_direction_data(modelpath_classic_3d, "bin") == expected
+
+    viewer = make_viewer("spectra", [str(modelpath_classic_3d), "-t", "5"])
+    uvoirvalues = viewer.values
+    for gamma, datasource, expected in ((False, "text", True), (True, "text", False), (True, "auto", True)):
+        viewer.values = dc.replace(uvoirvalues, gamma=gamma, datasource=datasource)
+        assert viewer.has_direction_data(modelpath_classic_3d, "bin") == expected
+    # the packets files are not in this folder, thus Auto has no data
+    assert not viewer.has_direction_data(at.get_path("testdata") / "test-classicmode_1d", "bin")
+
+
 def test_series_styles_keep_the_values_after_the_paths() -> None:
     """A style value of a series that the command adds after the paths, e.g. --obsspec, must stay on that series."""
     rows = (("--label", ("A", "B", "R")),)
