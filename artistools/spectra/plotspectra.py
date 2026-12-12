@@ -3078,6 +3078,26 @@ def check_bin_drawing_args(args: argparse.Namespace) -> None:
         )
 
 
+def write_spectra_of_timesteps(args: argparse.Namespace) -> None:
+    """Write the spectrum of each timestep of each ARTIS model to a text file, for --output-spectra."""
+    if not args.modelspecpaths:
+        exit_with_error(
+            "--output-spectra writes the spectra of ARTIS models, and the command gives only reference spectra",
+            "Give the path of an ARTIS model",
+        )
+    # -o names the folder of the files, and no -o keeps them in the spectra folder of the model
+    outputfile = Path(args.outputfile) if args.outputfile else None
+    if outputfile is not None and outputfile.suffixes and not outputfile.is_dir():
+        msg = f"--output-spectra writes a folder of files, thus -o must name a folder and not {outputfile}"
+        raise ValueError(msg)
+    outdirectory = make_output_folder(outputfile, "writes") if outputfile is not None else None
+    # a reference spectrum has no spectrum of each timestep
+    if referencepaths := [path for path in args.specpath if path_is_reference_spectrum(path)]:
+        print(f"--output-spectra writes the ARTIS models alone, thus it skips {', '.join(map(str, referencepaths))}")
+    # --output_spectra keeps its overwrite with no prompt. The command writespectra asks first
+    write_flambda_spectra_of_models(args.modelspecpaths, outdirectory, force=True)
+
+
 def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None = None, **kwargs: t.Any) -> None:
     """Plot spectra from ARTIS and reference data."""
     # the dispatcher parses the command line and gives args alone, thus the viewer then reads sys.argv
@@ -3106,34 +3126,17 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
         return
 
     if args.output_spectra:
-        if not args.modelspecpaths:
-            exit_with_error(
-                "--output-spectra writes the spectra of ARTIS models, and the command gives only reference spectra",
-                "Give the path of an ARTIS model",
-            )
-        # -o names the folder of the files, and no -o keeps them in the spectra folder of the model
-        outputfile = Path(args.outputfile) if args.outputfile else None
-        if outputfile is not None and outputfile.suffixes and not outputfile.is_dir():
-            msg = f"--output-spectra writes a folder of files, thus -o must name a folder and not {outputfile}"
-            raise ValueError(msg)
-        outdirectory = make_output_folder(outputfile, "writes") if outputfile is not None else None
-        # a reference spectrum has no spectrum of each timestep
-        if referencepaths := [path for path in args.specpath if path_is_reference_spectrum(path)]:
-            print(
-                f"--output-spectra writes the ARTIS models alone, thus it skips {', '.join(map(str, referencepaths))}"
-            )
-        # --output_spectra keeps its overwrite with no prompt. The command writespectra asks first
-        write_flambda_spectra_of_models(args.modelspecpaths, outdirectory, force=True)
+        write_spectra_of_timesteps(args)
+        return
 
-    else:
-        # resolve_plot_args gives the fields of the template, thus a field of -o that the command does not give
-        # stops the command before the read
-        filenameout = get_plot_outputfile(args)
-        fig, axes, residualaxis = make_plot_figure(args)
-        tables = draw_plot(args, axes, residualaxis)
-        output_data(args, tables, filenameout)
+    # resolve_plot_args gives the fields of the template, thus a field of -o that the command does not give
+    # stops the command before the read
+    filenameout = get_plot_outputfile(args)
+    fig, axes, residualaxis = make_plot_figure(args)
+    tables = draw_plot(args, axes, residualaxis)
+    output_data(args, tables, filenameout)
 
-        save_figure(fig, filenameout, args=args, dpi=args.dpi)
+    save_figure(fig, filenameout, args=args, dpi=args.dpi)
 
 
 def get_default_xunit(*, gamma: bool) -> str:
