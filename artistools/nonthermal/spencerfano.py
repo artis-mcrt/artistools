@@ -116,8 +116,8 @@ def make_ntstats_plot(ntstatfile: str | Path, args: argparse.Namespace) -> None:
     # the header line was written as a "#" comment
     dfstats = read_wsv(ntstatfile, comment_prefix="#", header_from_comment=True).fill_null(0)
 
-    # the table is the product of -plotstats, thus --quiet keeps it
-    with pl.Config(tbl_cols=-1, tbl_rows=50):
+    # the table is the product of -plotstats, thus --quiet keeps it. output_data prints the same table for --print-data
+    if not args.print_data:
         print_product(args, dfstats)
 
     sweepcolumn = get_sweep_column(dfstats)
@@ -796,6 +796,8 @@ def plot_solution(sf: "pynt.SpencerFanoSolver", args: argparse.Namespace, output
     fig, axesgrid = make_frame_figure(args, rows=2, fullwidth=False)
     sf.plot_spec_channels(axes=axesgrid[:, 0])
     axesgrid[0, 0].set_xlabel("")
+    if args.nolegend and (solverlegend := axesgrid[1, 0].get_legend()) is not None:
+        solverlegend.remove()
     set_legend(axesgrid[1, 0], args)
 
     # the figure shows each column times the energy: log10 for the spectrum, and a peak of one for the channels
@@ -852,14 +854,18 @@ def solve_step(
         if args.makeplot:
             plot_solution(sf, args, get_plot_filename(args, step))
 
-        # the energy fractions are the product of the command, thus --quiet keeps them. The solver prints its
-        # analysis as progress messages
-        print_product(
-            args,
+        energyfractions = (
             f"emin {emin} emax {emax} npts {npts} x_e {x_e:.4g}:"
             f" frac_heating {sf.get_frac_heating():.4f} frac_ionization {sf.get_frac_ionisation_tot():.4f}"
-            f" frac_excitation {sf.get_frac_excitation_tot():.4f} frac_sum {sf.get_frac_sum():.4f}",
+            f" frac_excitation {sf.get_frac_excitation_tot():.4f} frac_sum {sf.get_frac_sum():.4f}"
         )
+        if args.print_data and args.output_format in {"json", "csv"}:
+            # a parser of JSON or CSV reads the standard output, thus the document must stand there alone
+            print(energyfractions)
+        else:
+            # the energy fractions are the product of the command, thus --quiet keeps them. The solver prints its
+            # analysis as progress messages
+            print_product(args, energyfractions)
 
         if not args.ostat:
             return None

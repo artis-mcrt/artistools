@@ -224,10 +224,14 @@ def test_plotradfield_table_follows_the_sole_frame_to_the_product(
     assert {path.name for path in tmp_path.iterdir()} == {"rf.pdf", f"rf{suffix}"}
 
 
+@pytest.mark.parametrize(("xmin", "xmax"), [(1000, 20000), (6000, 9000)])
 def test_plotradfield_normalised_takes_the_peak_of_the_data(
-    tmp_path: Path, read_data_file: Callable[[Path], pl.DataFrame]
+    tmp_path: Path, read_data_file: Callable[[Path], pl.DataFrame], xmin: int, xmax: int
 ) -> None:
-    """--ymax sets the axis alone. The emergent spectrum of --normalised took its peak from --ymax."""
+    """--ymax sets the axis alone, and the peaks of the two fields come from the range of the axis.
+
+    The emergent spectrum of --normalised took its peak from --ymax, and from the wavelengths outside the axis.
+    """
     peaks: list[float] = []
     for ymax in (10.0, 100.0):
         at.radfield.plotradfield.main(
@@ -236,6 +240,8 @@ def test_plotradfield_normalised_takes_the_peak_of_the_data(
             modelgridindex=0,
             timestep=40,
             normalised=True,
+            xmin=xmin,
+            xmax=xmax,
             ymax=ymax,
             outputfile=tmp_path / "rf.pdf",
             write_data=True,

@@ -96,11 +96,15 @@ def plot_specout(
     axis: mplax.Axes,
     modelpath: Path,
     timestep: int,
+    xmin: float,
+    xmax: float,
     peak_value: float | None = None,
     scale_factor: float | None = None,
     **plotkwargs: t.Any,
 ) -> tuple[str, pl.Series, pl.Series]:
     """Plot the ARTIS spectrum, and return the label, the wavelengths, and the drawn values.
+
+    peak_value gives the largest value of the spectrum from xmin to xmax.
 
     The caller gives the model path, because a run on a cluster writes spec.out to a subfolder of the
     model folder. The parent folder of that file is then the job folder and not the model folder.
@@ -113,7 +117,8 @@ def plot_specout(
 
     if peak_value is not None:
         label += " (normalised)"
-        dfspectrum = dfspectrum.with_columns(pl.col("f_lambda") / pl.col("f_lambda").max() * peak_value)
+        peakinrange = pl.col("f_lambda").filter(pl.col("lambda_angstroms").is_between(xmin, xmax)).max()
+        dfspectrum = dfspectrum.with_columns(pl.col("f_lambda") / peakinrange * peak_value)
 
     axis.plot(dfspectrum["lambda_angstroms"], dfspectrum["f_lambda"], label=label, **plotkwargs)
     return label, dfspectrum["lambda_angstroms"], dfspectrum["f_lambda"]
@@ -198,7 +203,8 @@ def plot_celltimestep(
     )
     drawnseries.append(("Line estimators", arr_lambda_lines, jb_lambda_lines))
 
-    peak_value = max(ymax, float(np.max(jb_lambda_lines, initial=0.0)))
+    lineisvisible = (arr_lambda_lines >= xmin) & (arr_lambda_lines <= xmax)
+    peak_value = max(ymax, float(np.max(jb_lambda_lines[lineisvisible], initial=0.0)))
     ymax = args.ymax if args.ymax is not None else peak_value
     try:
         print(f"Plotting {firstexisting('spec.out', folder=modelpath, tryzipped=True)}")
@@ -224,7 +230,16 @@ def plot_celltimestep(
 
         drawnseries.append(
             plot_specout(
-                axis, Path(modelpath), timestep, zorder=-1, color="black", alpha=0.6, linewidth=1.0, **plotkwargs
+                axis,
+                Path(modelpath),
+                timestep,
+                xmin,
+                xmax,
+                zorder=-1,
+                color="black",
+                alpha=0.6,
+                linewidth=1.0,
+                **plotkwargs,
             )
         )
 

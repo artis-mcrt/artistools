@@ -1,4 +1,5 @@
 import argparse
+import json
 import math
 from collections.abc import Callable
 from pathlib import Path
@@ -390,3 +391,22 @@ def test_spencerfano_quiet_keeps_the_energy_fractions(capsys: pytest.CaptureFixt
     # the analysis of the solver is a progress message
     assert "Reading" not in stdout
     assert len(stdout.strip().splitlines()) == 1
+
+
+def test_spencerfano_json_is_one_document(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """The line of the energy fractions and the table of the statistics stay out of the document of --print-data."""
+    import artistools.__main__
+
+    ostatfile = tmp_path / "ntstats.txt"
+    artistools.__main__.main(
+        argsraw=[
+            "spencerfano",
+            *("--composition", "Fe", "--x-e", "0.5", "--npts", "50", "--noexcitation"),
+            *("--makeplot", "--ostat", str(ostatfile), "-o", str(tmp_path)),
+            *("--print-data", "--output-format", "json"),
+        ]
+    )
+
+    captured = capsys.readouterr()
+    assert json.loads(captured.out)
+    assert "frac_heating" in captured.err
