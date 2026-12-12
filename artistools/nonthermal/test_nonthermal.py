@@ -393,8 +393,11 @@ def test_spencerfano_quiet_keeps_the_energy_fractions(capsys: pytest.CaptureFixt
     assert len(stdout.strip().splitlines()) == 1
 
 
-def test_spencerfano_json_is_one_document(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    """The line of the energy fractions and the table of the statistics stay out of the document of --print-data."""
+@pytest.mark.parametrize("plotflags", [(), ("--makeplot", "--print-data")])
+def test_spencerfano_json_is_one_document(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], plotflags: tuple[str, ...]
+) -> None:
+    """The line of the energy fractions stays out of the document, and --print-data gives each table one time."""
     import artistools.__main__
 
     ostatfile = tmp_path / "ntstats.txt"
@@ -402,8 +405,8 @@ def test_spencerfano_json_is_one_document(tmp_path: Path, capsys: pytest.Capture
         argsraw=[
             "spencerfano",
             *("--composition", "Fe", "--x-e", "0.5", "--npts", "50", "--noexcitation"),
-            *("--makeplot", "--ostat", str(ostatfile), "-o", str(tmp_path)),
-            *("--print-data", "--output-format", "json"),
+            *("--ostat", str(ostatfile), "-o", str(tmp_path), "--output-format", "json"),
+            *plotflags,
         ]
     )
 

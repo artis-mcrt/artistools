@@ -859,7 +859,7 @@ def solve_step(
             f" frac_heating {sf.get_frac_heating():.4f} frac_ionization {sf.get_frac_ionisation_tot():.4f}"
             f" frac_excitation {sf.get_frac_excitation_tot():.4f} frac_sum {sf.get_frac_sum():.4f}"
         )
-        if args.print_data and args.output_format in {"json", "csv"}:
+        if (args.print_data or args.ostat) and args.output_format in {"json", "csv"}:
             # a parser of JSON or CSV reads the standard output, thus the document must stand there alone
             print(energyfractions)
         else:

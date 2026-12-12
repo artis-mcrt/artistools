@@ -44,6 +44,7 @@ from artistools.misc import output_data
 from artistools.misc import parse_cli_args
 from artistools.misc import parse_range_list
 from artistools.misc import print_saved
+from artistools.misc import print_warning
 from artistools.misc import resolve_frameset_paths
 from artistools.plottools import addarg_cellvelocity
 from artistools.plottools import make_frame_figure
@@ -116,9 +117,14 @@ def plot_specout(
         dfspectrum = dfspectrum.with_columns(pl.col("f_lambda") * scale_factor)
 
     if peak_value is not None:
-        label += " (normalised)"
-        peakinrange = pl.col("f_lambda").filter(pl.col("lambda_angstroms").is_between(xmin, xmax)).max()
-        dfspectrum = dfspectrum.with_columns(pl.col("f_lambda") / peakinrange * peak_value)
+        peakinrange = dfspectrum.filter(pl.col("lambda_angstroms").is_between(xmin, xmax))["f_lambda"].max()
+        if peakinrange:
+            label += " (normalised)"
+            dfspectrum = dfspectrum.with_columns(pl.col("f_lambda") / peakinrange * peak_value)
+        else:
+            print_warning(
+                f"The emergent spectrum has no flux from {xmin} to {xmax} Å, thus --normalised does not change it"
+            )
 
     axis.plot(dfspectrum["lambda_angstroms"], dfspectrum["f_lambda"], label=label, **plotkwargs)
     return label, dfspectrum["lambda_angstroms"], dfspectrum["f_lambda"]
