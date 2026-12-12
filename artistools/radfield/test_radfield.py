@@ -36,8 +36,9 @@ def test_radfield(
     dilute_xarr, dilute_yarr = get_plot_xy(plot_calls["Dilute blackbody model"])
     assert np.isclose(dilute_xarr.min(), 1000.0, rtol=1e-4)
     assert np.isclose(dilute_xarr.max(), 20000.0, rtol=1e-4)
-    assert np.isclose(dilute_yarr.mean(), 21.27744616064978, rtol=1e-4)
-    assert np.isclose(dilute_yarr.std(), 26.77850448874471, rtol=1e-4)
+    # the points have equal steps of the wavelength, thus the mean agrees with the integral over the axis range
+    assert np.isclose(dilute_yarr.mean(), 26.699417911882374, rtol=1e-4)
+    assert np.isclose(dilute_yarr.std(), 24.72372566969606, rtol=1e-4)
 
     fitted_xarr, fitted_yarr = get_plot_xy(plot_calls["Radiation field model"])
     assert np.isclose(fitted_xarr.min(), 2000.0030554517798, rtol=1e-4)
@@ -52,6 +53,19 @@ def test_radfield(
     assert np.isclose(bandavg_xarr.max(), 20000.030554517798, rtol=1e-4)
     assert np.isclose(bandavg_yarr.mean(), 43.854670073915386, rtol=1e-4)
     assert np.isclose(abs(np.trapezoid(bandavg_yarr, bandavg_xarr)), 476000.8181544015, rtol=1e-4)
+
+
+def test_fullspecfittedfield_is_smooth_from_a_wavelength_of_zero() -> None:
+    """--xmin 0 stopped with a division by zero, and --xmin 10 left only two points above 2500 Å."""
+    from artistools.radfield.core import get_fullspecfittedfield
+
+    radfielddata = pl.DataFrame({"timestep": [5], "modelgridindex": [0], "bin_num": [-1], "T_R": [6000.0], "W": [0.5]})
+    for xmin in (0.0, 10.0):
+        arr_lambda, j_lambda = get_fullspecfittedfield(radfielddata, xmin, 10000.0, modelgridindex=0, timestep=5)
+        assert np.all(np.isfinite(j_lambda))
+        assert np.max(np.abs(np.diff(arr_lambda))) < 25.0
+        # the displacement law of Wien gives the peak of the blackbody
+        assert np.isclose(arr_lambda[np.argmax(j_lambda)], 2.897772e7 / 6000.0, atol=25.0)
 
 
 def test_radfield_bin_with_no_fit_takes_the_full_spectrum_fit() -> None:
@@ -172,7 +186,30 @@ def test_radfield_first_timestep_takes_each_name_of_the_option(tmp_path: Path, o
     assert at.radfield.core.get_multibin_radfield_first_timestep(tmp_path) == (6, optionname)
 
 
-def test_plotradfield_table_follows_the_sole_frame_to_the_product(tmp_path: Path) -> None:
+def test_plotradfield_takes_the_cells_of_mgi_and_of_velocity(tmp_path: Path) -> None:
+    """--velocity dropped the cells of --modelgridindex with no message."""
+    dfcell = at.radfield.read_radfield(modelpath, modelgridindex=[0]).filter(pl.col("timestep") == 40)
+    dfcells = pl.concat([dfcell, dfcell.with_columns(modelgridindex=pl.lit(1, dfcell.schema["modelgridindex"]))])
+    with (
+        mock.patch.object(at.radfield.plotradfield, "read_radfield", return_value=dfcells),
+        mock.patch.object(at.radfield.plotradfield, "get_mgi_of_velocity_kms", return_value=0),
+    ):
+        at.radfield.plotradfield.main(
+            argsraw=["--mgi", "0-1", "--velocity", "4000", "--nospec", "--write-data"],
+            modelpath=modelpath,
+            timestep=40,
+            outputfile=tmp_path / "rf.pdf",
+        )
+    assert {path.name for path in tmp_path.glob("*.txt")} == {
+        "plotradfield_cell00000_ts040.txt",
+        "plotradfield_cell00001_ts040.txt",
+    }
+
+
+@pytest.mark.parametrize(("outputformat", "suffix"), [("text", ".txt"), ("csv", ".csv"), ("json", ".json")])
+def test_plotradfield_table_follows_the_sole_frame_to_the_product(
+    tmp_path: Path, outputformat: str, suffix: str
+) -> None:
     """Two timesteps with data for one timestep alone gave one figure, and the table kept the name of the frame."""
     # the test model has no radiation field data before timestep 10
     at.radfield.plotradfield.main(
@@ -182,10 +219,36 @@ def test_plotradfield_table_follows_the_sole_frame_to_the_product(tmp_path: Path
         timestep="5,40",
         outputfile=tmp_path / "rf.pdf",
         write_data=True,
+        output_format=outputformat,
     )
-    assert (tmp_path / "rf.pdf").is_file()
-    assert (tmp_path / "rf.txt").is_file()
-    assert not list(tmp_path.glob("plotradfield_cell*.txt"))
+    assert {path.name for path in tmp_path.iterdir()} == {"rf.pdf", f"rf{suffix}"}
+
+
+def test_plotradfield_normalised_takes_the_peak_of_the_data(
+    tmp_path: Path, read_data_file: Callable[[Path], pl.DataFrame]
+) -> None:
+    """--ymax sets the axis alone. The emergent spectrum of --normalised took its peak from --ymax."""
+    peaks: list[float] = []
+    for ymax in (10.0, 100.0):
+        at.radfield.plotradfield.main(
+            argsraw=[],
+            modelpath=modelpath,
+            modelgridindex=0,
+            timestep=40,
+            normalised=True,
+            ymax=ymax,
+            outputfile=tmp_path / "rf.pdf",
+            write_data=True,
+        )
+        peakofseries = dict(
+            read_data_file(tmp_path / "rf.txt")
+            .group_by("series")
+            .agg(pl.col("J_lambda_erg_per_s_per_cm2_per_angstrom").max())
+            .iter_rows()
+        )
+        peaks.append(peakofseries.pop("Emergent spectrum (normalised)"))
+        assert np.isclose(peaks[-1], max(peakofseries.values()), rtol=1e-6)
+    assert np.isclose(peaks[0], peaks[1], rtol=1e-12)
 
 
 @mock.patch.object(mplax.Axes, "step", side_effect=mplax.Axes.step, autospec=True)
