@@ -272,17 +272,17 @@ def test_band_magnitude_calculations() -> None:
 
     expected_summary = {
         "bol": ((290.381, -12.522955565351443), (299.309, -12.290504747994545), -12.486325221679541),
-        "U": ((290.381, -11.72755172004823), (299.309, -10.940395871435907), -11.552651445171437),
-        "B": ((290.381, -12.803113515779813), (299.309, -12.468614058886018), -12.72946419132831),
-        "V": ((290.381, -13.134621676461588), (299.309, -12.922533596999637), -13.018642833106346),
-        "I": ((290.381, -12.353786573875853), (299.309, -12.099768401014884), -12.443185093790348),
+        "U": ((290.381, -11.72896586020558), (299.309, -10.941013362857888), -11.552727409884362),
+        "B": ((290.381, -12.80308613609224), (299.309, -12.468604724632193), -12.729455643303927),
+        "V": ((290.381, -13.134638407762827), (299.309, -12.922523481619084), -13.018642926053653),
+        "I": ((290.381, -12.353754333407041), (299.309, -12.099768868222764), -12.443186838102893),
     }
     expected_brightest = {
         "bol": (291.359, -12.572391488690043),
-        "U": (298.303, -11.927722052704134),
-        "B": (298.303, -12.8852578600296),
-        "V": (293.327, -13.16654427664928),
-        "I": (295.307, -12.701314848818333),
+        "U": (298.303, -11.928148553394205),
+        "B": (298.303, -12.885258879702821),
+        "V": (293.327, -13.166547853634125),
+        "I": (295.307, -12.701327170468943),
     }
 
     assert band_magnitude_data.keys() == expected_summary.keys()
@@ -295,6 +295,33 @@ def test_band_magnitude_calculations() -> None:
         assert min(magnitudes, key=itemgetter(1)) == pytest.approx(expected_brightest[band_name])
 
 
+@pytest.mark.parametrize("bandname", ["J", "K"])
+def test_band_magnitude_of_a_filter_with_uneven_steps_takes_each_spectrum_bin(bandname: str) -> None:
+    """The band integral must hold each bin of the spectrum, and not only the bins at the samples of the filter.
+
+    The K filter has steps of 10 to 160 Å. The integral on its samples gave errors of up to 0.75 mag.
+    """
+    from artistools.lightcurve.core import get_filter_data
+
+    zeropointenergyflux, _, wavefilter, transmission, _, _ = get_filter_data(
+        at.get_path("artistools_dir") / "data" / "filters", bandname
+    )
+    finegrid = np.linspace(wavefilter[0], wavefilter[-1], 200_000)
+    expected: list[float] = []
+    for timestep in range(40, 50):
+        dfspectrum = at.spectra.scan_spectra(modelpath, timestepmin=timestep, timestepmax=timestep)[-1].collect()
+        flux = np.interp(finegrid, dfspectrum["lambda_angstroms"], dfspectrum["f_lambda"])
+        bandflux = np.trapezoid(flux * np.interp(finegrid, wavefilter, transmission), finegrid)
+        expected.append(float(-2.5 * np.log10(bandflux / zeropointenergyflux) - 25))
+
+    times = at.get_timestep_times(modelpath, loc="mid")
+    bandpoints = at.lightcurve.generate_band_lightcurve_data(
+        modelpath, [bandname], timemin=times[40] - 0.01, timemax=times[49] + 0.01
+    )[bandname]
+    # the trapezoidal rule on the two grids of the product of two linear functions has an error of up to 0.011 mag
+    assert np.allclose([magnitude for _, magnitude in bandpoints], expected, rtol=0.0, atol=0.02)
+
+
 def test_band_magnitude_selection_and_colour() -> None:
     band_magnitude_data = at.lightcurve.generate_band_lightcurve_data(
         modelpath, ["B", "V"], timemin=290.0, timemax=300.0
@@ -303,21 +330,21 @@ def test_band_magnitude_selection_and_colour() -> None:
     times, b_magnitudes = at.lightcurve.get_band_lightcurve(band_magnitude_data, "B", timemin=293.0, timemax=296.0)
 
     assert times == pytest.approx([293.327, 294.315, 295.307])
-    assert b_magnitudes == pytest.approx([-12.708769275316618, -12.656976514620492, -12.794120144812808])
+    assert b_magnitudes == pytest.approx([-12.708750240735345, -12.656977372464535, -12.794122717907506])
 
     colour_times, b_minus_v = at.lightcurve.get_colour_delta_mag(band_magnitude_data, ["B", "V"])
     assert colour_times == pytest.approx([time for time, _ in band_magnitude_data["B"]])
     assert b_minus_v == pytest.approx([
-        0.3315081606817749,
-        0.2742048700430537,
-        0.2331501773840028,
-        0.4577750013326618,
-        0.34488607340471944,
-        0.09842377150842907,
-        0.2854726927324762,
-        0.38998827189773166,
-        0.022457860681898367,
-        0.4539195381136185,
+        0.33155227167058676,
+        0.27422784742769934,
+        0.2331807515291633,
+        0.45779761289877996,
+        0.34486788979899075,
+        0.09844083009630644,
+        0.2854640568572595,
+        0.38998803504902746,
+        0.022434775182532007,
+        0.45391875698689077,
     ])
 
 
@@ -418,6 +445,35 @@ def test_band_light_curves_of_a_valid_range_with_no_time_give_no_point(
     assert read_data_file(tmp_path / "clip_summary.txt")["point_count"].to_list() == [0]
     for tablename in ("band", "colour"):
         assert not (tmp_path / f"{tablename}.txt").is_file() or read_data_file(tmp_path / f"{tablename}.txt").is_empty()
+
+
+def test_band_with_no_flux_keeps_the_other_bands(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], read_data_file: Callable[[Path], pl.DataFrame]
+) -> None:
+    """A band with no flux at each time gives a warning and no curve, and the fit of such a band gives NaN.
+
+    The band stopped the figure of all the bands, and it stopped the export of the fits.
+    """
+    # the spectra of the model hold no flux in the FUV band at these times
+    commonoptions: dict[str, t.Any] = {
+        "argsraw": [],
+        "modelpath": [modelpath],
+        "filter": ["FUV", "B"],
+        "timemin": 279.5,
+        "timemax": 294.5,
+    }
+    at.lightcurve.plot(**commonoptions, write_data=True, outputfile=tmp_path / "bands.pdf")
+    assert "The FUV band has no flux at each selected time" in capsys.readouterr().err
+    assert set(read_data_file(tmp_path / "bands.txt")["band"]) == {"B"}
+
+    at.lightcurve.plot(**commonoptions, save_viewing_angle_peakmag_risetime_delta_m15_to_file=True, outputfile=tmp_path)
+    datafile = viewingangleanalysis.get_viewing_angle_data_filename("{}", at.get_model_name(modelpath))
+    peakmags = {
+        band: read_data_file(tmp_path / datafile.format(band))["peak_mag_polyfit"].cast(pl.Float64).to_list()
+        for band in ("FUV", "B")
+    }
+    assert np.isnan(peakmags["FUV"]).all()
+    assert np.isfinite(peakmags["B"]).all()
 
 
 @pytest.mark.parametrize("bands", [["B"], []])

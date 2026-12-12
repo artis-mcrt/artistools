@@ -2,6 +2,7 @@
 
 import argparse
 import itertools
+import math
 import typing as t
 from collections.abc import Mapping
 from collections.abc import Sequence
@@ -261,11 +262,19 @@ def calculate_peak_time_mag_deltam15(
     key: str,
     args: argparse.Namespace,
 ) -> dict[str, float]:
-    """Return the fitted peak magnitude, rise time, and delta m15 of a band, and delta m40 with --include-delta-m40."""
+    """Return the fitted peak magnitude, rise time, and delta m15 of a band, and delta m40 with --include-delta-m40.
+
+    A light curve with no point, e.g. of a direction bin with no flux in the band, has no fit. Each value is then NaN.
+    """
     if args.timemin is None or args.timemax is None:
         exit_with_error(
             "The peak time, the rise time and delta m15 need a time range for the fit", "Give --timemin and --timemax"
         )
+    if len(time) == 0:
+        print_warning(f"The {key} light curve of {modelname} (direction bin {angle}) has no point, thus it has no fit")
+        fitkeys = ["peak_mag_polyfit", "risetime_polyfit", "deltam15_polyfit"]
+        return dict.fromkeys([*fitkeys, "deltam40_polyfit"] if args.include_delta_m40 else fitkeys, math.nan)
+
     print_warning(
         "Both methods that can be used to fit model light curves to get "
         "light curve parameters (rise, decline, peak) can be impacted by how much "
@@ -571,8 +580,9 @@ def make_viewing_angle_risetime_peakmag_delta_m15_scatter_plot(
         # the angle average has the direction bin -1, as in the readers of the light curves. The error bars have the
         # angle average as their centre, thus the table keeps that row while the plot draws its point or its error bars
         # the error bars give the standard deviation over the direction bins, thus the row of the average holds them
-        xerr = None if args.noerrorbars else float(np.std(xvalues_viewingangles))
-        yerr = None if args.noerrorbars else float(np.std(band_peak_mag_viewing_angles))
+        # a direction bin with no flux in the band has a NaN fit, which the standard deviation leaves out
+        xerr = None if args.noerrorbars else float(np.nanstd(xvalues_viewingangles))
+        yerr = None if args.noerrorbars else float(np.nanstd(band_peak_mag_viewing_angles))
         averagepoint = (
             []
             if args.noangleaveraged and args.noerrorbars
@@ -748,7 +758,8 @@ def second_band_brightness_at_peak_first_band(
     """Return the second band's magnitude at the time the first band peaks, for each direction bin.
 
     The peak times come from the data file of an earlier command, which can have a different time range. A peak time
-    outside the fit of the second band gives the magnitude at the nearest end of the fit, and a warning.
+    outside the fit of the second band gives the magnitude at the nearest end of the fit, and a warning. A direction
+    bin with no flux in one of the two bands gives NaN.
     """
     second_band_brightness: list[float] = []
     dirbins_with_peak_outside_fit: list[int] = []
@@ -758,6 +769,9 @@ def second_band_brightness_at_peak_first_band(
         time, brightness_in_mag = get_band_lightcurve(
             lightcurve_data, bands[1], timemin=args.timemin, timemax=args.timemax
         )
+        if len(time) == 0 or math.isnan(first_band_peak_time_days):
+            second_band_brightness.append(math.nan)
+            continue
 
         fxfit, xfit = lightcurve_polyfit(time, brightness_in_mag)
         fittimes_days = np.asarray(xfit, dtype=float)
