@@ -799,6 +799,100 @@ def test_makemodel_dimensionreduce_writes_the_gridcontributions(tmp_path: Path) 
     assert dfcontribs["cellindex"].max() <= modelmeta["npts_model"]
 
 
+def test_makemodel_dimensionreduce_subcells_divide_the_cells(tmp_path: Path) -> None:
+    """--subcells-per-axis 2 gives each quarter of a 3D cell to the 2D cell that holds it, in each output file.
+
+    Each particle has the number of its 3D cell, thus the particles of a 2D cell name the 3D cells that it holds.
+    In each z layer of a 4^3 grid, an inner cell gives 3/4 of its mass to ring 0 and 1/4 to ring 1. An edge cell
+    gives all its mass to ring 1. A corner cell gives 1/4 to ring 1, and the other 3/4 is outside the 2D grid.
+    """
+    dfmodel, modelmeta = get_empty_3d_model(4, 1e9, 1.0, includenico57=True)
+    dfmodel = dfmodel.with_columns(rho=pl.col("inputcellid").cast(pl.Float32), tracercount=pl.lit(4))
+    abundances = dfmodel.select("inputcellid").with_columns(
+        X_Fe=1.0 - pl.col("inputcellid") / 100, X_Ni=pl.col("inputcellid") / 100
+    )
+    modelfolder = tmp_path / "model3d"
+    modelfolder.mkdir()
+    at.inputmodel.save_modeldata(dfmodel, outpath=modelfolder, modelmeta=modelmeta)
+    at.inputmodel.save_initelemabundances(abundances, outpath=modelfolder)
+    (modelfolder / "gridcontributions.txt").write_text(
+        "particleid cellindex frac_of_cellmass\n" + "".join(f"{cellid} {cellid} 1.0\n" for cellid in range(1, 65)),
+        encoding="utf-8",
+    )
+
+    at.inputmodel.makeartismodel.main(
+        argsraw=[
+            "-modelpath",
+            str(modelfolder),
+            "-dimensionreduce",
+            "2",
+            "--subcells-per-axis",
+            "2",
+            "--format-version",
+            "1",
+            "-o",
+            str(tmp_path / "out"),
+        ]
+    )
+
+    massfractions: dict[int, dict[int, float]] = {outcellid: {} for outcellid in range(1, 9)}
+    for n_x, n_y, n_z in itertools.product(range(4), repeat=3):
+        cellid = 1 + n_x + 4 * n_y + 16 * n_z
+        ring0cellid = 1 + 2 * n_z
+        match (n_x in {0, 3}) + (n_y in {0, 3}):
+            case 0:
+                massfractions[ring0cellid][cellid] = 0.75
+                massfractions[ring0cellid + 1][cellid] = 0.25
+            case 1:
+                massfractions[ring0cellid + 1][cellid] = 1.0
+            case _:
+                massfractions[ring0cellid + 1][cellid] = 0.25
+    # rho is the number of the 3D cell, and each 3D cell has the same volume
+    cellmasses = {
+        outcellid: sum(cellid * fraction for cellid, fraction in fractions.items())
+        for outcellid, fractions in massfractions.items()
+    }
+
+    outfolder = tmp_path / "out" / "model3d_dimreduce_2d"
+    dfcontribs = at.inputmodel.rprocess_from_trajectory.get_gridparticlecontributions(outfolder)
+    dfparticles = dfcontribs.group_by("cellindex").agg(pl.col("particleid"))
+    particleids = dict(zip(dfparticles["cellindex"], dfparticles["particleid"].to_list(), strict=True))
+    assert {outcellid: set(cellids) for outcellid, cellids in particleids.items()} == {
+        outcellid: set(fractions) for outcellid, fractions in massfractions.items()
+    }
+    np.testing.assert_allclose(
+        dfcontribs["frac_of_cellmass"],
+        [
+            cellid * massfractions[outcellid][cellid] / cellmasses[outcellid]
+            for outcellid, cellid in zip(dfcontribs["cellindex"], dfcontribs["particleid"], strict=True)
+        ],
+        rtol=1e-5,
+        atol=0,
+    )
+
+    lzdfmodel_out, modelmeta_out = get_derived_modeldata(outfolder)
+    dfmodel_out = lzdfmodel_out.sort("inputcellid").collect()
+    np.testing.assert_allclose(
+        dfmodel_out["mass_g"],
+        [cellmass * modelmeta["wid_init"] ** 3 for cellmass in cellmasses.values()],
+        rtol=1e-5,
+        atol=0,
+    )
+    assert dfmodel_out["tracercount"].to_list() == [4 * 3, 4 * 8 + 4 + 4] * 4
+    assert any("2 x 2 sub-cells" in line for line in modelmeta_out["headercommentlines"])
+    dfabundances_out = at.inputmodel.scan_initelemabundances(outfolder).sort("inputcellid").collect()
+    np.testing.assert_allclose(
+        dfabundances_out["X_Ni"],
+        [
+            sum(cellid**2 * fraction for cellid, fraction in massfractions[outcellid].items())
+            / (100 * cellmasses[outcellid])
+            for outcellid in massfractions
+        ],
+        rtol=1e-5,
+        atol=0,
+    )
+
+
 @pytest.mark.parametrize(("sliceaxis", "radialaxis"), [("x", "+y"), ("x", "-y"), ("y", "+x"), ("z", "-x")])
 def test_make_cylindrical_slice_preserves_selected_cells(sliceaxis: str, radialaxis: str) -> None:
     from artistools.inputmodel.makeartismodel import make_cylindrical_slice
@@ -1220,6 +1314,11 @@ def test_plotinitialcomposition_colorbar_limits_reach_imshow(
         (["-colorbarmax", "-1", "0.5", "--logcolorscale"], "positive"),
         (["-colorbarmin", "2", "2", "-colorbarmax", "1", "3"], "less than"),
         (["-colorbarmin", "1", "2", "--plot3d"], "2D plots only"),
+        # one limit replaced its default, and the other default of rho gave a minimum above the maximum
+        (["-colorbarmin", "1e-6", "0.1"], "minimum must be less than the maximum"),
+        (["-colorbarmin", "1e-6", "0.1", "--logcolorscale"], "minimum must be less than the maximum"),
+        (["-floorval", "1e-6"], "minimum must be less than the maximum"),
+        (["-floorval", "1e-9", "-colorbarmax", "1e-10", "0.5"], "minimum must be less than the maximum"),
     ],
 )
 def test_plotinitialcomposition_rejects_invalid_colorbar_limits(
@@ -1657,6 +1756,19 @@ def test_scan_initelemabundances_reads_both_delimiter_formats(tmp_path: Path) ->
     nanfolder.mkdir()
     (nanfolder / "abundances.txt").write_text("1 nan 0.5\n2 0.25 0.75\n", encoding="utf-8")
     assert at.inputmodel.scan_initelemabundances(nanfolder).collect()["X_H"].to_list() == [None, 0.25]
+
+
+def test_scan_initelemabundances_gives_zero_after_the_end_of_a_short_row(tmp_path: Path) -> None:
+    """sn3d gives 0 to each element after the end of a short row, and a nan token before the last value stays null.
+
+    Each element after the end of a short row was null, thus the conversion to format version 2 stopped for it.
+    """
+    (tmp_path / "abundances.txt").write_text("1 0.75 0.25\n2 0.25 0.5 0.25\n3 nan 0.5 0.5\n", encoding="utf-8")
+
+    dfelabundances = at.inputmodel.scan_initelemabundances(tmp_path).collect()
+
+    assert dfelabundances["X_Li"].to_list() == [0.0, 0.25, 0.5]
+    assert dfelabundances["X_H"].to_list() == [0.75, 0.25, None]
 
 
 def test_slice_abundance_file_renumbers_the_cells(tmp_path: Path) -> None:
@@ -4421,6 +4533,99 @@ def test_scan_modeldata_3d_header_with_mid_point_positions(tmp_path: Path) -> No
         )
 
 
+def test_scan_modeldata_3d_header_with_positions_in_the_order_z_y_x(tmp_path: Path) -> None:
+    """sn3d takes the position of a cell from its index, thus the values of pos_x_min can be the z positions.
+
+    The reader took the header names, and the density then changed along z and not along x as in sn3d.
+    """
+    lzdfmodel, modelmeta = get_empty_3d_model(ncoordgrid=4, vmax=1e9, t_model_init_days=1.0)
+    dfmodel = lzdfmodel.collect().with_columns(rho=1e-10 * (pl.col("pos_x_min").rank("dense") + 1))
+    lines = [str(modelmeta["npts_model"]), "1.0", f"{modelmeta['vmax_cmps']}"]
+    lines.append("#inputcellid pos_x_min pos_y_min pos_z_min rho X_Fegroup X_Ni56 X_Co56 X_Fe52 X_Cr48")
+    lines.extend(
+        f"{cellid} {z:.7e} {y:.7e} {x:.7e} {rho} 0 0 0 0 0"
+        for cellid, x, y, z, rho in dfmodel.select(
+            "inputcellid", "pos_x_min", "pos_y_min", "pos_z_min", "rho"
+        ).iter_rows()
+    )
+    (tmp_path / "model.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    dfmodel_read = at.inputmodel.scan_modeldata(tmp_path, printwarningsonly=True)[0].collect()
+
+    pltest.assert_frame_equal(
+        dfmodel_read.select("inputcellid", "pos_x_min", "pos_z_min", "rho"),
+        dfmodel.select("inputcellid", "pos_x_min", "pos_z_min", "rho"),
+        check_dtypes=False,
+        rel_tol=1e-6,
+    )
+
+
+@pytest.mark.parametrize("separator", [" ", "  "])
+def test_scan_modeldata_gives_zero_for_a_nan_in_an_empty_cell(tmp_path: Path, separator: str) -> None:
+    """sn3d reads no value after the density of an empty cell, thus a nan there gives 0 with both text readers.
+
+    pl.read_csv gave NaN for the nan of the empty cell, and the mass-weighted mean of a shell was then NaN.
+    """
+    rows = [
+        [1, 1000.0, -10, 0.5, 0.4, 0, 0, 0],
+        [2, 2000.0, -99, "nan", "nan", 0, 0, 0],
+        [3, 3000.0, -10, 0.5, 0.4, 0, 0, 0],
+    ]
+    (tmp_path / "model.txt").write_text(
+        "3\n1.0\n" + "".join(separator.join(map(str, row)) + "\n" for row in rows), encoding="utf-8"
+    )
+
+    dfmodel = at.inputmodel.scan_modeldata(tmp_path, printwarningsonly=True)[0].collect()
+
+    assert dfmodel["X_Fegroup"].to_list() == [0.5, 0.0, 0.5]
+    assert dfmodel["X_Ni56"].to_list() == pytest.approx([0.4, 0.0, 0.4])
+
+
+@pytest.mark.parametrize(
+    "modeltext",
+    [
+        "3\n1.0\n#inputcellid vel_r_max_kmps logrho X_Fegroup X_ni56\n"
+        + "".join(f"{i} {i * 1000.0} -10 0.5 0.4\n" for i in range(1, 4)),
+        "format_version 2\ncoordinates spherical1d\nt_model_init_days 1.0\nvel_r_edges_kmps 0 1000 2000 3000\n"
+        "columns inputcellid rho X_Fegroup X_ni56\n" + "".join(f"{i} 1e-10 0.5 0.4\n" for i in range(3)),
+    ],
+)
+def test_scan_modeldata_gives_the_standard_name_to_a_nuclide_column(tmp_path: Path, modeltext: str) -> None:
+    """sn3d reads the name of a nuclide in each letter case, thus X_ni56 becomes X_Ni56.
+
+    The reader kept X_ni56, and the reader then added X_Ni56 with 0. A writer wrote the two columns.
+    """
+    (tmp_path / "model.txt").write_text(modeltext, encoding="utf-8")
+
+    dfmodel = at.inputmodel.scan_modeldata(tmp_path, printwarningsonly=True)[0].collect()
+
+    assert "X_ni56" not in dfmodel.columns
+    assert dfmodel["X_Ni56"].to_list() == pytest.approx([0.4] * 3)
+
+    # sn3d stops for two columns of one nuclide
+    (tmp_path / "model.txt").write_text(modeltext.replace("X_Fegroup", "X_Ni56"), encoding="utf-8")
+    with pytest.raises(ValueError, match="X_Ni56 and X_ni56 are the same nuclide"):
+        at.inputmodel.scan_modeldata(tmp_path, printwarningsonly=True)[0].collect()
+
+
+def test_remote_model_source_applies_the_row_limit_before_the_filter() -> None:
+    """Polars gives the row limit of head().filter() to the IO source as n_rows, which applies before the predicate.
+
+    The reader on the host applied the filter first, and it then gave the first rows that the filter kept. On a local
+    path, the reader on the host runs in this process.
+    """
+    from artistools.inputmodel.core import scan_remote_modeldata
+
+    dfremote = scan_remote_modeldata(modelpath_3d, get_elemabundances=False, printwarningsonly=True)[0]
+    dflocal = at.inputmodel.scan_modeldata(modelpath_3d, printwarningsonly=True)[0]
+    hasdensity = pl.col("rho") > 0.0
+    # the first cell of the grid is a corner, which is empty
+    assert dfremote.head(1).filter(hasdensity).collect().is_empty()
+    pltest.assert_frame_equal(
+        dfremote.filter(hasdensity).head(3).collect(), dflocal.filter(hasdensity).head(3).collect(), abs_tol=0.0
+    )
+
+
 def test_save_modeldata_1d_writes_zero_for_a_null(tmp_path: Path) -> None:
     """The 1D writer writes 0.0 for a null value, as the writer of a 2D or a 3D model does.
 
@@ -4933,9 +5138,39 @@ def test_plotinitialcomposition_3d_tables_follow_the_order_of_the_cells() -> Non
     tables = get_3d_tables(xgrid, cellvalues.reshape((2, 2, 2), order="F"), "rho", np.array([1.0, 5.0]), "c")
     dfcells = tables[""]
     assert dfcells["rho"].to_list() == cellvalues.tolist()
-    assert dfcells["vel_x_min_on_c"].to_list() == [-0.2, 0.0] * 4
-    assert dfcells["vel_z_min_on_c"].to_list() == [-0.2] * 4 + [0.0] * 4
+    assert dfcells["vel_x_mid_on_c"].to_list() == [-0.2, 0.0] * 4
+    assert dfcells["vel_z_mid_on_c"].to_list() == [-0.2] * 4 + [0.0] * 4
     assert tables["_isosurfaces"]["rho_of_isosurface"].to_list() == [1.0, 5.0]
+
+
+def test_plotinitialcomposition_3d_plot_puts_each_value_at_its_cell_centre_and_takes_the_output_path(
+    tmp_path: Path,
+) -> None:
+    """--plot3d gives the value of each cell to the centre of the cell, and it writes its files to the path of -o.
+
+    The mesh gave each value to the lower corner of its cell, which moved each surface by half a cell. The image and
+    the data went to the model folder for each -o.
+    """
+    pv = pytest.importorskip("pyvista")
+    modelfolder = tmp_path / "model"
+    write_3d_model_with_ye_file(modelfolder, columnye=None)
+    outputfile = tmp_path / "output" / "composition3d.png"
+
+    with (
+        mock.patch("pyvista.Plotter") as mockplotter,
+        mock.patch("pyvista.StructuredGrid", side_effect=pv.StructuredGrid) as mockgrid,
+    ):
+        at.inputmodel.plotinitialcomposition.main(
+            argsraw=["rho", str(modelfolder), "--plot3d", "-o", str(outputfile)], write_data=True
+        )
+
+    assert mockplotter.return_value.show.call_args.kwargs["screenshot"] == outputfile
+    assert (tmp_path / "output" / "composition3d.txt").is_file()
+    # the 4 cells of an axis have their centres at -3/4, -1/4, 1/4, and 3/4 of vmax
+    vmax_on_c = 1.0e9 / at.constants.C_cm_per_s
+    np.testing.assert_allclose(
+        np.unique(mockgrid.call_args.args[0]), vmax_on_c * np.array([-0.75, -0.25, 0.25, 0.75]), rtol=1e-12, atol=0.0
+    )
 
 
 def test_describeinputmodel_reads_the_grid_size_from_artisoptions(
@@ -4979,6 +5214,36 @@ def test_cone_shell_with_mass_and_no_elements_keeps_zero_mass_fractions(capsys: 
     assert (shellrows[1]["X_Fe"], shellrows[1]["X_Ni"]) == (0.0, 0.0)
     assert shellrows[1]["rho"] == pytest.approx(2.0)
     assert "Shell 2 has mass but no element mass fractions" in capsys.readouterr().err
+
+
+def test_cone_shells_of_a_hollow_core_start_with_an_empty_shell() -> None:
+    """An empty shell before the first shell with mass stays as a shell with rho = 0, and an empty cone gives an error.
+
+    The shells ended at the first empty shell, thus a hollow core gave no shell and make_1d_profile stopped.
+    """
+    cone = pl.DataFrame({
+        "pos_r_mid": [0.5, 1.5, 2.5],
+        "mass_g": [0.0, 2.0, 0.0],
+        "volume": [1.0, 1.0, 1.0],
+        "X_Fe": [0.0, 0.5, 0.0],
+        "Ye": [0.0, 0.4, 0.0],
+    })
+
+    shellrows = at.inputmodel.slice1dfromconein3dmodel.get_cone_shells(
+        cone, cone1d_bins=[0.0, 1.0, 2.0, 3.0], speciescols=["X_Fe"], logprint=print
+    )
+
+    assert [shell["rho"] for shell in shellrows] == [0.0, 2.0]
+    assert (shellrows[0]["X_Fe"], shellrows[0]["Ye"]) == (0.0, 0.0)
+    assert (shellrows[1]["X_Fe"], shellrows[1]["Ye"]) == (pytest.approx(1.0), pytest.approx(0.4))
+
+    with pytest.raises(ValueError, match="no cell with density"):
+        at.inputmodel.slice1dfromconein3dmodel.get_cone_shells(
+            cone.with_columns(mass_g=pl.lit(0.0)),
+            cone1d_bins=[0.0, 1.0, 2.0, 3.0],
+            speciescols=["X_Fe"],
+            logprint=print,
+        )
 
 
 @pytest.mark.parametrize(
@@ -5044,6 +5309,27 @@ def test_describeinputmodel_1d_model_without_grid_out_warns(tmp_path: Path, caps
     assert "M_tot_rho " in output.out
     # abundances.txt holds zeros only. The list of the species masses was empty, and min() of it raised ValueError
     assert "no species has a mass above zero" in output.out
+
+
+def test_describeinputmodel_of_a_model_with_no_column_x_fegroup(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """sn3d reads a model.txt with no column X_Fegroup, and it gives 0 to the Fe-group mass fraction of each cell.
+
+    describeinputmodel selected the column X_Fegroup by name, thus it raised ColumnNotFoundError.
+    """
+    (tmp_path / "model.txt").write_text(
+        "3\n1.0\n#inputcellid vel_r_max_kmps logrho X_Ni56 X_Co56 X_Fe52 X_Cr48\n"
+        + "".join(f"{i} {i * 1000.0} -10 0.4 0 0 0\n" for i in range(1, 4)),
+        encoding="utf-8",
+    )
+    at.inputmodel.save_initelemabundances(
+        pl.DataFrame({"inputcellid": [1, 2, 3], "X_Fe": 0.5, "X_Ni": 0.5}), outpath=tmp_path
+    )
+
+    at.inputmodel.describeinputmodel.main(argsraw=[str(tmp_path)])
+
+    assert re.search(r"M_Fegroup +0\.00000 MSun", capsys.readouterr().out)
 
 
 def test_add_mass_to_center_adds_the_mass_below_0p1c() -> None:
