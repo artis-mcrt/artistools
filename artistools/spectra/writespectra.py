@@ -54,8 +54,6 @@ def write_flambda_spectra(modelpath: Path, outdirectory: Path) -> None:
     Each file holds lambda_angstroms and f_lambda, and its name gives the timestep and the time in days. A model
     with direction bins also gets one file of the first polar angle bin for each timestep.
     """
-    outdirectory.mkdir(parents=True, exist_ok=True)
-
     tmids = get_timestep_times(modelpath, loc="mid")
 
     tslast, tmin_d_valid, tmax_d_valid = get_escaped_arrivalrange(modelpath)
@@ -63,6 +61,12 @@ def write_flambda_spectra(modelpath: Path, outdirectory: Path) -> None:
     if tmin_d_valid is None or tmax_d_valid is None:
         exit_with_error(f"{modelpath} has no time range in which the spectra are valid, e.g. the run stopped early")
     timesteps = [ts for ts in range(tslast + 1) if tmids[ts] >= tmin_d_valid and tmids[ts] <= tmax_d_valid]
+    if not timesteps:
+        print_warning(
+            f"The command writes no spectrum of {modelpath}, because no timestep has its middle time in the valid time"
+            f" range of the spectra, {tmin_d_valid:.2f} to {tmax_d_valid:.2f} d"
+        )
+        return
 
     # scan_spectra raises an error for a model with no angle-averaged spectrum. A model with no direction bins gives
     # no spectrum of the polar angle bin 0
@@ -77,10 +81,13 @@ def write_flambda_spectra(modelpath: Path, outdirectory: Path) -> None:
             )
             for timestep in timesteps
         ]
-        if not lzspectra_of_timestep or dirbin not in lzspectra_of_timestep[0]:
+        if dirbin not in lzspectra_of_timestep[0]:
             continue
         # one collect_all call evaluates the queries of all the timesteps together
         dfspectra = pl.collect_all([lzspectra[dirbin] for lzspectra in lzspectra_of_timestep])
+        # a path that is not a model, e.g. the name of a bundled reference spectrum, gives an error before this line.
+        # Thus it leaves no folder that hides the bundled file
+        outdirectory.mkdir(parents=True, exist_ok=True)
         for timestep, dfspectrum in zip(timesteps, dfspectra, strict=True):
             write_spectrum(
                 dfspectrum, outfilepath=outdirectory / f"{fileprefix}_ts{timestep:02.0f}_{tmids[timestep]:.2f}d.txt"

@@ -819,6 +819,28 @@ def test_spectra_velocity_shell_order_counts_not_set_against_the_limit() -> None
     assert [contribution.linelabel for contribution in ordered] == ["[0, 10000) km/s", "NOT SET", "Other"]
 
 
+def test_spectra_velocity_shell_keeps_its_colour_when_a_shell_has_no_packet() -> None:
+    """A locked list of shells keeps the colour of each shell in a frame where one shell holds no packet.
+
+    The colours came from the place of each shell among the shells with packets, thus the other shells changed colour.
+    """
+    lambdas = np.array([4000.0, 5000.0])
+    shells = [0.0, 10000.0, 20000.0, 30000.0]
+    labels = atspectra.get_shell_labels(shells)
+    args = argparse.Namespace(
+        fixedionlist=labels, maxseriescount=3, shelledges=shells, shellunit="kmps", hideother=False
+    )
+
+    def get_shell_colours(shelllabels: list[str]) -> dict[str, t.Any]:
+        contributions = [atspectra.FluxContributionTuple(1.0, label, np.ones(2), np.zeros(2)) for label in shelllabels]
+        ordered = at.spectra.plotspectra.order_and_color_shells(contributions, lambdas, args)
+        return {contribution.linelabel: contribution.color for contribution in ordered}
+
+    allcolours = get_shell_colours(labels)
+    colourswithoutlastshell = get_shell_colours(labels[:2])
+    assert all(colourswithoutlastshell[label] == allcolours[label] for label in labels[:2])
+
+
 def test_spectra_default_velocity_shells_take_units_of_c_for_a_fast_model() -> None:
     """The default shells take km/s below a vmax of 0.2 c, and units of c from 0.2 c."""
     edges, unit = atspectra.get_default_radialvelocity_shells(modelpath_classic_3d)
@@ -1037,6 +1059,36 @@ def test_spectraemissionplot_linewidth_arg(
 
 
 @mock.patch.object(mplax.Axes, "plot", side_effect=mplax.Axes.plot, autospec=True)
+def test_spectraemissionplot_of_shells_draws_the_spectrum_of_all_the_packets(
+    mockplot: mock.MagicMock, tmp_path: Path
+) -> None:
+    """The line Spectrum of a shell grouping holds the packets outside all the shells too.
+
+    The line was the sum of the shells, thus one shell from 0 to 0.04 c gave 1.5% of the flux of the packet spectrum.
+    """
+    plotargs: dict[str, t.Any] = {
+        "argsraw": [],
+        "specpath": [modelpath_classic_3d],
+        "timemin": 4,
+        "timemax": 6.5,
+        "frompackets": True,
+    }
+    at.spectra.plot(**plotargs, outputfile=tmp_path / "packets.pdf")
+    _, packetx, packety = mockplot.call_args.args
+    mockplot.reset_mock()
+    at.spectra.plot(
+        **plotargs,
+        outputfile=tmp_path / "shells.pdf",
+        showemission=True,
+        groupby="radialvelocity",
+        velocityshells=["0c", "0.04c"],
+    )
+    _, spectrumx, spectrumy = mockplot.call_args_list[0].args
+    assert np.allclose(np.asarray(spectrumx), np.asarray(packetx), rtol=1e-10, atol=0.0)
+    assert np.allclose(np.asarray(spectrumy), np.asarray(packety), rtol=1e-6, atol=0.0)
+
+
+@mock.patch.object(mplax.Axes, "plot", side_effect=mplax.Axes.plot, autospec=True)
 def test_emission_plot_data_gives_the_drawn_values(
     mockplot: mock.MagicMock, tmp_path: Path, read_data_file: Callable[[Path], pl.DataFrame]
 ) -> None:
@@ -1156,19 +1208,19 @@ def test_spectraemissionplot_velocity_shells_keep_the_series_limit(
             )
             for groupby in ("ion", "line")
         ),
-        # --normalised divides by the peak, and a shell selection that holds no packet has no peak
+        # --normalised divides by the peak, and a velocity range that holds no packet has no peak. The line Spectrum of
+        # a shell grouping holds the packets outside the shells, thus it has a peak
         pytest.param(
             {
                 "specpath": modelpath_classic_3d,
                 "timemin": 4,
                 "timemax": 6.5,
                 "showemission": True,
-                "groupby": "radialvelocity",
-                "velocityshells": ["0.5c", "0.6c"],
+                "emissionradialvelocityrange": ["0.5c", "0.6c"],
                 "normalised": True,
             },
             ["--normalised needs a peak"],
-            id="empty_shell_selection_normalised",
+            id="empty_velocity_range_normalised",
         ),
         # a virtual packet holds no emission position, and a gamma packet holds no thermal emission position
         *(
@@ -1858,6 +1910,25 @@ def test_writespectra_folder_names_stay_unique_when_a_model_has_a_name_with_an_i
         at.spectra.writespectra.write_flambda_spectra_of_models(list(names), tmp_path, force=False)
     folders = [call.args[1] for call in mockwrite.call_args_list]
     assert len(set(folders)) == 3
+
+
+def test_writespectra_makes_no_folder_for_a_bundled_reference_spectrum(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A folder with the name of a bundled reference spectrum hides the bundled file from each later plot.
+
+    writespectra made the folder before the first read, and plotspectra --output-spectra gave each reference spectrum
+    to writespectra.
+    """
+    refspec = "sn2011fe_PTF11kly_20120822_norm.txt"
+    outfolder = tmp_path / "out"
+    at.spectra.plot(argsraw=[], specpath=[modelpath, refspec], output_spectra=True, outputfile=outfolder)
+    assert list(outfolder.glob("spectrum_ts*.txt"))
+
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(FileNotFoundError):
+        at.spectra.writespectra.main(argsraw=[refspec])
+    assert not list(tmp_path.rglob(f"{refspec}*"))
 
 
 def test_hiding_the_x_tick_labels_holds_the_width_and_the_frame(tmp_path: Path) -> None:
@@ -2693,6 +2764,75 @@ def test_timedayslist_skips_a_model_that_does_not_cover_a_range(
     assert outputfile.is_file()
 
 
+def test_timedayslist_keeps_the_legend_and_the_colour_of_each_series(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each series of -timedayslist has a legend entry and one colour on each panel.
+
+    A model that skipped the first panel had no legend entry. Its second direction bin took the colour of a series of
+    a different model on a later panel. Each reference spectrum was black.
+    """
+    modelcopy = tmp_path / "modelcopy"
+    modelcopy.mkdir()
+    for filename in ("input.txt", "spec.out", "spec_res.out.zst", "syn_dir.txt", "timesteps.out", "model.txt"):
+        (modelcopy / filename).write_bytes((modelpath_classic_3d / filename).read_bytes())
+    model_covers_timedays = plotspectra.model_covers_timedays
+
+    def skip_the_copy_at_5_days(modelpath: Path | str, timedays: str | float | None, **kwargs: t.Any) -> bool:
+        isskipped = Path(modelpath) == modelcopy and str(timedays) == "5"
+        return not isskipped and model_covers_timedays(modelpath, timedays, **kwargs)
+
+    monkeypatch.setattr(plotspectra, "model_covers_timedays", skip_the_copy_at_5_days)
+    args = at.misc.parse_cli_args(
+        plotspectra.addargs,
+        None,
+        None,
+        [
+            str(modelcopy),
+            str(modelpath_classic_3d),
+            "sn2011fe_PTF11kly_20120822_norm.txt",
+            "2010lp_20110928_fors2.txt",
+            "-timedayslist",
+            "5",
+            "6",
+            "-plotviewingangle",
+            "0",
+            "1",
+        ],
+    )
+    plotspectra.resolve_plot_args(args)
+    fig, axes, residualaxis = plotspectra.make_plot_figure(args)
+    plotspectra.draw_plot(args, axes, residualaxis)
+
+    seriescolors: dict[str, set[str]] = {}
+    for axis in axes:
+        for line in axis.get_lines():
+            if gid := line.get_gid():
+                seriesname = gid.removesuffix("_5d").removesuffix("_6d")
+                seriescolors.setdefault(seriesname, set()).add(mplcolors.to_hex(line.get_color()))
+    assert len(seriescolors) == 6
+    assert all(len(colors) == 1 for colors in seriescolors.values())
+    assert len({next(iter(colors)) for colors in seriescolors.values()}) == 6
+
+    legend = axes[-1].get_legend()
+    assert legend is not None
+    assert len(legend.get_texts()) == 6
+    plt.close(fig)
+
+
+def test_legend_keeps_two_series_of_one_panel_with_the_same_label_and_colour() -> None:
+    """The legend removes an entry that an earlier panel gave, and it keeps each entry of one panel."""
+    fig, axes = plt.subplots(2)
+    for linestyle in ("solid", "dashed", "dashed"):
+        axes[0].plot([0, 1], [0, 1], label="model", color="red", linestyle=linestyle)
+    for linestyle in ("solid", "dotted"):
+        axes[1].plot([0, 1], [0, 1], label="model", color="red", linestyle=linestyle)
+    handles, labels = plotspectra.get_legend_entries_of_panels(list(axes))
+    assert labels == ["model"] * 4
+    assert handles == [*axes[0].get_lines(), axes[1].get_lines()[1]]
+    plt.close(fig)
+
+
 def get_saved_axes(**plotargs: t.Any) -> list[mplax.Axes]:
     """Return the axes of the figure that plotspectra saves, for a test that reads the axis properties."""
     savedaxes: list[mplax.Axes] = []
@@ -2961,6 +3101,49 @@ def test_plotspectra_normalised_log_axis_keeps_room_above_the_peak() -> None:
     plt.close(fig)
 
 
+@mock.patch.object(mplax.Axes, "plot", side_effect=mplax.Axes.plot, autospec=True)
+def test_plotspectra_normalised_binflux_gives_a_peak_of_one(mockplot: mock.MagicMock, tmp_path: Path) -> None:
+    """--normalised with --binflux gives the model and the reference spectrum a peak of 1.
+
+    The scale came before the mean of each group of bins, thus the model had a peak of 0.4 to 0.7.
+    """
+    at.spectra.plot(
+        argsraw=[],
+        specpath=[modelpath, "sn2011fe_PTF11kly_20120822_norm.txt"],
+        timedays=300,
+        normalised=True,
+        binflux=True,
+        outputfile=tmp_path / "normalised_binflux.pdf",
+    )
+    peaks = [float(np.nanmax(np.asarray(call.args[2]))) for call in mockplot.call_args_list]
+    assert len(peaks) == 2
+    assert np.allclose(peaks, 1.0, rtol=1e-6, atol=0.0)
+
+
+@mock.patch.object(mplax.Axes, "plot", side_effect=mplax.Axes.plot, autospec=True)
+def test_plotspectra_normalised_keeps_the_sign_of_a_stokes_flux(mockplot: mock.MagicMock, tmp_path: Path) -> None:
+    """--normalised divided Stokes Q by its largest value, thus a range of negative Q changed its sign.
+
+    On this range, the result had positive values up to 133.
+    """
+    at.spectra.plot(
+        argsraw=[],
+        specpath=[at.get_path("testdata") / "vspecpolmodel"],
+        plotvspecpol=[0],
+        stokesparam="Q",
+        timemin=15,
+        timemax=20,
+        xmin=6820,
+        xmax=7190,
+        normalised=True,
+        outputfile=tmp_path / "normalised_q.pdf",
+    )
+    assert len(mockplot.call_args_list) == 1
+    drawny = np.asarray(mockplot.call_args.args[2], dtype=float)
+    assert np.isclose(np.nanmin(drawny), -1.0, rtol=1e-12, atol=0.0)
+    assert np.nanmax(drawny) < 0.0
+
+
 def test_co56_flux_scale_uses_the_half_life_of_the_constants() -> None:
     """A shift by one half-life of Co56 changes the flux by a factor of two.
 
@@ -3060,6 +3243,14 @@ def test_scan_spec_of_a_cut_or_empty_file(tmp_path: Path, capsys: pytest.Capture
         (["-stokesparam", "Q", "-plotvspecpol", "0", "--frompackets"], "reads the virtual packet spectra"),
         (["--showemission", "-timedayslist", "290", "320"], "draws one time"),
         (["--showemission", "-yvariable", "packetcount"], "has no count of packets"),
+        (["--showemission", "--binflux"], "an emission plot does not apply it"),
+        (["--showabsorption", "--showfilterfunctions"], "an emission plot does not apply it"),
+        # --scaletoreftime stopped with KeyError 't' and with an AssertionError for these bundled spectra
+        (["2010lp_20110928_fors2.txt", "-scaletoreftime", "300"], "gives no t"),
+        (
+            ["AT2017gfo_ENGRAVE_v1.0_XSHOOTER_MJD-57983.969_Phase+1.43d.dat", "-scaletoreftime", "300"],
+            "which is valid after 150 d",
+        ),
         (["--multispecplot"], "no such list was given"),
         (["-stokesparam", "Q/I", "--average-over-phi-angle"], "does not accept --average-over-phi-angle"),
         (["-stokesparam", "U/I", "--average-over-theta-angle"], "does not accept --average-over-theta-angle"),
@@ -3176,6 +3367,7 @@ def test_polarisation_ratio_of_a_time_range_takes_the_mean_fluxes(
         weights = np.asarray(at.get_timestep_times(vspecpolmodel, loc="delta"))[timesteps]
         stokestable = np.loadtxt(vspecpolmodel / "specpol.out")
         expectedtext = "14.86 to 19.77 days"
+        directiontext = ""
     else:
         # the logarithmic time bins 22 to 25 cover 13.56 to 21.79 d, which holds the timesteps of the range. The width
         # of a logarithmic time bin is proportional to its middle time
@@ -3183,6 +3375,8 @@ def test_polarisation_ratio_of_a_time_range_takes_the_mean_fluxes(
         stokestable = np.loadtxt(vspecpolmodel / "vspecpol_total-0.out")
         weights = stokestable[0, 1 + timesteps]
         expectedtext = "13.56 to 21.79 days"
+        # two observers of one time range wrote one file name
+        directiontext = "_vspecpol00"
 
     # a table has a row of the times, and then one row for each frequency: nu, then each time of I, Q, and U
     ntimes = (stokestable.shape[1] - 1) // 3
@@ -3200,7 +3394,7 @@ def test_polarisation_ratio_of_a_time_range_takes_the_mean_fluxes(
     assert np.allclose(drawny[drawnorder], expectedratio[expectedorder], rtol=1e-6, atol=0.0, equal_nan=True)
     assert mockplot.call_args.kwargs["label"].startswith(expectedtext)
     (tablepath,) = tmp_path.glob("plotpol_*.txt")
-    assert tablepath.name == f"plotpol_{expectedtext.replace(' to ', '-').replace(' ', '_')}_Q_I.txt"
+    assert tablepath.name == f"plotpol_{expectedtext.replace(' to ', '-').replace(' ', '_')}{directiontext}_Q_I.txt"
 
 
 def test_emission_plot_takes_a_list_of_one_time(tmp_path: Path) -> None:
@@ -3964,6 +4158,40 @@ def test_spectrum_summary_integrates_around_a_masked_band(capsys: pytest.Capture
     out = capsys.readouterr().out
     assert "no noise estimate, because the filter combines the packets" in out
     assert "relative noise of the luminosity" not in out
+
+
+def test_spectrum_summary_keeps_the_sign_of_a_stokes_flux() -> None:
+    """A Stokes flux Q or U can be negative, and the luminosity and the integrated flux lost the sign with abs().
+
+    On a frequency axis, the wavelength decreases along x. Thus each width of the integral must be positive there.
+    """
+    from artistools.spectra.plotspectra import print_spectrum_summary
+
+    lambdas = np.array([1000.0, 2000.0, 3000.0])
+    flambdas = np.array([-1.0, -1.0, 2.0])
+    # the trapezoidal rule gives -1000 for the first segment and 500 for the second segment
+    expectedflux = -500.0
+    for xunit in ("angstrom", "hz"):
+        xvalues = atspectra.convert_angstroms_to_unit(lambdas, xunit)
+        dfspectrum = pl.DataFrame({"x": xvalues, "lambda_angstroms": lambdas, "f_lambda": flambdas, "y": flambdas})
+        summaryrows: list[dict[str, t.Any]] = []
+        print_spectrum_summary(
+            "stokesq", dfspectrum, (float(xvalues.min()), float(xvalues.max())), xunit, "flux", summaryrows=summaryrows
+        )
+        assert np.isclose(
+            summaryrows[0]["luminosity_erg_per_s"],
+            expectedflux * 4 * math.pi * at.constants.megaparsec_to_cm**2,
+            rtol=1e-12,
+            atol=0.0,
+        ), xunit
+
+    for order in (slice(None), slice(None, None, -1)):
+        integratedflux = atspectra.print_integrated_flux(flambdas[order], lambdas[order])
+        assert np.isclose(integratedflux, expectedflux, rtol=1e-12, atol=0.0)
+
+    # two parts of a reference spectrum can overlap, and the integral must count the overlap one time
+    overlappinglambdas = np.array([1000.0, 2000.0, 3000.0, 2000.0, 3000.0, 4000.0])
+    assert np.isclose(atspectra.print_integrated_flux(np.ones(6), overlappinglambdas), 3000.0, rtol=1e-12, atol=0.0)
 
 
 def test_summary_table_agrees_with_the_summary_lines(
