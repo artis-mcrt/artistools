@@ -1381,16 +1381,17 @@ def test_an_older_file_of_all_ranks_does_not_remove_the_newer_batch_caches(
     assert not (tmp_path / "estimators_allranks.out.parquet").exists()
 
 
-def test_the_cache_of_an_older_file_of_all_ranks_does_not_hide_the_newer_batch_caches(
+def test_each_scan_takes_the_same_text_of_a_job_folder_with_an_older_file_of_all_ranks(
     tmp_path: Path,
     get_cell_texts: Callable[[str], list[str]],
     write_zstd_frames: Callable[[Path, Sequence[str]], None],
     copy_model_inputs: Callable[[Path, Path, Sequence[str]], None],
 ) -> None:
-    """A scan of all the cells converts the older file of all ranks, because the batch of rank 0 has no cache.
+    """The job folder has an older file of all ranks and a newer batch cache, and the batch of rank 0 has no cache.
 
-    A later scan of a cell of rank 1 then took that new cache, which holds fewer timesteps than the cache of rank 1. A
-    scan of one timestep of all the cells must find the restart that holds it, because the older file does not hold it.
+    The selection of the cells or of the timesteps must not change the source of the data. A scan of rank 1 took the
+    batch cache until a scan of all the cells converted the older file. A scan of a timestep that only the batch cache
+    and a restart hold gave no rows.
     """
     import artistools.estimators.core
     from artistools.estimators.core import CACHEVERSION
@@ -1410,39 +1411,47 @@ def test_the_cache_of_an_older_file_of_all_ranks_does_not_hide_the_newer_batch_c
     jobfolder.mkdir()
     rankfile = jobfolder / "estimators_0001.out"
     rankfile.write_text("".join(relabel_cell(celltext, 1) for celltext in celltexts[:2]), encoding="utf-8")
-    dfbatch = at.rustext.estimparse(jobfolder, 1, 1).with_columns(pl.col("timestep", "modelgridindex").cast(pl.Int32))
-    rankfile.unlink()
-    write_parquet_atomic(
-        dfbatch,
-        jobfolder / "estimbatch01_0001_0001.out.parquet",
-        metadata={"cacheversion": str(CACHEVERSION), "textsource_mtime": "5000.0"},
+    dfbatch = at.rustext.estimparse(jobfolder, 1, 1).with_columns(
+        pl.col("timestep", "modelgridindex").cast(pl.Int32), Te=pl.lit(2000.0, pl.Float32)
     )
+    rankfile.unlink()
+    metadata = {"cacheversion": str(CACHEVERSION), "textsource_mtime": "5000.0"}
+    write_parquet_atomic(dfbatch, jobfolder / "estimbatch01_0001_0001.out.parquet", metadata=metadata)
     allranksfile = jobfolder / "estimators_allranks.out.zst"
     write_zstd_frames(allranksfile, [relabel_cell(celltexts[0], modelgridindex) for modelgridindex in (0, 1)])
     os.utime(allranksfile, (1000.0, 1000.0))
 
-    def get_timesteps(modelgridindex: int | None, timestep: int | None = None) -> list[int]:
+    def scan_cells(modelgridindex: int | None, timestep: int | None = None) -> pl.DataFrame:
         get_runfolder_timesteps.cache_clear()
         with (
             mock.patch.object(artistools.estimators.core, "get_mpiranklist", side_effect=get_ranks),
             mock.patch.object(artistools.estimators.core, "batched", side_effect=batched_by_one),
         ):
-            dfestim = at.estimators.scan_estimators(
-                tmp_path, modelgridindex=modelgridindex, timestep=timestep
-            ).collect()
-        return dfestim["timestep"].unique().sort().to_list()
+            lzestim = at.estimators.scan_estimators(tmp_path, modelgridindex=modelgridindex, timestep=timestep)
+            return lzestim.select("timestep", "modelgridindex", "Te").sort("timestep", "modelgridindex").collect()
 
-    assert get_timesteps(1) == [0, 1]
-    assert get_timesteps(None) == [0]
+    assert scan_cells(1)["timestep"].to_list() == [0]
+    dfolder = scan_cells(None)
+    assert dfolder["timestep"].to_list() == [0, 0]
     assert (jobfolder / "estimators_allranks.out.parquet").is_file()
-    assert get_timesteps(1) == [0, 1]
+    pltest.assert_frame_equal(scan_cells(1), dfolder.filter(pl.col("modelgridindex") == 1))
 
     restartfolder = tmp_path / "200.slurm"
     restartfolder.mkdir()
     restarttexts = [relabel_cell(celltexts[1], modelgridindex) for modelgridindex in (0, 1)]
     write_zstd_frames(restartfolder / "estimators_allranks.out.zst", restarttexts)
-    assert get_timesteps(None, timestep=1) == [1]
-    assert get_timesteps(1, timestep=1) == [1]
+    dfall = scan_cells(None)
+    assert dfall["timestep"].to_list() == [0, 0, 1, 1]
+    iscell1, istimestep1 = pl.col("modelgridindex") == 1, pl.col("timestep") == 1
+    pltest.assert_frame_equal(scan_cells(1), dfall.filter(iscell1))
+    pltest.assert_frame_equal(scan_cells(None, timestep=1), dfall.filter(istimestep1))
+    pltest.assert_frame_equal(scan_cells(1, timestep=1), dfall.filter(iscell1, istimestep1))
+
+    # each batch now has a cache, thus the batch caches win over the cache of the older file
+    dfbatch0 = dfbatch.with_columns(modelgridindex=pl.lit(0, pl.Int32))
+    write_parquet_atomic(dfbatch0, jobfolder / "estimbatch00_0000_0000.out.parquet", metadata=metadata)
+    assert scan_cells(None)["Te"].to_list() == [2000.0] * 4
+    assert scan_cells(1, timestep=1)["Te"].to_list() == [2000.0]
 
 
 def test_conversion_drops_an_incomplete_last_timestep(
