@@ -37,7 +37,6 @@ from artistools.misc import get_model_folder
 from artistools.misc import get_timestep_times
 from artistools.misc import parse_cli_args
 from artistools.misc import print_warning
-from artistools.misc import resolve_modelpath
 from artistools.misc import scan_deposition
 from artistools.paths import get_path
 from artistools.viewertools.core import exit_for_other_actions
@@ -48,6 +47,7 @@ from artistools.viewertools.core import get_figure_option_tokens
 from artistools.viewertools.core import get_given_dpi
 from artistools.viewertools.core import get_option_row_tokens
 from artistools.viewertools.core import get_option_tokens
+from artistools.viewertools.core import get_series_model_folders
 from artistools.viewertools.core import join_command
 from artistools.viewertools.core import keep_figwidthscale
 from artistools.viewertools.core import make_command_tokens
@@ -59,6 +59,7 @@ from artistools.viewertools.core import parse_viewer_tokens
 from artistools.viewertools.core import SLIDER_STEPS
 from artistools.viewertools.menus import add_default_options
 from artistools.viewertools.menus import add_window_actions
+from artistools.viewertools.menus import set_window_document
 from artistools.viewertools.menus import show_plot_menu
 from artistools.viewertools.menus import ViewerCommand
 from artistools.viewertools.sections import add_direction_section
@@ -91,6 +92,7 @@ from artistools.viewertools.window import connect_plot_mouse
 from artistools.viewertools.window import DrawQueue
 from artistools.viewertools.window import finish_viewer_window
 from artistools.viewertools.window import get_line_readouts
+from artistools.viewertools.window import get_model_document
 from artistools.viewertools.window import get_plot_mouse_help_rows
 from artistools.viewertools.window import make_readout_tag
 from artistools.viewertools.window import make_reload_handler
@@ -418,7 +420,7 @@ def read_loaded_models(lightcurves: "Sequence[str | Path]") -> LoadedModels:
 
     The time controls cover the timesteps of all the models. A reference light curve has no model.
     """
-    modelfolders = get_artis_model_folders(lightcurves)
+    modelfolders = get_series_model_folders(lightcurves)
     return LoadedModels(
         modelfolders=tuple(modelfolders),
         timebounds=(
@@ -675,13 +677,11 @@ def open_window(
     viewer = LightCurveViewer(
         add_default_options(make_parser(addargs), tokens) if newwindow else tokens, mplfig.Figure()
     )
-    # a command with no path reads the model of the working folder
-    modelnames = [
-        resolve_modelpath(path).name for path in viewer.values.lightcurves if not path_is_reference_lightcurve(path)
-    ] or [resolve_modelpath(viewer.models.modelfolders[0]).name]
-    viewerwindow = start_viewer_window(
-        APPLICATION_NAME, viewer, windows, (viewer.models.modelfolders[0], ", ".join(modelnames))
-    )
+
+    def get_document() -> tuple[Path, str]:
+        return get_model_document(viewer.values.lightcurves, viewer.models.modelfolders, path_is_reference_lightcurve)
+
+    viewerwindow = start_viewer_window(APPLICATION_NAME, viewer, windows, get_document())
     if isinstance(viewerwindow, str):
         return viewerwindow
     window, canvas, plotarea, panellayout, fittimer = viewerwindow
@@ -870,6 +870,7 @@ def open_window(
         logtrange = (math.log10(max(viewer.models.timebounds[0], 1e-3)), math.log10(viewer.models.timebounds[1]))
         # the direction bins come from the new first model
         set_direction_model(viewer.models.modelfolders[0])
+        set_window_document(window, *get_document())
         shownmodels = viewer.models.lightcurves
 
     def to_position(value: float) -> int:

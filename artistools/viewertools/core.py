@@ -17,6 +17,7 @@ from artistools.misc import addarg_quiet
 from artistools.misc import clear_at_reload
 from artistools.misc import exit_with_error
 from artistools.misc import firstexisting_or_none
+from artistools.misc import get_artis_model_folders
 from artistools.misc import get_dirbin_definitions
 from artistools.misc import get_dirbins
 from artistools.misc import get_help_notes
@@ -259,6 +260,17 @@ def fix_title_position(axis: "mplax.Axes") -> None:
 def get_direction_kinds(modelfolder: Path) -> list[str]:
     """Return the kinds of viewing direction of the model. A model with virtual packets has observers."""
     return ["", "bin", "phi", "theta", *(["vpkt"] if path_is_file(modelfolder / "vpkt.txt") else [])]
+
+
+def get_series_model_folders(paths: "Sequence[str | Path]") -> list[Path]:
+    """Return the folder of each ARTIS model of the series, or raise an error if no path names a model.
+
+    Reload Data reads the folders again, and the user can move or delete a folder while its window is open.
+    """
+    if modelfolders := get_artis_model_folders(paths):
+        return modelfolders
+    msg = f"No path names an ARTIS model: {', '.join(str(path) for path in paths)}"
+    raise FileNotFoundError(msg)
 
 
 @clear_at_reload("output")

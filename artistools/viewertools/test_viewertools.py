@@ -5,6 +5,8 @@ import io
 import json
 import os
 import shlex
+import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -21,6 +23,7 @@ import pytest
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 
 import artistools as at
+from artistools.plottools import set_exponent_label
 from artistools.viewertools import application as viewerapplication
 from artistools.viewertools import core as viewercore
 from artistools.viewertools import menus as viewermenus
@@ -289,6 +292,9 @@ def test_session_window_takes_no_option_of_the_settings(monkeypatch: pytest.Monk
     The user can have removed that option in the window, and the restored plot then differed.
     """
     qtcore = pytest.importorskip("PySide6.QtCore", exc_type=ImportError)
+    # reopen_session_windows connects to the signal of the end of the application
+    app = qtcore.QCoreApplication.instance() or qtcore.QCoreApplication([])
+    assert app.property("quittime") is None
     monkeypatch.setattr(viewerapplication, "take_session_windows", lambda: [["mymodel", "-t", "300"]])
 
     def run_at_once(_milliseconds: int, function: "Callable[[], None]") -> None:
@@ -298,6 +304,54 @@ def test_session_window_takes_no_option_of_the_settings(monkeypatch: pytest.Monk
     open_window = mock.Mock(return_value=None)
     viewerapplication.reopen_session_windows(open_window, [])
     open_window.assert_called_once_with(["mymodel", "-t", "300"], [], newwindow=False)
+
+
+def test_quit_keeps_the_session_windows_that_did_not_open(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A quit while the windows of the last session open must keep the other windows for the next start."""
+    pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
+    from PySide6 import QtCore
+
+    app = QtCore.QCoreApplication.instance() or QtCore.QCoreApplication([])
+    saved: list[list[str]] = []
+    monkeypatch.setattr(viewerapplication, "take_session_windows", lambda: [["model1"], ["model2"], ["model3"]])
+    monkeypatch.setattr(viewerapplication, "add_session_window", saved.append)
+
+    def quit_in_window(*_args: t.Any, **_kwargs: t.Any) -> None:
+        app.setProperty("quittime", 0.0)
+        app.quit()
+
+    open_window = mock.Mock(side_effect=quit_in_window)
+    try:
+        viewerapplication.reopen_session_windows(open_window, [])
+        app.exec()
+    finally:
+        app.setProperty("quittime", None)
+    open_window.assert_called_once_with(["model1"], [], newwindow=False)
+    assert saved == [["model2"], ["model3"]]
+
+
+def test_interrupt_quits_the_event_loop() -> None:
+    """Ctrl-C in the terminal must quit a viewer, also while no Python code runs in the event loop."""
+    pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
+    from PySide6 import QtCore
+
+    app = QtCore.QCoreApplication.instance() or QtCore.QCoreApplication([])
+    handler = signal.getsignal(signal.SIGINT)
+    # the second timer ends a loop that the signal did not end
+    interrupt = threading.Timer(0.1, signal.raise_signal, [signal.SIGINT])
+    latequit = QtCore.QTimer()
+    latequit.setSingleShot(True)
+    latequit.timeout.connect(lambda: app.exit(1))
+    try:
+        viewerapplication.quit_at_interrupt(t.cast("t.Any", app))
+        interrupt.start()
+        latequit.start(20000)
+        assert app.exec() == 0
+    finally:
+        latequit.stop()
+        interrupt.join()
+        signal.set_wakeup_fd(-1)
+        signal.signal(signal.SIGINT, handler)
 
 
 def test_series_label_that_the_command_cannot_give() -> None:
@@ -1338,6 +1392,37 @@ def test_copied_command_quotes_a_word_that_zsh_expands() -> None:
     assert command.startswith("artistools --label '=model' '=my model' ")
 
 
+def test_pointer_readout_agrees_with_the_drawn_lines() -> None:
+    """The readout must give the value of the line that the figure shows at the pointer, and no value in a gap."""
+    axis = mplfig.Figure().add_subplot()
+    xvalues = [1.0, 100.0, 1e4, 1e6, 1e8]
+    axis.plot(xvalues, [1.0, 1e4, np.nan, 1.0, 100.0], label="series")
+    axis.axhline(0.5, label="a level")
+    for scale, expected in (("log", "100 series"), ("linear", "910 series")):
+        axis.set(xscale=scale, yscale=scale)
+        assert viewerwindow.get_line_readouts(axis, 10.0) == [expected]
+        # the line has a gap on each side of the value that is not finite
+        assert viewerwindow.get_line_readouts(axis, 1000.0) == []
+        assert viewerwindow.get_line_readouts(axis, 1e5) == []
+        assert viewerwindow.get_line_readouts(axis, 1e9) == []
+
+
+def test_pointer_readout_gives_the_power_of_ten_one_time() -> None:
+    """The label of the y axis must leave out the power of ten, because the value holds it already."""
+    fig = mplfig.Figure()
+    FigureCanvasAgg(fig)
+    axis = fig.add_subplot()
+    axis.plot([1.0, 3.0], [2e-10, 2e-10])
+    axis.set_ylabel("Flux [{}erg/s]")
+    set_exponent_label(axis)
+    fig.canvas.draw()
+    assert "10^" in axis.get_ylabel()
+    assert viewerwindow.get_line_readouts(axis, 2.0) == ["2e-10 Flux [erg/s]"]
+    # a reference spectrum has a label, and the legend of an emission plot names the first line
+    axis.plot([1.0, 3.0], [1e-10, 1e-10], label="reference")
+    assert viewerwindow.get_line_readouts(axis, 2.0, "Spectrum") == ["2e-10 Spectrum", "1e-10 reference"]
+
+
 def test_viewer_queue_draws_the_waiting_values_after_an_error_of_the_controls() -> None:
     """An error of the controls at the end of a plot must not stop the plot that waits.
 
@@ -1412,6 +1497,35 @@ def test_viewer_queue_polls_a_task_that_after_draw_starts() -> None:
         wait_until(app, lambda: queue_is_idle(queue))
     assert rendered == [1, 2]
     queue.close()
+
+
+@pytest.mark.parametrize("kind", ["spectra", "lightcurve"])
+def test_viewer_reload_of_a_removed_folder_gives_an_error(
+    kind: str, tmp_path: Path, make_viewer: Callable[[str, list[str]], t.Any]
+) -> None:
+    """Reload Data must name the folder that the user moved or deleted, and it must keep the plot.
+
+    The window gave no message. An IndexError showed only in the terminal.
+    """
+    modelfolder = tmp_path / "mymodel"
+    modelfolder.mkdir()
+    for filename in ("input.txt", "light_curve.out", "spec.out", "model.txt", "abundances.txt"):
+        shutil.copy(modelpath / filename, modelfolder)
+    viewer = make_viewer(kind, [str(modelfolder), *(["-t", "300"] if kind == "spectra" else [])])
+    modelfolder.rename(tmp_path / "othername")
+
+    def run_task(task: Callable[[], str | None], _statustext: str, on_done: Callable[[str | None], None]) -> bool:
+        on_done(task())
+        return True
+
+    queue, show_error = mock.Mock(run_task=run_task), mock.Mock()
+    on_reload = viewerwindow.make_reload_handler(
+        queue, lambda: [modelfolder], lambda: viewer.load_models([str(modelfolder)]), mock.Mock(), show_error
+    )
+    on_reload()
+    show_error.assert_called_once()
+    assert str(modelfolder) in show_error.call_args.args[0]
+    queue.redraw.assert_not_called()
 
 
 def test_viewer_cancel_keeps_the_status_of_a_task() -> None:

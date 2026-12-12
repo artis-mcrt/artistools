@@ -24,7 +24,6 @@ from artistools.misc import get_timestep_times
 from artistools.misc import get_xunit
 from artistools.misc import parse_cli_args
 from artistools.misc import path_is_codecomparison
-from artistools.misc import resolve_modelpath
 from artistools.misc import XUNITS
 from artistools.packets.core import has_packets_files
 from artistools.paths import get_path
@@ -63,6 +62,7 @@ from artistools.viewertools.core import get_option_row_tokens
 from artistools.viewertools.core import get_option_tokens
 from artistools.viewertools.core import get_resized_range
 from artistools.viewertools.core import get_row_values
+from artistools.viewertools.core import get_series_model_folders
 from artistools.viewertools.core import get_stepped_range
 from artistools.viewertools.core import join_command
 from artistools.viewertools.core import keep_figwidthscale
@@ -79,6 +79,7 @@ from artistools.viewertools.core import SLIDER_STEPS
 from artistools.viewertools.menus import add_default_options
 from artistools.viewertools.menus import add_window_actions
 from artistools.viewertools.menus import export_animation
+from artistools.viewertools.menus import set_window_document
 from artistools.viewertools.menus import show_plot_menu
 from artistools.viewertools.menus import ViewerCommand
 from artistools.viewertools.sections import add_direction_section
@@ -117,6 +118,7 @@ from artistools.viewertools.window import connect_plot_mouse
 from artistools.viewertools.window import DrawQueue
 from artistools.viewertools.window import finish_viewer_window
 from artistools.viewertools.window import get_line_readouts
+from artistools.viewertools.window import get_model_document
 from artistools.viewertools.window import get_plot_mouse_help_rows
 from artistools.viewertools.window import make_readout_tag
 from artistools.viewertools.window import make_reload_handler
@@ -624,7 +626,7 @@ def read_timestep_grid(spectra: "Sequence[str | Path]", timegrid: str, *, plotin
     escaped packets of a model. Thus the controls stay inside the times that are valid for all the models. With
     --plotinvalidpart, plotspectra accepts all the arrival times. A reference spectrum has no timesteps.
     """
-    modelfolders = get_artis_model_folders([Path(path) for path in spectra])
+    modelfolders = get_series_model_folders([Path(path) for path in spectra])
     gridfolder = next(iter(get_artis_model_folders([Path(timegrid)] if timegrid else [])), modelfolders[0])
     tmids = get_timestep_times(gridfolder, loc="mid")
     tstarts = get_timestep_times(gridfolder, loc="start")
@@ -715,7 +717,6 @@ class SpectrumViewer:
             tuple(startpaths) or DEFAULT_SERIES_PATHS, "", plotinvalidpart=bool(args.plotinvalidpart)
         )
 
-        self.modelpathtokens = [path for path in startpaths if not path_is_reference_spectrum(path)]
         self.parser = parser
 
         # a range of one timestep is a single time. A plot with no time starts at the middle of the time range of the
@@ -1060,8 +1061,10 @@ class SpectrumViewer:
     def get_readout(self, x: float) -> str:
         """Return the value of each drawn spectrum at x, and the strongest emission at x for an emission plot."""
         xunit = get_xunit(self.values.xunit)
-        parts = [f"{x:.5g} {xunit.label}", *(get_line_readouts(self.axes[0], x) if len(self.axes) else [])]
         emissioncolumns = [column for column in self.dfalldata.columns if column.startswith("emission_flambda.")]
+        # the net spectrum is the first line of an emission plot, and only the legend holds its name
+        netlabel = ("" if self.values.hidenetspectrum else "Spectrum") if emissioncolumns else None
+        parts = [f"{x:.5g} {xunit.label}", *(get_line_readouts(self.axes[0], x, netlabel) if len(self.axes) else [])]
         if emissioncolumns and "lambda_angstroms" in self.dfalldata.columns:
             lambda_angstroms = convert_unit_to_angstroms(x, self.values.xunit)
             row = self.dfalldata.row(
@@ -1326,13 +1329,11 @@ def open_window(
 
     # the Settings window can give a new window options, e.g. -figscale, that the command does not give
     viewer = SpectrumViewer(add_default_options(make_parser(addargs), tokens) if newwindow else tokens, mplfig.Figure())
-    # a command with no path reads the model of the working folder
-    modelnames = [resolve_modelpath(path).name for path in viewer.modelpathtokens] or [
-        resolve_modelpath(viewer.grid.modelfolders[0]).name
-    ]
-    viewerwindow = start_viewer_window(
-        APPLICATION_NAME, viewer, windows, (viewer.grid.modelfolders[0], ", ".join(modelnames))
-    )
+
+    def get_document() -> tuple[Path, str]:
+        return get_model_document(viewer.values.spectra, viewer.grid.modelfolders, path_is_reference_spectrum)
+
+    viewerwindow = start_viewer_window(APPLICATION_NAME, viewer, windows, get_document())
     if isinstance(viewerwindow, str):
         return viewerwindow
     window, canvas, plotarea, panellayout, fittimer = viewerwindow
@@ -1714,6 +1715,7 @@ def open_window(
         # show_values sets the ranges of the sliders again, and the direction bins come from the new first model
         slidermode = None
         set_direction_model(grid.modelfolders[0])
+        set_window_document(window, *get_document())
         shownmodels = grid.loadkey
         # Reload Data calls this function outside show_values, and a clear of the box without the blocker selected a
         # time grid with no model

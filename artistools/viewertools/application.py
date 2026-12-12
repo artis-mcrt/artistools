@@ -1,6 +1,8 @@
 """Start the Qt application, and open, remember, and reopen the windows of the viewers."""
 
 import json
+import signal
+import socket
 import sys
 import threading
 import time
@@ -648,10 +650,13 @@ def reopen_session_windows(open_window: OpenWindow, windows: "list[QtWidgets.QMa
     because each window fits it to its own size. An error of a window goes to the terminal. Each window opens after
     the event loop runs again, thus the first window can draw and take input while the others read their models. A
     window gets the command of the last session, and no option of the Settings window, because the user can have
-    removed such an option, e.g. --figscale.
+    removed such an option, e.g. --figscale. A quit puts the commands of the windows that did not open back in the
+    settings, thus the next start opens them.
     """
     from PySide6 import QtCore
 
+    app = QtCore.QCoreApplication.instance()
+    assert app is not None
     shown = [
         remove_figwidthscale(get_absolute_tokens(window.property("sessiontokens")()))
         for window in windows
@@ -660,7 +665,15 @@ def reopen_session_windows(open_window: OpenWindow, windows: "list[QtWidgets.QMa
     pending = [tokens for tokens in take_session_windows() if remove_figwidthscale(tokens) not in shown]
     firstwindows = list(windows)
 
+    def keep_pending_windows() -> None:
+        for tokens in pending:
+            add_session_window(tokens)
+        pending.clear()
+
     def open_next_window() -> None:
+        # the event loop runs its waiting timers after the quit closed the windows
+        if app.property("quittime") is not None:
+            return
         if not pending:
             for window in firstwindows:
                 if is_live(window):
@@ -673,7 +686,36 @@ def reopen_session_windows(open_window: OpenWindow, windows: "list[QtWidgets.QMa
         QtCore.QTimer.singleShot(0, open_next_window)
 
     if pending:
+        app.aboutToQuit.connect(keep_pending_windows)
         QtCore.QTimer.singleShot(0, open_next_window)
+
+
+def quit_at_interrupt(app: "QtWidgets.QApplication") -> None:
+    """Make Ctrl-C in the terminal quit the application, as the Quit item of the menu does.
+
+    Python runs the handler of a signal only between two of its own instructions, and the event loop of Qt runs none
+    while the window waits. Thus a socket gives the event loop an event for each signal. A second Ctrl-C stops the
+    process at once, e.g. during a long plot.
+    """
+    from PySide6 import QtCore
+
+    readsocket, writesocket = socket.socketpair()
+    readsocket.settimeout(0.0)
+    writesocket.settimeout(0.0)
+    # detach keeps the socket open until the process ends
+    signal.set_wakeup_fd(writesocket.detach())
+    notifier = QtCore.QSocketNotifier(readsocket.fileno(), QtCore.QSocketNotifier.Type.Read, app)
+
+    def read_signal() -> None:
+        readsocket.recv(16)
+
+    notifier.activated.connect(read_signal)
+
+    def on_interrupt(_signalnumber: int, _frame: object) -> None:
+        signal.signal(signal.SIGINT, signal.SIG_DFL)
+        app.quit()
+
+    signal.signal(signal.SIGINT, on_interrupt)
 
 
 def run_viewer_application(
@@ -698,6 +740,7 @@ def run_viewer_application(
     handle_file_open_events(app, open_dock_folder)
     open_window(tokens, windows)
     reopen_session_windows(open_window, windows)
+    quit_at_interrupt(app)
     app.exec()
 
 

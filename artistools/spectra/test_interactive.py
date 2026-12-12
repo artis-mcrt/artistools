@@ -451,7 +451,7 @@ def test_interactive_paths_keep_their_place(
     assert shlex.split(viewer.get_command())[2:4] == [reference, str(modelpath)]
 
     viewer = make_viewer("spectra", ["-t", "300", "--notitle", str(modelpath), "--interactive"])
-    assert viewer.modelpathtokens == [str(modelpath)]
+    assert viewer.values.spectra == (str(modelpath),)
     # the command without the option starts with the path, and the viewer still reads the time of the command
     assert apply_values(viewer, dc.replace(viewer.values, otheroptions=())) is None
     assert "Timestep 54" in viewer.get_time_range_text()
@@ -460,7 +460,7 @@ def test_interactive_paths_keep_their_place(
     viewer = make_viewer(
         "spectra", ["--showemission", "-fixedionlist", "Fe II", "Co II", str(modelpath_classic_3d), "--interactive"]
     )
-    assert viewer.modelpathtokens == [str(modelpath_classic_3d)]
+    assert viewer.values.spectra == (str(modelpath_classic_3d),)
     assert str(modelpath_classic_3d) in shlex.split(viewer.get_command())
 
 
