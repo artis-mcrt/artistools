@@ -1356,9 +1356,11 @@ def test_an_older_file_of_all_ranks_does_not_remove_the_newer_batch_caches(
     batchcaches = []
     # the text of one cache is as old as the file of all ranks, but a scan needs all the caches of the folder
     for ranks, dfcache, textmtime in (
-        ("02_0200_0299", dfbatch.clear(), "5000.0"),
-        ("03_0300_0399", dfbatch, "1000.0"),
-        ("04_0400_0499", dfbatch, "5000.0"),
+        # an earlier artistools version wrote a cache with no columns for a batch of empty cells
+        ("02_0200_0299", pl.DataFrame(), "5000.0"),
+        ("03_0300_0399", dfbatch.clear(), "5000.0"),
+        ("04_0400_0499", dfbatch, "1000.0"),
+        ("05_0500_0599", dfbatch, "5000.0"),
     ):
         batchcaches.append(tmp_path / f"estimbatch{ranks}.out.parquet")
         write_parquet_atomic(

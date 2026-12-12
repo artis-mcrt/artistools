@@ -737,9 +737,11 @@ def get_batch_caches_newer_than_allranks(folderpath: Path | str, textfile_mtime:
 
 
 def get_parquet_timesteps(parquetfilepath: Path) -> tuple[int, ...]:
-    """Return the sorted timesteps of a cache of the estimators."""
-    dftimesteps = pl.scan_parquet(parquetfilepath, glob=False).select("timestep").unique().sort("timestep").collect()
-    return tuple(dftimesteps["timestep"].to_list())
+    """Return the sorted timesteps of a cache of the estimators. A cache of empty cells can hold no columns."""
+    lzcache = pl.scan_parquet(parquetfilepath, glob=False)
+    if "timestep" not in lzcache.collect_schema():
+        return ()
+    return tuple(lzcache.select("timestep").unique().sort("timestep").collect()["timestep"].to_list())
 
 
 def allranks_parquet_is_current(folderpath: Path | str) -> bool:
@@ -776,7 +778,7 @@ def get_allranks_timesteps(folderpath: Path | str) -> tuple[int, ...] | None:
         textfile, textsource_mtime, _ = get_estimator_textsource(folderpath, (), get_rankfile_stats(folderpath))
         if textfile is not None:
             for batchcache in get_batch_caches_newer_than_allranks(folderpath, textsource_mtime):
-                # the cache of a batch that holds only empty cells has no rows
+                # the cache of a batch that holds only empty cells has no timesteps
                 if timesteps := get_parquet_timesteps(batchcache):
                     return timesteps
 
