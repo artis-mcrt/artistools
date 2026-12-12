@@ -955,8 +955,7 @@ def get_inputparams(modelpath: Path) -> dict[str, t.Any]:
 def get_runfolder_timesteps(folderpath: Path) -> tuple[int, ...]:
     """Return the sorted timesteps of the estimator files in an ARTIS job folder.
 
-    A restarted run repeats the last timestep of the folder before it, and the result holds that timestep. Only
-    get_runfolders knows the order of the folders, thus it gives such a timestep to the earlier folder.
+    A restarted run repeats the last timestep of the folder before it, and the result holds that timestep.
     """
     return tuple(read_runfolder_timesteps(folderpath))
 
@@ -1021,24 +1020,24 @@ def get_run_subfolders(modelpath: Path | str) -> tuple[Path, ...]:
 def get_runfolders(modelpath: Path | str, timesteps: Sequence[int] | None = None) -> Sequence[Path]:
     """Get a list of folders containing ARTIS output files from a modelpath, optionally with a timestep restriction.
 
-    Without a timestep, the list holds each folder whose estimator files give at least one timestep. A restarted run
-    repeats the last timestep of the folder before it, and the earlier folder keeps each timestep that two folders
-    hold, as in scan_estimators. A folder with no earlier folder keeps its first timestep, e.g. a model whose first job
-    folder is gone.
+    Without a timestep, the list holds each folder whose estimator files give a timestep that no earlier folder holds.
+    With timesteps, the list holds each of these folders that holds a selected timestep. A restarted run repeats the
+    last timestep of the folder before it. The earlier folder can hold that timestep with some cells only, because the
+    job stopped during the write. Thus the list holds both folders, and scan_estimators keeps one row for each cell.
     """
-    ownedtimesteps_of_folder: dict[Path, set[int]] = {}
+    heldtimesteps_of_folder: dict[Path, set[int]] = {}
     earliertimesteps: set[int] = set()
     for folderpath in get_run_subfolders(modelpath):
-        foldertimesteps = get_runfolder_timesteps(folderpath)
-        ownedtimesteps_of_folder[folderpath] = set(foldertimesteps) - earliertimesteps
-        earliertimesteps.update(foldertimesteps)
+        foldertimesteps = set(get_runfolder_timesteps(folderpath))
+        if not foldertimesteps <= earliertimesteps:
+            heldtimesteps_of_folder[folderpath] = foldertimesteps
+        earliertimesteps |= foldertimesteps
 
-    if timesteps is not None and len(timesteps) > 0:
-        return tuple(
-            folderpath for folderpath, owned in ownedtimesteps_of_folder.items() if not owned.isdisjoint(timesteps)
-        )
-
-    return [folderpath for folderpath, owned in ownedtimesteps_of_folder.items() if owned]
+    return [
+        folderpath
+        for folderpath, heldtimesteps in heldtimesteps_of_folder.items()
+        if not timesteps or not heldtimesteps.isdisjoint(timesteps)
+    ]
 
 
 def get_mpiranklist(

@@ -3474,7 +3474,7 @@ def test_get_runfolder_timesteps_tries_every_rank_stem(tmp_path: Path) -> None:
         "timestep 7 modelgridindex 0\n\ntimestep 8 modelgridindex 0\n\n", encoding="utf-8"
     )
 
-    # the result holds the first timestep of the folder. Only get_runfolders knows if an earlier folder holds it
+    # the result holds the first timestep of the folder, also when an earlier folder holds it
     assert get_runfolder_timesteps(tmp_path) == (7, 8)
 
 
@@ -4054,15 +4054,17 @@ def test_a_cached_reader_goes_through_pickle_and_to_the_server(tmp_path: Path) -
     assert servercomposition(tmp_path)["Z"].to_list() == [28]
 
 
-def test_get_runfolders_gives_a_repeated_timestep_to_the_earlier_folder(tmp_path: Path) -> None:
-    """A restarted run repeats the last timestep of the folder before it, and only the earlier folder keeps it.
+def test_get_runfolders_gives_each_folder_of_a_repeated_timestep(tmp_path: Path) -> None:
+    """A restarted run repeats the last timestep of the folder before it, and the result holds both folders.
 
-    A folder with no earlier folder keeps its first timestep, e.g. a model whose first job folder is gone. The rule of
-    a restart dropped that timestep, thus no folder held it, and a plot of that timestep stopped.
+    The earlier folder can hold that timestep with some cells only, thus a scan needs the two folders. A folder that
+    holds no other timestep than the earlier folders adds no data. A folder with no earlier folder keeps its first
+    timestep, e.g. a model whose first job folder is gone. The rule of a restart dropped that timestep, thus no folder
+    held it, and a plot of that timestep stopped.
     """
     import shutil
 
-    for foldername, timesteps in (("job0", (0, 1, 2)), ("job1", (2, 3, 4))):
+    for foldername, timesteps in (("job0", (0, 1, 2)), ("job1", (2, 3, 4)), ("job2", (3, 4))):
         (tmp_path / foldername).mkdir()
         (tmp_path / foldername / "estimators_0000.out").write_text(
             "".join(f"timestep {timestep} modelgridindex 0\n\n" for timestep in timesteps), encoding="utf-8"
@@ -4070,11 +4072,12 @@ def test_get_runfolders_gives_a_repeated_timestep_to_the_earlier_folder(tmp_path
 
     job0, job1 = tmp_path / "job0", tmp_path / "job1"
     assert at.misc.get_runfolders(tmp_path) == [job0, job1]
-    assert at.misc.get_runfolders(tmp_path, timesteps=[2]) == (job0,)
-    assert at.misc.get_runfolders(tmp_path, timesteps=[2, 3]) == (job0, job1)
+    assert at.misc.get_runfolders(tmp_path, timesteps=[1]) == [job0]
+    assert at.misc.get_runfolders(tmp_path, timesteps=[2]) == [job0, job1]
+    assert at.misc.get_runfolders(tmp_path, timesteps=[3]) == [job1]
 
     shutil.rmtree(job0)
-    assert at.misc.get_runfolders(tmp_path, timesteps=[2]) == (job1,)
+    assert at.misc.get_runfolders(tmp_path, timesteps=[2]) == [job1]
 
 
 def test_replace_outdated_file_locks_a_descriptor_that_can_write(tmp_path: Path) -> None:

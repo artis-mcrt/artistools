@@ -695,7 +695,9 @@ def allranks_textsource_change(
     return None
 
 
-def text_is_older_than_cache(pqmetadata: Mapping[str, str] | None, textsource_mtime: float | None) -> bool:
+def text_is_older_than_cache(
+    pqmetadata: Mapping[str, str] | None, textsource_mtime: float | None, *, tolerance_s: float = MTIME_TOLERANCE_S
+) -> bool:
     """Return True when the estimator text is older than the text of the cache of all the estimators.
 
     Older text cannot hold newer data. For example, the script of ARTIS combined the files of the ranks while the job
@@ -710,7 +712,7 @@ def text_is_older_than_cache(pqmetadata: Mapping[str, str] | None, textsource_mt
         return False
     stampedmtime = pqmetadata.get("textsource_mtime")
     try:
-        return stampedmtime is not None and textsource_mtime < float(stampedmtime) - MTIME_TOLERANCE_S
+        return stampedmtime is not None and textsource_mtime < float(stampedmtime) - tolerance_s
     except ValueError:
         return False
 
@@ -722,18 +724,21 @@ def get_batch_caches_newer_than_allranks(folderpath: Path | str, textfile_mtime:
     these files and keep an older file of all ranks. An example is a file that the script of ARTIS combined while the
     job still ran. That file holds fewer timesteps, thus the caches of the batches stay in use. textfile_mtime is the
     time of the file of all ranks.
+
+    The comparison has no tolerance, as in get_estimator_textsource(), because a short timestep takes a few seconds. A
+    file system can also move the time of the file. The caches of the batches then hold the same data as the file.
     """
     batchcaches = sorted(Path(folderpath).glob("estimbatch*.out.parquet*"))
     if not batchcaches:
         return []
     allranks_mtime = textfile_mtime
     allranksmetadata = read_parquet_metadata_or_none(get_allranks_parquetpath(folderpath))
-    if allranksmetadata is not None and text_is_older_than_cache(allranksmetadata, textfile_mtime):
+    if allranksmetadata is not None and text_is_older_than_cache(allranksmetadata, textfile_mtime, tolerance_s=0.0):
         allranks_mtime = float(allranksmetadata["textsource_mtime"])
     return [
         batchcache
         for batchcache in batchcaches
-        if text_is_older_than_cache(read_parquet_metadata_or_none(batchcache), allranks_mtime)
+        if text_is_older_than_cache(read_parquet_metadata_or_none(batchcache), allranks_mtime, tolerance_s=0.0)
     ]
 
 
