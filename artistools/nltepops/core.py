@@ -2,6 +2,7 @@
 
 import re
 import string
+import typing as t
 from collections.abc import Mapping
 from collections.abc import Sequence
 from functools import lru_cache
@@ -49,10 +50,24 @@ def texifyterm(strterm: str) -> str:
     return strtermtex.replace("$$", "")
 
 
+# a configuration and a term with no underscore between them, e.g. "1s2s1Se[0]" or "4s21Se[0]"
+JOINED_CONFIGURATION_AND_TERM: t.Final = re.compile(r"(\d+[a-z]\S*)(\d[A-Z][eo]?(?:\[[^\]]+\])?)")
+
+
 def texifyconfiguration(levelname: str) -> str:
-    """Replace a level configuration with the formatted LaTeX equivalent."""
-    # the underscore gets confused with LaTeX subscript operator, so switch it to the hash symbol
+    """Replace a level configuration with the formatted LaTeX equivalent.
+
+    A name in a different format, e.g. "5s2 1S,enpercm=0.0,j=0.0", stays as plain text. Its digits have no known
+    meaning, and a superscript for each number gave text that matplotlib cannot draw.
+    """
     levelname = levelname.strip()
+    front, separator, lastpart = levelname.rpartition("_")
+    if joinedname := JOINED_CONFIGURATION_AND_TERM.fullmatch(lastpart):
+        levelname = f"{front}{separator}{joinedname[1]}_{joinedname[2]}"
+    elif not separator:
+        return levelname.replace("$", r"\$")
+
+    # the underscore gets confused with LaTeX subscript operator, so switch it to the hash symbol
     strout = "#".join(levelname.split("_")[:-1]) + "#"
     for strorbitalocc in re.findall(r"[0-9][a-z][0-9]?[#(]", strout):
         n, lchar, occ = re.split(r"([a-z])", strorbitalocc)

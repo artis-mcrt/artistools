@@ -10,6 +10,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 import matplotlib.axes as mplax
+import matplotlib.pyplot as plt
 import numpy as np
 import numpy.typing as npt
 import polars as pl
@@ -44,6 +45,7 @@ from artistools.misc import CellListAction
 from artistools.misc import CommaJoinAction
 from artistools.misc import exit_with_error
 from artistools.misc import format_frame_path
+from artistools.misc import format_range_list
 from artistools.misc import get_cell_list
 from artistools.misc import get_model_name
 from artistools.misc import get_npts_model
@@ -640,10 +642,11 @@ def get_levelnames_of_ion(modelpath: Path | str, ions: Sequence[tuple[int, int]]
 
 def make_plot_populations_with_time_or_velocity(
     modelpaths: Sequence[Path | str], atomic_number: int, args: argparse.Namespace
-) -> None:
+) -> bool:
     """Plot how the chosen level populations of the ion stages of one element vary with time or velocity.
 
     Each ion stage of --ion-stages gives one series for each level of --levels, and the figure goes to its own file.
+    Return False and save no figure if no series has a point.
     """
     ions = [(atomic_number, int(ion_stage)) for ion_stage in args.ion_stages]
     levelnames_of_ion = get_levelnames_of_ion(modelpaths[0], ions)
@@ -679,6 +682,10 @@ def make_plot_populations_with_time_or_velocity(
             ),
         ))
 
+    if not any(np.size(line.get_xdata()) for axis, _ in tablesofaxis for line in axis.get_lines()):
+        plt.close(fig)
+        return False
+
     xlabel = "Time Since Explosion [days]" if args.x == "time" else r"Cell mid-point velocity [km s$^{-1}$]"
     # the axis label size comes from the artistools matplotlibrc
     set_axis_labels(fig, ax, xlabel, r"Level population [cm$^{-3}$]", None, args)
@@ -686,9 +693,15 @@ def make_plot_populations_with_time_or_velocity(
         for plotnumber, axis in enumerate(ax):
             axis.set_yscale("log")
             if args.timedayslist:
-                ymin, _ = axis.get_ylim()
-                _, xmax = axis.get_xlim()
-                axis.text(xmax * 0.85, ymin * 50, f"{args.timedayslist[plotnumber]} days")
+                axis.annotate(
+                    f"{args.timedayslist[plotnumber]} days",
+                    xy=(0.0, 1.0),
+                    xycoords="axes fraction",
+                    xytext=(10, -10),
+                    textcoords="offset points",
+                    horizontalalignment="left",
+                    verticalalignment="top",
+                )
         plottools.set_legend(ax[0], args, loc="best", frameon=True, fontsize="x-small")
     else:
         assert isinstance(ax, mplax.Axes)
@@ -698,8 +711,9 @@ def make_plot_populations_with_time_or_velocity(
     title = ", ".join(itertools.starmap(get_ionstring, ions))
     if args.x == "time":
         title += f", mgi = {get_single_modelgridindex(args.modelgridindex)}"
-    elif args.x == "velocity":
-        title += f", {timedayslist} days"
+    elif not args.timedayslist:
+        # with --timedayslist, each subplot names its time
+        title += f", {', '.join(f'{timedays:.2f}' for timedays in timedayslist)} days"
     set_plot_title(iter_axes(ax)[-1], title, args)
 
     set_axis_properties(ax, args)
@@ -711,11 +725,14 @@ def make_plot_populations_with_time_or_velocity(
             args, {"": pl.concat(seriestables).filter(is_in_range(xcolumn, args.xmin, args.xmax))}, outputfilename
         )
     save_figure(fig, outputfilename, format="pdf", args=args)
+    return True
 
 
 def get_level_label(levelnames: Sequence[str], ionlevel: int) -> str:
     """Return the name of a level for the legend, or its index if the atomic data gives no name."""
-    levelname = levelnames[ionlevel] if ionlevel < len(levelnames) else ""
+    if ionlevel == -1:
+        return "superlevel"
+    levelname = levelnames[ionlevel] if 0 <= ionlevel < len(levelnames) else ""
     return levelname or f"level {ionlevel}"
 
 
@@ -750,7 +767,7 @@ def plot_populations_with_time_or_velocity(
         dfmodel, modelmeta = scan_modeldata(modelpaths[0])
         modeldata = add_derived_cols_to_modeldata(dfmodel, modelmeta).select("vel_r_mid").collect()
         velocity = modeldata["vel_r_mid"] / km_to_cm
-        modelgridindex_list = [mgi for mgi, _ in enumerate(velocity)]
+        modelgridindex_list = args.modelgridindex or list(range(len(velocity)))
 
         timesteps = [get_timestep_of_timedays(modelpaths[0], timedays)] * len(modelgridindex_list)
 
@@ -765,7 +782,13 @@ def plot_populations_with_time_or_velocity(
         for (Z, ion_stage), levelnames in levelnames_of_ion.items():
             populations = get_level_populations(dfpop_all, Z, ion_stage, timesteps, modelgridindex_list, ionlevels)
             ionlabel = f"{get_ionstring(Z, ion_stage)} " if len(levelnames_of_ion) > 1 else ""
-            timelabel = f" at {timedays:.0f}d" if showtime else ""
+            if not populations:
+                print_warning(
+                    f"{modelpath} holds no NLTE population of the selected levels of {get_ionstring(Z, ion_stage)} in"
+                    f" the cells {format_range_list(modelgridindex_list)} at the timesteps"
+                    f" {format_range_list(timesteps)}"
+                )
+            timelabel = f" at {timedays:.2f}d" if showtime else ""
             for ionlevel in ionlevels:
                 dfseries = plot_level_population(
                     ax,
@@ -897,8 +920,11 @@ def make_singletimestep_plot(
     mgilist: Sequence[int],
     timestep: int,
     args: argparse.Namespace,
-) -> None:
-    """Plot level populations for chosens ions of an element in a cell and timestep of an ARTIS model."""
+) -> bool:
+    """Plot level populations for chosens ions of an element in a cell and timestep of an ARTIS model.
+
+    Return False and save no figure if the cells hold no population of the element.
+    """
     modelname = get_model_name(modelpath)
     adata = get_levels(
         modelpath,
@@ -916,7 +942,7 @@ def make_singletimestep_plot(
     dfpop_element = dfpop_allcells.filter(pl.col("Z") == atomic_number)
     if dfpop_element.is_empty():
         print(f"No NLTE population data for Z={atomic_number} at timestep {timestep}")
-        return
+        return False
 
     max_ion_stage = dfpop_element["ion_stage"].max()
 
@@ -1008,7 +1034,7 @@ def make_singletimestep_plot(
         subplot_title = modelname
         if len(subplot_title) > 10:
             subplot_title += "\n"
-        subplot_title += f" {velocity_kmps_of_mgi[modelgridindex]:.0f} km/s at {time_days:.0f}d"
+        subplot_title += f" {velocity_kmps_of_mgi[modelgridindex]:.0f} km/s at {time_days:.2f}d"
         subplot_title += rf" (Te={T_e:.0f} K, nne={nne:.1e} cm$^{{-3}}$, T$_R$={T_R:.0f} K, W={W:.1e})"
 
         set_plot_title(axes[mgifirstaxindex], subplot_title, args)
@@ -1076,6 +1102,7 @@ def make_singletimestep_plot(
             outputfilename,
         )
     save_figure(fig, outputfilename, format="pdf", args=args)
+    return True
 
 
 def get_atomic_numbers(elements: Sequence[str | int]) -> list[int]:
@@ -1205,6 +1232,16 @@ def resolve_plot_args(args: argparse.Namespace) -> list[int]:
         if not args.levels:
             misc.exit_with_error("No levels were given", "Give the levels to plot with --levels, e.g. --levels 0 1 2")
 
+        if args.departuremode:
+            exit_with_error(
+                f"--departuremode has no plot against the {args.x}", "Give -x index or -x config with --departuremode"
+            )
+
+        if args.maxlevel >= 0:
+            args.levels = [level for level in args.levels if level <= args.maxlevel]
+            if not args.levels:
+                exit_with_error(f"--maxlevel {args.maxlevel} leaves out each level of --levels")
+
     timesteps_selected: list[int] | None = None
     if args.timedayslist:
         print(f"Plotting the times {args.timedayslist}")
@@ -1268,14 +1305,25 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
     args = parse_cli_args(addargs, __doc__, args, argsraw, kwargs)
     timesteps_included = resolve_plot_args(args)
 
+    atomic_numbers = get_atomic_numbers(args.elements)
     if args.x in {"time", "velocity"}:
         # each element takes a figure of its own, as in a plot against the level index
-        for atomic_number in get_atomic_numbers(args.elements):
+        hasfigure = [
             make_plot_populations_with_time_or_velocity(args.modelpath, atomic_number, args)
-        return
-
-    for atomic_number in get_atomic_numbers(args.elements):
-        for timestep in timesteps_included:
+            for atomic_number in atomic_numbers
+        ]
+    else:
+        hasfigure = [
             make_singletimestep_plot(
                 args.modelpath, atomic_number, args.ion_stages, args.modelgridindex, timestep, args
             )
+            for atomic_number in atomic_numbers
+            for timestep in timesteps_included
+        ]
+
+    if not any(hasfigure):
+        exit_with_error(
+            f"The model holds no NLTE population to plot for {', '.join(map(str, args.elements))} at the timesteps"
+            f" {format_range_list(timesteps_included)}",
+            "Give a different time, cell, or element",
+        )

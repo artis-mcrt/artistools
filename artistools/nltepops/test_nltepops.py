@@ -165,6 +165,51 @@ def test_nltepops_versus_velocity(
     assert (tmp_path / "plotnltepops_Fe.pdf").is_file()
 
 
+def test_nltepops_versus_velocity_takes_the_selected_cells_and_levels(
+    tmp_path: Path, read_data_file: Callable[[Path], pl.DataFrame]
+) -> None:
+    """A plot against velocity drew each cell of the model and each level, and it ignored -cell and -maxlevel."""
+    make_model_without_plotted_cell_estimators(tmp_path)
+    nltelines = at.misc.zopen(modelpath / "nlte_0000.out.xz").read().splitlines()
+    (tmp_path / "nlte_0000.out.xz").unlink()
+    cellcolumn = nltelines[0].split().index("modelgridindex")
+    secondcell = [line.split() for line in nltelines[1:] if line.split()[0] == "40"]
+    for row in secondcell:
+        row[cellcolumn] = "1"
+    (tmp_path / "nlte_0000.out").write_text(
+        "\n".join([*nltelines, *(" ".join(row) for row in secondcell)]) + "\n", encoding="utf-8"
+    )
+
+    commonargs: dict[str, t.Any] = {
+        "modelpath": tmp_path,
+        "timestep": 40,
+        "x": "velocity",
+        "ion_stages": [2],
+        "levels": [0, 1, 2],
+        "write_data": True,
+    }
+    selections: list[tuple[dict[str, t.Any], set[int], set[int]]] = [
+        ({}, {0, 1}, {0, 1, 2}),
+        ({"cell": "1", "maxlevel": 1}, {1}, {0, 1}),
+    ]
+    for selection, expectedcells, expectedlevels in selections:
+        at.nltepops.plot(argsraw=[], outputfile=tmp_path / "plots", **commonargs, **selection)
+        dftable = read_data_file(tmp_path / "plots" / "plotnltepops_Fe.txt")
+        assert set(dftable["modelgridindex"]) == expectedcells
+        assert set(dftable["level"]) == expectedlevels
+
+
+@pytest.mark.parametrize("xmode", ["index", "velocity"])
+def test_nltepops_of_a_timestep_with_no_rows_stops(xmode: str, tmp_path: Path) -> None:
+    """The NLTE file holds no row at timestep 41. The command saved an empty figure or none, and it gave no error."""
+    with pytest.raises(SystemExit) as excinfo:
+        at.nltepops.plot(
+            argsraw=[], modelpath=modelpath, outputfile=tmp_path, timestep=41, x=xmode, ion_stages=[2], levels=[0]
+        )
+    assert excinfo.value.code == 1
+    assert not list(tmp_path.glob("*.pdf"))
+
+
 @mock.patch.object(mplax.Axes, "plot", side_effect=mplax.Axes.plot, autospec=True)
 @pytest.mark.benchmark
 def test_nltepops_versus_time(
@@ -494,6 +539,31 @@ def test_config_labels_of_names_with_no_term(configlist: list[str], expected_mar
     """
     labels = at.nltepops.plotnltepops.get_config_labels(configlist)
     assert [label.startswith('" ') for label in labels] == expected_marked
+
+
+@pytest.mark.parametrize(
+    ("levelname", "expected"),
+    [
+        ("3d6(5D)4s_a6De[9/2]", r"3d$^{6}$($^{5}$D)4s $^{6}$D$_{9/2}$"),
+        # names with no underscore in front of the term, e.g. of He I, C III, and Ca I
+        ("1s2s1Se[0]", r"1s2s $^{1}$S$_{0}$"),
+        ("4s21Se[0]", r"4s$^{2}$ $^{1}$S$_{0}$"),
+        ("3s2_19w2W", r"3s$^{2}$19w $^{2}$W"),
+        # names of other data sets than CMFGEN, e.g. of Sr II, La III, and Yb III
+        ("4p6.5s 2S,enpercm=0.0,j=0.5", "4p6.5s 2S,enpercm=0.0,j=0.5"),
+        ("1,even,{  5p- 2  5p+ 4  5d- 1 }", "1,even,{  5p- 2  5p+ 4  5d- 1 }"),
+        ("4f13.6p", "4f13.6p"),
+        ("$(2P)3P109", r"\$(2P)3P109"),
+    ],
+)
+def test_texifyconfiguration_gives_text_that_matplotlib_can_draw(levelname: str, expected: str) -> None:
+    """A name with two numbers in front of the term gave a double superscript, thus the command saved no figure."""
+    from matplotlib.mathtext import MathTextParser
+
+    label = at.nltepops.texifyconfiguration(levelname)
+    assert label == expected
+    if label != levelname and r"\$" not in label:
+        MathTextParser("agg").parse(label)
 
 
 def test_radiative_decays_take_no_population_from_the_superlevel() -> None:
