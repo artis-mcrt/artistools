@@ -1773,42 +1773,36 @@ def plain_label(label: str) -> str:
     return re.sub(r"\\(?:mathrm|rm)\s*", "", label)
 
 
-# the size of the label of a power of ten in units of its font size. The label of 10^-15 is 1.13 high and 2.16 wide
+# the height of the label of a power of ten in units of its font size. The label of 10^-15 is 1.13 high
 LOG_LABEL_HEIGHT_FONTSIZES: t.Final = 1.15
-LOG_LABEL_WIDTH_FONTSIZES: t.Final = 2.2
 
 
 class FittedLogFormatter(mplticker.LogFormatterSciNotation):
-    """Label each power of ten of a log axis. If these labels do not fit, label only each n-th power.
+    """Label each power of ten of a log y axis. If these labels do not fit, label only each n-th power.
 
     The ticks stay at each power of ten, and only the labels leave out some powers. The labels of many decades in a
-    short frame overlapped, e.g. in plotopacity and plotnltepops.
+    short frame overlapped, e.g. in plotopacity and plotnltepops. An x axis keeps the label of each power of ten.
     """
 
-    def __init__(self, *args: t.Any, **kwargs: t.Any) -> None:
-        """Take the arguments of LogFormatterSciNotation, and start with a label at each power of ten."""
-        super().__init__(*args, **kwargs)
+    def __init__(self) -> None:
+        """Start with a label at each power of ten."""
+        super().__init__()
         self.labelstride = 1
 
     @t.override
     def set_locs(self, locs: t.Any | None = None) -> None:
-        """Find the step between the labelled powers of ten, from the length of one decade and the size of a label."""
+        """Find the step between the labelled powers of ten, from the height of one decade and of a label."""
         super().set_locs(locs)
         self.labelstride = 1
-        if not isinstance(self.axis, mplaxis.Axis) or (fig := self.axis.get_figure(root=True)) is None:
+        if not isinstance(self.axis, mplaxis.YAxis) or (fig := self.axis.get_figure(root=True)) is None:
             return
         low, high = sorted(self.axis.get_view_interval())
         if low <= 0.0 or high <= low:
             return
-        isyaxis = isinstance(self.axis, mplaxis.YAxis)
         # a point is 1/72 inch
-        lengthpoints = (self.axis.axes.bbox.height if isyaxis else self.axis.axes.bbox.width) * 72.0 / fig.dpi
-        decadepoints = lengthpoints / math.log10(high / low)
-        # the label of a power of ten needs this room, in units of its font size
-        labelpoints = self.axis.get_major_ticks(1)[0].label1.get_fontproperties().get_size_in_points() * (
-            LOG_LABEL_HEIGHT_FONTSIZES if isyaxis else LOG_LABEL_WIDTH_FONTSIZES
-        )
-        self.labelstride = max(1, math.ceil(labelpoints / decadepoints))
+        decadepoints = self.axis.axes.bbox.height * 72.0 / fig.dpi / math.log10(high / low)
+        fontpoints = self.axis.get_major_ticks(1)[0].label1.get_fontproperties().get_size_in_points()
+        self.labelstride = max(1, math.ceil(LOG_LABEL_HEIGHT_FONTSIZES * fontpoints / decadepoints))
 
     @t.override
     def __call__(self, x: float, pos: int | None = None) -> str:

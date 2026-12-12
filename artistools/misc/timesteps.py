@@ -196,9 +196,10 @@ def get_timestep_of_timedays(modelpath: Path | str, timedays: str | float) -> in
     if arr_tstart and math.isclose(timedays_float, arr_tend[-1], rel_tol=1e-5):
         return len(arr_tstart) - 1
 
+    # 6 significant digits keep the end time in the message inside the tolerance of the test above
     msg = (
         f"No timestep of this model covers {timedays_float:g} days. It has {len(arr_tstart)} timesteps, "
-        f"which cover {arr_tstart[0]:.2f} to {arr_tend[-1]:.2f} days. Give --timedays in that range, or "
+        f"which cover {arr_tstart[0]:g} to {arr_tend[-1]:g} days. Give --timedays in that range, or "
         "--timestep to name one directly"
     )
     raise ValueError(msg)
@@ -414,9 +415,14 @@ def get_time_range(
 ) -> tuple[int, int, float, float]:
     """Return (timestepmin, timestepmax, timemin_days, timemax_days) for a range in days or in timesteps.
 
-    A timemin after the end of the model, or a timemax before its start, gives (-1, -1, -inf, -inf) and a warning.
-    A reader such as scan_spectra refuses the timestep -1, thus a caller must test for this result first. A
-    timedays_range_str or a timestep_range_str outside the model raises a ValueError.
+    A timemin at or after the end of the model, or a timemax at or before its start, gives (-1, -1, -inf, -inf) and a
+    warning. A reader such as scan_spectra refuses the timestep -1, thus a caller must test for this result first.
+
+    These selections raise a ValueError:
+
+    - a timedays_range_str or a timestep_range_str outside the model;
+    - a range that starts after its end;
+    - a range that has no width.
     """
     # assertions make sure time is specified either by timesteps or times in days, but not both!
     tstarts = get_timestep_times(modelpath, loc="start")
@@ -429,14 +435,17 @@ def get_time_range(
     # sentinel (-1.0 or inf), and the function must not return a sentinel as a time
     user_timemin, user_timemax = timemin, timemax
 
-    if timemin is not None and float(timemin) > tends[-1]:
+    # a range that only touches the model holds no time of it. A plot of several models then skips this model
+    if timemin is not None and float(timemin) >= tends[-1]:
         print_warning(
-            f"{get_model_logname(modelpath)}: timemin {timemin} is after the last timestep at {tends[-1]:.1f}"
+            f"{get_model_logname(modelpath)}: timemin {timemin} is at or after the end of the last timestep at"
+            f" {tends[-1]:g} days"
         )
         return -1, -1, -math.inf, -math.inf
-    if timemax is not None and float(timemax) < tstarts[0]:
+    if timemax is not None and float(timemax) <= tstarts[0]:
         print_warning(
-            f"{get_model_logname(modelpath)}: timemax {timemax} is before the first timestep at {tstarts[0]:.1f}"
+            f"{get_model_logname(modelpath)}: timemax {timemax} is at or before the start of the first timestep at"
+            f" {tstarts[0]:g} days"
         )
         return -1, -1, -math.inf, -math.inf
 

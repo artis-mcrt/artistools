@@ -481,7 +481,8 @@ def get_comment_column_names(filepath: Path, comment_prefix: str) -> list[str] |
     """Return the column names in the comment lines at the start of a file, or None if the first line is no comment.
 
     The first comment line gives the names. A file can start with a different comment, e.g. a citation. Thus, when the
-    first line has a different count of words from the data, the one other comment line with that count gives them.
+    first line has a different count of words from the data, the next comment line with that count gives them. A line
+    of units can follow the names, and it has the same count.
     """
     leadingcomments: list[list[str]] = []
     datacolumncount: int | None = None
@@ -500,12 +501,7 @@ def get_comment_column_names(filepath: Path, comment_prefix: str) -> list[str] |
     if not leadingcomments:
         return None
 
-    firstnames = leadingcomments[0]
-    matchingnames = [names for names in leadingcomments[1:] if len(names) == datacolumncount]
-    if len(firstnames) != datacolumncount and len(matchingnames) == 1:
-        return matchingnames[0]
-
-    return firstnames
+    return next((names for names in leadingcomments if len(names) == datacolumncount), leadingcomments[0])
 
 
 def read_wsv(
@@ -792,6 +788,13 @@ def get_file_metadata_cached(metafile: Path, metatext: str | None) -> dict[str, 
 
     def add_derived_metadata(metadata: dict[str, t.Any]) -> dict[str, t.Any]:
         # R_V = A_V / E(B-V). A divisor of zero gives no value, and a caller that reads only the label must not fail
+        if metadata.get("r_v") == 0:
+            # the extinction law divides by R_V, thus this value gave a flux of infinity or NaN
+            print_warning(
+                f"{metafile} gives r_v 0, and the extinction law divides by R_V. Thus artistools ignores this value."
+                " The correction for the extinction needs a_v and e_bminusv, or one of them and a different r_v"
+            )
+            del metadata["r_v"]
         if "a_v" in metadata and "e_bminusv" in metadata and "r_v" not in metadata:
             if metadata["e_bminusv"] != 0:
                 metadata["r_v"] = metadata["a_v"] / metadata["e_bminusv"]
@@ -803,10 +806,7 @@ def get_file_metadata_cached(metafile: Path, metatext: str | None) -> dict[str, 
         elif "e_bminusv" in metadata and "r_v" in metadata and "a_v" not in metadata:
             metadata["a_v"] = metadata["e_bminusv"] * metadata["r_v"]
         elif "a_v" in metadata and "r_v" in metadata and "e_bminusv" not in metadata:
-            if metadata["r_v"] != 0:
-                metadata["e_bminusv"] = metadata["a_v"] / metadata["r_v"]
-            else:
-                print_warning(f"{metafile} gives r_v 0, thus E(B-V) = A_V / R_V has no value")
+            metadata["e_bminusv"] = metadata["a_v"] / metadata["r_v"]
 
         return metadata
 

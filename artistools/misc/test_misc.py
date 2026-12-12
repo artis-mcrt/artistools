@@ -814,6 +814,10 @@ def test_read_wsv_takes_the_header_comment_after_a_citation(tmp_path: Path) -> N
     dfdata = at.misc.read_wsv(filepath, has_header=False, comment_prefix="#", header_from_comment=True)
     assert dfdata.columns == ["time_days", "luminosity_erg/s", "luminosity_errminus_erg/s", "luminosity_errplus_erg/s"]
 
+    # a line of units after the names has the same count of words, and the names come first
+    filepath.write_text("# Waxman et al. (2018), MNRAS 481, 3423\n#time_days lum\n#days erg/s\n1 2\n")
+    assert at.misc.read_wsv(filepath, comment_prefix="#", header_from_comment=True).columns == ["time_days", "lum"]
+
     # a first comment with the count of the columns gives the names, also when a later comment has the same count
     filepath.write_text("#a b\n#c d\n1 2\n")
     assert at.misc.read_wsv(filepath, comment_prefix="#", header_from_comment=True).columns == ["a", "b"]
@@ -986,6 +990,10 @@ def test_get_file_metadata(tmp_path: Path) -> None:
     (tmp_path / "noext.txt").write_text("data")
     (tmp_path / "noext.txt.meta.yml").write_text("label: no extinction\na_v: 0\ne_bminusv: 0\n")
     assert "r_v" not in at.misc.get_file_metadata(tmp_path / "noext.txt")
+
+    # the extinction law divides by R_V, thus an r_v of zero gave a flux of infinity. An a_v alone gives no R_V
+    (tmp_path / "zerorv.txt.meta.yml").write_text("a_v: 1.0\nr_v: 0\n")
+    assert at.misc.get_file_metadata(tmp_path / "zerorv.txt") == {"a_v": 1.0}
 
     # no metadata file present -> empty dict
     (tmp_path / "nometa.txt").write_text("data")
@@ -2192,7 +2200,7 @@ def test_get_timestep_of_timedays(tmp_path: Path) -> None:
     assert at.get_timestep_of_timedays(tmp_path, 150) == 4
 
     # the message names the range that the model covers, so that the user can correct the value
-    with pytest.raises(ValueError, match=r"No timestep of this model covers 500 days.*100\.00 to 150\.00 days"):
+    with pytest.raises(ValueError, match=r"No timestep of this model covers 500 days.*100 to 150 days"):
         at.get_timestep_of_timedays(tmp_path, 500)
 
 
@@ -2552,6 +2560,12 @@ def test_get_time_range_refuses_a_reversed_range_and_a_range_with_no_width(tmp_p
         at.misc.get_time_range(tmp_path, timemin=130, timemax=130, clamp_to_timesteps=False)
     with pytest.raises(ValueError, match="starts after its end"):
         at.misc.get_time_range(tmp_path, timemin=130, timemax=125, clamp_to_timesteps=False)
+
+    # a bound that only touches the model gives the result of a time outside it. An error stopped a plot of several
+    # models, and the plot must skip this model alone
+    for clamp in (True, False):
+        assert at.misc.get_time_range(tmp_path, timemin=150, clamp_to_timesteps=clamp)[:2] == (-1, -1)
+        assert at.misc.get_time_range(tmp_path, timemax=100, clamp_to_timesteps=clamp)[:2] == (-1, -1)
 
 
 def test_get_time_range_timesteps_without_clamping(tmp_path: Path) -> None:
