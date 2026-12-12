@@ -719,6 +719,13 @@ def test_log_ticks_every_decade_on_a_short_axis() -> None:
     fig.canvas.draw()
     assert [label.get_text() for label in ax.yaxis.get_minorticklabels() if label.get_text()]
 
+    # only the pruned ticks at 1e-8 and 1e-4 were multiples of the step that fits this height, thus no tick had a label
+    fig.set_size_inches(3.0, 0.25)
+    at.plottools.prune_log_ticks(ax.yaxis)
+    ax.set_ylim(1e-8, 1e-4)
+    fig.canvas.draw()
+    assert [label.get_text() for label in ax.yaxis.get_majorticklabels() if label.get_text()]
+
 
 def test_prune_log_ticks_follows_the_view() -> None:
     """The locator prunes when matplotlib draws, thus a zoom gives the ticks of the new view.

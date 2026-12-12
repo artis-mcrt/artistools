@@ -1819,7 +1819,10 @@ class FittedLogFormatter(mplticker.LogFormatterSciNotation):
         # a point is 1/72 inch
         decadepoints = self.axis.axes.bbox.height * 72.0 / fig.dpi / math.log10(high / low)
         fontpoints = self.axis.get_major_ticks(1)[0].label1.get_fontproperties().get_size_in_points()
-        self.labelstride = max(1, math.ceil(LOG_LABEL_HEIGHT_FONTSIZES * fontpoints / decadepoints))
+        fittedstride = math.ceil(LOG_LABEL_HEIGHT_FONTSIZES * fontpoints / decadepoints)
+        # a step above the count of the visible ticks can leave out each label, e.g. of a pruned axis of 3 ticks
+        visiblecount = sum(low <= loc <= high for loc in (locs if locs is not None else ()))
+        self.labelstride = max(1, min(fittedstride, visiblecount))
 
     @t.override
     def __call__(self, x: float, pos: int | None = None) -> str:
