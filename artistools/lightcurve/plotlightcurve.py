@@ -85,6 +85,7 @@ from artistools.misc import get_model_name
 from artistools.misc import get_series_label
 from artistools.misc import get_series_plotkwargs
 from artistools.misc import get_standard_flag
+from artistools.misc import get_vpkt_config
 from artistools.misc import is_in_range
 from artistools.misc import makelist
 from artistools.misc import normalize_path_list
@@ -92,6 +93,7 @@ from artistools.misc import on_model_host
 from artistools.misc import output_data
 from artistools.misc import parse_cli_args
 from artistools.misc import path_is_dir
+from artistools.misc import path_is_file
 from artistools.misc import positive_int_arg
 from artistools.misc import print_detail
 from artistools.misc import print_heading
@@ -829,6 +831,14 @@ def plot_artis_lightcurve(
     # packet-derived data must hold the same bin keys that the plot loop reads.
     dirbins, angle_definition = parse_directionbin_args(modelpath, args)
 
+    if args.plotvspecpol is not None and path_is_file(modelpath / "vpkt.txt"):
+        lambdaranges = get_vpkt_config(modelpath)["custom_lambda_ranges"]
+        rangestext = (
+            " and ".join(f"{lambdamin:g} to {lambdamax:g} Å" for lambdamin, lambdamax in lambdaranges)
+            or "the wavelength range of the ARTIS build, because vpkt.txt gives no range"
+        )
+        print_detail(f"The virtual packets give no bolometric luminosity. They hold only {rangestext}")
+
     lcdataframes = read_artis_lightcurve(
         modelpath,
         dirbins,
@@ -1242,7 +1252,7 @@ def draw_plot(
             "The warnings above give the reason for each path",
         )
 
-    set_legend(axis, args, loc="best", handlelength=2, frameon=False, numpoints=1)
+    set_legend(axis, args, loc=args.legendposition, handlelength=2, frameon=False, numpoints=1)
     if thermaxis is not None:
         # -ymin and -ymax give the range of the light curves, thus they do not fix the room of the panel legend
         thermargs = argparse.Namespace(**{**vars(args), "ymin": None, "ymax": None})
@@ -1258,7 +1268,12 @@ def draw_plot(
     if lumunit == "mag":
         # the gamma-ray light curve and the deposition rates are converted onto this same magnitude axis, so
         # the label must name what is drawn rather than always claiming a bolometric luminosity
-        ylabel = r"Absolute $\gamma$-ray Magnitude" if showgamma and not showuvoir else "Absolute Bolometric Magnitude"
+        if args.plotvspecpol is not None:
+            ylabel = "Absolute Virtual Packet Magnitude"
+        else:
+            ylabel = (
+                r"Absolute $\gamma$-ray Magnitude" if showgamma and not showuvoir else "Absolute Bolometric Magnitude"
+            )
         if plotteddeposition:
             ylabel += r" ($L$ or $\dot{E}$)"
         axis.set_ylabel(ylabel)
@@ -1268,6 +1283,9 @@ def draw_plot(
             str_units = str_units.replace("{}", "")
         if plotteddeposition:
             yvarname = r"$L$ or $\dot{{E}}$"
+        elif args.plotvspecpol is not None:
+            # the virtual packets hold only the wavelength ranges of vpkt.txt, thus their sum is not L_UVOIR
+            yvarname = r"$\mathrm{{L}}_{{\mathrm{{vpkt}}}}$"
         elif showgamma and not showuvoir:
             yvarname = r"$\mathrm{{L}}_\gamma$"
         elif showuvoir and not showgamma:
@@ -1317,6 +1335,11 @@ def create_axes(args: argparse.Namespace) -> tuple[mplfig.Figure, npt.NDArray[np
     panelcount = len(args.filter) if args.filter else len(args.colour_evolution or [])
     args.subplots = panelcount > 1
     if args.subplots:
+        if not args.nolegend and not 1 <= args.legendsubplotnumber <= panelcount:
+            exit_with_error(
+                f"--legendsubplotnumber {args.legendsubplotnumber} names no subplot of the figure",
+                f"Give a number from 1 to {panelcount}",
+            )
         # the grid holds one panel for each band or for each pair of bands. A fixed grid of six panels
         # gave an IndexError for a seventh band, and left an empty panel for fewer than six
         cols = min(3, panelcount)
@@ -1347,13 +1370,13 @@ def get_linelabel(
 
 
 def set_lightcurveplot_legend(ax: AxesTree, args: argparse.Namespace) -> None:
-    """Add the legend, and place it on args.legendsubplotnumber when the figure has subplots."""
+    """Add the legend, and place it on subplot args.legendsubplotnumber, counted from 1, if the figure has subplots."""
     if args.nolegend:
         # set_legend would draw nothing, and the subplot index below must not run for it
         return
 
     if args.subplots:
-        axis = iter_axes(ax)[args.legendsubplotnumber]
+        axis = iter_axes(ax)[args.legendsubplotnumber - 1]
         set_legend(axis, args, loc=args.legendposition, frameon=False)
     else:
         assert isinstance(ax, mplax.Axes)
@@ -2070,7 +2093,7 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         type=color_arg,
         default=[],
         nargs="*",
-        help="Set a list of colors for the reference light curves",
+        help="Set a list of colours for the reference light curves",
     )
 
     arggroup(parser, "Bands and reference data").add_argument(
@@ -2158,11 +2181,11 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     )
 
     arggroup(parser, "Viewing direction").add_argument(
-        "--colorbarcostheta", action="store_true", help="Colour viewing angles by cos theta and show color bar"
+        "--colorbarcostheta", action="store_true", help="Colour viewing angles by cos theta and show the colour bar"
     )
 
     arggroup(parser, "Viewing direction").add_argument(
-        "--colorbarphi", action="store_true", help="Colour viewing angles by phi and show color bar"
+        "--colorbarphi", action="store_true", help="Colour viewing angles by phi and show the colour bar"
     )
 
     arggroup(parser, "Viewing-angle analysis").add_argument(
@@ -2186,7 +2209,10 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     )
 
     arggroup(parser, "Appearance").add_argument(
-        "-legendsubplotnumber", type=int, default=1, help="Subplot number to place legend in"
+        "-legendsubplotnumber",
+        type=int,
+        default=2,
+        help="The number of the subplot that holds the legend. The first subplot has the number 1 (default: 2)",
     )
 
     arggroup(parser, "Appearance").add_argument(
@@ -2382,12 +2408,40 @@ def get_refused_options(args: argparse.Namespace) -> list[RefusedOption]:
             )
             if isgiven
         )
+        refused.extend(
+            RefusedOption(flag, f"{flag} has no effect on the plot of {otherplotflag}", f"Remove {flag}")
+            for flag, isgiven in (
+                # these plots read the light curves and the spectra of the R-packets in the rest frame
+                ("--gamma", args.gamma),
+                ("--plotcmf", args.plotcmf),
+                ("--title", args.title),
+            )
+            if isgiven and all(option.flag != flag for option in refused)
+        )
     elif args.use_pellet_decay_time and not isobserver and not (args.frompackets or args.topnucs):
         refused.append(
             RefusedOption(
                 "--use-pellet-decay-time",
                 "only the packets give the decay time of a pellet, and the command reads no packets files",
                 "Give --frompackets, or remove --use-pellet-decay-time",
+            )
+        )
+    isscatterplot = args.colouratpeak or args.brightnessattime or any(getattr(args, dest) for dest in PEAKMAGDESTS)
+    if args.plot_hesma_model and (isscatterplot or not args.filter):
+        refused.append(
+            RefusedOption(
+                "--plot-hesma-model",
+                "the HESMA model of --plot-hesma-model gives the magnitudes of bands, and only the plot of the band"
+                " light curves shows them",
+                "Give --filter with the bands of the HESMA model, or remove --plot-hesma-model",
+            )
+        )
+    if isscatterplot and args.legendposition != "best":
+        refused.append(
+            RefusedOption(
+                "--legendposition",
+                f"the plot of {otherplotflag} has a fixed place for its legend, thus --legendposition has no effect",
+                "Remove --legendposition",
             )
         )
     refused.extend(get_refused_average_options(args))

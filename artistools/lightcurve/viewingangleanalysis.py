@@ -514,7 +514,7 @@ def get_datafile_dirbins(dfdata: pl.DataFrame, datafilename: Path, args: argpars
 def update_plotkwargs_for_viewingangle_colorbar(
     plotkwargsviewingangles: dict[str, t.Any], dirbins: Sequence[int], args: argparse.Namespace
 ) -> dict[str, t.Any]:
-    """Set the colour of each direction bin in the plot kwargs, matching the viewing angle colorbar."""
+    """Set the colour of each direction bin in the plot kwargs, matching the colour bar of the viewing angles."""
     scaledmap = make_colorbar_viewingangles_colormap()
 
     colors = []
@@ -924,7 +924,7 @@ def plot_viewanglebrightness_at_fixed_time(modelpath: Path, args: argparse.Names
     timetoplot = match_closest_time(reftime=args.timedays, searchtimes=lcdataframes[0]["time_days"].to_list())
     print(timetoplot)
 
-    # the colorbar shows one angle, thus the x axis shows the other one
+    # the colour bar shows one angle, thus the x axis shows the other one
     xlabels = phi_viewing_angle_bins if args.colorbarcostheta else costheta_viewing_angle_bins
     plottedrows: list[tuple[int, int, int, float]] = []
     for angleindex, lcdata in lcdataframes.items():

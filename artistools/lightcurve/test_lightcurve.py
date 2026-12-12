@@ -647,6 +647,22 @@ def test_colour_evolution_plot_ylabel(mockylabel: mock.MagicMock, tmp_path: Path
     assert r"$\Delta$m" in ylabels, ylabels
 
 
+@mock.patch.object(mplax.Axes, "legend", side_effect=mplax.Axes.legend, autospec=True)
+def test_legendsubplotnumber_counts_from_one(
+    mocklegend: mock.MagicMock, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The number 3 of three subplots names the last subplot. The number counted from 0, and 3 gave an IndexError."""
+    commonoptions: dict[str, t.Any] = {"argsraw": [], "modelpath": [modelpath], "filter": ["U", "B", "V"]}
+    at.lightcurve.plot(**commonoptions, legendsubplotnumber=3, outputfile=tmp_path / "lc.pdf")
+    axis = mocklegend.call_args.args[0]
+    assert axis is axis.figure.axes[2]
+
+    for number in (0, 4):
+        with pytest.raises(SystemExit):
+            at.lightcurve.plot(**commonoptions, legendsubplotnumber=number, outputfile=tmp_path / "lc.pdf")
+        assert "Give a number from 1 to 3" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("flag", ["--legendframe", "--legendframeon"])
 @mock.patch.object(mplax.Axes, "legend", side_effect=mplax.Axes.legend, autospec=True)
 def test_legend_frame_takes_both_spellings(mocklegend: mock.MagicMock, flag: str, tmp_path: Path) -> None:
@@ -3070,6 +3086,9 @@ def test_viewer_drops_the_options_that_the_command_refuses_together(
     assert (viewer.values.frompackets, viewer.values.topnucs, viewer.values.usepelletdecaytime) == (True, 0, False)
     assert "--frompackets --plotvspecpol 0" in viewer.get_command()
 
+    viewer = make_viewer("lightcurve", [str(modelpath), "--plot-hesma-model", "model.dat", "--interactive"])
+    assert "--plot-hesma-model" not in viewer.get_command()
+
 
 def test_viewer_controls_read_the_refused_options_of_the_command() -> None:
     """A change of a control drops the options that plotlightcurves refuses, and the control shows the reason.
@@ -3603,6 +3622,27 @@ def test_options_that_change_nothing_give_a_warning(capsys: pytest.CaptureFixtur
     assert "only a save flag or a scatter flag makes these fits" in stderr
     assert "different time axes" in stderr
     assert (args.test_viewing_angle_fit, args.plotcmf, args.use_pellet_decay_time) == (False, False, True)
+
+
+@pytest.mark.parametrize(
+    ("options", "refusedflag"),
+    [
+        (["--filter", "bol", "--gamma"], "--gamma"),
+        (["--filter", "B", "--plotcmf"], "--plotcmf"),
+        (["--colour-evolution", "B-V", "--title", "My title"], "--title"),
+        (["--plot-hesma-model", "model.dat"], "--plot-hesma-model"),
+        (["--colour-evolution", "B-V", "--plot-hesma-model", "model.dat"], "--plot-hesma-model"),
+        (["--brightnessattime", "--timedays", "300", "--legendposition", "upper left"], "--legendposition"),
+    ],
+)
+def test_option_with_no_effect_on_the_selected_plot_stops_the_command(
+    options: list[str], refusedflag: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An option that the selected plot does not read stops the command, e.g. --filter bol --gamma gave UVOIR."""
+    args = at.misc.parse_cli_args(at.lightcurve.plotlightcurve.addargs, None, None, [str(modelpath), *options])
+    with pytest.raises(SystemExit):
+        at.lightcurve.plotlightcurve.resolve_plot_args(args)
+    assert refusedflag in capsys.readouterr().err
 
 
 def test_colour_arguments_must_name_two_bands(
