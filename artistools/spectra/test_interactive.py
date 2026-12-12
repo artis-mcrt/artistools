@@ -156,6 +156,15 @@ def test_interactive_continuous_range_keeps_its_bounds(
     halfwidth = viewer.values.width / 2.0
     assert np.isclose(viewer.values.centre - halfwidth, viewer.grid.tstarts[15], rtol=1e-3)
     assert np.isclose(viewer.values.centre + halfwidth, viewer.grid.tends[15], rtol=1e-3)
+    # with two models, the command takes the interval that holds the timestep of each model
+    classic1d = str(at.get_path("testdata") / "test-classicmode_1d")
+    viewer = make_viewer("spectra", [str(modelpath_classic_3d), classic1d, "-t", "5.06", "--notimeclamp"])
+    assert interactive.get_timedays_token(viewer, viewer.values) == "4.89898-5.218358"
+    # one limit alone keeps its value
+    viewer = make_viewer(
+        "spectra", [str(modelpath_classic_3d), "--timemin", "6.2", "--notimeclamp", "--plotinvalidpart"]
+    )
+    assert np.isclose(viewer.values.centre - viewer.values.width / 2.0, 6.2)
 
 
 def test_interactive_continuous_width_is_never_zero(

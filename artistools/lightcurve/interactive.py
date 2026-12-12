@@ -34,6 +34,7 @@ from artistools.lightcurve.plotlightcurve import make_plot_figure
 from artistools.lightcurve.plotlightcurve import RefusedOption
 from artistools.lightcurve.plotlightcurve import resolve_plot_args
 from artistools.misc import exit_with_error
+from artistools.misc import folder_holds_match
 from artistools.misc import get_artis_model_folders
 from artistools.misc import get_model_folder
 from artistools.misc import get_timestep_times
@@ -331,8 +332,19 @@ def get_drawn_series_counts(viewer: "LightCurveViewer", values: "ControlValues")
         """Return the count that the options give for a path."""
         if path_is_reference_lightcurve(path):
             return 1
-        # plotlightcurves draws the angle average of a model that has no data for the directions
-        hasdirections = values.directionbins and viewer.has_direction_data(get_model_folder(path), values.directionkind)
+        # plotlightcurves draws the angle average of a model that has no data for the directions. It looks for the files
+        # of exspec in the model folder alone, and has_direction_data also looks in the job folders
+        modelfolder = get_model_folder(path)
+        hasdirections = (
+            values.directionbins
+            and viewer.has_direction_data(modelfolder, values.directionkind)
+            and (
+                values.directionkind == "vpkt"
+                or values.frompackets
+                or values.topnucs > 0
+                or folder_holds_match(modelfolder, "*_res.out*")
+            )
+        )
         lightcurvecount = (len(values.directionbins) if hasdirections else 1) * (2 if values.plotcmf else 1)
         return lightcurvecount * (1 + get_nuclide_count(path)) + get_rate_count(path)
 

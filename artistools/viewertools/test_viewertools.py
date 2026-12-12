@@ -1388,6 +1388,9 @@ def test_drawn_series_counts_agree_with_the_plot(
     for path in modelpath_classic_3d.iterdir():
         if "_res.out" not in path.name and path.name != "packets":
             (averagemodel / path.name).symlink_to(path.resolve())
+    # plotlightcurves does not read the direction bins in a job folder
+    (averagemodel / "job_from_ts0000").mkdir()
+    (averagemodel / "job_from_ts0000" / "light_curve_res.out").symlink_to(modelpath_classic_3d / "light_curve_res.out")
     module = importlib.import_module(f"artistools.{kind}.interactive")
     plotmodule = importlib.import_module(module.draw_plot.__module__)
     reference = "sn2011fe_PTF11kly_20120822_norm.txt" if kind == "spectra" else "AT2017gfo_smarttetal2017.txt"

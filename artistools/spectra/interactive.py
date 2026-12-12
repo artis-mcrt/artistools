@@ -740,18 +740,15 @@ class SpectrumViewer:
         # model
         grid = self.grid
         if args.timemin is not None and args.timemax is not None:
-            timemin, timemax = args.timemin, args.timemax
-            if args.notimeclamp and not givesdaysrange:
-                # args holds the union of the timesteps of all the models, and its middle can miss the time. The
-                # interval of the window is the timestep of the first model that has the time
-                for modelfolder in grid.modelfolders:
-                    if (timesteps := get_drawn_timesteps(modelfolder, giventime)) is not None:
-                        timemin = get_timestep_times(modelfolder, loc="start")[timesteps[0]]
-                        timemax = get_timestep_times(modelfolder, loc="end")[timesteps[1]]
-                        break
-            centre = (timemin + timemax) / 2.0
-            coversseveral = sum(timemin <= tmid <= timemax for tmid in grid.tmids) > 1
-            width = timemax - timemin if coversseveral or (args.notimeclamp and givesdaysrange) else 0.0
+            centre = (args.timemin + args.timemax) / 2.0
+            coversseveral = sum(args.timemin <= tmid <= args.timemax for tmid in grid.tmids) > 1
+            # the interval of a single time holds the timesteps of all the models, which can differ
+            isonetimestep = any(
+                math.isclose(args.timemin, tstart) and math.isclose(args.timemax, tend)
+                for tstart, tend in zip(grid.tstarts, grid.tends, strict=True)
+            )
+            keepsinterval = args.notimeclamp and (givesdaysrange or not isonetimestep)
+            width = args.timemax - args.timemin if coversseveral or keepsinterval else 0.0
         else:
             # 4 significant digits of the middle timestep give a short command
             centre, width = float(f"{grid.tmids[grid.validtimesteps[len(grid.validtimesteps) // 2]]:.4g}"), 0.0
