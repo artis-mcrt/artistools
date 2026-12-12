@@ -1341,7 +1341,8 @@ def test_an_older_file_of_all_ranks_does_not_remove_the_newer_batch_caches(
     """A batch that the scan needs has no cache, thus the scan reads the older file of all ranks.
 
     The conversion of that file removed the caches of the other batches, which held newer data. "cache delete" also
-    removed each batch cache beside an older file of all ranks. With a damaged first cache, the scan found no timestep.
+    removed each batch cache beside an older file of all ranks. The scan found no timestep when the first cache was
+    damaged, or when it held no row because all the cells of its ranks are empty.
     """
     from artistools.cache import main as cachemain
     from artistools.estimators.core import CACHEVERSION
@@ -1352,11 +1353,16 @@ def test_an_older_file_of_all_ranks_does_not_remove_the_newer_batch_caches(
     dfbatch = at.rustext.estimparse(tmp_path, 0, 0).with_columns(pl.col("timestep", "modelgridindex").cast(pl.Int32))
     damagedcache = tmp_path / "estimbatch01_0100_0199.out.parquet"
     damagedcache.write_bytes(b"damaged")
-    batchcaches = [tmp_path / f"estimbatch{ranks}.out.parquet" for ranks in ("02_0200_0299", "03_0300_0399")]
-    # the text of the first of these is as old as the file of all ranks, but a scan needs all the caches of the folder
-    for batchcache, textmtime in zip(batchcaches, ("1000.0", "5000.0"), strict=True):
+    batchcaches = []
+    # the text of one cache is as old as the file of all ranks, but a scan needs all the caches of the folder
+    for ranks, dfcache, textmtime in (
+        ("02_0200_0299", dfbatch.clear(), "5000.0"),
+        ("03_0300_0399", dfbatch, "1000.0"),
+        ("04_0400_0499", dfbatch, "5000.0"),
+    ):
+        batchcaches.append(tmp_path / f"estimbatch{ranks}.out.parquet")
         write_parquet_atomic(
-            dfbatch, batchcache, metadata={"cacheversion": str(CACHEVERSION), "textsource_mtime": textmtime}
+            dfcache, batchcaches[-1], metadata={"cacheversion": str(CACHEVERSION), "textsource_mtime": textmtime}
         )
     allranksfile = tmp_path / "estimators_allranks.out.zst"
     write_zstd_frames(allranksfile, get_cell_texts(rankfile.read_text(encoding="utf-8"))[:40])

@@ -774,10 +774,11 @@ def get_allranks_timesteps(folderpath: Path | str) -> tuple[int, ...] | None:
     # the files of the ranks need one stat each, thus a folder with no file of all ranks skips this check
     if get_allranks_textfile(folderpath) is not None:
         textfile, textsource_mtime, _ = get_estimator_textsource(folderpath, (), get_rankfile_stats(folderpath))
-        if textfile is not None and (
-            newerbatchcaches := get_batch_caches_newer_than_allranks(folderpath, textsource_mtime)
-        ):
-            return get_parquet_timesteps(newerbatchcaches[0])
+        if textfile is not None:
+            for batchcache in get_batch_caches_newer_than_allranks(folderpath, textsource_mtime):
+                # the cache of a batch that holds only empty cells has no rows
+                if timesteps := get_parquet_timesteps(batchcache):
+                    return timesteps
 
     if allranks_parquet_is_current(folderpath):
         return get_parquet_timesteps(get_allranks_parquetpath(folderpath))
