@@ -1666,14 +1666,15 @@ def copy_artisoptions(modelpath: Path) -> None:
     )
 
 
-@pytest.mark.parametrize("cut", ["inside_last_value", "at_line_end"])
+@pytest.mark.parametrize("cut", ["inside_last_value", "at_line_end", "after_header", "compressed"])
 def test_filterpackets_changes_no_file_of_a_model_with_a_cut_file(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], cut: str
 ) -> None:
     """A cut packets file can have a complete copy of its rank, and the filter removes such copies and the caches.
 
     A cut inside the last value keeps each value of the last line, but not the line end. A cut at a line end keeps
-    fewer packets than MPKTS of artisoptions.h.
+    fewer packets than MPKTS of artisoptions.h. A cut after the header line gave an AssertionError with no text, and a
+    cut .zst file gave an EOFError. The exit status tells a script that the filter skipped the model.
     """
     import gzip
 
@@ -1683,6 +1684,11 @@ def test_filterpackets_changes_no_file_of_a_model_with_a_cut_file(
     completetext = packetsfile.read_bytes()
     if cut == "inside_last_value":
         packetsfile.write_bytes(completetext.removesuffix(b"\n"))
+    elif cut == "after_header":
+        packetsfile.write_bytes(completetext.splitlines(keepends=True)[0])
+    elif cut == "compressed":
+        zstdfile = packetsfolder / "packets00_0000.out.zst"
+        zstdfile.write_bytes(zstdfile.read_bytes()[:-1000])
     else:
         copy_artisoptions(modelpath)
         packetsfile.write_bytes(b"".join(completetext.splitlines(keepends=True)[:-100]))
@@ -1691,12 +1697,24 @@ def test_filterpackets_changes_no_file_of_a_model_with_a_cut_file(
     at.packets.core.get_packets_rankbatch_parquetpath(modelpath, (0, 1), 0, virtual=False).write_bytes(b"cache")
     contents_before = {path.name: path.read_bytes() for path in packetsfolder.iterdir()}
 
-    at.packets.filterpackets.main(argsraw=[str(modelpath), "-f"])
+    with pytest.raises(SystemExit) as exitinfo:
+        at.packets.filterpackets.main(argsraw=[str(modelpath), "-f"])
 
+    assert exitinfo.value.code == 1
     assert {path.name: path.read_bytes() for path in packetsfolder.iterdir()} == contents_before
     assert f"The filter changes no file of {modelpath}, because a packets file is not complete" in " ".join(
         capsys.readouterr().err.split()
     )
+
+
+def test_filterpackets_takes_an_options_file_with_an_expression(tmp_path: Path) -> None:
+    """The value of MPKTS can be an expression of C++, and its packet count is then not known."""
+    modelpath = make_filterpackets_model(tmp_path)
+    (modelpath / "artisoptions.h").write_text("constexpr int MPKTS = 1000 * 960;\n", encoding="utf-8")
+
+    at.packets.filterpackets.main(argsraw=[str(modelpath), "-f"])
+
+    assert (modelpath / "packets" / "packets00_0001.out.zst").is_file()
 
 
 def test_filterpackets_changes_no_filtered_file(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

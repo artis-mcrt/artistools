@@ -463,12 +463,14 @@ def write_frames(
     makestables = getattr(args, "print_data", False) or getattr(args, "write_data", False)
     outputfilenames: list[str] = []
     dfmaptables: list[pl.DataFrame] = []
+    ndecimals = get_time_decimals(timeranges)
     for timebin, ((_tstart, _tend, label), timerange, outfilename) in enumerate(
         zip(time_ranges, timeranges, framepaths, strict=True)
     ):
         # the resolved range, not the requested one: resolve_time_range replaces a bound that the
         # command line left open, thus a requested bound can be absent and can name another time
-        print(f"Plotting spherical map for {timerange[0]:.2f}-{timerange[1]:.2f} days {label}")
+        timetext = f"{timerange[0]:.{ndecimals}f}-{timerange[1]:.{ndecimals}f} days"
+        print(f"Plotting spherical map for {timetext} {label}")
         fig, axes = plot_spherical(
             dfdirbins.filter(pl.col("timebin") == timebin),
             plotvars=args.plotvars,
@@ -482,11 +484,8 @@ def write_frames(
         if makestables:
             dfmaptables.append(get_map_table(axes, args.plotvars, args.nphibins, timerange))
 
-        timemindays, timemaxdays = timerange
         if not args.notitle:
-            axes[0].set_title(
-                f"{timemindays:.2f}-{timemaxdays:.2f} days{f' ({condition})' if condition else ''}", loc="left", pad=0
-            )
+            axes[0].set_title(f"{timetext}{f' ({condition})' if condition else ''}", loc="left", pad=0)
 
         # the suffix of the file name sets the format. The default name takes the suffix of -format
         save_figure(fig, outfilename, dpi=args.dpi, pad_inches=0.0, args=args, isframe=frameset.combines)
@@ -579,7 +578,9 @@ def check_estimator_columns(dfestimators: pl.LazyFrame, plotvars: Sequence[str])
         elementcolumns = [column for column in estimatorcolumns if column.startswith("nnelement_")]
         exit_with_error(
             f"The estimators of the model give no {', '.join(missing)}",
-            f"Give the variable of an element of the model: {', '.join(elementcolumns)}",
+            f"Give the variable of an element of the model: {', '.join(elementcolumns)}"
+            if elementcolumns
+            else f"These estimators hold the density of no element. Give one of {', '.join(PLOTVARS)}",
         )
 
 
@@ -605,27 +606,36 @@ def get_requested_time_ranges(args: argparse.Namespace) -> list[tuple[float | No
             for ts, (tstart, tend) in enumerate(zip(tstarts, tends, strict=True))
             if (args.timemin is None or tstart >= args.timemin) and (args.timemax is None or tend <= args.timemax)
         ]
+        if not timesteps:
+            exit_with_error(
+                "No timestep is inside --timemin and --timemax, thus the gif has no frame",
+                f"The timesteps of the model go from {tstarts[0]:.2f} to {tends[-1]:.2f} days",
+            )
     else:
         return [(args.timemin, args.timemax, "")]
     return [(tstarts[ts], tends[ts], f"timestep {ts}") for ts in timesteps]
 
 
-def get_frame_paths(
-    args: argparse.Namespace, timeranges: Sequence[tuple[float, float]], outformat: str
-) -> tuple["FrameSet", list[str]]:
-    """Return the frame set and the path of each frame, or raise a ValueError for a repeated path.
+def get_time_decimals(timeranges: Sequence[tuple[float, float]]) -> int:
+    """Return the smallest number of decimals, from 2 to 6, that gives each time range its own text.
 
-    The default name gives the times with two decimals. A short timestep can have the times of a different timestep
-    to two decimals, thus the default name then takes more decimals.
+    A short timestep can have the times of a different timestep to two decimals.
     """
-    ndecimals = next(
+    return next(
         (
             ndecimals
-            for ndecimals in range(2, 7)
+            for ndecimals in range(2, 6)
             if len({f"{tmin:.{ndecimals}f}-{tmax:.{ndecimals}f}" for tmin, tmax in timeranges}) == len(timeranges)
         ),
         6,
     )
+
+
+def get_frame_paths(
+    args: argparse.Namespace, timeranges: Sequence[tuple[float, float]], outformat: str
+) -> tuple["FrameSet", list[str]]:
+    """Return the frame set and the path of each frame, or raise a ValueError for a repeated path."""
+    ndecimals = get_time_decimals(timeranges)
     # one product comes out of the frames of a gif, thus the frames land beside it
     frameset = resolve_frameset_paths(
         args.outputfile,

@@ -454,10 +454,8 @@ def plot_cell_abund_evolution(
     if dfpairs is not None and dfparticledata is not None:
         print(f"Calculating abundances in model cell {mgi} from the individual particle abundances")
         dfpartcontrib_thiscell = dfpairs.filter(pl.col("modelgridindex") == mgi) if mgi >= 0 else dfpairs
-        # the cells of this plot can be a part of the model, thus a normalisation factor is necessary. Each
-        # cell has one mass, thus the sum takes the first pair of each cell
-        # a sum of frac_of_cellmass over many cells is approximately the number of cells, thus the sum takes the mass
-        # of each cell as the weight
+        # normfactor is the mass of the cells of this plot, which can be a part of the model. The mass of a cell repeats
+        # in each of its pairs, thus the sum takes its first pair
         particlemass_on_mtot, normfactor = dfpartcontrib_thiscell.select(
             (pl.col("frac_of_cellmass") * pl.col("cellmass_on_mtot")).sum(),
             pl.col("cellmass_on_mtot").filter(pl.col("modelgridindex").is_first_distinct()).sum(),
@@ -711,7 +709,7 @@ def get_species_names(species: Sequence[str]) -> list[str]:
     """Return each name of an element or a nuclide with the symbol that ARTIS uses, e.g. Sr89 for sr89.
 
     The estimators name a nuclide with this symbol, e.g. nniso_Sr89. Thus a name in lower case, e.g. sr89, gives no
-    ARTIS data.
+    ARTIS data. Two spellings of one species, e.g. sr89 and Sr89, give one name.
     """
     names: list[str] = []
     for name in species:
@@ -720,7 +718,7 @@ def get_species_names(species: Sequence[str]) -> list[str]:
         if namematch is None or atomic_number < 0:
             exit_with_error(f"'{name}' is not an element or a nuclide", "Give an element or a nuclide, e.g. Sr or Sr89")
         names.append(f"{get_elsymbol(atomic_number)}{namematch.group(2)}")
-    return names
+    return list(dict.fromkeys(names))
 
 
 def plot_qdot_abund_modelcells(

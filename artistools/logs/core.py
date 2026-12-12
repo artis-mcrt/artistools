@@ -9,6 +9,7 @@ import re
 import tarfile
 import typing as t
 from collections.abc import Iterable
+from collections.abc import Iterator
 from collections.abc import Mapping
 from collections.abc import Sequence
 from pathlib import Path
@@ -35,11 +36,12 @@ from artistools.misc import without_compressed_extension
 from artistools.misc import zopen
 
 # the current ARTIS tags a message with [warning] or [error], and an older ARTIS writes WARNING or ERROR. Before
-# artis-mcrt/artis#474 (2026-07-28), a fatal error had the tag [fatal]. A failed assertion has no tag, and it is also
-# an error
-RE_LEVEL = re.compile(
-    r"\[(warning|error)\]|\b(WARNING|ERROR)\b|\[fatal\]|(?:\[rank \d+\] )?\S+:\d+: failed assertion\b"
-)
+# artis-mcrt/artis#474 (2026-07-28), a fatal error had the tag [fatal]
+RE_LEVEL = re.compile(r"\[(warning|error|fatal)\]|\b(WARNING|ERROR)\b")
+
+
+# ARTIS writes a failed assertion with no tag, e.g. "[rank 2] grid.cc:123: failed assertion `rho > 0` in ..."
+RE_ASSERTION = re.compile(r"(?:\[rank \d+\] )?\S+:\d+: failed assertion\b")
 
 
 RE_TIMESTEP = re.compile(r"timestep (\d+): time before update grid")
@@ -96,6 +98,17 @@ def read_log_messages(logpath: Path) -> pl.DataFrame:
         return parse_log_messages(flog, get_log_rank(logpath.name))
 
 
+def get_message_start_and_level(line: str) -> tuple[int, str] | None:
+    """Return the start of the message in a log line and its level, "warning" or "error", or None for no message."""
+    # RE_ASSERTION reads each token again from each character, thus only a line with the text takes it
+    if "failed assertion" in line and (assertionmatch := RE_ASSERTION.search(line)) is not None:
+        return assertionmatch.start(), "error"
+    if (levelmatch := RE_LEVEL.search(line)) is None:
+        return None
+    tag = (levelmatch.group(1) or levelmatch.group(2)).lower()
+    return levelmatch.start(), "error" if tag == "fatal" else tag
+
+
 def parse_log_messages(lines: Iterable[str], rank: int | None) -> pl.DataFrame:
     """Return one row for each warning and error in the lines of a log, with the columns of MESSAGESCHEMA.
 
@@ -108,10 +121,10 @@ def parse_log_messages(lines: Iterable[str], rank: int | None) -> pl.DataFrame:
         # a tag can follow the progress text on the line of a timestep, thus the line can also hold a message
         if (timestepmatch := RE_TIMESTEP.search(line)) is not None:
             timestep = int(timestepmatch.group(1))
-        if (levelmatch := RE_LEVEL.search(line)) is None:
+        if (startandlevel := get_message_start_and_level(line)) is None:
             continue
-        message = line[levelmatch.start() :].strip()
-        level = (levelmatch.group(1) or levelmatch.group(2) or "error").lower()
+        messagestart, level = startandlevel
+        message = line[messagestart:].strip()
         # the progress text before the tag can name the cell, e.g. "Finding T_e in cell 4...[warning] ...". Thus
         # the search reads the message first and then the whole line
         cellmatch = RE_CELL.search(message) or RE_CELL.search(line)
@@ -693,11 +706,22 @@ RE_ESTIMATORS = re.compile(
 )
 
 
+def read_log_lines(log: Path | str | tuple[str, bytes]) -> Iterator[str]:
+    """Yield each line of a log file or an archived log. Damaged data gives a warning and ends the lines."""
+    try:
+        with open_archived_log(*log) if isinstance(log, tuple) else zopen(log, encoding="utf-8") as logfile:
+            yield from logfile
+    except (OSError, EOFError, UnicodeDecodeError, *get_decompress_errors()) as exc:
+        logsource = f"{log[0]} in {LOG_ARCHIVE_NAME}" if isinstance(log, tuple) else log
+        print_warning(f"{logsource} is unreadable ({exc}), thus the times after the damage are missing")
+
+
 def read_time_taken(logs: Iterable[Path | str | tuple[str, bytes]]) -> dict[str, dict[int, dict[int, float]]]:
     """Return {stage: {timestep: {mpi rank: seconds taken}}} parsed from ARTIS log files and archived logs.
 
     An archived log is a tuple of the name and the bytes, as read_archived_logs returns it. The stage
-    communicate_estimators is the time of the MPI reduction of the estimators.
+    communicate_estimators is the time of the MPI reduction of the estimators. One cut log of a run with 1920 ranks
+    must not stop the plot, thus such a log gives the times before the cut.
     """
     timetaken: dict[str, dict[int, dict[int, float]]] = {
         "update_grid": {},
@@ -709,18 +733,17 @@ def read_time_taken(logs: Iterable[Path | str | tuple[str, bytes]]) -> dict[str,
         logname = log[0] if isinstance(log, tuple) else str(log)
         # the rank that wrote the file, e.g. output_12-0.txt -> 12
         filerank = int(Path(logname).name.split("-")[0].split("_")[-1])
-        with open_archived_log(*log) if isinstance(log, tuple) else zopen(log, encoding="utf-8") as logfile:
-            for line in logfile:
-                if "took" not in line:
-                    continue
-                if match := RE_STAGE_PERRANK.search(line):
-                    stage = match["stage"].replace(" ", "_")
-                    rank = int(match["rank"])
-                elif match := RE_ESTIMATORS.search(line):
-                    stage = "communicate_estimators"
-                    rank = filerank
-                else:
-                    continue
-                timetaken[stage].setdefault(int(match["timestep"]), {}).setdefault(rank, float(match["seconds"]))
+        for line in read_log_lines(log):
+            if "took" not in line:
+                continue
+            if match := RE_STAGE_PERRANK.search(line):
+                stage = match["stage"].replace(" ", "_")
+                rank = int(match["rank"])
+            elif match := RE_ESTIMATORS.search(line):
+                stage = "communicate_estimators"
+                rank = filerank
+            else:
+                continue
+            timetaken[stage].setdefault(int(match["timestep"]), {}).setdefault(rank, float(match["seconds"]))
 
     return timetaken

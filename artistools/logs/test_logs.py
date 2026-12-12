@@ -833,6 +833,21 @@ def test_plotlogfiles_reads_the_logs_in_the_archive(
     assert {tuple(call.args[1]) for call in mockplot.call_args_list} == {(0, 1)}
 
 
+def test_read_time_taken_keeps_the_times_before_a_cut(capsys: pytest.CaptureFixture[str]) -> None:
+    """One cut log in the archive raised an EOFError, and plotlogfiles then gave no plot of the other logs."""
+    import gzip
+
+    with at.zopen(modelpath_classic_3d / "job0" / "output_1-0.txt.zst") as flog:
+        logbytes = gzip.compress(flog.read().encode())
+
+    complete = at.logs.core.read_time_taken([("job0/output_1-0.txt.gz", logbytes)])["update_packets"]
+    cut = at.logs.core.read_time_taken([("job0/output_1-0.txt.gz", logbytes[: len(logbytes) // 2])])["update_packets"]
+
+    assert 0 < len(cut) < len(complete)
+    assert cut == {timestep: complete[timestep] for timestep in cut}
+    assert "job0/output_1-0.txt.gz in logfiles.tar.zst is unreadable" in " ".join(capsys.readouterr().err.split())
+
+
 def test_plotlogfiles_output_template_names_a_field_that_the_command_does_not_give(tmp_path: Path) -> None:
     """The command plotlogfiles refuses a field of -o that it does not give, and {} still takes the model name.
 
