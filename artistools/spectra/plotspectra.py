@@ -2891,6 +2891,15 @@ def check_bin_drawing_args(args: argparse.Namespace) -> None:
         )
 
 
+def sum_virtual_spectra_of_models(specpaths: Sequence[Path]) -> None:
+    """Sum the virtual packet spectra of the ranks of each model, and skip each reference spectrum with a warning."""
+    for specpath in specpaths:
+        if path_is_reference_spectrum(specpath):
+            print_warning(f"--makevspecpol skips {specpath}, because it is a reference spectrum and not a model")
+            continue
+        make_virtual_spectra_summed_file(specpath)
+
+
 def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None = None, **kwargs: t.Any) -> None:
     """Plot spectra from ARTIS and reference data."""
     # the dispatcher parses the command line and gives args alone, thus the viewer then reads sys.argv
@@ -2907,7 +2916,7 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
     resolve_plot_args(args)
 
     if args.makevspecpol:
-        make_virtual_spectra_summed_file(args.specpath[0])
+        sum_virtual_spectra_of_models(args.specpath)
         return
 
     if args.averagevspecpolfiles:

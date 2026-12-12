@@ -38,6 +38,7 @@ from artistools.constants import km_to_cm
 from artistools.constants import megaparsec_to_cm
 from artistools.constants import MEV_to_erg
 from artistools.inputmodel import get_spatial_scales
+from artistools.misc import add_help_note
 from artistools.misc import average_direction_bins
 from artistools.misc import check_averaging_angles
 from artistools.misc import clear_at_reload
@@ -65,6 +66,7 @@ from artistools.misc import get_time_range
 from artistools.misc import get_timestep_times
 from artistools.misc import get_vpkt_config
 from artistools.misc import get_xunit
+from artistools.misc import is_remote_path
 from artistools.misc import modelpath_cache
 from artistools.misc import on_model_host
 from artistools.misc import parse_metadata_redshift
@@ -81,6 +83,7 @@ from artistools.misc import read_wsv
 from artistools.misc import resolve_modelpath
 from artistools.misc import split_multitable_dataframe
 from artistools.misc import warn_direction_bin_noise
+from artistools.misc import without_compressed_extension
 from artistools.misc import write_file_atomic
 from artistools.misc import XUnit
 from artistools.packets import filter_packets_dirbin
@@ -977,9 +980,11 @@ def make_virtual_spectra_summed_file(modelpath: Path | str) -> None:
     for mpirank, vspecpolpath in enumerate(get_vspecpol_rank_files(modelpath)):
         print(f"Reading rank {mpirank} filename {vspecpolpath}")
 
+        # a column of the first rank with integers only, e.g. "2" and "0", got an integer type. The sum then stopped,
+        # or it cut the flux of the other ranks to an integer
         vspecpol_data_alldirs = drop_trailing_null_column(
-            pl.read_csv(polars_source(vspecpolpath), separator=" ", has_header=False, glob=False)
-        )
+            pl.read_csv(polars_source(vspecpolpath), separator=" ", has_header=False, infer_schema=False, glob=False)
+        ).cast(pl.Float64)
 
         vspecpol_data = {k: v.collect() for k, v in split_multitable_dataframe(vspecpol_data_alldirs).items()}
         assert len(vspecpol_data) == nvirtual_spectra
@@ -1065,12 +1070,52 @@ def vspecpol_total_is_older_than_its_rank_files(modelpath: Path, totalfile: Path
     return any(rankfile.stat().st_mtime > totalmtime for rankfile in rankfiles)
 
 
+def get_vspecpol_total_file(modelpath: Path | str, totalname: str) -> Path:
+    """Return a vspecpol_total file of the model folder, after a new sum if the file is absent or old.
+
+    The function sums the rank files if the file does not exist or if a rank file is newer. One sum writes the files of
+    all the observers. A subfolder can hold the totals of a different model, thus the search stays in the model folder.
+    """
+    specfilename = firstexisting_or_none(totalname, folder=modelpath, tryzipped=True, search_subfolders=False)
+    if specfilename is None:
+        print(f"{totalname} does not exist, thus the command sums the rank files of the virtual packets")
+        make_virtual_spectra_summed_file(modelpath=modelpath)
+    elif vspecpol_total_is_older_than_its_rank_files(Path(modelpath), specfilename):
+        print_warning(
+            f"{specfilename} is older than a rank file of the virtual packets,"
+            " thus the command sums the rank files again"
+        )
+        make_virtual_spectra_summed_file(modelpath=modelpath)
+
+    return firstexisting(totalname, folder=modelpath, tryzipped=True, search_subfolders=False)
+
+
 def make_averaged_vspecfiles(modelpaths: Sequence[Path]) -> None:
     """Average the vspecpol_total files of several models into one vspecpol_averaged file per observer direction.
 
-    The first model gives the observer directions, and it gets the output files. The function examines the
-    time grid and the frequency grid of every observer direction before it writes the first file.
+    The first model gives the observer directions, and it gets the output files. The function sums the rank files of a
+    model with no totals or with old totals, as a plot of the virtual packets does. Then it examines the time grid and
+    the frequency grid of every observer direction before it writes the first file.
     """
+    remotepaths = [str(modelpath) for modelpath in modelpaths if is_remote_path(modelpath)]
+    if remotepaths:
+        msg = (
+            "--averagevspecpolfiles reads and writes the files of each model folder on this computer, thus it takes no"
+            f" remote model: {', '.join(remotepaths)}"
+        )
+        raise ValueError(msg)
+
+    def get_mtime(path: Path) -> float:
+        return path.stat().st_mtime
+
+    for modelpath in modelpaths:
+        totalfiles = list(Path(modelpath).glob("vspecpol_total-*.out*"))
+        # the oldest total decides if a new sum is necessary, because one sum writes the files of all the observers
+        oldesttotalname = (
+            without_compressed_extension(min(totalfiles, key=get_mtime)).name if totalfiles else "vspecpol_total-0.out"
+        )
+        get_vspecpol_total_file(modelpath, oldesttotalname)
+
     # a plain file and its compressed sibling give one observer direction
     observer_indices = sorted({
         int(vspecfile.name.removeprefix("vspecpol_total-").split(".", 1)[0])
@@ -1195,19 +1240,7 @@ def scan_vspecpol_data(modelpath: Path, vspecindex: int) -> dict[str, pl.LazyFra
 
     Do not change the returned dict. Every caller shares it.
     """
-    # the totals are in the model folder. A subfolder can hold the totals of a different model
-    totalname = f"vspecpol_total-{vspecindex}.out"
-    specfilename = firstexisting_or_none(totalname, folder=modelpath, tryzipped=True, search_subfolders=False)
-    if specfilename is None:
-        print(f"{totalname} does not exist. Generating all-rank summed vspec files..")
-        make_virtual_spectra_summed_file(modelpath=modelpath)
-    elif vspecpol_total_is_older_than_its_rank_files(Path(modelpath), specfilename):
-        print_warning(
-            f"{specfilename} is older than a rank file of the virtual packets,"
-            " thus the command sums the rank files again"
-        )
-        make_virtual_spectra_summed_file(modelpath=modelpath)
-    specfilename = firstexisting(totalname, folder=modelpath, tryzipped=True, search_subfolders=False)
+    specfilename = get_vspecpol_total_file(modelpath, f"vspecpol_total-{vspecindex}.out")
 
     print(f"Reading {specfilename}")
     specdata = pl.read_csv(polars_source(specfilename), separator=" ", has_header=True, glob=False)
@@ -1453,13 +1486,14 @@ def get_emabs_average(
     return total / (tdeltas.sum() * len(dfemabs_of_dbin))
 
 
-# the emission files and the spectrum files round each value to a few digits. On the test model, the sum of the series
-# of emissiontrue.out differs from spec.out by 5e-8 of the flux
+# the emission files and the spectrum files round each value to a few digits. On the test models, the sum of the
+# series of emissiontrue.out or emission.out differs from spec.out by less than 5e-8 of the flux
 MIN_NOTSET_FLUX_FRACTION: t.Final = 1e-5
 
 
-def get_notset_thermal_emission(
+def get_notset_emission(
     modelpath: Path,
+    emissionfilename: str,
     series: Sequence[FluxSeries],
     arraynu: npt.NDArray[np.floating],
     nu_select: npt.NDArray[np.bool_],
@@ -1469,11 +1503,14 @@ def get_notset_thermal_emission(
     average_over_phi: bool,
     average_over_theta: bool,
 ) -> npt.NDArray[np.float64] | None:
-    """Return the f_nu of the packets with no thermal emission record, or None if the spectrum holds no such flux.
+    """Return the f_nu of the packets with no column in the emission file, or None if the spectrum holds no such flux.
 
-    ARTIS adds a packet to emissiontrue.out only if the packet has a thermal emission record. Thus the series of that
-    file can sum to less than the spectrum. A plot from the packets gives these packets the series NOT SET. This
-    function calculates the series NOT SET as the spectrum minus the sum of the series of that file.
+    ARTIS adds a packet to emissiontrue.out only if the packet has a thermal emission record. It adds a packet to
+    emission.out only if the packet has a last emission type, and a thermal redistribution of
+    RPKT_BOUNDBOUND_THERMALISATION_PROBABILITY gives no type. Thus the series of a file can sum to less than the
+    spectrum. A plot from the packets gives these packets the series NOT SET. This function calculates the series
+    NOT SET as the spectrum minus the sum of the series of the file. The arrays hold each bin of the frequency grid,
+    and nu_select gives the bins of the x range, which give the fraction in the log.
     """
     spectrumbin = -1 if directionbin is None else directionbin
     dfspectrum = scan_spectra(
@@ -1485,21 +1522,110 @@ def get_notset_thermal_emission(
         directionbins=[spectrumbin],
     ).get(spectrumbin)
     if dfspectrum is None:
+        print_warning(
+            f"The model has no spectrum of direction bin {spectrumbin}, thus the plot has no series NOT SET for the"
+            f" packets with no column in {emissionfilename}. A spectrum of a direction bin comes from spec_res.out."
+            " ARTIS writes the files of each direction bin in speclc_angle_res/, and mergeangleres.py of ARTIS merges"
+            " them into spec_res.out"
+        )
         return None
 
     fnu_spectrum: npt.NDArray[np.float64] = (
-        dfspectrum.select("nu", pl.col("f_nu").cast(pl.Float64)).collect().sort("nu")["f_nu"].to_numpy()[nu_select]
+        dfspectrum.select("nu", pl.col("f_nu").cast(pl.Float64)).collect().sort("nu")["f_nu"].to_numpy()
     )
     fnu_notset = fnu_spectrum - np.sum([fnu_emission for _, fnu_emission, _ in series], axis=0)
-    notsetfraction = float(np.trapezoid(fnu_notset, x=arraynu) / np.trapezoid(fnu_spectrum, x=arraynu))
+    flux_spectrum = float(np.trapezoid(fnu_spectrum[nu_select], x=arraynu[nu_select]))
+    # a spectrum with no flux in the x range gave nan for the fraction, and a series NOT SET of zeros
+    if flux_spectrum <= 0.0:
+        return None
+    notsetfraction = float(np.trapezoid(fnu_notset[nu_select], x=arraynu[nu_select])) / flux_spectrum
     if notsetfraction <= MIN_NOTSET_FLUX_FRACTION:
         return None
 
+    reason = (
+        "these packets have no thermal emission record"
+        if emissionfilename.startswith("emissiontrue")
+        else "these packets have no last emission type"
+    )
     print(
-        f"  {100 * notsetfraction:.1f}% of the flux has no column in emissiontrue.out, because these packets have no"
-        " thermal emission record. The series NOT SET holds the spectrum minus the sum of the other series."
+        f"  {100 * notsetfraction:.1f}% of the flux has no column in {emissionfilename}, because {reason}."
+        " The series NOT SET holds the spectrum minus the sum of the other series."
     )
     return fnu_notset
+
+
+def get_last_timestep_with_flux(dfemabs: pl.DataFrame, n_nu: int, n_timesteps: int) -> int:
+    """Return the last timestep with a value other than zero in an emission or absorption file, or -1 for none.
+
+    The frequency varies slowest. A polarisation file holds the Stokes I rows of each frequency bin first.
+    """
+    rowhasflux = dfemabs.select(pl.any_horizontal(pl.all() != 0.0)).to_series().to_numpy()
+    timestephasflux = rowhasflux.reshape(n_nu, -1)[:, :n_timesteps].any(axis=0)
+    return int(np.flatnonzero(timestephasflux).max(initial=-1))
+
+
+def check_emission_files_have_the_flux_of_the_spectrum(
+    modelpath: Path, dfemabs_of_file: Mapping[Path, pl.DataFrame], n_nu: int, n_timesteps: int, timestepmax: int
+) -> bool:
+    """Return whether the emission files reach the last timestep with flux in spec.out.
+
+    The function raises ValueError if they have no flux in a selected timestep where spec.out has flux.
+
+    sn3d writes spec.out at each timestep. Only a job that reaches timestep_finish of input.txt writes the emission and
+    absorption files, with rows of zeros for the later timesteps. A job that stops at its wall time writes none. Thus,
+    after an increase of timestep_finish, the files come from an earlier job until a later job reaches the new value.
+    The same job writes the files of the direction bins, which give spec_res.out. Thus only the average of all the
+    directions needs this check.
+
+    A file of the last job can also hold only zeros at late timesteps, e.g. absorption.out if no packet has a line
+    absorption. sn3d writes these files together. Thus flux in a different one shows that the job reached the timestep.
+    """
+    lasttimestep_files = max(
+        get_last_timestep_with_flux(dfemabs, n_nu, n_timesteps) for dfemabs in dfemabs_of_file.values()
+    )
+    specfilename = firstexisting(
+        get_spectrum_filenames(gamma=False, directionresolved=False), folder=modelpath, tryzipped=True
+    ).name
+    timestephasflux = scan_spec(modelpath).select(pl.exclude("nu").ne(0.0).any()).collect().row(0)
+    lasttimestep_spectrum = int(np.flatnonzero(timestephasflux).max(initial=-1))
+    if lasttimestep_spectrum <= lasttimestep_files:
+        return True
+
+    checkedfiles = list(dfemabs_of_file)
+    for filenames in (
+        ["emission.out", "emissionpol.out"],
+        ["emissiontrue.out"],
+        ["absorption.out", "absorptionpol.out"],
+    ):
+        otherfile = firstexisting_or_none(filenames, folder=checkedfiles[0].parent, search_subfolders=False)
+        if otherfile is None or otherfile in checkedfiles:
+            continue
+        dfother = read_emission_absorption_file(otherfile.absolute())
+        get_emabs_timeblock_count(dfother, n_nu, n_timesteps, str(otherfile))
+        lasttimestep_files = max(lasttimestep_files, get_last_timestep_with_flux(dfother, n_nu, n_timesteps))
+        if lasttimestep_spectrum <= lasttimestep_files:
+            return True
+        checkedfiles.append(otherfile)
+
+    msg = (
+        f"There is no flux in {', '.join(file.name for file in checkedfiles)} after timestep {lasttimestep_files}, and"
+        f" {specfilename} has flux up to timestep {lasttimestep_spectrum}. sn3d writes {specfilename} at each timestep,"
+        " but only a job that reaches timestep_finish of input.txt writes the emission and absorption files. Thus these"
+        " files come from an earlier job of the model"
+    )
+    if timestepmax > lasttimestep_files:
+        raise add_help_note(
+            ValueError(f"{msg}. The selected timesteps end at timestep {timestepmax}, thus the series miss flux"),
+            f"Give a time range that ends at timestep {lasttimestep_files} or before it. As an alternative, continue"
+            " the model until sn3d reaches timestep_finish",
+        )
+
+    print_warning(
+        f"{msg}. A packet that escapes after timestep {lasttimestep_files} can arrive in an earlier timestep, thus the"
+        " series can miss a part of the flux. The plot has no series NOT SET, because the spectrum minus the sum of the"
+        " series also holds the missing flux"
+    )
+    return False
 
 
 @clear_at_reload("output")
@@ -1519,18 +1645,19 @@ def get_flux_contributions_cached(
     lambda_max: float = math.inf,
     maxseriescount: int | None = None,
     fixedionlist: tuple[str, ...] | None = None,
-) -> tuple[list[FluxSeries], npt.NDArray[np.floating], npt.NDArray[np.floating]]:
-    """Return the label, the emitted f_nu, and the absorbed f_nu of each series, with the nu and wavelength arrays.
+) -> tuple[list[FluxSeries], npt.NDArray[np.floating], npt.NDArray[np.floating], npt.NDArray[np.bool_]]:
+    """Return the series, the grids of nu and lambda, and nu_select.
 
-    The absorbed f_nu is None for a series without an absorption column, i.e. bound-free, free-free, and NOT SET. With
-    maxseriescount, merge_other_flux_series puts the small series into one "Other" series. A 3D kilonova model has 647
-    series, and a remote model sends each one through ssh. get_flux_contributions applies the filter, because a filter
-    function has no stable hash. Thus the cache serves each plot of the viewer, whatever filter the plot gives.
+    Each series holds a label, the emitted f_nu, and the absorbed f_nu. The absorbed f_nu is None for a series without
+    an absorption column, i.e. bound-free, free-free, and NOT SET. With maxseriescount, merge_other_flux_series puts
+    the small series into one "Other" series. A 3D kilonova model has 647 series, and a remote model sends each one
+    through ssh. get_flux_contributions applies the filter, because a filter function has no stable hash. Thus the
+    cache serves each plot of the viewer, whatever filter the plot gives.
 
-    The returned spectra hold the bins with a centre from lambda_min to lambda_max [Å], and the nearest bin beyond
-    each bound. These are the bins of get_lambda_bin_edges, thus a series fills the plotted range, and the ranking of
-    the contributions counts the bins of get_flux_contributions_from_packets. Before, the spectra ended at the last
-    centre inside the range, thus each series stopped short of the edges of the plot.
+    The arrays hold each bin of the frequency grid. A filter of the plot must also see the bins beyond the x range, as
+    in scan_spectra. nu_select gives the bins with a centre from lambda_min to lambda_max [Å], and the
+    nearest bin beyond each bound. These are the bins of get_lambda_bin_edges, thus a series fills the plotted range,
+    and the ranking of the contributions counts the bins of get_flux_contributions_from_packets.
     """
     arr_tmid = get_timestep_times(modelpath, loc="mid")
     if not 0 <= timestepmin <= timestepmax < len(arr_tmid):
@@ -1538,11 +1665,11 @@ def get_flux_contributions_cached(
         msg = f"timesteps {timestepmin} to {timestepmax} are outside the {len(arr_tmid)} timesteps of {modelpath}"
         raise ValueError(msg)
     arr_tdelta = get_timestep_times(modelpath, loc="delta")
-    arraynu_full = get_nu_grid(modelpath)
-    arraylambda_full = constants.c_ang_per_s / arraynu_full
+    arraynu = get_nu_grid(modelpath)
+    arraylambda = constants.c_ang_per_s / arraynu
     selectedbins = (
         df_filter_minmax_bracketed(
-            pl.DataFrame({"binindex": np.arange(len(arraylambda_full)), "lambda": arraylambda_full}),
+            pl.DataFrame({"binindex": np.arange(len(arraylambda)), "lambda": arraylambda}),
             "lambda",
             lambda_min,
             lambda_max,
@@ -1550,10 +1677,8 @@ def get_flux_contributions_cached(
         .collect()["binindex"]
         .to_numpy()
     )
-    nu_select = np.zeros(len(arraylambda_full), dtype=bool)
+    nu_select = np.zeros(len(arraylambda), dtype=bool)
     nu_select[selectedbins] = True
-    arraynu = arraynu_full[nu_select]
-    arraylambda = arraylambda_full[nu_select]
 
     # get_composition_data also reads a compressed copy, thus only a model with no copy needs the log
     try:
@@ -1573,26 +1698,41 @@ def get_flux_contributions_cached(
             directionbin, average_over_phi=average_over_phi, average_over_theta=average_over_theta
         )
 
-    def read_emabs_for_dirbin(filenames: list[str], dbin: int) -> pl.DataFrame:
-        """Return the emission or absorption dataframe of one direction bin, after a check of its count of rows."""
+    def read_emabs_for_dirbin(filenames: list[str], dbin: int) -> tuple[Path, pl.DataFrame]:
+        """Return the path and the dataframe of the emission or absorption file of one direction bin.
+
+        The function checks the count of rows.
+        """
         if dbin != -1:
             filenames = [x.replace(".out", f"_res_{dbin:02d}.out") for x in filenames]
 
         emabsfilename = firstexisting(filenames, folder=modelpath, tryzipped=True)
         # the cache takes the absolute path, thus a change of the working folder gives the new model
         dfemabs = read_emission_absorption_file(Path(emabsfilename).absolute())
-        get_emabs_timeblock_count(dfemabs, len(arraynu_full), len(arr_tmid), str(emabsfilename))
-        return dfemabs
+        get_emabs_timeblock_count(dfemabs, len(arraynu), len(arr_tmid), str(emabsfilename))
+        return emabsfilename, dfemabs
 
     emissionfilenames = ["emission.out", "emissionpol.out"] if use_lastemissiontype else ["emissiontrue.out"]
-    emissiondata = {dbin: read_emabs_for_dirbin(emissionfilenames, dbin) for dbin in dbinlist} if getemission else {}
-    absorptiondata = (
+    emissionfiles = {dbin: read_emabs_for_dirbin(emissionfilenames, dbin) for dbin in dbinlist} if getemission else {}
+    absorptionfiles = (
         {dbin: read_emabs_for_dirbin(["absorption.out", "absorptionpol.out"], dbin) for dbin in dbinlist}
         if getabsorption
         else {}
     )
-    if any(df.height > len(arraynu_full) * len(arr_tmid) for df in [*emissiondata.values(), *absorptiondata.values()]):
+    emissiondata = {dbin: dfemabs for dbin, (_, dfemabs) in emissionfiles.items()}
+    absorptiondata = {dbin: dfemabs for dbin, (_, dfemabs) in absorptionfiles.items()}
+    if any(df.height > len(arraynu) * len(arr_tmid) for df in [*emissiondata.values(), *absorptiondata.values()]):
         print("This ARTIS model contains polarisation data")
+
+    filesreachlastflux = True
+    if dbinlist == [-1] and (emissionfiles or absorptionfiles):
+        filesreachlastflux = check_emission_files_have_the_flux_of_the_spectrum(
+            modelpath,
+            dict([*emissionfiles.values(), *absorptionfiles.values()]),
+            len(arraynu),
+            len(arr_tmid),
+            timestepmax,
+        )
 
     # an emission file has one column plus twice MAXION times the element count (MIONS in ARTIS sn3d.h). An
     # absorption file has MAXION times the element count
@@ -1607,12 +1747,10 @@ def get_flux_contributions_cached(
 
     timesteps = range(timestepmin, timestepmax + 1)
     fnu_emission_of_column = (
-        get_emabs_average(emissiondata, timesteps, arr_tdelta, len(arraynu_full))[nu_select] if getemission else None
+        get_emabs_average(emissiondata, timesteps, arr_tdelta, len(arraynu)) if getemission else None
     )
     fnu_absorption_of_column = (
-        get_emabs_average(absorptiondata, timesteps, arr_tdelta, len(arraynu_full))[nu_select]
-        if getabsorption
-        else None
+        get_emabs_average(absorptiondata, timesteps, arr_tdelta, len(arraynu)) if getabsorption else None
     )
     ioncolumnlabels: list[tuple[int, str]] = []
     for elementindex in range(nelements):
@@ -1644,9 +1782,11 @@ def get_flux_contributions_cached(
         )
         series.append((linelabel, array_fnu_emission, array_fnu_absorption))
 
-    if getemission and not use_lastemissiontype:
-        fnu_notset = get_notset_thermal_emission(
+    # the spectrum minus the series of an old file also holds flux of packets that have an emission type
+    if getemission and filesreachlastflux:
+        fnu_notset = get_notset_emission(
             modelpath,
+            emissionfiles[dbinlist[0]][0].name,
             series,
             arraynu,
             nu_select,
@@ -1660,15 +1800,23 @@ def get_flux_contributions_cached(
             series.append(("NOT SET", fnu_notset, None))
 
     if maxseriescount is not None:
-        series = merge_other_flux_series(series, arraynu, maxseriescount, fixedionlist)
-    return series, arraynu, arraylambda
+        series = merge_other_flux_series(series, arraynu, maxseriescount, fixedionlist, nu_select=nu_select)
+    return series, arraynu, arraylambda, nu_select
 
 
-def get_series_flux(series: FluxSeries, arraynu: npt.NDArray[np.floating]) -> float:
-    """Return the flux of a series, which is the sum of its emitted flux and its absorbed flux."""
+def get_series_flux(
+    series: FluxSeries, arraynu: npt.NDArray[np.floating], nu_select: npt.NDArray[np.bool_] | None = None
+) -> float:
+    """Return the flux of a series, which is the sum of its emitted flux and its absorbed flux.
+
+    nu_select gives the bins of the integral, and None gives every bin.
+    """
     _, fnu_emission, fnu_absorption = series
-    fluxabsorption = 0.0 if fnu_absorption is None else abs(float(np.trapezoid(fnu_absorption, x=arraynu)))
-    return abs(float(np.trapezoid(fnu_emission, x=arraynu))) + fluxabsorption
+    selected = slice(None) if nu_select is None else nu_select
+    fluxabsorption = (
+        0.0 if fnu_absorption is None else abs(float(np.trapezoid(fnu_absorption[selected], x=arraynu[selected])))
+    )
+    return abs(float(np.trapezoid(fnu_emission[selected], x=arraynu[selected]))) + fluxabsorption
 
 
 def merge_other_flux_series(
@@ -1676,16 +1824,19 @@ def merge_other_flux_series(
     arraynu: npt.NDArray[np.floating],
     maxseriescount: int,
     fixedionlist: Sequence[str] | None,
+    nu_select: npt.NDArray[np.bool_] | None = None,
 ) -> list[FluxSeries]:
     """Return the series that rank_flux_series_names keeps, the 3 largest other series, and one "Other" series.
 
     print_contribution_table names the 3 largest other series, thus they stay. "Other" sums the rest.
-    The ranking takes the f_nu with no filter. A filter of a plot is linear, thus the filter of the sum is the sum of
-    the filtered series.
+    The ranking takes the f_nu with no filter in the bins of nu_select. A filter of a plot is linear, thus the filter of
+    the sum is the sum of the filtered series.
     """
     seriesofname = {row[0]: row for row in series}
     keptnames, othernames = rank_flux_series_names(
-        {name: get_series_flux(row, arraynu) for name, row in seriesofname.items()}, maxseriescount, fixedionlist
+        {name: get_series_flux(row, arraynu, nu_select) for name, row in seriesofname.items()},
+        maxseriescount,
+        fixedionlist,
     )
     printednames = [name for name in othernames if name != "Other"][:3]
     kept = [seriesofname[name] for name in (*keptnames, *printednames)]
@@ -1709,23 +1860,31 @@ def get_flux_contribution_tuples(
     arraynu: npt.NDArray[np.floating],
     arraylambda: npt.NDArray[np.floating],
     filterfunc: Callable[[npt.NDArray[np.floating] | pl.Series], npt.NDArray[np.floating]] | None = None,
+    nu_select: npt.NDArray[np.bool_] | None = None,
 ) -> tuple[list[FluxContributionTuple], npt.NDArray[np.floating]]:
-    """Apply the filter to each series, convert it to f_lambda, and return the contributions and the total emission."""
-    array_flambda_emission_total = np.zeros_like(arraylambda, dtype=float)
+    """Apply the filter to each series, convert it to f_lambda, and return the contributions and the total emission.
+
+    The filter takes each bin of the series. Then the function keeps the bins of nu_select, and None keeps every bin. A
+    filter of the bins of the x range alone gave other values at the ends of the range than the filter of scan_spectra.
+    """
+    selected = slice(None) if nu_select is None else nu_select
+    arraynu_selected = arraynu[selected]
+    arraylambda_selected = arraylambda[selected]
+    array_flambda_emission_total = np.zeros_like(arraylambda_selected, dtype=float)
     contribution_list = []
     for linelabel, fnu_emission, fnu_absorption in series:
-        array_fnu_emission = filterfunc(fnu_emission) if filterfunc else fnu_emission
+        array_fnu_emission = (filterfunc(fnu_emission) if filterfunc else fnu_emission)[selected]
         if fnu_absorption is None:
-            array_fnu_absorption = np.zeros_like(arraylambda, dtype=float)
+            array_fnu_absorption = np.zeros_like(arraylambda_selected, dtype=float)
         else:
-            array_fnu_absorption = filterfunc(fnu_absorption) if filterfunc else fnu_absorption
+            array_fnu_absorption = (filterfunc(fnu_absorption) if filterfunc else fnu_absorption)[selected]
 
-        array_flambda_emission = array_fnu_emission * arraynu / arraylambda
-        array_flambda_absorption = array_fnu_absorption * arraynu / arraylambda
+        array_flambda_emission = array_fnu_emission * arraynu_selected / arraylambda_selected
+        array_flambda_absorption = array_fnu_absorption * arraynu_selected / arraylambda_selected
 
         array_flambda_emission_total += array_flambda_emission
-        fluxcontribthisseries = abs(np.trapezoid(array_fnu_emission, x=arraynu)) + abs(
-            np.trapezoid(array_fnu_absorption, x=arraynu)
+        fluxcontribthisseries = abs(np.trapezoid(array_fnu_emission, x=arraynu_selected)) + abs(
+            np.trapezoid(array_fnu_absorption, x=arraynu_selected)
         )
         assert isinstance(fluxcontribthisseries, float)
 
@@ -1761,10 +1920,10 @@ def get_flux_contributions(
     """Return the per-ion emission and absorption contributions from emission.out, and the flux and wavelength arrays.
 
     get_flux_contributions_cached reads the files, gives the f_nu of each series, and merges the small series. This
-    function applies the filter and converts each series to f_lambda. The cache takes the absolute path, thus a change
-    of the working folder gives the new model.
+    function applies the filter and converts each series to f_lambda. The arrays hold the bins of the x range.
+    The cache takes the absolute path, thus a change of the working folder gives the new model.
     """
-    series, arraynu, arraylambda = get_flux_contributions_cached(
+    series, arraynu, arraylambda, nu_select = get_flux_contributions_cached(
         resolve_modelpath(modelpath),
         timestepmin,
         timestepmax,
@@ -1783,9 +1942,9 @@ def get_flux_contributions(
         print("Applying filter to ARTIS spectrum")
 
     contribution_list, array_flambda_emission_total = get_flux_contribution_tuples(
-        series, arraynu, arraylambda, filterfunc
+        series, arraynu, arraylambda, filterfunc, nu_select=nu_select
     )
-    return contribution_list, array_flambda_emission_total, arraylambda
+    return contribution_list, array_flambda_emission_total, arraylambda[nu_select]
 
 
 def get_linelist_label_columns(modelpath: Path | str, groupby: str) -> pl.DataFrame:
@@ -2648,7 +2807,7 @@ def rank_flux_series_names(
 
     A --fixedionlist gives the names in the order of the list. Without that list, the names come in the
     order of the flux. Each name after maxseriescount joins "Other", and a name that is already "Other"
-    joins it as well.
+    joins it as well. A name that the list repeats keeps its first place, because the plot draws each series once.
     """
 
     def flux_of_name(name: str) -> float:
@@ -2656,7 +2815,8 @@ def rank_flux_series_names(
 
     namesbyflux = sorted(fluxofname, key=flux_of_name, reverse=True)
     if fixedionlist:
-        orderednames = [name for name in fixedionlist if name in fluxofname]
+        # the plot drew the series of a repeated name two times, thus the stacked total was above the spectrum
+        orderednames = list(dict.fromkeys(name for name in fixedionlist if name in fluxofname))
     else:
         orderednames = [name for name in namesbyflux if name != "Other"]
     keptnames = orderednames if maxseriescount is None else orderednames[:maxseriescount]
@@ -3262,26 +3422,36 @@ def read_dirbin_spectra(
             # bin -1 stays, because the plot shows it in place of a bin that the model does not have
             directionbins=[-1, *directionbins],
         )
-        if any(dirbin >= 0 for dirbin in directionbins):
-            warn_direction_bin_noise(
-                "gamma_spec_res.out" if gamma else "spec_res.out",
-                average_over_phi=average_over_phi,
-                average_over_theta=average_over_theta,
-            )
 
     missingdirectionbins = [dirbin for dirbin in directionbins if dirbin not in viewinganglespectra]
     founddirectionbins = [dirbin for dirbin in directionbins if dirbin in viewinganglespectra]
     if missingdirectionbins:
-        print(f"No data for direction bin(s): {missingdirectionbins}")
+        missingtext = f"No data for direction bin(s): {missingdirectionbins}"
+        filehint = (
+            ". A plot from the spectrum files reads the direction bins from spec_res.out. ARTIS writes the files of"
+            " each direction bin in speclc_angle_res/, and mergeangleres.py of ARTIS merges them into spec_res.out"
+            if not frompackets and not vpkt_observers and not gamma
+            else ""
+        )
         if founddirectionbins:
+            print_warning(f"{missingtext}{filehint}")
             directionbins = founddirectionbins
         elif -1 in viewinganglespectra:
+            print_warning(f"{missingtext}, thus the plot shows the spectrum of all directions (bin -1){filehint}")
             directionbins = [-1]
             dirbin_definitions = get_dirbin_definitions(modelpath, directionbins, usedegrees=usedegrees)
-            print("Showing spherically-averaged spectrum instead")
         else:
+            print(missingtext)
             print("No data to plot")
             return None
+
+    # the noise warning comes after the fallback, thus it names only the bins that the plot draws
+    if not frompackets and not vpkt_observers and any(dirbin >= 0 for dirbin in directionbins):
+        warn_direction_bin_noise(
+            "gamma_spec_res.out" if gamma else "spec_res.out",
+            average_over_phi=average_over_phi,
+            average_over_theta=average_over_theta,
+        )
 
     if any(dirbin != -1 for dirbin in directionbins):
         print_theta_phi_definitions()

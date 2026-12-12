@@ -1324,6 +1324,90 @@ def test_spectra_thermal_emission_contributions_sum_to_the_spectrum() -> None:
     assert np.allclose(arraylambda[::-1], dfspectrum["lambda_angstroms"].to_numpy(), rtol=1e-6, atol=0.0)
 
 
+def test_last_emission_contributions_sum_to_the_spectrum(tmp_path: Path) -> None:
+    """A packet with no last emission type has no column in emission.out, and the series NOT SET holds it.
+
+    A thermal redistribution of RPKT_BOUNDBOUND_THERMALISATION_PROBABILITY gives a packet no last emission type. The
+    copy of the model has 1.25 times the flux in spec.out, thus a fifth of the flux has no column. The sum of the
+    series was 80 percent of spec.out, with no message.
+    """
+    timestepmin, timestepmax = 20, 24
+    for filename in ("input.txt", "timesteps.out", "compositiondata.txt", "emission.out.zst", "absorption.out"):
+        (tmp_path / filename).symlink_to(modelpath_classic_3d / filename)
+    timerow, *fluxrows = (modelpath_classic_3d / "spec.out").read_text(encoding="utf-8").splitlines()
+    scaledrows = [
+        " ".join([nu, *(f"{1.25 * float(value):g}" for value in fluxes)]) for nu, *fluxes in map(str.split, fluxrows)
+    ]
+    (tmp_path / "spec.out").write_text("\n".join([timerow, *scaledrows]) + "\n", encoding="utf-8")
+
+    contributions, flambda_total, arraylambda = at.spectra.get_flux_contributions(tmp_path, timestepmin, timestepmax)
+
+    dfspectrum = at.spectra.scan_spectra(tmp_path, timestepmin, timestepmax)[-1].collect()
+    assert np.allclose(flambda_total[::-1], dfspectrum["f_lambda"].to_numpy(), rtol=1e-5, atol=0.0)
+    (notset,) = [contribution for contribution in contributions if contribution.linelabel == "NOT SET"]
+    notsetfraction = np.trapezoid(notset.array_flambda_emission, arraylambda) / np.trapezoid(flambda_total, arraylambda)
+    assert np.isclose(notsetfraction, 0.2, rtol=1e-4, atol=0.0)
+
+
+def write_emabs_file_with_no_late_flux(modelfolder: Path, filename: str) -> None:
+    """Write a copy of an emission or absorption file of the 3D model, as a job that stops after timestep 21 gives it.
+
+    The file has zeros after timestep 21. It has less flux in the timesteps 18 to 21, because some packets arrive in
+    these timesteps and escape after the end of the job.
+    """
+    ntimesteps = len(at.get_timestep_times(modelpath_classic_3d))
+    dfemabs = atspectra.read_emission_absorption_file(
+        at.firstexisting(filename, folder=modelpath_classic_3d, tryzipped=True).absolute()
+    )
+    # the timestep varies fastest in the rows
+    rowtimestep = pl.Series(np.tile(np.arange(ntimesteps), dfemabs.height // ntimesteps))
+    fluxfraction = pl.when(rowtimestep > 21).then(0.0).when(rowtimestep >= 18).then(0.6).otherwise(1.0)
+    dfemabs.with_columns((pl.all() * fluxfraction).name.keep()).write_csv(
+        modelfolder / filename, separator=" ", include_header=False
+    )
+
+
+def test_emission_files_of_an_earlier_job_stop_the_contributions(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A selected timestep after the last flux of emission.out gives an error, if spec.out has flux in that timestep.
+
+    sn3d writes spec.out at each timestep, and only a job that reaches timestep_finish writes the emission files. After
+    an increase of timestep_finish, the emission files thus come from an earlier job, with rows of zeros after its
+    last timestep. The series then held 39 percent of the flux of spec.out, with no message.
+
+    An earlier time range gives a warning and no series NOT SET. The spectrum minus the series holds the packets that
+    the old file does not have, and the log said that these packets have no last emission type.
+    """
+    for filename in ("input.txt", "timesteps.out", "compositiondata.txt", "spec.out"):
+        (tmp_path / filename).symlink_to(modelpath_classic_3d / filename)
+    for filename in ("emission.out", "absorption.out"):
+        write_emabs_file_with_no_late_flux(tmp_path, filename)
+
+    with pytest.raises(
+        ValueError, match=r"absorption\.out after timestep 21, and spec\.out has flux up to timestep 27"
+    ):
+        at.spectra.get_flux_contributions(tmp_path, 20, 24)
+
+    contributions, _, _ = at.spectra.get_flux_contributions(tmp_path, 15, 20)
+    assert "earlier job" in capsys.readouterr().err
+    assert "NOT SET" not in {contribution.linelabel for contribution in contributions}
+
+
+def test_absorption_file_with_no_late_flux_is_complete_if_emission_file_has_flux(tmp_path: Path) -> None:
+    """A plot of the absorption alone needs no line absorption in the late timesteps of a complete model.
+
+    sn3d writes emission.out and absorption.out together, thus the flux of emission.out shows that the job reached the
+    late timesteps. The check of the last timestep with flux read only the files of the plot, and it gave an error.
+    """
+    for filename in ("input.txt", "timesteps.out", "compositiondata.txt", "spec.out", "emission.out.zst"):
+        (tmp_path / filename).symlink_to(modelpath_classic_3d / filename)
+    write_emabs_file_with_no_late_flux(tmp_path, "absorption.out")
+
+    contributions, _, _ = at.spectra.get_flux_contributions(tmp_path, 20, 24, getemission=False)
+    assert sum(contribution.fluxcontrib for contribution in contributions) > 0.0
+
+
 def test_emission_contributions_keep_free_free_when_the_first_element_has_no_ion(tmp_path: Path) -> None:
     """The free-free series must not depend on the ions of the first element of compositiondata.txt.
 
@@ -1443,6 +1527,27 @@ def test_spectra_get_flux_contributions_wavelength_window() -> None:
         assert np.allclose(
             contrib.array_flambda_absorption, full.array_flambda_absorption[nu_select], rtol=1e-12, atol=0.0
         )
+
+
+def test_flux_contributions_filter_the_bins_beyond_the_wavelength_window() -> None:
+    """The filter takes the full frequency grid before the cut to the window, as the filter of scan_spectra does.
+
+    The filter took the bins of the window alone. Thus the series differed from the spectrum near each end of the
+    window, by 47 percent for a moving average of 5 bins.
+    """
+    from artistools.misc import moving_average_filter
+
+    filterfunc = functools.partial(moving_average_filter, n=5)
+    _, flambda_total_window, arraylambda_window = at.spectra.get_flux_contributions(
+        modelpath_classic_3d, 20, 24, filterfunc=filterfunc, lambda_min=4000.0, lambda_max=6000.0
+    )
+    _, flambda_total_full, arraylambda_full = at.spectra.get_flux_contributions(
+        modelpath_classic_3d, 20, 24, filterfunc=filterfunc
+    )
+
+    nu_select = np.isin(arraylambda_full, arraylambda_window)
+    assert np.count_nonzero(nu_select) == len(arraylambda_window) < len(arraylambda_full)
+    assert np.allclose(flambda_total_window, flambda_total_full[nu_select], rtol=1e-12, atol=0.0)
 
 
 def test_spectra_get_flux_contributions_from_packets(benchmark: BenchmarkFixture) -> None:
@@ -3674,6 +3779,26 @@ def test_fixedionlist_warning_names_only_the_items_that_the_plot_shows(capsys: p
         assert ("Did not find" in capsys.readouterr().err) is haswarning
 
 
+def test_fixedionlist_draws_a_repeated_item_once() -> None:
+    """A name that --fixedionlist repeats keeps its first place, and the plot draws its series once.
+
+    The plot drew the series two times, thus the stack of the series was 1.6 times the total on the 3D test model.
+    """
+    arraylambda = np.array([4000.0, 5000.0])
+    contributions = [
+        atspectra.FluxContributionTuple(fluxcontrib, label, np.full(2, fluxcontrib), np.zeros(2))
+        for fluxcontrib, label in ((3.0, "Fe II"), (2.0, "Co II"), (1.0, "Ni II"))
+    ]
+    kept = plotspectra.sort_and_reduce_flux_contribution_list(
+        contributions, 3, arraylambda, fixedionlist=["Co II", "Fe II", "Co II"]
+    )
+
+    assert [row.linelabel for row in kept] == ["Co II", "Fe II", "Other"]
+    stackedflux = sum(np.trapezoid(row.array_flambda_emission, x=arraylambda) for row in kept)
+    totalflux = sum(np.trapezoid(row.array_flambda_emission, x=arraylambda) for row in contributions)
+    assert np.isclose(stackedflux, totalflux, rtol=1e-12, atol=0.0)
+
+
 def test_absorption_plot_keeps_a_linear_axis() -> None:
     """An absorption plot must keep a linear y axis with -yscale auto, because its absorption part is negative.
 
@@ -4146,6 +4271,63 @@ def test_virtual_average_keeps_observer_index_and_fractional_flux(tmp_path: Path
     actual = np.loadtxt(folders[0] / "vspecpol_averaged-2.out")
     expected = np.array([[0.0, 1.06291, 2.0], [10.0, 100.5, 200.0], [20.0, 300.0, 400.0]])
     np.testing.assert_allclose(actual, expected, rtol=1e-12, atol=0.0)
+
+
+def write_vspecpol_rank_files(modelfolder: Path, ranktexts: list[str]) -> None:
+    """Write input.txt with the count of MPI ranks, and the vspecpol file of each rank."""
+    modelfolder.mkdir()
+    # get_nprocs reads the rank count from line 22 of input.txt
+    (modelfolder / "input.txt").write_text("\n".join(["0"] * 21 + [str(len(ranktexts))]) + "\n", encoding="utf-8")
+    for mpirank, ranktext in enumerate(ranktexts):
+        (modelfolder / f"vspecpol_{mpirank:04d}.out").write_text(ranktext, encoding="utf-8")
+
+
+def test_virtual_average_sums_the_rank_files_of_each_model(tmp_path: Path) -> None:
+    """--averagevspecpolfiles sums the rank files of a model with no totals, or with totals that are older.
+
+    The average read the totals as they were. Thus a first model with rank files only gave no file and no message, and
+    an older total gave the flux before a continued run. --makevspecpol summed the rank files of the first model alone.
+    It skips a reference spectrum, which has no rank files.
+    """
+    # one observer: the I, Q, and U spectra of two times
+    header = "0 1.5 2.5 1.5 2.5 1.5 2.5\n"
+    folders = [tmp_path / name for name in ("first", "second", "third", "fourth")]
+    for folder, flux in zip(folders, (1.0, 3.0, 1.0, 1.0), strict=True):
+        write_vspecpol_rank_files(folder, [f"{header}1000 {flux} {flux} 0 0 0 0\n2000 {flux} {flux} 0 0 0 0\n"])
+    oldtotal = folders[1] / "vspecpol_total-0.out"
+    oldtotal.write_text(f"{header}1000 9 9 0 0 0 0\n2000 9 9 0 0 0 0\n", encoding="utf-8")
+    os.utime(oldtotal, (1e9, 1e9))
+    referencefile = tmp_path / "reference.txt"
+    referencefile.write_text("3000 1.0\n4000 2.0\n", encoding="utf-8")
+
+    with mock.patch.object(atspectra, "get_vpkt_config", return_value={"nobsdirections": 1, "nspectraperobs": 1}):
+        atspectra.make_averaged_vspecfiles(folders[:2])
+        at.spectra.plot(argsraw=[], specpath=[folders[2], referencefile, folders[3]], makevspecpol=True)
+
+    averaged = np.loadtxt(folders[0] / "vspecpol_averaged-0.out")
+    np.testing.assert_allclose(averaged[1:, 1:3], 2.0, rtol=1e-12, atol=0.0)
+    assert all((folder / "vspecpol_total-0.out").is_file() for folder in folders[2:])
+    with pytest.raises(ValueError, match="no remote model"):
+        atspectra.make_averaged_vspecfiles([Path("host:/models/first"), Path("host:/models/second")])
+
+
+@pytest.mark.parametrize("firstranktimes", ["1 2", "1.5 2"])
+def test_virtual_sum_keeps_the_flux_of_a_column_with_integers_only(tmp_path: Path, firstranktimes: str) -> None:
+    """A column of the first rank file with integers only, e.g. the time 2 with no flux, gets the type Float64.
+
+    polars gave such a column an integer type. If each column had integers only, the sum stopped with a cast error.
+    Otherwise the sum cut the flux of the later ranks in that column to an integer.
+    """
+    header = f"0 {firstranktimes} {firstranktimes} {firstranktimes}\n"
+    fluxrows = "1000 0.5 0.75 0.1 0.1 0.2 0.3\n2000 0.25 0.5 0.1 0.1 0.2 0.3\n"
+    write_vspecpol_rank_files(tmp_path / "model", [f"{header}1000 0 0 0 0 0 0\n2000 0 0 0 0 0 0\n", header + fluxrows])
+
+    with mock.patch.object(atspectra, "get_vpkt_config", return_value={"nobsdirections": 1, "nspectraperobs": 1}):
+        atspectra.make_virtual_spectra_summed_file(tmp_path / "model")
+
+    total = np.loadtxt(tmp_path / "model" / "vspecpol_total-0.out")
+    expected = np.loadtxt([header, *fluxrows.splitlines()])
+    np.testing.assert_allclose(total, expected, rtol=1e-12, atol=0.0)
 
 
 @pytest.mark.parametrize(
