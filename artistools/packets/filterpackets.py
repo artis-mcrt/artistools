@@ -87,7 +87,7 @@ def filter_packets_file(packetsfile: Path, modelfolder: Path, fout: t.IO[bytes] 
 
     With fout, the function also writes the comment lines and the lines of the escaped r-packets to fout as zstd.
     ARTIS ends each line with a line end. Thus the function raises a ValueError for a last line with no line end, and
-    for a packet line with fewer values than the header. Such a file is not complete.
+    for a packet line with more or fewer values than the header. Such a file is not complete.
     """
     try:
         columns = get_packets_text_columns(packetsfile, modelfolder)
@@ -99,21 +99,18 @@ def filter_packets_file(packetsfile: Path, modelfolder: Path, fout: t.IO[bytes] 
         raise_cut_packets_file(packetsfile)
     type_id_index = columns.index("type_id")
     escape_type_id_index = columns.index("escape_type_id")
-    # a packet line has more than 30 columns, thus the split stops after the two columns that the filter reads
-    maxsplit = max(type_id_index, escape_type_id_index) + 1
     keptlines: list[str] = []
     packets_in = packets_kept = chars_in = chars_kept = 0
-    line = lastpacketline = ""
+    line = ""
     with zopen(packetsfile, mode="rt", encoding="utf-8") as fpackets:
         for line in fpackets:
-            linesplit = line.split(maxsplit=maxsplit)
+            linesplit = line.split()
             if not linesplit or linesplit[0].startswith("#"):
                 if fout is not None:
                     keptlines.append(line.removesuffix("\n"))
                 continue
-            if len(linesplit) <= maxsplit:
+            if len(linesplit) != len(columns):
                 raise_cut_packets_file(packetsfile)
-            lastpacketline = line
             packets_in += 1
             chars_in += len(line)
             if (linesplit[type_id_index], linesplit[escape_type_id_index]) == ESCAPED_RPKT_TYPES:
@@ -127,9 +124,7 @@ def filter_packets_file(packetsfile: Path, modelfolder: Path, fout: t.IO[bytes] 
 
     # after the loop, line holds the last line of the file. A cut inside the last value keeps each value of the line,
     # thus only the missing line end shows the cut
-    lastlinehasnoend = bool(line) and not line.endswith("\n")
-    lastpackethasfewervalues = bool(lastpacketline) and len(lastpacketline.split()) < len(columns)
-    if lastlinehasnoend or lastpackethasfewervalues:
+    if not line.endswith("\n"):
         raise_cut_packets_file(packetsfile)
 
     if fout is not None and keptlines:
@@ -141,8 +136,9 @@ def filter_packets_file(packetsfile: Path, modelfolder: Path, fout: t.IO[bytes] 
 def raise_cut_packets_file(packetsfile: Path) -> t.NoReturn:
     """Raise the ValueError of a packets file that is not complete."""
     msg = (
-        f"The file {packetsfile} has a line with fewer values than the header, or its last line has no line end."
-        " Possibly ARTIS still writes the file, or a program still copies it, or the end of the file is missing"
+        f"The file {packetsfile} has a line whose number of values differs from the header, or its last line has no"
+        " line end. Possibly ARTIS still writes the file, or a program still copies it, or a part of the file is"
+        " missing"
     )
     raise ValueError(msg)
 
@@ -174,36 +170,67 @@ def get_written_packet_count(modelfolder: Path, rank: int) -> int | None:
     return rankcount + (1 if rank < extrapackets else 0)
 
 
+def count_packets_or_warn(packetsfile: Path, modelfolder: Path) -> PacketCounts | None:
+    """Return the counts of a packets file, or give a warning and return None for a file that is not complete."""
+    try:
+        return filter_packets_file(packetsfile, modelfolder)
+    except (OSError, EOFError, UnicodeDecodeError, *get_decompress_errors()) as exc:
+        print_warning(f"The file {packetsfile} is unreadable ({exc})")
+    except ValueError as exc:
+        print_warning(str(exc))
+    return None
+
+
+def copies_hold_more_packets(packetsfile: Path, modelfolder: Path, packets_in: int) -> bool:
+    """Return True if a copy of a packets file holds more packets than the file, or if a copy is not complete.
+
+    The filter removes each copy, e.g. a .gz file. A cut at a line end gives a file that seems complete, and only the
+    copy then shows the cut. A copy that is not complete can also hold a packet that the file does not hold.
+    """
+    for filecopy in get_file_copies(packetsfile):
+        if filecopy == packetsfile or not filecopy.is_file():
+            continue
+        copycounts = count_packets_or_warn(filecopy, modelfolder)
+        if copycounts is None:
+            return True
+        if copycounts.packets_in > packets_in:
+            print_warning(
+                f"The file {packetsfile} holds {packets_in} packets, but its copy {filecopy} holds"
+                f" {copycounts.packets_in} packets"
+            )
+            return True
+    return False
+
+
 def count_packets_of_model(modelfolder: Path, packetsfiles: dict[int, Path]) -> dict[int, PacketCounts] | None:
     """Return the counts of each packets file, or None if a file that the filter changes is not complete.
 
     A file with fewer packets than get_written_packet_count is not complete. A file that holds only escaped r-packets
     can have fewer packets, e.g. a file that the filter changed before. The filter does not change such a file, thus
-    the count does not apply to it. A cut file can have a complete copy, e.g. a .gz file, and a batch cache can hold
-    its packets. The filter removes these, thus a model with a file that is not complete gets no change.
+    the count and the copies do not apply to it. A cut file can have a complete copy, e.g. a .gz file, and a batch
+    cache can hold its packets. The filter removes these, thus a model with a file that is not complete gets no
+    change.
     """
     countsofrank: dict[int, PacketCounts] = {}
     hascutfile = False
     for rank, packetsfile in packetsfiles.items():
-        try:
-            counts = filter_packets_file(packetsfile, modelfolder)
-        except (OSError, EOFError, UnicodeDecodeError, *get_decompress_errors()) as exc:
-            print_warning(f"The file {packetsfile} is unreadable ({exc})")
+        counts = count_packets_or_warn(packetsfile, modelfolder)
+        if counts is None:
             hascutfile = True
             continue
-        except ValueError as exc:
-            print_warning(str(exc))
-            hascutfile = True
+        countsofrank[rank] = counts
+        if counts.packets_kept == counts.packets_in:
             continue
         writtencount = get_written_packet_count(modelfolder, rank)
-        if writtencount is not None and counts.packets_kept < counts.packets_in < writtencount:
+        if writtencount is not None and counts.packets_in < writtencount:
             print_warning(
                 f"The file {packetsfile} holds {counts.packets_in} packets, but artisoptions.h gives {writtencount}"
                 f" packets for rank {rank}. Possibly ARTIS still writes the file, or a program still copies it, or"
                 " the end of the file is missing, or artisoptions.h is not the file of this model"
             )
             hascutfile = True
-        countsofrank[rank] = counts
+        elif copies_hold_more_packets(packetsfile, modelfolder, counts.packets_in):
+            hascutfile = True
     if hascutfile:
         print_warning(
             f"The filter changes no file of {modelfolder}, because a packets file is not complete. A cut file can have"
@@ -361,7 +388,7 @@ def filter_packets_of_models(modelfolders: "Sequence[Path]", dry_run: bool, forc
     if skippedmodels:
         exit_with_error(
             f"The filter changed no file of {', '.join(str(folder) for folder in skippedmodels)}",
-            "Replace each packets file that is not complete, then run the command again",
+            "Replace or delete each packets file that is not complete, then run the command again",
         )
 
 

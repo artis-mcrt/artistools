@@ -1594,6 +1594,8 @@ def get_packet_types(packetsfile: Path, modelpath: Path) -> pl.DataFrame:
 
 
 def test_filterpackets_keeps_only_the_escaped_rpkts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import gzip
+
     modelpath = make_filterpackets_model(tmp_path)
     packetsfolder = modelpath / "packets"
     # a small frame size makes several zstd frames in each output file
@@ -1603,7 +1605,8 @@ def test_filterpackets_keeps_only_the_escaped_rpkts(tmp_path: Path, monkeypatch:
     # the zstd file that replaces the uncompressed file must keep its mode
     (packetsfolder / "packets00_0001.out").chmod(0o640)
     # a stale copy of a rank still holds the removed packets
-    (packetsfolder / "packets00_0001.out.gz").write_bytes(b"")
+    with gzip.open(packetsfolder / "packets00_0001.out.gz", mode="wb") as fgzip:
+        fgzip.write((packetsfolder / "packets00_0001.out").read_bytes())
     escaped_rpkt = (pl.col("type_id") == at.packets.core.type_ids["TYPE_ESCAPE"]) & (
         pl.col("escape_type_id") == at.packets.core.type_ids["TYPE_RPKT"]
     )
@@ -1666,15 +1669,28 @@ def copy_artisoptions(modelpath: Path) -> None:
     )
 
 
-@pytest.mark.parametrize("cut", ["inside_last_value", "at_line_end", "after_header", "compressed"])
+@pytest.mark.parametrize(
+    "cut",
+    [
+        "inside_last_value",
+        "at_line_end",
+        "shorter_than_copy",
+        "short_line",
+        "joined_lines",
+        "after_header",
+        "compressed",
+    ],
+)
 def test_filterpackets_changes_no_file_of_a_model_with_a_cut_file(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], cut: str
 ) -> None:
     """A cut packets file can have a complete copy of its rank, and the filter removes such copies and the caches.
 
     A cut inside the last value keeps each value of the last line, but not the line end. A cut at a line end keeps
-    fewer packets than MPKTS of artisoptions.h. A cut after the header line gave an AssertionError with no text, and a
-    cut .zst file gave an EOFError. The exit status tells a script that the filter skipped the model.
+    fewer packets than MPKTS of artisoptions.h, or fewer packets than the copy if the number is not known. A damaged
+    line in the middle of the file has a different number of values. A cut after the header line gave an
+    AssertionError with no text, and a cut .zst file gave an EOFError. The exit status tells a script that the filter
+    skipped the model.
     """
     import gzip
 
@@ -1689,8 +1705,14 @@ def test_filterpackets_changes_no_file_of_a_model_with_a_cut_file(
     elif cut == "compressed":
         zstdfile = packetsfolder / "packets00_0000.out.zst"
         zstdfile.write_bytes(zstdfile.read_bytes()[:-1000])
+    elif cut in {"short_line", "joined_lines"}:
+        lines = completetext.splitlines(keepends=True)
+        # the line keeps the columns that the filter reads
+        lines[500] = b" ".join(lines[500].split()[:-1]) + (b"\n" if cut == "short_line" else b" ")
+        packetsfile.write_bytes(b"".join(lines))
     else:
-        copy_artisoptions(modelpath)
+        if cut == "at_line_end":
+            copy_artisoptions(modelpath)
         packetsfile.write_bytes(b"".join(completetext.splitlines(keepends=True)[:-100]))
     with gzip.open(packetsfolder / "packets00_0001.out.gz", mode="wb") as fgzip:
         fgzip.write(completetext)

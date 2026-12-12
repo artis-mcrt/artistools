@@ -860,6 +860,12 @@ def test_plotlogfiles_takes_the_ranks_of_a_timestep_from_one_job(
 
     assert read_model_time_taken(tmp_path)["update_packets"] == {5: {0: 100.0, 1: 101.0}}
 
+    # a later job with more ranks gave its time to rank 2 alone
+    (tmp_path / "job11").mkdir()
+    for rank in range(3):
+        (tmp_path / "job11" / f"output_{rank}-0.txt").write_text(get_logtext(rank, 300 + rank), encoding="utf-8")
+    assert read_model_time_taken(tmp_path)["update_packets"] == {5: {0: 300.0, 1: 301.0, 2: 302.0}}
+
 
 def test_read_time_taken_keeps_the_times_before_a_cut(capsys: pytest.CaptureFixture[str]) -> None:
     """One cut log in the archive raised an EOFError, and plotlogfiles then gave no plot of the other logs."""

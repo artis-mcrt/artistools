@@ -21,6 +21,7 @@ from artistools.misc import addarg_output
 from artistools.misc import addarg_show
 from artistools.misc import exit_with_error
 from artistools.misc import format_frame_path
+from artistools.misc import format_range_list
 from artistools.misc import get_model_folder
 from artistools.misc import get_model_logname
 from artistools.misc import get_model_name
@@ -54,24 +55,53 @@ def get_time_taken_table(dfdrawnlines: Sequence[pl.DataFrame]) -> pl.DataFrame:
     )
 
 
+def select_job_of_each_timestep(
+    timesofjobs: Sequence[dict[str, dict[int, dict[int, float]]]],
+) -> dict[str, dict[int, dict[int, float]]]:
+    """Return the times of one job for each timestep, from the result of read_time_taken for each job.
+
+    A restart repeats a timestep of the job before it, and it can have a different number of ranks. The times of two
+    jobs in one figure would show a difference between the ranks that no job had. A job that stopped early gives the
+    timestep only for a part of its ranks. Thus the function selects the job with the most times, or the first of them.
+    """
+    timecounts: dict[int, dict[int, int]] = {}
+    for jobindex, timesofstage in enumerate(timesofjobs):
+        for timesofrank_of_timestep in timesofstage.values():
+            for timestep, timesofrank in timesofrank_of_timestep.items():
+                countofjob = timecounts.setdefault(timestep, {})
+                countofjob[jobindex] = countofjob.get(jobindex, 0) + len(timesofrank)
+    if repeatedtimesteps := sorted(timestep for timestep, countofjob in timecounts.items() if len(countofjob) > 1):
+        print(
+            f"More than one job has the timesteps {format_range_list(repeatedtimesteps)}. Each plot shows the job with"
+            " the most times, or the first of them"
+        )
+
+    timetaken: dict[str, dict[int, dict[int, float]]] = {}
+    for timestep, countofjob in timecounts.items():
+        # max gives the first job of those with the same count
+        selectedjob = max(countofjob, key=countofjob.__getitem__)
+        for stage, timesofrank_of_timestep in timesofjobs[selectedjob].items():
+            if timestep in timesofrank_of_timestep:
+                timetaken.setdefault(stage, {})[timestep] = timesofrank_of_timestep[timestep]
+    return timetaken
+
+
 def read_model_time_taken(modelfolder: Path) -> dict[str, dict[int, dict[int, float]]]:
     """Return the times of the stages of each rank, as read_time_taken does, from the logs and the log archive.
 
     After the last timestep, tar_rm_logs.sh of ARTIS puts the logs into logfiles.tar.zst and keeps only the log of
-    rank 0 in each job folder. A restart repeats a timestep of the job before it, and read_time_taken keeps the first
-    time of a rank. Thus the logs come in the order of the jobs, and the ranks of a timestep then show one job.
+    rank 0 in each job folder.
     """
     logfiles, archivedlogs = get_logs_with_archive(modelfolder, None)
-    if not archivedlogs:
-        return read_time_taken(logfiles)
     logsoffolder: dict[Path, list[Path | tuple[str, bytes]]] = {}
     for logfile in logfiles:
         logsoffolder.setdefault(logfile.parent, []).append(logfile)
-    for logname, logbytes in read_archived_logs(modelfolder / LOG_ARCHIVE_NAME, archivedlogs):
-        logsoffolder.setdefault(get_archived_log_folder(modelfolder, logname), []).append((logname, logbytes))
+    if archivedlogs:
+        for logname, logbytes in read_archived_logs(modelfolder / LOG_ARCHIVE_NAME, archivedlogs):
+            logsoffolder.setdefault(get_archived_log_folder(modelfolder, logname), []).append((logname, logbytes))
     # the model folder comes last, as in find_logs
     folders = sorted(logsoffolder, key=lambda folder: (folder == modelfolder, natural_sort_key(folder)))
-    return read_time_taken(log for folder in folders for log in logsoffolder[folder])
+    return select_job_of_each_timestep([read_time_taken(logsoffolder[folder]) for folder in folders])
 
 
 def make_plot(
