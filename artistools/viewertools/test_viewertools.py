@@ -1370,6 +1370,8 @@ def test_series_order_keeps_the_residual_series() -> None:
         ("lightcurve", ["--plotviewingangle", "0", "1", "--plotcmf"]),
         # the two rates of fission read one column, and each one gives a curve if the column exists
         ("lightcurve", ["--deposition", "gamma", "fission", "--emission", "gamma", "fission"]),
+        # the model has no nuclides.out, thus the command draws no curve of a nuclide
+        ("lightcurve", ["--topnucs", "2", "--plotcmf"]),
     ],
 )
 def test_drawn_series_counts_agree_with_the_plot(
@@ -1444,6 +1446,9 @@ def test_pointer_readout_gives_the_power_of_ten_one_time() -> None:
     # a reference spectrum has a label, and the legend of an emission plot names the first line
     axis.plot([1.0, 3.0], [1e-10, 1e-10], label="reference")
     assert viewerwindow.get_line_readouts(axis, 2.0, "Spectrum") == ["2e-10 Spectrum", "1e-10 reference"]
+    # with --hidenetspectrum, the reference spectrum can be the first line of the frame
+    axis.get_lines()[0].remove()
+    assert viewerwindow.get_line_readouts(axis, 2.0, "") == ["1e-10 reference"]
 
 
 def test_viewer_queue_draws_the_waiting_values_after_an_error_of_the_controls() -> None:

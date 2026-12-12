@@ -1096,15 +1096,15 @@ def get_line_readouts(axis: "mplax.Axes", x: float, firstlinelabel: str | None =
     """Return the value at x of each labelled line of the axes, as "value label".
 
     A line with a label that starts with "_" is not a series of the legend. firstlinelabel names the first line of the
-    axes if the legend takes its name from a different source, and "" gives no value for it. With None, the first line
-    takes the label of the y axis if no line has a label. A subplot of one variable gives no label to its line.
+    axes if the legend takes its name from a different source. With None, the first line takes the label of the y axis
+    if no line has a label. A subplot of one variable gives no label to its line. With "", each line keeps its label.
     """
     # the line of an axhline has its x values in the coordinates of the axes, and it is no series
     lines = [line for line in axis.get_lines() if line.get_transform().contains_branch_seperately(axis.transData)[0]]
     labels = ["" if (label := str(line.get_label())).startswith("_") else label for line in lines]
-    if lines and firstlinelabel is not None:
+    if lines and firstlinelabel:
         labels[0] = firstlinelabel
-    elif lines and not any(labels):
+    elif lines and firstlinelabel is None and not any(labels):
         formatter = axis.yaxis.get_major_formatter()
         # the value already holds the power of ten that the formatter writes in the label
         labels[0] = (

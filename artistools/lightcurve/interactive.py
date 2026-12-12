@@ -11,7 +11,9 @@ from types import MappingProxyType
 
 import matplotlib.figure as mplfig
 import numpy as np
+import polars as pl
 
+from artistools.atomic import scan_nuclides
 from artistools.lightcurve.core import find_bol_reflightcurve_file
 from artistools.lightcurve.core import path_is_reference_lightcurve
 from artistools.lightcurve.plotlightcurve import addargs
@@ -307,7 +309,15 @@ def get_drawn_series_counts(values: "ControlValues") -> list[int]:
         for particle in getattr(values, dest)
         for column in get_energy_rate_column_names(dest, particle)
     ]
-    lightcurvecount = max(1, len(values.directionbins)) * (1 + values.topnucs) * (2 if values.plotcmf else 1)
+    lightcurvecount = max(1, len(values.directionbins)) * (2 if values.plotcmf else 1)
+
+    def get_nuclide_count(path: str) -> int:
+        """Return the count of the nuclides of --topnucs. plotlightcurves draws none without nuclides.out."""
+        if not values.topnucs:
+            return 0
+        with contextlib.suppress(FileNotFoundError):
+            return min(values.topnucs, scan_nuclides(get_model_folder(path)).select(pl.len()).collect().item())
+        return 0
 
     def get_rate_count(path: str) -> int:
         """Return the count of the energy rates that deposition.out of the model gives."""
@@ -317,7 +327,9 @@ def get_drawn_series_counts(values: "ControlValues") -> list[int]:
         return sum(column in modelcolumns for column in ratecolumns)
 
     return [
-        1 if path_is_reference_lightcurve(path) else lightcurvecount + get_rate_count(path)
+        1
+        if path_is_reference_lightcurve(path)
+        else lightcurvecount * (1 + get_nuclide_count(path)) + get_rate_count(path)
         for path in values.lightcurves
     ]
 
