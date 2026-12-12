@@ -75,9 +75,9 @@ def get_cache_folders(modelfolder: Path) -> list[Path]:
     """Return the model folder and its subfolders, e.g. packets and the job folders, where the readers put caches.
 
     The reader of abundances.txt takes the file that sn3d reads, which can be in artis/data/. The reader puts the
-    cache beside that file. A subfolder with an input.txt holds a different model, e.g. a copy in lowres_test/, thus
-    the result does not include it. The result always includes a data/ folder, because sn3d reads the input files of
-    the model there.
+    cache beside that file. A subfolder with an input.toml or an input.txt holds a different model, e.g. a copy in
+    lowres_test/, thus the result does not include it. The result always includes a data/ folder, because sn3d reads
+    the input files of the model there.
     """
     subfolders = [child for child in modelfolder.iterdir() if child.is_dir() and not folder_is_artis_model(child)]
     sn3dfolders = [modelfolder / folder for folder in SN3D_INPUT_FOLDERS[1:] if (modelfolder / folder).is_dir()]
@@ -261,10 +261,10 @@ def get_only_copies(modelfolder: Path, caches: Sequence[Path]) -> dict[Path, str
     """Return each cache that is the only copy of its data, with the reason.
 
     The text files of such a cache are absent, or they are older than the text of the cache. A cache that polars
-    cannot read holds no data. If artistools cannot identify the text files of a cache, e.g. because input.txt is
-    absent, the cache is also an only copy. A user can have the permission to delete a cache that the user cannot
-    read, e.g. in a shared model folder. Such a cache is also an only copy, because artistools cannot examine it. The
-    deletion must not lose data.
+    cannot read holds no data. If artistools cannot identify the text files of a cache, e.g. because input.toml and
+    input.txt are absent, the cache is also an only copy. A user can have the permission to delete a cache that the
+    user cannot read, e.g. in a shared model folder. Such a cache is also an only copy, because artistools cannot
+    examine it. The deletion must not lose data.
     """
     folderlistings: dict[Path, dict[str, os.DirEntry[str]]] = {}
     rankfilestats: dict[Path, dict[int, RankFileStat]] = {}
@@ -289,7 +289,7 @@ def get_only_copies(modelfolder: Path, caches: Sequence[Path]) -> dict[Path, str
                 modelfolder, cachepath, folderlistings, rankfilestats
             )
         except (OSError, ValueError, EOFError, IndexError, pl.exceptions.PolarsError) as exc:
-            # e.g. an input.txt with too few lines, or an empty model.txt
+            # e.g. an input.toml with an absent key, an input.txt with too few lines, or an empty model.txt
             onlycopies[cachepath] = f"artistools cannot identify its text files. {type(exc).__name__}: {exc}"
             continue
         if missingranks:

@@ -41,7 +41,7 @@ To enable tab completion, run `artistools completions`. The command detects your
 
 ## Get started
 
-These steps use a model folder `mymodel`, which holds `input.txt` and the output files of ARTIS:
+These steps use a model folder `mymodel`, which holds `input.toml` and the output files of ARTIS:
 
 1. `artistools describe mymodel` gives a summary of the model:
    - the cells;
@@ -201,7 +201,7 @@ Some of these functions had an older name, e.g. `get_modeldata` in place of `sca
 | --- | --- |
 | `at.scan_modeldata` | Read `model.txt`. Return the cells as a LazyFrame, and the model parameters as a dictionary. |
 | `at.add_derived_cols_to_modeldata` | Add columns that follow from the model file, e.g. the volume and the mass of each cell. |
-| `at.get_inputparams` | Return the parameters of `input.txt`. |
+| `at.get_inputparams` | Return the parameters of `input.toml` or `input.txt`. |
 | `at.get_model_name` | Return the name of the model that holds a path. |
 | `at.get_nprocs` | Return the number of MPI processes of the model. |
 | `at.get_timestep_times` | Return the time in days of each timestep (`loc` is `"start"`, `"mid"`, `"end"`, or `"delta"`). |

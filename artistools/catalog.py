@@ -1,9 +1,9 @@
 """Make a table of the ARTIS models below a folder, with one row for each model.
 
 The table gives the cells, the time steps, the main physics options, the ARTIS version, and the peak of the
-bolometric light curve of each model. The command reads model.txt, timesteps.out or input.txt, artisoptions.h, the
-start of the first log of each job folder, and light_curve.out. It reads no packets, estimators, or spectra, thus a
-folder of many models takes a short time.
+bolometric light curve of each model. The command reads model.txt, timesteps.out or the input parameters,
+artisoptions.h, the start of the first log of each job folder, and light_curve.out. It reads no packets, estimators,
+or spectra, thus a folder of many models takes a short time.
 """
 
 import argparse
@@ -55,11 +55,14 @@ CATALOGSCHEMA: t.Final = pl.Schema({
 
 METHODLINES: t.Final = (
     "the method of each column:",
-    "  modelfolder: the path of the model folder relative to the given folder. A model folder holds input.txt",
+    (
+        "  modelfolder: the path of the model folder relative to the given folder. A model folder holds input.toml or"
+        " input.txt"
+    ),
     "  cells_with_matter: the cells of model.txt with a density above zero",
     (
-        "  timesteps, tstart_days, tend_days: timesteps.out, or the logarithmic time steps of input.txt with no such"
-        " file. The run can stop before the last time step"
+        "  timesteps, tstart_days, tend_days: timesteps.out, or the logarithmic time steps of the input parameters with"
+        " no such file. The run can stop before the last time step"
     ),
     (
         "  nlte: false if ION_NLEVELS_EXCITED_NLTE (LEVEL_IS_NLTE before June 2025) of artisoptions.h always returns 0"
@@ -217,7 +220,7 @@ def get_catalog(folder: Path) -> pl.DataFrame:
     """Return a table with one row for each model folder at or below a folder."""
     modelfolders = find_model_folders(folder)
     if not modelfolders:
-        exit_with_error(f"{folder} holds no model folder", "A model folder holds input.txt")
+        exit_with_error(f"{folder} holds no model folder", "A model folder holds input.toml or input.txt")
     print_detail(f"{len(modelfolders)} model folders below {folder.resolve()}")
     return pl.DataFrame([get_catalog_row(modelfolder, folder) for modelfolder in modelfolders], schema=CATALOGSCHEMA)
 

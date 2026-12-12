@@ -782,7 +782,7 @@ def take_back_swallowed_folder(
     the user wrote them.
 
     A different file or folder stays with the option, because an option such as --reflightcurves reads files. Such a
-    value can be a reference spectrum or a model folder with no input.txt, thus the user gets a warning.
+    value can be a reference spectrum or a folder with no input.toml and no input.txt, thus the user gets a warning.
     """
     given = getattr(namespace, pathaction.dest, None)
     # only the default object counts as no value, as in KeepGivenPaths

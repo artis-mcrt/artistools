@@ -3744,7 +3744,7 @@ def require_artis_folder(modelpath: Path, lastitems: Sequence[str] = ()) -> None
         f"Name one of these subfolders after the variables: {', '.join(nearby)}"
         if nearby
         else (
-            "An ARTIS model folder holds input.txt. Name one after the variables, e.g."
+            "An ARTIS model folder holds input.toml or input.txt. Name one after the variables, e.g."
             " `artistools plotestimators Te mymodel`"
         )
     )

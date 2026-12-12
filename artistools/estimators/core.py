@@ -522,8 +522,8 @@ def get_estimator_cache_only_copy_state(
     No conversion can make the cache again in each of the two cases. A conversion reads the estimator file of all
     ranks, or the files of the ranks of the cache. The name of a batch cache gives its ranks, e.g.
     estimbatch00_0000_0099.out.parquet. The metadata of the cache of all the estimators names its ranks. An earlier
-    run can have more ranks than input.txt gives now. Thus the ranks of the model apply only to a cache with no such
-    metadata.
+    run can have more ranks than input.toml or input.txt gives now. Thus the ranks of the model apply only to a cache
+    with no such metadata.
 
     get_estimator_textsource gives the text that the reader takes. A file of all ranks that is older than a file of a
     rank is not that text. An absent file of a rank then counts. The reader also keeps the cache of all the estimators

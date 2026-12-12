@@ -1044,13 +1044,13 @@ def read_artis_lightcurve(
 def get_valid_range_days(modelpath: Path) -> tuple[float | None, float | None]:
     """Print the valid range of the arrival times of a model, and return it in days.
 
-    A start and an end of None show that no time is valid, see get_escaped_arrivalrange. If input.txt or model.txt
-    is missing, the function returns -inf and inf, thus the range holds each time.
+    A start and an end of None show that no time is valid, see get_escaped_arrivalrange. If input.toml (or
+    input.txt) or model.txt is missing, the function returns -inf and inf, thus the range holds each time.
     """
     try:
         nts_last, validrange_start_days, validrange_end_days = get_escaped_arrivalrange(modelpath)
     except FileNotFoundError:
-        print(" Range of validity: not available, because input.txt or model.txt is missing")
+        print(" Range of validity: not available, because input.toml (or input.txt) or model.txt is missing")
         return -math.inf, math.inf
 
     if validrange_start_days is not None and validrange_end_days is not None:

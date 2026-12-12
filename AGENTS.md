@@ -175,8 +175,8 @@ Use each of these terms with one meaning only:
 - A **run** is one job of ARTIS. A model can have more than one run, e.g. after a restart.
 - A **model path** is the path that a user gives. It names a model folder, a file in a model folder (e.g.
   `light_curve.out`), or a remote model as `host:path`. `get_model_folder` returns the model folder of a model path.
-- A **model folder** holds the input of one model, e.g. `input.txt`, and its output, e.g. `light_curve.out`.
-  `folder_is_artis_model` tests for `input.txt`, and `get_artis_model_folders` returns the model folder of each model
+- A **model folder** holds the input of one model, e.g. `input.toml`, and its output, e.g. `light_curve.out`.
+  `folder_is_artis_model` tests for `input.toml` or `input.txt`, and `get_artis_model_folders` returns the model folder of each model
   path.
 - A **job folder** is a folder where one run writes its rank files. ARTIS gives this name to the folder. A run on a
   cluster writes into a subfolder of the model folder, e.g. `job_from_ts0010/estimators_0000.out` or the older

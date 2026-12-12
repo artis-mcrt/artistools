@@ -607,7 +607,8 @@ def firstexisting(
                 # a glob gives the names in the order of the file system, thus the result would
                 # differ between two machines. The natural order of the folders gives the order of the
                 # runs, and get_run_subfolders and the cache checks take the same order. A subfolder
-                # with an input.txt holds a different model, thus the search does not include it
+                # with an input.toml or an input.txt holds a different model, thus the search does not
+                # include it
                 yield from sorted(
                     {p.parent for p in folder.glob(f"*/{filename}*") if not folder_is_artis_model(p.parent)},
                     key=natural_sort_key,

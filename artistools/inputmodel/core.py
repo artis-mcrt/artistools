@@ -1099,8 +1099,8 @@ def get_sn3d_model_folder(inputfolder: Path) -> Path:
     """Return the model folder of sn3d for the folder of a model.txt, e.g. the parent of a data folder.
 
     sn3d reads its input files from the model folder, data/, and artis/data/. A data folder is part of the model
-    folder above it only if that folder holds input.txt. The function returns an absolute path. It keeps a symbolic
-    link, e.g. a data/ that links to a shared folder, because sn3d finds the files through that link.
+    folder above it only if that folder holds input.toml or input.txt. The function returns an absolute path. It keeps
+    a symbolic link, e.g. a data/ that links to a shared folder, because sn3d finds the files through that link.
     """
     inputfolder = Path(os.path.normpath(inputfolder.absolute()))
     for datafolder in SN3D_INPUT_FOLDERS[1:]:

@@ -1294,7 +1294,7 @@ def add_series_list(
 
     def add_model_folder(folder: str) -> None:
         if not is_model_path(folder):
-            actions.show_error(f"{folder} is not a model folder. A model folder holds input.txt")
+            actions.show_error(f"{folder} is not a model folder. A model folder holds input.toml or input.txt")
             return
         add_recent_model(folder)
         add_paths([folder])
@@ -1347,7 +1347,7 @@ def add_series_list(
         folders = [path for path in paths if Path(path).is_dir()]
         modelfolders = [folder for folder in folders if is_model_path(folder)]
         if len(modelfolders) < len(folders):
-            actions.show_error("A dropped folder is not a model folder. A model folder holds input.txt")
+            actions.show_error("A dropped folder is not a model folder. A model folder holds input.toml or input.txt")
         add_paths([
             *modelfolders,
             *(get_reference_token(path, reference.find) for path in paths if Path(path).is_file()),

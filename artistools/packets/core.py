@@ -746,8 +746,8 @@ def get_folder_listing(
 def get_packets_run_subfolders(modelpath: Path, folderlistings: dict[Path, dict[str, os.DirEntry[str]]]) -> list[Path]:
     """Return the subfolders of a model folder that can hold the packet files of a run of this model.
 
-    A subfolder with an input.txt holds a different model, e.g. a copy in lowres_test/, thus the result does not
-    include it. get_run_subfolders applies the same rule to the other output files.
+    A subfolder with an input.toml or an input.txt holds a different model, e.g. a copy in lowres_test/, thus the
+    result does not include it. get_run_subfolders applies the same rule to the other output files.
     """
     return [
         Path(entry.path)
@@ -985,9 +985,10 @@ def get_packets_cache_missing_ranks(
     The folder of the read then holds the files of the record, and the cache is not an only copy.
 
     A cache of an earlier artistools version has no record. The check then uses the folder that
-    select_packets_textfolder gives for the ranks of input.txt, which is None for a model with no text file. The text
-    files of the same ranks there can be from a different run. Thus the newest time of these files must agree with
-    the stamp of the cache, as the reader requires for such a cache. Otherwise the function gives a ValueError.
+    select_packets_textfolder gives for the ranks of input.toml or input.txt, which is None for a model with no text
+    file. The text files of the same ranks there can be from a different run. Thus the newest time of these files
+    must agree with the stamp of the cache, as the reader requires for such a cache. Otherwise the function gives a
+    ValueError.
 
     A different run writes its files at a later time. Only a copy that keeps the times, e.g. by cp -p, gives the time
     of the stamp, and such a copy holds the same packets. A stricter rule makes each cache of an earlier version an
@@ -1115,9 +1116,10 @@ def select_packets_caches_without_text(
     reader kept the only copy of one batch of an earlier run.
 
     The folder with the newest text files comes first, and the natural order of the folders decides a tie. The
-    selection uses all the batches of input.txt, thus a read with maxpacketfiles takes the folder of a full read. If
-    no folder has a cache of each batch, e.g. in a partial archive, the selection uses the batches of the read. A
-    cache with no record gives no folder. If no folder has a cache of each batch of the read, the function gives None.
+    selection uses all the batches of input.toml or input.txt, thus a read with maxpacketfiles takes the folder of a
+    full read. If no folder has a cache of each batch, e.g. in a partial archive, the selection uses the batches of
+    the read. A cache with no record gives no folder. If no folder has a cache of each batch of the read, the
+    function gives None.
     """
     allgroups = get_packets_mpirank_groups(modelpath, maxpacketfiles=None)
     caches_of_folder: dict[Path, dict[int, Path]] = {}
@@ -1237,8 +1239,8 @@ def count_packets_textfiles(modelpath: Path) -> tuple[int, int]:
     """Return the number of packets text files that the reader reads, and the number of the other rank files.
 
     A run on a cluster writes its packets into a job folder, e.g. 12411848.slurm, and the reader also searches there.
-    The reader reads the ranks of input.txt. A restart can use fewer ranks, and the files of the higher ranks of an
-    earlier run then stay. The second number counts these files, thus a summary can name them.
+    The reader reads the ranks of input.toml or input.txt. A restart can use fewer ranks, and the files of the higher
+    ranks of an earlier run then stay. The second number counts these files, thus a summary can name them.
     """
     nprocs = get_nprocs(modelpath)
     folderlistings: dict[Path, dict[str, os.DirEntry[str]]] = {}
@@ -1267,8 +1269,8 @@ def get_first_packets_file(modelpath: Path) -> Path | None:
     textfile = firstexisting_or_none(get_packets_textfilename(0, virtual=False), folder=modelpath)
     if textfile is not None:
         return textfile
-    # the name of the cache needs the number of ranks in input.txt, thus the function reads that file only if a
-    # cache exists. The cache is in packets/, or beside text files that are now absent
+    # the name of the cache needs the number of ranks in input.toml or input.txt, thus the function reads that file
+    # only if a cache exists. The cache is in packets/, or beside text files that are now absent
     if not any(
         any(modelpath.glob(pattern))
         for pattern in (
@@ -1631,8 +1633,8 @@ def check_packets_batch_parquet_paths(
     else:
         print(f"Reading packets from {nprocs} ranks")
 
-    # the selection takes all the ranks of input.txt, thus the batches of a read with maxpacketfiles take the folder of
-    # a full read. All the batches use one scan of each folder
+    # the selection takes all the ranks of input.toml or input.txt, thus the batches of a read with maxpacketfiles
+    # take the folder of a full read. All the batches use one scan of each folder
     folderlistings: dict[Path, dict[str, os.DirEntry[str]]] = {}
     textfolder, rankcounts = select_packets_textfolder(modelpath, nprocs, virtual, folderlistings)
     warn_of_other_packets_textfolders(modelpath, textfolder, rankcounts, nprocs, virtual)
