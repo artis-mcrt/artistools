@@ -4,9 +4,11 @@ This file lists each file of an ARTIS model, what it holds, and the artistools f
 explain the behaviour of a model, e.g. which process heats, ionises, or cools the ejecta. SKILL.md gives the rules for
 all the data, and the examples.
 
-A rank file is one file for each MPI rank, e.g. `estimators_0012.out`, or one `<name>_allranks.out` for each job folder.
-`at.misc.read_rank_outputfiles(modelpath, "<name>_{mpirank:04d}.out", timestep=..., modelgridindex=...)` reads any rank
-file into a DataFrame. It finds the job folders, and it drops the time step that a restarted run writes again.
+A rank file is one file for each MPI rank, e.g. `radfield_0012.out`, or one `<name>_allranks.out` for each job folder.
+`at.misc.read_rank_outputfiles(modelpath, "<name>_{mpirank:04d}.out", timestep=..., modelgridindex=...)` reads a rank
+file into a DataFrame, if the file is a table and each row starts with the time step and the cell. It finds the job
+folders, and it drops the time step that a restarted run writes again. It cannot read the estimators or the packets,
+which have a different format. Use `at.scan_estimators` and `at.packets.scan_packets` for these files.
 
 The estimators, the NLTE populations, and the radiation field of row n are the state that ARTIS uses in time step n.
 ARTIS calculates this state at the start of time step n from the Monte Carlo estimators of time step n - 1.
@@ -93,7 +95,9 @@ main columns of an escaped packet are:
 
 - `e_rf` (erg), `nu_rf` (Hz), and `t_arrive_d` (days), the energy, the frequency, and the arrival time at the observer;
 - `emissiontype`, the process of the last emission: a value of 0 or more is the row of the line in `linelist.out`,
-  -9999999 is free-free, and another negative value v is the bound-free continuum -1 - v of `bflist.out`;
+  -9999999 is free-free, -9999000 (`EMTYPE_NOTSET`) shows that ARTIS recorded no process, and another negative value v
+  is the bound-free continuum -1 - v of `bflist.out`. For example, ARTIS writes -9999000 when a binned line opacity
+  thermalises the packet (`RPKT_BOUNDBOUND_THERMALISATION_PROBABILITY`);
 - `trueemissiontype`, the last emission from the thermal pool, with the same codes;
 - `absorption_type`, the process of the last absorption: a value of 0 or more is a line, -1 is free-free, and -2 is
   bound-free. -11 is a line in a binned opacity. A different negative value shows that the packet had no r-packet
@@ -113,10 +117,12 @@ main columns of an escaped packet are:
 - `at.spectra.get_flux_contributions_from_packets(modelpath, ...)` makes the same from the packets, e.g. by line,
   by element, or by velocity.
 - `artistools plotlinefluxes --print-data` gives the ratio of the luminosities of two emission features against time.
-- `artistools linecontributions -t <days> --lambdamin <Å> --lambdamax <Å> <modelpath>` gives each line in the range
-  with its maximum Sobolev optical depth in the cells and its emission n_u A h nu beta, summed over the cells. `--percell` gives
-  one row for each cell and line, with the level populations and the method of each one.
-  `at.lines.linecontributions.get_line_contributions(modelpath, timestep, lambdamin, lambdamax)` gives the same table.
+- `artistools linecontributions -t <days> --lambdamin <Å> --lambdamax <Å> <modelpath>` gives the 20 lines
+  in the range with the most emission. `--maxlines` changes this number. Each row gives the maximum Sobolev optical
+  depth of the line in the cells, and its emission n_u A h nu beta, summed over the cells. `--percell` gives one row for
+  each cell and each line in the range, with the level populations and the method of each one.
+  `at.lines.linecontributions.get_line_contributions(modelpath, timestep, lambdamin, lambdamax)` gives the same columns
+  for each line in the range.
   `artistools plotlinecontributions` plots the emission and the tau_sobolev of each line against velocity.
   `--costhetamin` and `--costhetamax` select the cells of one direction, and `--troughdirbin` adds a Sobolev estimate of
   the absorption trough for one viewing direction.
