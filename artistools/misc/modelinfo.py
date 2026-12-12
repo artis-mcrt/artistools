@@ -1005,7 +1005,13 @@ def get_first_estimator_file(folderpath: Path, foldermtime_ns: int) -> Path | No
     del foldermtime_ns
     try:
         with os.scandir(folderpath) as entries:
-            names = [entry.name for entry in entries if entry.name.startswith("estim") and ".out" in entry.name]
+            # a leftover sibling, e.g. estimators_0000.out.bak, shows no new timestep
+            names = [
+                entry.name
+                for entry in entries
+                if entry.name.startswith("estim")
+                and Path(entry.name).suffix in {".out", ".parquet", *COMPRESSED_EXTENSIONS}
+            ]
     except PermissionError:
         print_warning(f"The user cannot read the folder {folderpath}, thus artistools reads no estimator file in it")
         return None
@@ -1219,15 +1225,21 @@ def read_rank_file_rows(filepath: Path, line_filter: pl.Expr | None = None) -> p
     )
 
 
-def iter_readable_line_batches(textfile: Path, tempfolder: Path) -> Iterator[pl.DataFrame]:
-    """Yield the normalised lines of a text file in batches. After a cut zstd frame, continue in the complete lines.
+def iter_complete_line_batches(textfile: Path, tempfolder: Path) -> Iterator[pl.DataFrame]:
+    """Yield the normalised lines of a text file in batches, without a cut last line, see read_rank_file.
 
     A cut compressed file stops the read with an error after some batches. The read then continues in a copy of the
     complete lines, at the first line that it did not read.
     """
+    completelinecount: int | None = None
+    if textfile.suffix not in COMPRESSED_EXTENSIONS and plain_file_has_cut_line(textfile):
+        print_warning(get_cut_line_warning(textfile))
+        completelinecount = normalised_lines(textfile).select(pl.len()).collect().item() - 1
     readrows = 0
     try:
-        for dflines in normalised_lines(textfile).collect_batches(chunk_size=TEXT_BATCH_ROWS):
+        for dflines in (
+            normalised_lines(textfile).slice(0, completelinecount).collect_batches(chunk_size=TEXT_BATCH_ROWS)
+        ):
             readrows += dflines.height
             yield dflines
     except (OSError, pl.exceptions.ComputeError, pl.exceptions.PanicException, *get_decompress_errors()):
@@ -1236,24 +1248,6 @@ def iter_readable_line_batches(textfile: Path, tempfolder: Path) -> Iterator[pl.
             raise
         print_warning(get_cut_line_warning(textfile))
         yield from normalised_lines(completepath).slice(readrows).collect_batches(chunk_size=TEXT_BATCH_ROWS)
-
-
-def iter_complete_line_batches(textfile: Path, tempfolder: Path) -> Iterator[pl.DataFrame]:
-    """Yield the normalised lines of a text file in batches, without a cut last line, see read_rank_file.
-
-    Only the end of a plain file shows a cut, thus the last line of each batch goes into the next batch.
-    """
-    lastline: pl.DataFrame | None = None
-    for dfnewlines in iter_readable_line_batches(textfile, tempfolder):
-        dflines = dfnewlines if lastline is None else pl.concat([lastline, dfnewlines])
-        lastline = dflines.tail(1)
-        if dflines.height > 1:
-            yield dflines.head(-1)
-
-    if lastline is not None and textfile.suffix not in COMPRESSED_EXTENSIONS and plain_file_has_cut_line(textfile):
-        print_warning(get_cut_line_warning(textfile))
-    elif lastline is not None:
-        yield lastline
 
 
 def iter_allranks_text_batches(textfile: Path, partsfolder: Path) -> Iterator[pl.DataFrame]:
@@ -1535,9 +1529,19 @@ def read_rank_outputfiles(
             f"timesteps {min(alltimesteps)} to {max(alltimesteps)}"
         )
         raise ValueError(msg)
+    # the conversion of the estimators drops an incomplete last timestep, and the rank files can still hold its rows
+    folders_with_dropped_timestep = [
+        folder
+        for folder, heldtimesteps in heldtimesteps_of_folder.items()
+        if folder not in runfolders and max(heldtimesteps) + 1 in selectedtimesteps
+    ]
     # a timestep of a list that no job folder holds gives no row, and the empty result still has the types of the
     # columns
-    runfolders = runfolders or list(heldtimesteps_of_folder)
+    runfolders = [
+        folder
+        for folder in heldtimesteps_of_folder
+        if not runfolders or folder in runfolders or folder in folders_with_dropped_timestep
+    ]
     if not heldtimesteps_of_folder:
         # with no estimator file, no folder gives its timesteps, e.g. after a user deletes the estimator files. Each
         # folder with a file or a cache of the family then counts, and the rows give the timesteps
@@ -1556,7 +1560,7 @@ def read_rank_outputfiles(
         if missingranks and rank_text_cache_is_readable(folderpath, cachefilename):
             filepathsofeachfolder.append([])
             folders_with_text.append(folderpath)
-        elif missingranks:
+        elif missingranks and folderpath not in folders_with_dropped_timestep:
             # the rank handles a cell that holds matter, thus the file is missing. firstexisting
             # names every compressed form that it looked for
             firstexisting(
@@ -1689,6 +1693,8 @@ def read_rank_outputfiles(
                     how="left",
                 )
                 .with_columns(pl.col("iscomplete").fill_null(value=False))
+                # the folder order alone decides between two complete folders, as in scan_estimators
+                .with_columns(rowcount=pl.when("iscomplete").then(0).otherwise("rowcount"))
                 .sort(["iscomplete", "rowcount", "folderindex"], descending=[True, True, False])
             )
             # cellkey is one integer for each folder, timestep, and cell, because a join copies all the rows

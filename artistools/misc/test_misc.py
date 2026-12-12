@@ -16,6 +16,8 @@ import os
 import subprocess
 import sys
 import typing as t
+from collections.abc import Callable
+from collections.abc import Sequence
 from pathlib import Path
 from unittest import mock
 
@@ -2824,7 +2826,8 @@ def test_read_rank_outputfiles_takes_the_last_timestep_of_a_stopped_job_from_the
 def test_read_rank_outputfiles_takes_the_complete_cell_of_two_jobs_that_stopped_at_one_timestep(tmp_path: Path) -> None:
     """The last timestep of the stopped job and of its restart can both be partial, thus the count of the rows decides.
 
-    The reader took the rows of the restart, also when the restart still wrote the cell.
+    The reader took the rows of the restart, also when the restart still wrote the cell. The estimators of the stopped
+    job can lack the timestep, and a selection of the timestep then left out the complete cell.
     """
     from artistools.misc.modelinfo import read_rank_outputfiles
 
@@ -2833,13 +2836,53 @@ def test_read_rank_outputfiles_takes_the_complete_cell_of_two_jobs_that_stopped_
     earlierrows = [(timestep, 0, 0.5) for timestep in (0, 1)]
     for modelname, stoppedrows, restartrows in (
         ("partialrestart", completecell, partialcell),
+        ("droppedtimestep", completecell, partialcell),
         ("partialstoppedjob", partialcell, completecell),
     ):
         write_rank_output_model(
             tmp_path / modelname, {"job0": [*earlierrows, *stoppedrows], "job1": [(1, 0, 10.5), *restartrows]}
         )
+        if modelname == "droppedtimestep":
+            (tmp_path / modelname / "job0" / "estimators_0000.out").write_text(
+                "timestep 0 modelgridindex 0\n\ntimestep 1 modelgridindex 0\n\n", encoding="utf-8"
+            )
         dfout = read_rank_outputfiles(tmp_path / modelname, "nlte_{mpirank:04d}.out", timestep=2)
         assert dfout.rows() == completecell
+
+    # the stopped job possibly holds rows of timestep 2, thus a user can delete its files and still read the timestep
+    (tmp_path / "droppedtimestep" / "job0" / "nlte_0000.out").unlink()
+    dfout = read_rank_outputfiles(tmp_path / "droppedtimestep", "nlte_{mpirank:04d}.out", timestep=2)
+    assert dfout.rows() == partialcell
+
+
+def test_read_rank_outputfiles_takes_the_earlier_of_two_complete_folders(tmp_path: Path) -> None:
+    """The earlier folder gives a timestep that two folders hold completely, as in scan_estimators.
+
+    ARTIS writes no rows for an element with no NLTE solution. Thus the rows of two complete cells can differ in number,
+    and the count of the rows selected the later folder.
+    """
+    from artistools.misc.modelinfo import read_rank_outputfiles
+
+    rowsoffolder = {
+        "job0": [(0, 0, 0.5), (1, 0, 0.5)],
+        "job1": [(timestep, 0, value) for timestep in (0, 1, 2) for value in (10.5, 11.5)],
+    }
+    write_rank_output_model(tmp_path, rowsoffolder)
+    assert read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out", timestep=0).rows() == [(0, 0, 0.5)]
+
+
+def test_the_cache_of_the_rank_files_keeps_the_type_of_a_column_that_ends_with_nan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A batch of the last line alone can give a column the type String, which changed the type in the cache."""
+    from artistools.misc import modelinfo
+
+    monkeypatch.setattr(modelinfo, "MIN_TEXT_BYTES_FOR_RANK_CACHE", 1)
+    write_rank_output_model(tmp_path, {".": [(0, 0, 0.5), (1, 0, math.nan)]})
+    (tmp_path / "nlte_0000.out").rename(tmp_path / "nlte_allranks.out")
+    dfout = modelinfo.read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out", cachefilename="nltecache.parquet")
+    assert (tmp_path / "nltecache.parquet").is_file()
+    assert dfout["nnlevel"].dtype == pl.Float64
 
 
 @pytest.mark.parametrize("restarttimesteps", [[2, 3], [2]])
@@ -4297,7 +4340,9 @@ def test_get_runfolders_gives_a_repeated_timestep_to_the_earlier_folder(tmp_path
     assert at.misc.get_runfolders(tmp_path, timesteps=[2]) == (job1,)
 
 
-def test_get_runfolders_finds_a_job_folder_after_its_first_timestep_appears(tmp_path: Path) -> None:
+def test_get_runfolders_finds_a_job_folder_after_its_first_timestep_appears(
+    tmp_path: Path, write_zstd_frames: Callable[[Path, Sequence[str]], None]
+) -> None:
     """A new job folder holds no timestep at first, and the cache kept its empty list of timesteps.
 
     The folder then stayed out of the list until a reload, also after ARTIS wrote its first timestep. ARTIS makes the
@@ -4308,14 +4353,18 @@ def test_get_runfolders_finds_a_job_folder_after_its_first_timestep_appears(tmp_
     jobfolder.mkdir()
     assert at.misc.get_runfolders(tmp_path) == []
 
-    estimatorfile = jobfolder / "estimators_0000.out"
+    # a leftover file with a name in front of the estimator file shows no new timestep
+    (jobfolder / "estimators_0000.out.bak").touch()
+    estimatorfile = jobfolder / "estimators_0000.out.zst"
     estimatorfile.touch()
     # a file system with a time resolution of one second can give the folder the same time after the write
     foldermtime_ns = jobfolder.stat().st_mtime_ns + 2_000_000_000
     os.utime(jobfolder, ns=(foldermtime_ns, foldermtime_ns))
     assert at.misc.get_runfolders(tmp_path) == []
 
-    estimatorfile.write_text("timestep 0 modelgridindex 0\n\n", encoding="utf-8")
+    framepath = tmp_path / "frame.zst"
+    write_zstd_frames(framepath, ["timestep 0 modelgridindex 0\n\n"])
+    estimatorfile.write_bytes(framepath.read_bytes())
     assert jobfolder.stat().st_mtime_ns == foldermtime_ns
     assert at.misc.get_runfolders(tmp_path) == [jobfolder]
     assert at.misc.get_runfolder_timesteps(jobfolder) == (0,)
