@@ -4036,7 +4036,7 @@ def test_from_e2e_model_blocks_of_cells_give_the_map_of_one_block(
     assert oneblock[-2] == (2 if theta_max < np.pi else 1)
     for oneblockvalues, blockvalues in zip(oneblock[:-2], blocks[:-2], strict=True):
         np.testing.assert_allclose(blockvalues, oneblockvalues, rtol=1e-12, atol=0.0)
-    pltest.assert_frame_equal(blocks[-1], oneblock[-1], rel_tol=1e-12)
+    pltest.assert_frame_equal(blocks[-1], oneblock[-1], rel_tol=1e-12, abs_tol=0.0)
     # the rows of a cylindrical grid run over z, then rcyl, then the particle id
     if model_dim == 2:
         assert blocks[-1]["cellindex"].is_sorted()
