@@ -995,7 +995,7 @@ def get_current_runfolder_timesteps(folderpath: Path) -> tuple[int, ...]:
 @clear_at_reload("estimators")
 @lru_cache(maxsize=1024)
 def get_first_estimator_file(folderpath: Path, foldermtime_ns: int) -> Path | None:
-    """Return the first estimator file or estimator cache of a job folder, or None for a folder with no such file.
+    """Return the first estimator file or cache of a job folder, or None if the folder holds neither.
 
     ARTIS writes each timestep to the files of all ranks, thus a change of one file shows a new timestep. A new file
     changes the modification time of the folder, which is a key of the cache. A glob of a folder that the user cannot

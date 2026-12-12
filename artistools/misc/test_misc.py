@@ -2846,7 +2846,7 @@ def test_read_rank_outputfiles_takes_the_packet_events_of_a_repeated_timestep_fr
 def test_read_rank_outputfiles_takes_the_packet_events_of_a_timestep_from_one_job_folder(tmp_path: Path) -> None:
     """One job folder gives the packet events of a timestep, also after a restart at an earlier timestep.
 
-    The comparison of each folder with the next folder alone gave two complete folders for timesteps 1 and 2, thus the
+    The comparison of each folder with the next folder alone gave two complete folders for timesteps 1 and 2. Thus the
     result held their rows two times. With no estimator files, the first folder gave the partial rows of cell 0.
     """
     from artistools.misc.modelinfo import read_rank_outputfiles
@@ -4266,7 +4266,8 @@ def test_get_runfolders_finds_a_job_folder_after_its_first_timestep_appears(tmp_
     """A new job folder holds no timestep at first, and the cache kept its empty list of timesteps.
 
     The folder then stayed out of the list until a reload, also after ARTIS wrote its first timestep. ARTIS makes the
-    estimator file at the start of the job, and a later write into that file does not change the time of the folder.
+    estimator file at the start of the job. A later write into that file does not change the modification time of the
+    folder.
     """
     jobfolder = tmp_path / "job0"
     jobfolder.mkdir()
