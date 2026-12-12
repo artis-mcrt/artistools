@@ -2842,7 +2842,10 @@ def test_read_rank_outputfiles_takes_the_complete_cell_of_two_jobs_that_stopped_
         assert dfout.rows() == completecell
 
 
-def test_read_rank_outputfiles_takes_the_packet_events_of_a_repeated_timestep_from_the_restart(tmp_path: Path) -> None:
+@pytest.mark.parametrize("restarttimesteps", [[2, 3], [2]])
+def test_read_rank_outputfiles_takes_the_packet_events_of_a_repeated_timestep_from_the_restart(
+    tmp_path: Path, restarttimesteps: list[int]
+) -> None:
     """A restart at timestep 2 does the propagation of timestep 2 again, thus it gives the macro atom rows of 2.
 
     A job that stops during the propagation leaves part of the macro atom rows of that timestep. The restart gives all
@@ -2854,13 +2857,19 @@ def test_read_rank_outputfiles_takes_the_packet_events_of_a_repeated_timestep_fr
     write_restart_rank_files(
         tmp_path,
         "macroatom_0000.out",
-        {"job0": [0, 1, 2], "job1": [2, 3]},
-        {"job0": [(0, 0), (0, 0), (1, 0), (1, 0), (2, 0), (2, 1)], "job1": [(2, 0), (2, 0), (3, 0), (3, 0)]},
+        {"job0": [0, 1, 2], "job1": restarttimesteps},
+        {
+            "job0": [(0, 0), (0, 0), (1, 0), (1, 0), (2, 0), (2, 1)],
+            "job1": [(timestep, 0) for timestep in restarttimesteps for _ in range(2)],
+        },
     )
 
     dfout = read_rank_outputfiles(tmp_path, "macroatom_{mpirank:04d}.out")
 
-    assert dfout.rows() == [(0, 0, 0), (0, 0, 0), (1, 0, 0), (1, 0, 0), (2, 0, 1), (2, 0, 1), (3, 0, 1), (3, 0, 1)]
+    assert dfout.rows() == [
+        *[(0, 0, 0), (0, 0, 0), (1, 0, 0), (1, 0, 0)],
+        *((timestep, 0, 1) for timestep in restarttimesteps for _ in range(2)),
+    ]
     assert read_rank_outputfiles(tmp_path, "macroatom_{mpirank:04d}.out", modelgridindex=1).is_empty()
 
 

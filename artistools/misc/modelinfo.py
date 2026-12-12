@@ -1715,15 +1715,17 @@ def get_complete_timesteps_of_folders(
     estimators can also be partial. The job of the last folder can still run, thus its last timestep can be partial.
 
     ARTIS writes the packet events of a timestep after its estimators. Thus only the estimators of a later timestep
-    show that the packet events are complete, and a restart repeats the last timestep.
+    show that the packet events are complete, and a restart repeats the last timestep. No restart repeats the last
+    timestep of the last folder, thus that folder gives the packet events of that timestep.
     """
     folders = list(heldtimesteps_of_folder)
     completetimesteps: dict[Path, set[int]] = {}
     for folderpath, nextfolder in itertools.zip_longest(folders, folders[1:]):
         heldtimesteps = heldtimesteps_of_folder[folderpath]
-        lastcanbepartial = (
-            holdspacketevents or nextfolder is None or min(heldtimesteps_of_folder[nextfolder]) < max(heldtimesteps)
-        )
+        if holdspacketevents:
+            lastcanbepartial = nextfolder is not None
+        else:
+            lastcanbepartial = nextfolder is None or min(heldtimesteps_of_folder[nextfolder]) < max(heldtimesteps)
         completetimesteps[folderpath] = heldtimesteps - {max(heldtimesteps)} if lastcanbepartial else heldtimesteps
     return completetimesteps
 
