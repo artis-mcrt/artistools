@@ -1,7 +1,10 @@
 ---
 dist_mpc: 44.1
 e_bminusv: 0.082
-label: SN2013cs +303d
+label: SN2013cs +303d+18d
 r_v: 3.1
-t: 303
+# t is the phase of 303 d from maximum light (Maguire et al. 2016, MNRAS, 457, 3254-3265, doi:10.1093/mnras/stv2991),
+# plus the mean rise time of 18.03 d in the B band of normal SNe Ia (Ganeshalingam, Li & Filippenko 2011, MNRAS, 416,
+# 2607-2622, doi:10.1111/j.1365-2966.2011.19213.x). Thus t is the time from the explosion.
+t: 321
 z: 0.00924
