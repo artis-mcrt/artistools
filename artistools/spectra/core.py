@@ -1573,6 +1573,9 @@ def check_emission_files_have_the_flux_of_the_spectrum(
     a job, with rows of zeros for the later timesteps. Thus, until a later job ends, the files come from an earlier
     job, and their series miss the flux of the later timesteps. The files of the direction bins and spec_res.out all
     come from the last timestep of a job. Thus only the average of all the directions needs this check.
+
+    A file of the last job can also hold only zeros at late timesteps, e.g. absorption.out if no packet has a line
+    absorption. sn3d writes these files together. Thus flux in a different one shows that the job reached the timestep.
     """
     lasttimestep_files = max(
         get_last_timestep_with_flux(dfemabs, n_nu, n_timesteps) for dfemabs in dfemabs_of_file.values()
@@ -1585,12 +1588,27 @@ def check_emission_files_have_the_flux_of_the_spectrum(
     if lasttimestep_spectrum <= lasttimestep_files:
         return
 
-    filenames = " and ".join(file.name for file in dfemabs_of_file)
+    checkedfiles = list(dfemabs_of_file)
+    for filenames in (
+        ["emission.out", "emissionpol.out"],
+        ["emissiontrue.out"],
+        ["absorption.out", "absorptionpol.out"],
+    ):
+        otherfile = firstexisting_or_none(filenames, folder=checkedfiles[0].parent, search_subfolders=False)
+        if otherfile is None or otherfile in checkedfiles:
+            continue
+        dfother = read_emission_absorption_file(otherfile.absolute())
+        get_emabs_timeblock_count(dfother, n_nu, n_timesteps, str(otherfile))
+        lasttimestep_files = max(lasttimestep_files, get_last_timestep_with_flux(dfother, n_nu, n_timesteps))
+        if lasttimestep_spectrum <= lasttimestep_files:
+            return
+        checkedfiles.append(otherfile)
+
     msg = (
-        f"{filenames} have no flux after timestep {lasttimestep_files}, and {specfilename} has flux up to timestep"
-        f" {lasttimestep_spectrum}. sn3d writes {specfilename} at each timestep, but it writes the emission and"
-        " absorption files only at the last timestep of a job. Thus these files come from an earlier job of the"
-        " model"
+        f"There is no flux in {', '.join(file.name for file in checkedfiles)} after timestep {lasttimestep_files}, and"
+        f" {specfilename} has flux up to timestep {lasttimestep_spectrum}. sn3d writes {specfilename} at each timestep,"
+        " but it writes the emission and absorption files only at the last timestep of a job. Thus these files come"
+        " from an earlier job of the model"
     )
     if timestepmax > lasttimestep_files:
         raise add_help_note(

@@ -1349,6 +1349,19 @@ def test_last_emission_contributions_sum_to_the_spectrum(tmp_path: Path) -> None
     assert np.isclose(notsetfraction, 0.2, rtol=1e-4, atol=0.0)
 
 
+def write_emabs_file_with_no_late_flux(modelfolder: Path, filename: str) -> None:
+    """Write a copy of an emission or absorption file of the 3D model with zeros after timestep 21."""
+    ntimesteps = len(at.get_timestep_times(modelpath_classic_3d))
+    dfemabs = atspectra.read_emission_absorption_file(
+        at.firstexisting(filename, folder=modelpath_classic_3d, tryzipped=True).absolute()
+    )
+    # the timestep varies fastest in the rows
+    rowtimestep = pl.Series(np.tile(np.arange(ntimesteps), dfemabs.height // ntimesteps))
+    dfemabs.with_columns(pl.when(rowtimestep > 21).then(0.0).otherwise(pl.all()).name.keep()).write_csv(
+        modelfolder / filename, separator=" ", include_header=False
+    )
+
+
 def test_emission_files_of_an_earlier_job_stop_the_contributions(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1360,23 +1373,31 @@ def test_emission_files_of_an_earlier_job_stop_the_contributions(
     """
     for filename in ("input.txt", "timesteps.out", "compositiondata.txt", "spec.out"):
         (tmp_path / filename).symlink_to(modelpath_classic_3d / filename)
-    ntimesteps = len(at.get_timestep_times(modelpath_classic_3d))
     for filename in ("emission.out", "absorption.out"):
-        dfemabs = atspectra.read_emission_absorption_file(
-            at.firstexisting(filename, folder=modelpath_classic_3d, tryzipped=True).absolute()
-        )
-        # the earlier job stopped after timestep 21, and the timestep varies fastest in the rows
-        rowtimestep = pl.Series(np.tile(np.arange(ntimesteps), dfemabs.height // ntimesteps))
-        dfemabs.with_columns(pl.when(rowtimestep > 21).then(0.0).otherwise(pl.all()).name.keep()).write_csv(
-            tmp_path / filename, separator=" ", include_header=False
-        )
+        write_emabs_file_with_no_late_flux(tmp_path, filename)
 
-    with pytest.raises(ValueError, match=r"no flux after timestep 21, and spec\.out has flux up to timestep 27"):
+    with pytest.raises(
+        ValueError, match=r"absorption\.out after timestep 21, and spec\.out has flux up to timestep 27"
+    ):
         at.spectra.get_flux_contributions(tmp_path, 20, 24)
 
     contributions, _, _ = at.spectra.get_flux_contributions(tmp_path, 15, 20)
     assert "earlier job" in capsys.readouterr().err
     assert "NOT SET" not in {contribution.linelabel for contribution in contributions}
+
+
+def test_absorption_file_with_no_late_flux_is_complete_if_emission_file_has_flux(tmp_path: Path) -> None:
+    """A plot of the absorption alone needs no line absorption in the late timesteps of a complete model.
+
+    sn3d writes emission.out and absorption.out together, thus the flux of emission.out shows that the job reached the
+    late timesteps. The check of the last timestep with flux read only the files of the plot, and it gave an error.
+    """
+    for filename in ("input.txt", "timesteps.out", "compositiondata.txt", "spec.out", "emission.out.zst"):
+        (tmp_path / filename).symlink_to(modelpath_classic_3d / filename)
+    write_emabs_file_with_no_late_flux(tmp_path, "absorption.out")
+
+    contributions, _, _ = at.spectra.get_flux_contributions(tmp_path, 20, 24, getemission=False)
+    assert sum(contribution.fluxcontrib for contribution in contributions) > 0.0
 
 
 def test_emission_contributions_keep_free_free_when_the_first_element_has_no_ion(tmp_path: Path) -> None:
