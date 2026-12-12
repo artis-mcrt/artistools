@@ -17,6 +17,7 @@ from artistools.constants import geometric_time_to_s
 from artistools.constants import km_to_cm
 from artistools.constants import Msun_to_g as MSUN
 from artistools.inputmodel.core import add_derived_cols_to_modeldata
+from artistools.inputmodel.core import addarg_subcells_per_axis
 from artistools.inputmodel.core import dimension_reduce_model
 from artistools.inputmodel.core import get_written_format_version
 from artistools.inputmodel.core import IS_VALID_YE
@@ -455,14 +456,22 @@ def makemodelfromgriddata(
     scalevelocity: float = 1.0,
     fillcentralhole: bool = False,
     getcellopacityfromYe: bool = False,
+    subcells_per_axis: int = 1,
 ) -> None:
     """Write an ARTIS model from the grid file of a map, with abundances from the trajectories under traj_root.
 
     The grid file is grid.dat (Cartesian) or grid_spherical.dat. Without traj_root, the model has no abundances.
+    subcells_per_axis is that of dimension_reduce_model, for a Cartesian map and dimensions = 2.
     """
     dfmodel, t_model_days, t_mergertime_s, _vmax, modelmeta = read_griddat_file(
         pathtogriddata=gridfolderpath, targetmodeltime_days=targetmodeltime_days
     )
+    if subcells_per_axis > 1 and (dimensions != 2 or get_model_coordinates(modelmeta) != "cartesian3d"):
+        # the test comes before the abundances, which can take minutes to read
+        exit_with_error(
+            "--subcells-per-axis applies only to --dimensions 2 and the grid.dat of a 3D Cartesian map, but the map"
+            f" has {get_model_coordinates(modelmeta)} coordinates and --dimensions is {dimensions}"
+        )
 
     if getcellopacityfromYe and dimensions >= 2 and get_model_coordinates(modelmeta) in SPHERICAL_EDGE_COORDINATES:
         exit_with_error(
@@ -533,6 +542,7 @@ def makemodelfromgriddata(
             dfelabundances=dfelabundances,
             dfgridcontributions=dfgridcontributions,
             modelmeta=modelmeta,
+            subcells_per_axis=subcells_per_axis,
         )
 
     if getcellopacityfromYe:
@@ -601,6 +611,7 @@ def addargs(parser: argparse.ArgumentParser) -> None:
             " a spherical2d model with the same edges in r and cos(theta), or a spherical3d model"
         ),
     )
+    addarg_subcells_per_axis(parser, "--dimensions 2")
     # -t means -timedays on every command, thus the time of the snapshot takes that name
     addarg_timedays(parser, kind="float", helptext="Time in days for the output model snapshot")
     parser.set_defaults(timedays=0.1)
@@ -635,6 +646,9 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
         msg = f"The folder needs grid.dat or {SPHERICAL_GRID_FILE_NAME}. Run `artistools inputmodel maptogrid`"
         raise FileNotFoundError(msg)
 
+    if args.subcells_per_axis > 1 and args.dimensions != 2:
+        exit_with_error("--subcells-per-axis applies only to --dimensions 2")
+
     outputpath = Path(f"artismodel_{args.dimensions}d") if args.outputfile is None else Path(args.outputfile)
     confirm_overwrite(
         [outputpath],
@@ -654,4 +668,5 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
         dimensions=args.dimensions,
         scalemass=args.scalemass,
         scalevelocity=args.scalevelocity,
+        subcells_per_axis=args.subcells_per_axis,
     )
