@@ -880,6 +880,36 @@ def solve_step(
         }
 
 
+def solve_steps(
+    args: argparse.Namespace, modelpath: Path, artisconditions: PlasmaConditions | None
+) -> list[dict[str, float]]:
+    """Solve each step of a --vary sweep, or the one step without --vary, and return the rows for --ostat.
+
+    The sweep ends with a warning at the first step that the solver cannot solve.
+    """
+    stepcount = 9 if args.vary else 1
+    ostatrows: list[dict[str, float]] = []
+    for step in range(stepcount):
+        conditions = artisconditions if artisconditions is not None else get_element_conditions(args, step, stepcount)
+        # each step doubles emin or npts, thus a step that the solver cannot solve is the end of the sweep
+        sweepend = get_memory_shortage(get_sweep_parameters(args, step)[2]) if step > 0 else None
+        ostatrow = None
+        if sweepend is None:
+            try:
+                ostatrow = solve_step(args, modelpath, conditions, step)
+            except ValueError as exc:
+                if step == 0 or args.vary != "emin":
+                    raise
+                sweepend = str(exc)
+        if sweepend is not None:
+            print_warning(f"The sweep of {args.vary} stops after {step} of {stepcount} steps. {sweepend}")
+            break
+        if ostatrow is not None:
+            ostatrows.append(ostatrow)
+
+    return ostatrows
+
+
 def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None = None, **kwargs: t.Any) -> None:
     """Solve Spencer-Fano equation using data from ARTIS cell at some timestep."""
     args = parse_cli_args(addargs, __doc__, args, argsraw, kwargs)
@@ -906,25 +936,7 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
     artisconditions = get_artis_conditions(args, modelpath) if args.composition == "artis" else None
     resolve_energy_grid(args, modelpath)
 
-    stepcount = 9 if args.vary else 1
-    ostatrows: list[dict[str, float]] = []
-    for step in range(stepcount):
-        conditions = artisconditions if artisconditions is not None else get_element_conditions(args, step, stepcount)
-        # each step doubles emin or npts, thus a step that the solver cannot solve is the end of the sweep
-        sweepend = get_memory_shortage(get_sweep_parameters(args, step)[2]) if step > 0 else None
-        ostatrow = None
-        if sweepend is None:
-            try:
-                ostatrow = solve_step(args, modelpath, conditions, step)
-            except ValueError as exc:
-                if step == 0 or args.vary != "emin":
-                    raise
-                sweepend = str(exc)
-        if sweepend is not None:
-            print_warning(f"The sweep of {args.vary} stops after {step} of {stepcount} steps. {sweepend}")
-            break
-        if ostatrow is not None:
-            ostatrows.append(ostatrow)
+    ostatrows = solve_steps(args, modelpath, artisconditions)
 
     if args.ostat:
         write_ntstats_file(args.ostat, ostatrows)
