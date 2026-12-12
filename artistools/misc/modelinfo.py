@@ -45,6 +45,7 @@ from artistools.misc.modelpaths import modelpath_cache
 from artistools.misc.modelpaths import path_is_codecomparison
 from artistools.misc.modelpaths import resolve_modelpath
 from artistools.misc.parquetcache import get_file_identity
+from artistools.misc.parquetcache import get_file_state
 from artistools.misc.parquetcache import MTIME_TOLERANCE_S
 from artistools.misc.parquetcache import rankbatch_parquet_staleness
 from artistools.misc.parquetcache import read_parquet_cache_metadata
@@ -968,38 +969,55 @@ def get_runfolder_timesteps(folderpath: Path) -> tuple[int, ...]:
 
 
 def get_current_runfolder_timesteps(folderpath: Path) -> tuple[int, ...]:
-    """Return the timesteps of a job folder. Read a folder with no timesteps again after it changes.
+    """Return the timesteps of a job folder. Read a folder with no timesteps again after its estimators change.
 
-    get_runfolder_timesteps keeps each result until a reload. A new job folder holds no estimator file at first, thus
-    that cache alone keeps the empty result. A new file changes the modification time of the folder, thus a folder with
-    no timesteps costs one stat for each call.
+    get_runfolder_timesteps keeps each result until a reload. ARTIS makes the estimator files at the start of a job,
+    and it writes the first timestep later. Thus that cache alone keeps the empty result of a new job folder. A folder
+    with no timesteps costs one stat for each call, and one more stat if it holds an estimator file.
     """
     if timesteps := get_runfolder_timesteps(folderpath):
         return timesteps
     try:
         foldermtime_ns = folderpath.stat().st_mtime_ns
+        estimatorfile = get_first_estimator_file(folderpath, foldermtime_ns)
+        if estimatorfile is None:
+            return ()
+        timesteps = get_runfolder_timesteps_in_state(folderpath, foldermtime_ns, get_file_state(estimatorfile))
     except FileNotFoundError:
+        # e.g. the temporary folder of a conversion that is now complete
         return ()
-    if timesteps := get_runfolder_timesteps_at_mtime(folderpath, foldermtime_ns):
-        # the first estimator file appeared after get_runfolder_timesteps read the folder
+    if timesteps:
+        # the first timestep appeared after get_runfolder_timesteps read the folder
         get_runfolder_timesteps.cache_clear()
     return timesteps
 
 
 @clear_at_reload("estimators")
 @lru_cache(maxsize=1024)
-def get_runfolder_timesteps_at_mtime(folderpath: Path, foldermtime_ns: int) -> tuple[int, ...]:
-    """Return the timesteps of a job folder at one modification time, which is the key of the cache.
+def get_first_estimator_file(folderpath: Path, foldermtime_ns: int) -> Path | None:
+    """Return the first estimator file or estimator cache of a job folder, or None for a folder with no such file.
 
-    A glob of a folder that the user cannot read gives no file and no error, thus the function gives a warning.
+    ARTIS writes each timestep to the files of all ranks, thus a change of one file shows a new timestep. A new file
+    changes the modification time of the folder, which is a key of the cache. A glob of a folder that the user cannot
+    read gives no file and no error, thus the function gives a warning.
     """
     del foldermtime_ns
     try:
-        with os.scandir(folderpath):
-            pass
+        with os.scandir(folderpath) as entries:
+            names = [entry.name for entry in entries if entry.name.startswith("estim") and ".out" in entry.name]
     except PermissionError:
         print_warning(f"The user cannot read the folder {folderpath}, thus artistools reads no estimator file in it")
-        return ()
+        return None
+    return folderpath / min(names) if names else None
+
+
+@clear_at_reload("estimators")
+@lru_cache(maxsize=1024)
+def get_runfolder_timesteps_in_state(
+    folderpath: Path, foldermtime_ns: int, estimatorfilestate: tuple[int, int, int, int]
+) -> tuple[int, ...]:
+    """Return the timesteps of a job folder for one state of the folder and its first estimator file."""
+    del foldermtime_ns, estimatorfilestate
     return tuple(read_runfolder_timesteps(folderpath))
 
 
@@ -1256,7 +1274,9 @@ def iter_allranks_text_batches(textfile: Path, partsfolder: Path) -> Iterator[pl
 def iter_text_batches(textfiles: Sequence[Path], partsfolder: Path) -> Iterator[pl.DataFrame]:
     """Yield the rows of the text files of a job folder in batches of about TEXT_BATCH_ROWS rows."""
     if len(textfiles) == 1 and "allranks" in textfiles[0].name:
-        yield from iter_allranks_text_batches(textfiles[0], partsfolder)
+        # a text with no complete line gives no batch. The caller then reads the text, and that read gives the warning
+        with contextlib.suppress(pl.exceptions.NoDataError):
+            yield from iter_allranks_text_batches(textfiles[0], partsfolder)
         return
 
     pending: list[pl.DataFrame] = []
@@ -1300,8 +1320,7 @@ def convert_rank_text_to_parquet(
                 parts.append(partsfolder / f"ts{timestep:08d}_part{len(parts):06d}.parquet")
                 dftimestep.write_parquet(parts[-1], compression="lz4")
 
-        # a file that holds only the header gives a batch with no rows, thus the test of the batches is not sufficient
-        if dfnorows is None or not partsoftimestep:
+        if dfnorows is None:
             return False
 
         sortedparts: list[Path] = []
@@ -1520,8 +1539,12 @@ def read_rank_outputfiles(
     runfolders = runfolders or list(heldtimesteps_of_folder)
     if not heldtimesteps_of_folder:
         # with no estimator file, no folder gives its timesteps, e.g. after a user deletes the estimator files. Each
-        # folder with a file of the family then counts, and the rows give the timesteps
-        runfolders = [folder for folder in get_run_subfolders(modelpath) if any(folder.glob(f"{prefix}*{suffix}*"))]
+        # folder with a file or a cache of the family then counts, and the rows give the timesteps
+        runfolders = [
+            folder
+            for folder in get_run_subfolders(modelpath)
+            if any(folder.glob(f"{prefix}*{suffix}*")) or rank_text_cache_is_readable(folder, cachefilename)
+        ]
 
     filepathsofeachfolder: list[list[Path]] = []
     folders_with_text: list[Path] = []
@@ -1621,34 +1644,36 @@ def read_rank_outputfiles(
         ][:1] or dfsoffiles[:1]
     dfout = pl.concat(nonemptyframes, how="vertical_relaxed")
 
-    # the first timestep of a restarted run repeats the last timestep of the folder before it.
-    # scan_estimators keeps the first row of each cell and timestep, thus this keeps it as well.
-    # A later folder can hold a cell that the earlier folder never wrote. Thus the pair of the
-    # timestep and the cell decides, and not the timestep alone, and the earliest folder of the pair keeps its rows.
-    # A folder with complete rows of the pair comes before a folder whose rows can be partial
+    # the first timestep of a restarted run repeats the last timestep of the folder before it
     if len(filepathsofeachfolder) > 1:
         completetimesteps = get_complete_timesteps_of_folders(heldtimesteps_of_folder, holdspacketevents)
-        # one integer for each pair of a folder and a timestep, because a join copies all the rows. A model has far
-        # fewer than 2**32 timesteps
-        pairkey = pl.col("folderindex").cast(pl.Int64) * 2**32 + pl.col("timestep")
-        completepairkeys = [
-            folderindex * 2**32 + timestep
+        completepairs = [
+            (folderindex, timestep)
             for folderindex, folderpath in enumerate(folders_with_text)
             for timestep in completetimesteps.get(folderpath, ())
         ]
-        ispaircomplete = pairkey.is_in(completepairkeys)
-        folderorder = pl.col("folderindex") + pl.when(ispaircomplete).then(0).otherwise(len(folders_with_text))
-        isearliestfolder = folderorder == folderorder.min().over(["timestep", "modelgridindex"])
         if holdspacketevents:
-            # a folder with complete rows of a timestep holds the packet events of all the cells. A cell with no row
-            # there had no event. The held timesteps decide, because a selection of the cells can remove all its rows
-            timesteps_with_complete_folder = [
-                timestep for folderpath in folders_with_text for timestep in completetimesteps.get(folderpath, ())
-            ]
-            isearliestfolder = ispaircomplete | (
-                isearliestfolder & ~pl.col("timestep").is_in(timesteps_with_complete_folder)
+            # one folder gives all the packet events of a timestep, because a cell with no row there had no event. The
+            # first folder with the complete timestep gives them. If no folder shows a complete timestep, e.g. with no
+            # estimator file, the last folder gives them, because a restart repeats the propagation
+            folderindex_of_timestep = {timestep: folderindex for folderindex, timestep in reversed(completepairs)}
+            givingfolder = pl.col("timestep").replace_strict(
+                list(folderindex_of_timestep),
+                list(folderindex_of_timestep.values()),
+                default=pl.col("folderindex").max().over("timestep"),
+                return_dtype=pl.Int32,
             )
-        dfout = dfout.filter(isearliestfolder)
+        else:
+            # scan_estimators keeps the first row of each cell and timestep, thus this keeps it as well. A later folder
+            # can hold a cell that the earlier folder never wrote. Thus the pair of the timestep and the cell decides,
+            # and not the timestep alone. A folder with complete rows comes before a folder whose rows can be partial.
+            # The key is one integer for each pair of a folder and a timestep, because a join copies all the rows
+            pairkey = pl.col("folderindex").cast(pl.Int64) * 2**32 + pl.col("timestep")
+            ispaircomplete = pairkey.is_in([folderindex * 2**32 + timestep for folderindex, timestep in completepairs])
+            foldercount = len(folders_with_text)
+            folderorder = pl.col("folderindex") + pl.when(ispaircomplete).then(0).otherwise(foldercount)
+            givingfolder = folderorder.min().over(["timestep", "modelgridindex"]) % foldercount
+        dfout = dfout.filter(pl.col("folderindex") == givingfolder)
 
     return dfout.drop("folderindex")
 
@@ -1661,20 +1686,17 @@ def get_complete_timesteps_of_folders(
     The estimator files of a folder give its timesteps. A job that stops in the update of the grid at timestep n
     restarts from the saved state of timestep n - 1. Thus the next folder starts before n, and the rows of n can be
     partial. The conversion of the estimators drops such an incomplete timestep, thus the rows of a timestep with no
-    estimators can also be partial. A restart at n does the propagation of n again. Thus the rows of packet events can
-    be partial for each timestep from the start of the next folder.
+    estimators can also be partial. ARTIS writes the packet events of a timestep after its estimators. Thus only the
+    estimators of a later timestep show that the packet events are complete, and a restart repeats the last timestep.
     """
     folders = list(heldtimesteps_of_folder)
     completetimesteps: dict[Path, set[int]] = {}
     for folderpath, nextfolder in itertools.zip_longest(folders, folders[1:]):
         heldtimesteps = heldtimesteps_of_folder[folderpath]
-        nextfirsttimestep = None if nextfolder is None else min(heldtimesteps_of_folder[nextfolder])
-        if nextfirsttimestep is not None and holdspacketevents:
-            completetimesteps[folderpath] = {timestep for timestep in heldtimesteps if timestep < nextfirsttimestep}
-        elif nextfirsttimestep is not None and nextfirsttimestep < max(heldtimesteps):
-            completetimesteps[folderpath] = heldtimesteps - {max(heldtimesteps)}
-        else:
-            completetimesteps[folderpath] = heldtimesteps
+        lastispartial = nextfolder is not None and (
+            holdspacketevents or min(heldtimesteps_of_folder[nextfolder]) < max(heldtimesteps)
+        )
+        completetimesteps[folderpath] = heldtimesteps - {max(heldtimesteps)} if lastispartial else heldtimesteps
     return completetimesteps
 
 

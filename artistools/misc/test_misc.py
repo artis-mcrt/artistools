@@ -1726,7 +1726,7 @@ def test_server_protocol_changes_with_the_readers(package_modules: list[Path]) -
     digest = hashlib.sha256("\n".join(hashedlines).encode()).hexdigest()[:16]
 
     # each release keeps its server protocol, thus give each new digest a new number
-    assert (remote.SERVER_PROTOCOL, digest) == (38, "5bf8bf25d87c834c"), (
+    assert (remote.SERVER_PROTOCOL, digest) == (39, "5bf8bf25d87c834c"), (
         f"The readers on the server have the digest {digest}. Increase SERVER_PROTOCOL in remote.py. Then write the"
         " new number and the digest in this test"
     )
@@ -2843,6 +2843,40 @@ def test_read_rank_outputfiles_takes_the_packet_events_of_a_repeated_timestep_fr
     assert read_rank_outputfiles(tmp_path, "macroatom_{mpirank:04d}.out", modelgridindex=1).is_empty()
 
 
+def test_read_rank_outputfiles_takes_the_packet_events_of_a_timestep_from_one_job_folder(tmp_path: Path) -> None:
+    """One job folder gives the packet events of a timestep, also after a restart at an earlier timestep.
+
+    The comparison of each folder with the next folder alone gave two complete folders for timesteps 1 and 2, thus the
+    result held their rows two times. With no estimator files, the first folder gave the partial rows of cell 0.
+    """
+    from artistools.misc.modelinfo import read_rank_outputfiles
+
+    timestepsoffolder = {"job0": [0, 1, 2, 3], "job1": [3, 4], "job2": [1, 2, 3, 4, 5]}
+    write_restart_rank_files(
+        tmp_path,
+        "macroatom_0000.out",
+        timestepsoffolder,
+        {
+            foldername: [
+                (timestep, cell) for timestep in timesteps for cell in ((0,) if foldername == "job0" else (0, 1))
+            ]
+            for foldername, timesteps in timestepsoffolder.items()
+        },
+    )
+
+    def get_folders_of_timesteps() -> list[tuple[int, list[int]]]:
+        dfout = read_rank_outputfiles(tmp_path, "macroatom_{mpirank:04d}.out")
+        return dfout.group_by("timestep").agg(pl.col("value")).sort("timestep").rows()
+
+    assert get_folders_of_timesteps() == [(0, [0]), (1, [0]), (2, [0]), (3, [1, 1]), (4, [2, 2]), (5, [2, 2])]
+
+    for estimatorfile in tmp_path.glob("*/estimators_*.out"):
+        estimatorfile.unlink()
+    at.misc.get_runfolder_timesteps.cache_clear()
+    # a restart repeats the propagation, thus the last folder with a timestep gives all its packet events
+    assert get_folders_of_timesteps() == [(0, [0]), *((timestep, [2, 2]) for timestep in range(1, 6))]
+
+
 def test_read_rank_outputfiles_reads_a_model_with_no_estimator_files(tmp_path: Path) -> None:
     """A model with nlte files and no estimator files gives its rows. plotnltepops -exc-temperature needs this.
 
@@ -2860,6 +2894,24 @@ def test_read_rank_outputfiles_reads_a_model_with_no_estimator_files(tmp_path: P
     assert read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out", timestep=2)["nnlevel"].to_list() == pytest.approx([
         3.0
     ])
+
+
+def test_read_rank_outputfiles_reads_the_cache_of_a_model_with_no_text_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An archived model with the nlte cache alone gives its rows. The search took only the names of the text files."""
+    from artistools.misc import modelinfo
+
+    monkeypatch.setattr(modelinfo, "MIN_TEXT_BYTES_FOR_RANK_CACHE", 1)
+    write_rank_output_model(tmp_path, {"job0": [(0, 0, 1.0), (1, 0, 2.0)]})
+    cachefilename = "nltecache.parquet"
+    dffromtext = modelinfo.read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out", cachefilename=cachefilename)
+    for textfile in (tmp_path / "job0").glob("*.out"):
+        textfile.unlink()
+    modelinfo.get_runfolder_timesteps.cache_clear()
+
+    dffromcache = modelinfo.read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out", cachefilename=cachefilename)
+    pltest.assert_frame_equal(dffromcache, dffromtext)
 
 
 def test_read_rank_outputfiles_of_a_timestep_list_equals_the_filter_of_a_full_read(tmp_path: Path) -> None:
@@ -4210,19 +4262,25 @@ def test_get_runfolders_gives_a_repeated_timestep_to_the_earlier_folder(tmp_path
     assert at.misc.get_runfolders(tmp_path, timesteps=[2]) == (job1,)
 
 
-def test_get_runfolders_finds_a_job_folder_after_its_first_estimator_file_appears(tmp_path: Path) -> None:
-    """A new job folder holds no estimator file at first, and the cache kept its empty list of timesteps.
+def test_get_runfolders_finds_a_job_folder_after_its_first_timestep_appears(tmp_path: Path) -> None:
+    """A new job folder holds no timestep at first, and the cache kept its empty list of timesteps.
 
-    The folder then stayed out of the list until a reload, also after ARTIS wrote its first timestep.
+    The folder then stayed out of the list until a reload, also after ARTIS wrote its first timestep. ARTIS makes the
+    estimator file at the start of the job, and a later write into that file does not change the time of the folder.
     """
     jobfolder = tmp_path / "job0"
     jobfolder.mkdir()
     assert at.misc.get_runfolders(tmp_path) == []
 
-    (jobfolder / "estimators_0000.out").write_text("timestep 0 modelgridindex 0\n\n", encoding="utf-8")
+    estimatorfile = jobfolder / "estimators_0000.out"
+    estimatorfile.touch()
     # a file system with a time resolution of one second can give the folder the same time after the write
     foldermtime_ns = jobfolder.stat().st_mtime_ns + 2_000_000_000
     os.utime(jobfolder, ns=(foldermtime_ns, foldermtime_ns))
+    assert at.misc.get_runfolders(tmp_path) == []
+
+    estimatorfile.write_text("timestep 0 modelgridindex 0\n\n", encoding="utf-8")
+    assert jobfolder.stat().st_mtime_ns == foldermtime_ns
     assert at.misc.get_runfolders(tmp_path) == [jobfolder]
     assert at.misc.get_runfolder_timesteps(jobfolder) == (0,)
 
@@ -4333,6 +4391,30 @@ def test_read_rank_outputfiles_drops_the_cut_last_line_of_a_stopped_job(
         assert rows[:3] == completerows[:3], "the timesteps before the cut give each row"
         assert rows == completerows[: len(rows)], "no row comes from the cut line"
         assert f"{filename} ends with a cut line" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("filename", "content"),
+    # the second file is the cut start of the zstd frame of the header
+    [("nlte_allranks.out", b""), ("nlte_allranks.out.zst", b"\x28\xb5\x2f\xfd\x04")],
+)
+def test_read_rank_outputfiles_skips_a_file_of_all_ranks_with_no_complete_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], filename: str, content: bytes
+) -> None:
+    """A job that stops before its first write leaves no complete line. The other job folders must give their rows.
+
+    The conversion to the cache gave the error "empty CSV". A read of the text gives a warning for the same file.
+    """
+    from artistools.misc import modelinfo
+
+    monkeypatch.setattr(modelinfo, "MIN_TEXT_BYTES_FOR_RANK_CACHE", 0)
+    write_rank_output_model(tmp_path, {"job0": [(0, 0, 1.0), (1, 0, 2.0)], "job1": [(1, 0, 9.0)]})
+    (tmp_path / "job1" / "nlte_0000.out").unlink()
+    (tmp_path / "job1" / filename).write_bytes(content)
+
+    dfout = modelinfo.read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out", cachefilename="nltecache.parquet")
+    assert dfout["nnlevel"].to_list() == pytest.approx([1.0, 2.0])
+    assert f"{filename} is empty" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("filename", ["nlte_0000.out.xz", "nlte_allranks.out.xz"])
