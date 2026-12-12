@@ -17,6 +17,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from unittest import mock
 
+import matplotlib as mpl
 import matplotlib.figure as mplfig
 import numpy as np
 import pytest
@@ -38,6 +39,11 @@ if t.TYPE_CHECKING:
 
 modelpath = at.get_path("testdata") / "testmodel"
 modelpath_classic_3d = at.get_path("testdata") / "test-classicmode_3d"
+
+
+# tests of this module make a QCoreApplication, which stays in the process. pyplot then selected its Qt backend in a
+# later test, and a widget with no QApplication stops the process
+mpl.use("agg")
 
 
 def wait_until(app: "QtCore.QCoreApplication", is_done: Callable[[], bool]) -> None:
@@ -1532,9 +1538,10 @@ def test_viewer_reload_of_a_removed_folder_gives_an_error(
     """
     modelfolder = tmp_path / "mymodel"
     modelfolder.mkdir()
-    for filename in ("input.txt", "light_curve.out", "spec.out", "model.txt", "abundances.txt"):
-        shutil.copy(modelpath / filename, modelfolder)
-    viewer = make_viewer(kind, [str(modelfolder), *(["-t", "300"] if kind == "spectra" else [])])
+    for filename in ("input.txt", "timesteps.out", "light_curve.out", "spec.out", "model.txt", "abundances.txt"):
+        for filepath in modelpath_classic_3d.glob(f"{filename}*"):
+            shutil.copy(filepath, modelfolder)
+    viewer = make_viewer(kind, [str(modelfolder), *(["-t", "5"] if kind == "spectra" else [])])
     modelfolder.rename(tmp_path / "othername")
 
     def run_task(task: Callable[[], str | None], _statustext: str, on_done: Callable[[str | None], None]) -> bool:
@@ -1549,6 +1556,9 @@ def test_viewer_reload_of_a_removed_folder_gives_an_error(
     show_error.assert_called_once()
     assert str(modelfolder) in show_error.call_args.args[0]
     queue.redraw.assert_not_called()
+    # the window shows its values again after the error, and the text of the time reads the timesteps of the model
+    if kind == "spectra":
+        assert viewer.get_time_range_text()
 
 
 def test_viewer_cancel_keeps_the_status_of_a_task() -> None:

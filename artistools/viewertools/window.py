@@ -14,6 +14,7 @@ import numpy as np
 from artistools.misc import clear_reload_caches
 from artistools.misc import is_remote_path
 from artistools.misc import on_model_host
+from artistools.misc import path_is_codecomparison
 from artistools.misc import print_error
 from artistools.misc import resolve_modelpath
 from artistools.plottools import apply_dark_colours
@@ -120,6 +121,13 @@ def reload_models(
     """
 
     def read() -> None:
+        # the controls of the window read the caches, thus the caches stay when no folder is there to read again
+        if not any(
+            is_remote_path(modelfolder) or path_is_codecomparison(modelfolder) or Path(modelfolder).is_dir()
+            for modelfolder in modelfolders
+        ):
+            msg = f"No model folder exists: {', '.join(str(modelfolder) for modelfolder in modelfolders)}"
+            raise FileNotFoundError(msg)
         clear_reload_caches(("estimators",) if estimatorsonly else ("estimators", "output"))
         # the call above cleared the caches of this process, thus only the host of a remote model has caches to clear
         for modelfolder in modelfolders:
