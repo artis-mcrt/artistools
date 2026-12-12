@@ -6,6 +6,7 @@ import dataclasses as dc
 import io
 import math
 import re
+import shlex
 import sys
 import threading
 import traceback
@@ -19,6 +20,7 @@ from artistools.misc import firstexisting_or_none
 from artistools.misc import get_dirbin_definitions
 from artistools.misc import get_dirbins
 from artistools.misc import get_help_notes
+from artistools.misc import LINESTYLE_ALIASES
 from artistools.misc import modelpath_cache
 from artistools.misc import parse_cli_args
 from artistools.misc import path_is_file
@@ -220,9 +222,27 @@ def exit_for_other_actions(plotname: str, otheractions: "Mapping[str, bool]") ->
 
 
 def make_command_tokens(basetokens: "Sequence[str]", options: "Sequence[str]") -> list[str]:
-    """Return the arguments of the command with the options of the controls after the paths at the start."""
+    """Return the arguments of the command with the options of the controls after the paths at the start.
+
+    A command reads the ARTIS folders at its end as paths, also after a list option. Thus a label with the name of a
+    model folder must not end the command, and the options of the controls then come last.
+    """
     pathcount = next((index for index, token in enumerate(basetokens) if token.startswith("-")), len(basetokens))
-    return [*basetokens[:pathcount], *options, *basetokens[pathcount:]]
+    paths, rowtokens = basetokens[:pathcount], basetokens[pathcount:]
+    tokens = [*paths, *options, *rowtokens]
+    if rowtokens and separate_trailing_folders(tokens) != tokens:
+        # the default --figwidthscale changes nothing, and it ends the list if the controls give no option
+        return [*paths, *rowtokens, *(options or ("--figwidthscale", "1"))]
+    return tokens
+
+
+def join_command(tokens: "Sequence[str]") -> str:
+    """Return the tokens of a command as one line that a shell reads, e.g. for the clipboard.
+
+    zsh replaces a word that starts with "=" with the path of a program, and shlex.quote gives such a word no quotes.
+    """
+    quotedtokens = [shlex.quote(token) for token in tokens]
+    return " ".join(f"'{quoted}'" if quoted.startswith("=") else quoted for quoted in quotedtokens)
 
 
 def fix_title_position(axis: "mplax.Axes") -> None:
@@ -703,12 +723,20 @@ def set_figscale_row(rows: OptionRows, figscale: float, defaultfigscale: float) 
 
 
 def get_option_row_tokens(rows: OptionRows) -> list[str]:
-    """Return the command tokens of the rows of the option table."""
-    return [
-        token
-        for flag, optionvalues in rows
-        for token in (get_option_tokens(flag, *optionvalues) if len(optionvalues) == 1 else (flag, *optionvalues))
-    ]
+    """Return the command tokens of the rows of the option table.
+
+    A list of line styles takes the name of each style, e.g. "dashed". Only one value can join its flag, e.g.
+    --linestyle=--, and argparse reads a separate "--" as the end of the options.
+    """
+    tokens: list[str] = []
+    for flag, optionvalues in rows:
+        if len(optionvalues) == 1:
+            tokens += get_option_tokens(flag, *optionvalues)
+        elif flag == "--linestyle":
+            tokens += [flag, *(LINESTYLE_ALIASES.get(value, value) for value in optionvalues)]
+        else:
+            tokens += [flag, *optionvalues]
+    return tokens
 
 
 # the options that give one value for each series, e.g. each spectrum, in the order of the paths of the command
@@ -741,12 +769,15 @@ def move_series_styles(
     oldpaths: "Sequence[str]",
     newpaths: "Sequence[str]",
     sourceindices: "Sequence[int | None] | None" = None,
+    drawncounts: "tuple[Sequence[int], Sequence[int]] | None" = None,
 ) -> OptionRows:
     """Return the option rows with the value of each series style option on the same path in the new list.
 
     Thus a --label stays on its series when the order changes. The values of a removed series go out of the rows. The
     values after the paths stay after the new paths, because a command can add series after them, e.g. --obsspec.
-    The indices of the residual options also stay on their series.
+    The indices of the residual options also stay on their series. drawncounts gives the count of the series that the
+    command draws for each old path and for each new path, e.g. one for each direction bin. With None, each path gives
+    one series.
     """
     if sourceindices is None:
         positions: dict[str, list[int]] = {}
@@ -764,20 +795,29 @@ def move_series_styles(
         ])
         if newvalues != values:
             changes[flag] = newvalues
-    return move_residual_indices(set_row_values(rows, changes), oldpaths, newpaths, sourceindices)
+    oldcounts, newcounts = drawncounts or ([1] * len(oldpaths), [1] * len(newpaths))
+    return move_residual_indices(set_row_values(rows, changes), oldcounts, newcounts, sourceindices)
 
 
 def move_residual_indices(
-    rows: OptionRows, oldpaths: "Sequence[str]", newpaths: "Sequence[str]", sourceindices: "Sequence[int | None]"
+    rows: OptionRows, oldcounts: "Sequence[int]", newcounts: "Sequence[int]", sourceindices: "Sequence[int | None]"
 ) -> OptionRows:
     """Return the option rows with the residual baseline and the residual series on the same series in the new list.
 
-    These options give a series by its index in plot order. sourceindices gives the old index of each new series. The
-    row of a removed baseline goes away, and the command then takes the series at index 0. A removed series goes out
-    of --residual, and a list with no series left goes away. A command with --residual and no baseline row takes the
+    These options give a drawn series by its index in plot order. oldcounts and newcounts give the count of the drawn
+    series of each old path and of each new path. sourceindices gives the old place of each new path. The row of a
+    removed baseline goes away, and the command then takes the series at index 0. A removed series goes out of
+    --residual, and a list with no series left goes away. A command with --residual and no baseline row takes the
     baseline at index 0.
     """
-    newindices = {index: position for position, index in enumerate(sourceindices) if index is not None}
+    oldstarts = [sum(oldcounts[:place]) for place in range(len(oldcounts))]
+    newstarts = [sum(newcounts[:place]) for place in range(len(newcounts))]
+    newindices = {
+        oldstarts[source] + offset: newstarts[place] + offset
+        for place, source in enumerate(sourceindices)
+        if source is not None
+        for offset in range(min(oldcounts[source], newcounts[place]))
+    }
 
     def get_new_index(word: str) -> str | None:
         """Return the new index of a series, the unchanged word for a non-index, or None for a removed series."""
@@ -785,7 +825,7 @@ def move_residual_indices(
             return word
         index = int(word)
         # a series after the paths, e.g. of --obsspec, stays after the paths
-        newindex = index + len(newpaths) - len(oldpaths) if index >= len(oldpaths) else newindices.get(index)
+        newindex = index + sum(newcounts) - sum(oldcounts) if index >= sum(oldcounts) else newindices.get(index)
         return None if newindex is None else str(newindex)
 
     movedrows: list[tuple[str, tuple[str, ...]]] = []

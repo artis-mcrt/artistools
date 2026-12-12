@@ -4,7 +4,6 @@ import argparse
 import contextlib
 import dataclasses as dc
 import math
-import shlex
 import typing as t
 from functools import partial
 from pathlib import Path
@@ -34,6 +33,7 @@ from artistools.lightcurve.plotlightcurve import RefusedOption
 from artistools.lightcurve.plotlightcurve import resolve_plot_args
 from artistools.misc import exit_with_error
 from artistools.misc import get_artis_model_folders
+from artistools.misc import get_model_folder
 from artistools.misc import get_timestep_times
 from artistools.misc import parse_cli_args
 from artistools.misc import print_warning
@@ -48,6 +48,7 @@ from artistools.viewertools.core import get_figure_option_tokens
 from artistools.viewertools.core import get_given_dpi
 from artistools.viewertools.core import get_option_row_tokens
 from artistools.viewertools.core import get_option_tokens
+from artistools.viewertools.core import join_command
 from artistools.viewertools.core import keep_figwidthscale
 from artistools.viewertools.core import make_command_tokens
 from artistools.viewertools.core import make_parser
@@ -289,6 +290,34 @@ def get_energy_rate_column_names(dest: str, particle: str) -> tuple[str, ...]:
         "analyticemission": ANALYTICEMISSIONCOLUMNS,
     }
     return (columns[dest][particle],) if particle in columns[dest] else ()
+
+
+def get_drawn_series_counts(values: "ControlValues") -> list[int]:
+    """Return the count of the curves that plotlightcurves draws for each light curve, in the order of the command.
+
+    A model gives its light curves and its energy rates. A reference light curve gives one curve. The thermalisation
+    ratios go on a different panel, thus they do not count.
+    """
+    ratecolumns = [
+        column
+        for dest in ENERGYRATEDESTS
+        if dest != "thermalisation"
+        for particle in getattr(values, dest)
+        for column in get_energy_rate_column_names(dest, particle)
+    ]
+    lightcurvecount = max(1, len(values.directionbins)) * (1 + values.topnucs) * (2 if values.plotcmf else 1)
+
+    def get_rate_count(path: str) -> int:
+        """Return the count of the energy rates that deposition.out of the model gives."""
+        if not ratecolumns:
+            return 0
+        modelcolumns = get_energy_rate_columns([get_model_folder(path)])
+        return sum(column in modelcolumns for column in ratecolumns)
+
+    return [
+        1 if path_is_reference_lightcurve(path) else lightcurvecount + get_rate_count(path)
+        for path in values.lightcurves
+    ]
 
 
 def sort_particles(particles: "set[str] | Sequence[str]") -> tuple[str, ...]:
@@ -543,7 +572,7 @@ class LightCurveViewer:
 
     def get_command(self) -> str:
         """Return the command that draws the plot of the values."""
-        return shlex.join(["artistools", "plotlightcurves", *self.get_plot_tokens()])
+        return join_command(["artistools", "plotlightcurves", *self.get_plot_tokens()])
 
     def get_refused_options(self, values: ControlValues) -> list[RefusedOption]:
         """Return the options of the values that plotlightcurves refuses together with a different option."""
@@ -1036,19 +1065,21 @@ def open_window(
     def apply_lightcurves(lightcurves: "Sequence[str]", sourceindices: "Sequence[int | None] | None" = None) -> None:
         """Read the models of a new list of light curves, and apply the list."""
         viewer.load_models(lightcurves)
-        # each series style option, e.g. -label, stays on its light curve
-        values = dc.replace(
-            viewer.values,
-            lightcurves=tuple(lightcurves),
-            otheroptions=move_series_styles(
-                viewer.values.otheroptions, viewer.values.lightcurves, lightcurves, sourceindices
-            ),
-        )
+        oldvalues = viewer.values
+        values = dc.replace(oldvalues, lightcurves=tuple(lightcurves))
         # a new first model can have no data for a kind of viewing direction, e.g. the observers of the virtual packets.
         # set_direction also removes the --frompackets that the viewer gave to the observers
         if values.directionkind not in viewer.models.directionkinds:
             values = viewer.set_direction(values, DirectionChoice(kind="", bins=(), usedegrees=values.usedegrees))
-        apply(values)
+        # each series style option, e.g. --label, stays on its light curve
+        otheroptions = move_series_styles(
+            oldvalues.otheroptions,
+            oldvalues.lightcurves,
+            lightcurves,
+            sourceindices,
+            (get_drawn_series_counts(oldvalues), get_drawn_series_counts(values)),
+        )
+        apply(dc.replace(values, otheroptions=otheroptions))
 
     show_series_rows = add_series_list(
         lightcurvegrid,

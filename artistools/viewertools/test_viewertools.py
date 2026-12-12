@@ -1278,6 +1278,64 @@ def test_series_order_keeps_the_residual_series() -> None:
     assert move((("--residualbaselineseries", ("1",)),), ("a", "a", "b"), ("b", "a", "a")) == (
         ("--residualbaselineseries", ("2",)),
     )
+    # the index counts the drawn series, and here each model gives two direction bins and the reference file gives one
+    paths, newpaths = ("a", "ref.txt", "b"), ("b", "a", "ref.txt")
+    for old, new in (("1", "3"), ("2", "4"), ("3", "0"), ("5", "5")):
+        assert move((("--residualbaselineseries", (old,)),), paths, newpaths, None, ([2, 1, 2], [2, 2, 1])) == (
+            ("--residualbaselineseries", (new,)),
+        )
+
+
+@pytest.mark.parametrize(
+    ("kind", "options"),
+    [
+        ("spectra", ["-t", "20", "--plotviewingangle", "0", "1"]),
+        ("lightcurve", ["--plotviewingangle", "0", "1", "--plotcmf"]),
+        # the two rates of fission read one column, and each one gives a curve if the column exists
+        ("lightcurve", ["--deposition", "gamma", "fission", "--emission", "gamma", "fission"]),
+    ],
+)
+def test_drawn_series_counts_agree_with_the_plot(
+    kind: str, options: list[str], make_viewer: Callable[[str, list[str]], t.Any]
+) -> None:
+    """The count of the series of each path must agree with the series that the command gives to the residual panel."""
+    module = importlib.import_module(f"artistools.{kind}.interactive")
+    plotmodule = importlib.import_module(module.draw_plot.__module__)
+    reference = "sn2011fe_PTF11kly_20120822_norm.txt" if kind == "spectra" else "AT2017gfo_smarttetal2017.txt"
+    with mock.patch.object(plotmodule, "draw_residual_panel", side_effect=plotmodule.draw_residual_panel) as mockpanel:
+        viewer = make_viewer(kind, [str(modelpath_classic_3d), reference, *options, "--residual"])
+    residualseries = mockpanel.call_args.args[2]
+    counts = module.get_drawn_series_counts(viewer.values)
+    assert counts[0] > 1
+    assert counts[1] == 1
+    assert sum(counts) == len(residualseries)
+
+
+def test_option_rows_of_a_moved_series_stay_in_the_command() -> None:
+    """The command must keep the dashed line style and a label that is the name of a model folder after a move.
+
+    argparse read the "--" of the style as the end of the options. It also read the label at the end as a model path.
+    """
+    parser = viewercore.make_parser(importlib.import_module("artistools.spectra.plotspectra").addargs)
+    paths = ("a", str(modelpath))
+    rows = (("--linestyle", ("--", "-.")), ("--label", (str(modelpath), "A")))
+    for baserows in (rows, viewercore.move_series_styles(rows, paths, paths[::-1])):
+        for options in (("-t", "300"), ()):
+            basetokens = [*paths, *viewercore.get_option_row_tokens(baserows)]
+            args = viewerwidgets.parse_command_tokens(parser, viewercore.make_command_tokens(basetokens, options))
+            assert args is not None
+            assert [str(path) for path in args.specpath] == list(paths)
+            swap = baserows != rows
+            assert args.linestyle == (["dashdot", "dashed"] if swap else ["dashed", "dashdot"])
+            assert args.label == (["A", str(modelpath)] if swap else [str(modelpath), "A"])
+
+
+def test_copied_command_quotes_a_word_that_zsh_expands() -> None:
+    """The command must quote a word that starts with "=", because zsh reads =word as the path of a program."""
+    tokens = ["artistools", "--label", "=model", "=my model", "it's", "--linestyle=--"]
+    command = viewercore.join_command(tokens)
+    assert shlex.split(command) == tokens
+    assert command.startswith("artistools --label '=model' '=my model' ")
 
 
 def test_viewer_queue_draws_the_waiting_values_after_an_error_of_the_controls() -> None:

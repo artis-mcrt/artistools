@@ -4,7 +4,6 @@ import argparse
 import contextlib
 import dataclasses as dc
 import math
-import shlex
 import typing as t
 from functools import partial
 from pathlib import Path
@@ -24,6 +23,7 @@ from artistools.misc import get_time_range_text
 from artistools.misc import get_timestep_times
 from artistools.misc import get_xunit
 from artistools.misc import parse_cli_args
+from artistools.misc import path_is_codecomparison
 from artistools.misc import resolve_modelpath
 from artistools.misc import XUNITS
 from artistools.packets.core import has_packets_files
@@ -64,6 +64,7 @@ from artistools.viewertools.core import get_option_tokens
 from artistools.viewertools.core import get_resized_range
 from artistools.viewertools.core import get_row_values
 from artistools.viewertools.core import get_stepped_range
+from artistools.viewertools.core import join_command
 from artistools.viewertools.core import keep_figwidthscale
 from artistools.viewertools.core import make_command_tokens
 from artistools.viewertools.core import make_parser
@@ -911,7 +912,7 @@ class SpectrumViewer:
 
     def get_command(self) -> str:
         """Return the command that draws the plot of the values."""
-        return shlex.join(["artistools", "plotspectra", *self.get_plot_tokens()])
+        return join_command(["artistools", "plotspectra", *self.get_plot_tokens()])
 
     def get_time_range_text(self) -> str:
         """Return the time range that the plot reads.
@@ -1236,6 +1237,17 @@ def find_time_grid(viewer: SpectrumViewer, values: ControlValues, giventimedays:
     return values
 
 
+def get_drawn_series_counts(values: ControlValues) -> list[int]:
+    """Return the count of the series that plotspectra draws for each spectrum, in the order of the command.
+
+    A model gives one series for each viewing direction. A reference spectrum gives one series.
+    """
+    return [
+        1 if path_is_reference_spectrum(path) or path_is_codecomparison(path) else max(1, len(values.directionbins))
+        for path in values.spectra
+    ]
+
+
 def set_models(
     viewer: SpectrumViewer, spectra: "Sequence[str]", timegrid: str, sourceindices: "Sequence[int | None] | None" = None
 ) -> ControlValues:
@@ -1250,15 +1262,21 @@ def set_models(
         timegrid = ""
     viewer.load_models(spectra, timegrid)
     grid = viewer.grid
-    values = dc.replace(
-        viewer.values,
-        spectra=tuple(spectra),
-        timegrid=timegrid,
-        otheroptions=move_series_styles(viewer.values.otheroptions, viewer.values.spectra, spectra, sourceindices),
-    )
+    oldvalues = viewer.values
+    values = dc.replace(oldvalues, spectra=tuple(spectra), timegrid=timegrid)
     # a new first model can have no observers of the virtual packets, thus the kind of viewing direction can go
     if values.directionkind not in grid.directionkinds:
         values = dc.replace(values, directionkind="", directionbins=())
+    values = dc.replace(
+        values,
+        otheroptions=move_series_styles(
+            oldvalues.otheroptions,
+            oldvalues.spectra,
+            spectra,
+            sourceindices,
+            (get_drawn_series_counts(oldvalues), get_drawn_series_counts(values)),
+        ),
+    )
     if values.notimeclamp:
         return viewer.clamp_time(values)
     return viewer.select_positions(values, get_nearest_range(grid.validtmids, values.centre, last - first + 1))
