@@ -4498,7 +4498,7 @@ def test_damaged_data_that_is_not_text_gives_the_error_of_the_decompression(
 ) -> None:
     """The conversion to the cache gave "invalid utf-8 sequence", because polars read the damaged data as text.
 
-    The check of the data is at the end of the file, thus polars finds the damage in a large file before that check.
+    The checksum is at the end of the file, thus polars finds the damage in a large file before the checksum test.
     """
     import gzip
 
@@ -4516,7 +4516,7 @@ def test_damaged_data_that_is_not_text_gives_the_error_of_the_decompression(
         with pytest.raises(gzip.BadGzipFile):
             modelinfo.read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out", cachefilename=cachefilename)
 
-    # polars gives an OSError for a file that it reads itself
+    # polars gives an OSError for a damaged file that it reads itself
     damageddata = bytearray(gzip.compress(header + b"0 0 0.5\n"))
     damageddata[-5] ^= 0xFF
     (tmp_path / "small.out.gz").write_bytes(damageddata)

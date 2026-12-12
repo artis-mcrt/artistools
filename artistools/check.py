@@ -581,14 +581,14 @@ def check_caches(modelpath: Path) -> tuple[str, str]:
     caches, leftovers, inprogress = find_cache_files(modelpath)
     sizemb = sum(path.stat().st_size for path in caches) / 1e6
     detail = f"{len(caches)} parquet caches of {sizemb:.1f} MB (`artistools cache list` gives them)"
-    if inprogress:
-        detail += f". {get_inprogress_text(inprogress)}"
     if leftovers:
-        return "warning", (
-            f"{detail}, and {len(leftovers)} leftover files of conversions that stopped, e.g. {leftovers[0].name}."
+        detail += (
+            f", and {len(leftovers)} leftover files of conversions that stopped, e.g. {leftovers[0].name}."
             " `artistools cache delete` deletes them"
         )
-    return "ok", detail
+    if inprogress:
+        detail += f". {get_inprogress_text(inprogress)}"
+    return ("warning" if leftovers else "ok"), detail
 
 
 def check_arrival_range(modelpath: Path) -> tuple[str, str]:

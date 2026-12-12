@@ -399,9 +399,10 @@ def get_readonly_cache_error(parquetfilepath: Path) -> PermissionError:
 
 @contextlib.contextmanager
 def temporary_parts_folder(filepath: Path) -> Generator[Path]:
-    """Give a temporary folder beside a file for the parts of a cache or of a text, and remove the folder after use.
+    """Give a temporary folder beside a file, and remove the folder after use.
 
-    The folder is on the file system of the cache, because the parts of a large model need as much space as the cache.
+    The folder holds the parts of a cache, or the complete lines of a cut rank file. It is on the file system of
+    filepath, because the parts of a large cache or the text of a large rank file need much space.
     The name of the folder starts with a dot, thus no glob of the caches finds it. The folder holds the write lock and a
     subfolder for the parts, because a caller can delete each file in the folder of the parts.
     """

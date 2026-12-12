@@ -108,7 +108,7 @@ def test_nltepops_no_estimator_data(
     get_plot_xy: Callable[[t.Any], tuple[np.ndarray, np.ndarray]],
     has_estimator_file: bool,
 ) -> None:
-    """A cell with NLTE populations but no estimator data must still plot, using the LTE fallback temperature.
+    """The plot of a cell with NLTE populations and no estimator data uses the LTE fallback temperature.
 
     A model with no estimator file gives the times of each cell and no temperature. The reference data then stopped the
     command with a KeyError.

@@ -1672,7 +1672,8 @@ def read_rank_outputfiles(
             # scan_estimators keeps the first row of each cell and timestep, thus this keeps it as well. A later folder
             # can hold a cell that the earlier folder never wrote. Thus the pair of the timestep and the cell decides,
             # and not the timestep alone. A folder with complete rows comes before a folder whose rows can be partial.
-            # Between two such folders, the count of the rows of the cell decides, because a partial cell has fewer rows
+            # If the rows of both folders can be partial, the folder with more rows of the cell comes first, because a
+            # partial cell has fewer rows
             dftimesteps = dfout.select("folderindex", "timestep").unique()
             repeatedtimesteps = dftimesteps.filter(pl.col("timestep").is_duplicated())["timestep"].unique()
             dfcells = (
@@ -1690,7 +1691,7 @@ def read_rank_outputfiles(
                 .with_columns(pl.col("iscomplete").fill_null(value=False))
                 .sort(["iscomplete", "rowcount", "folderindex"], descending=[True, True, False])
             )
-            # one integer for each cell of a folder, because a join with the rows copies all the rows
+            # cellkey is one integer for each folder, timestep, and cell, because a join copies all the rows
             cellkey = (pl.col("folderindex").cast(pl.Int64) * 2**16 + pl.col("timestep")) * 2**32 + pl.col(
                 "modelgridindex"
             )
@@ -1711,9 +1712,10 @@ def get_complete_timesteps_of_folders(
     The estimator files of a folder give its timesteps. A job that stops in the update of the grid at timestep n
     restarts from the saved state of timestep n - 1. Thus the next folder starts before n, and the rows of n can be
     partial. The conversion of the estimators drops such an incomplete timestep, thus the rows of a timestep with no
-    estimators can also be partial. ARTIS writes the packet events of a timestep after its estimators. Thus only the
-    estimators of a later timestep show that the packet events are complete, and a restart repeats the last timestep.
-    The job of the last folder can still write its last timestep.
+    estimators can also be partial. The job of the last folder can still run, thus its last timestep can be partial.
+
+    ARTIS writes the packet events of a timestep after its estimators. Thus only the estimators of a later timestep
+    show that the packet events are complete, and a restart repeats the last timestep.
     """
     folders = list(heldtimesteps_of_folder)
     completetimesteps: dict[Path, set[int]] = {}
