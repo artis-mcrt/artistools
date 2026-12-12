@@ -777,7 +777,10 @@ def get_memory_shortage(npts: int) -> str | None:
     """Return the reason why the matrix of the solver does not fit in the memory, or None if it fits.
 
     The solver holds a matrix of npts x npts values of 8 bytes, and the limit is one half of the memory of the computer.
+    Windows has no os.sysconf, thus the function gives no limit there.
     """
+    if not hasattr(os, "sysconf"):
+        return None
     matrixbytes = npts**2 * 8
     memorybytes = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
     if matrixbytes <= memorybytes / 2:
@@ -892,7 +895,8 @@ def solve_steps(
     for step in range(stepcount):
         conditions = artisconditions if artisconditions is not None else get_element_conditions(args, step, stepcount)
         # each step doubles emin or npts, thus a step that the solver cannot solve is the end of the sweep
-        sweepend = get_memory_shortage(get_sweep_parameters(args, step)[2]) if step > 0 else None
+        variesnpts = "npts" in str(args.vary).split(",")
+        sweepend = get_memory_shortage(get_sweep_parameters(args, step)[2]) if variesnpts and step > 0 else None
         ostatrow = None
         if sweepend is None:
             try:
