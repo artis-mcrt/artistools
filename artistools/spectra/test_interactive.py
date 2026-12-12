@@ -1047,7 +1047,16 @@ def test_viewer_command_keeps_the_time_grid_of_a_later_model() -> None:
 
 
 @pytest.mark.parametrize(
-    "timetokens", [["-t", "4.50"], ["-t", "6.3"], ["-t", "4.5-5"], ["--timemin", "4", "--timemax", "6"]]
+    "timetokens",
+    [
+        ["-t", "4.50"],
+        ["-t", "6.3"],
+        ["-t", "4.5-5"],
+        ["--timemin", "4", "--timemax", "6"],
+        # a shorter text of the timesteps of the first model selects a different timestep of the second model
+        ["-t", "5.8"],
+        ["-t", "3.6-4.9"],
+    ],
 )
 def test_interactive_window_opens_at_the_time_of_the_command(timetokens: list[str]) -> None:
     """A window of two models with different timesteps must select the timesteps that the command selects.
@@ -1066,6 +1075,17 @@ def test_interactive_window_opens_at_the_time_of_the_command(timetokens: list[st
         drawntimesteps = interactive.get_drawn_timesteps(model, {"timedays_range_str": timedays})
         assert drawntimesteps is not None
         assert drawntimesteps == interactive.get_drawn_timesteps(model, giventime)
+
+
+def test_interactive_window_names_the_valid_times_of_a_cut_range(capsys: pytest.CaptureFixture[str]) -> None:
+    """A range beyond the valid times must give a warning with these times, and --plotinvalidpart must keep it."""
+    tokens = [str(modelpath_classic_3d), "-t", "5-8"]
+    viewer = interactive.SpectrumViewer(tokens, mplfig.Figure())
+    assert interactive.get_timedays_token(viewer, viewer.values) == "5-6.5"
+    assert "valid for all the models, 3.501 to 6.663 days" in capsys.readouterr().err
+    viewer = interactive.SpectrumViewer([*tokens, "--plotinvalidpart"], mplfig.Figure())
+    assert interactive.get_timedays_token(viewer, viewer.values) == "5-8"
+    assert "The window shows" not in capsys.readouterr().err
 
 
 def test_interactive_command_reads_one_grid_of_the_models(

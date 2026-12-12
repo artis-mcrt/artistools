@@ -343,14 +343,16 @@ def test_interrupt_quits_the_event_loop() -> None:
     latequit.setSingleShot(True)
     latequit.timeout.connect(lambda: app.exit(1))
     try:
-        viewerapplication.quit_at_interrupt(t.cast("t.Any", app))
-        interrupt.start()
-        latequit.start(20000)
-        assert app.exec() == 0
+        with viewerapplication.quit_at_interrupt(t.cast("t.Any", app)):
+            interrupt.start()
+            latequit.start(20000)
+            assert app.exec() == 0
+        # a Python session that opened the viewer must get the KeyboardInterrupt of a later Ctrl-C
+        assert signal.getsignal(signal.SIGINT) is handler
+        assert signal.set_wakeup_fd(-1) == -1
     finally:
         latequit.stop()
         interrupt.join()
-        signal.set_wakeup_fd(-1)
         signal.signal(signal.SIGINT, handler)
 
 

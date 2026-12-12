@@ -808,6 +808,8 @@ class SpectrumViewer:
         self.values = (
             self.clamp_time(values) if values.notimeclamp else self.snap(values, *get_grid_selection(self.grid, values))
         )
+        # the --timedays of the command that opened the window, and the selection for which the command keeps it
+        self.giventimedays: tuple[tuple[tuple[str, ...], str, int, int] | None, str] = (None, "")
         if not values.notimeclamp and any(value is not None for value in giventime.values()):
             self.values = find_time_grid(self, self.values, giventime)
 
@@ -858,6 +860,10 @@ class SpectrumViewer:
         validtimesteps = self.grid.validtimesteps
         return self.snap(values, validtimesteps[positions[0]], validtimesteps[positions[1]])
 
+    def get_selection_key(self, values: ControlValues) -> tuple[tuple[str, ...], str, int, int]:
+        """Return the spectra, the time grid, and the first and the last timestep that the values select."""
+        return (values.spectra, values.timegrid, *get_grid_selection(self.grid, values))
+
     def get_plot_tokens(self, values: ControlValues | None = None) -> list[str]:
         """Return the plotspectra arguments of the values, or of the current values if the caller gives none."""
         if values is None:
@@ -866,8 +872,13 @@ class SpectrumViewer:
         if values.notimeclamp:
             timedays = get_timedays_argument(values.centre, values.width, grid.timebounds)
         else:
-            timedays = get_snapped_timedays_argument(
-                grid.tmids, grid.tstarts, grid.tends, *get_grid_selection(grid, values)
+            selectionkey, giventimedays = self.giventimedays
+            timedays = (
+                giventimedays
+                if self.get_selection_key(values) == selectionkey
+                else get_snapped_timedays_argument(
+                    grid.tmids, grid.tstarts, grid.tends, *get_grid_selection(grid, values)
+                )
             )
         options = ["-t", timedays, *get_option_tokens("--xmin", values.xmin), *get_option_tokens("--xmax", values.xmax)]
         if values.notimeclamp:
@@ -1264,18 +1275,40 @@ def get_drawn_timesteps(modelfolder: Path, giventime: "Mapping[str, t.Any]") -> 
     return None if first < 0 else (first, last)
 
 
+def get_given_timedays(grid: TimestepGrid, giventime: "Mapping[str, t.Any]") -> str | None:
+    """Return the time of the command as a --timedays value, or None for a command with --timestep."""
+    if giventime["timedays_range_str"] is not None:
+        return str(giventime["timedays_range_str"])
+    if giventime["timestep_range_str"] is not None:
+        return None
+    timemin = 0.0 if giventime["timemin"] is None else float(giventime["timemin"])
+    timemax = grid.tends[-1] if giventime["timemax"] is None else float(giventime["timemax"])
+    return f"{timemin:.10g}-{timemax:.10g}"
+
+
 def find_time_grid(viewer: SpectrumViewer, values: ControlValues, giventime: "Mapping[str, t.Any]") -> ControlValues:
     """Return the values on the time grid of the first model whose timesteps give the time of the command.
 
     The command holds no choice of "Timesteps of", and plotspectra clamps the time to the timesteps of each model.
     Thus a command from the grid of a later model gave a different time on the grid of the first model. A grid that
     gives the --timedays of the command again comes first. The next choice is a grid whose --timedays selects the same
-    timesteps of each model. If no grid does this, the first model keeps its timesteps of the command.
+    timesteps of each model. A short --timedays can select a different timestep of another model, and the viewer then
+    keeps the time of the command in giventimedays. If the time is not valid for each model, the window takes the valid
+    part of the first model that has the time, and a warning gives the reason.
     """
     modelfolders = viewer.grid.modelfolders
+    giventimedays = get_given_timedays(viewer.grid, giventime)
     drawntimesteps = [get_drawn_timesteps(modelfolder, giventime) for modelfolder in modelfolders]
+
+    def selects_drawn_timesteps(timedays: str) -> bool:
+        return drawntimesteps == [
+            get_drawn_timesteps(modelfolder, {"timedays_range_str": timedays}) for modelfolder in modelfolders
+        ]
+
     exactvalues: ControlValues | None = None
-    nearestvalues: ControlValues | None = None
+    # the values of the first grid that can show all the timesteps of the command, and of the first grid with the time
+    completevalues: ControlValues | None = None
+    firstvalues: ControlValues | None = None
     for timegrid in dict.fromkeys(("", *list(viewer.grid.modeltimes)[1:])):
         if timegrid:
             viewer.load_models(values.spectra, timegrid)
@@ -1283,20 +1316,39 @@ def find_time_grid(viewer: SpectrumViewer, values: ControlValues, giventime: "Ma
             continue
         candidate = viewer.snap(dc.replace(values, timegrid=timegrid), *timesteps)
         timedays = get_timedays_token(viewer, candidate)
-        if timedays == giventime["timedays_range_str"]:
+        if timedays == giventimedays:
             return candidate
-        if exactvalues is None and drawntimesteps == [
-            get_drawn_timesteps(modelfolder, {"timedays_range_str": timedays}) for modelfolder in modelfolders
-        ]:
+        if exactvalues is None and selects_drawn_timesteps(timedays):
             exactvalues = candidate
-        nearestvalues = nearestvalues or candidate
-    if exactvalues is None:
-        print_warning(
-            "The time controls select whole timesteps of one model, and no such selection gives each model the"
-            " timesteps of the command. The window shows the nearest time"
-        )
-    newvalues = exactvalues or nearestvalues or values
+        if completevalues is None and get_grid_selection(viewer.grid, candidate) == timesteps:
+            completevalues = candidate
+        firstvalues = firstvalues or candidate
+    newvalues = exactvalues or completevalues or firstvalues or values
     viewer.load_models(values.spectra, newvalues.timegrid)
+    if exactvalues is not None:
+        return newvalues
+    # plotspectra skips a model with no timestep in the range, thus only the other models need a valid time
+    isvalid = giventimedays is not None and fits_each_model(
+        [
+            (modelfolder, viewer.grid.modeltimes[path])
+            for path in viewer.grid.modeltimes
+            for modelfolder in get_artis_model_folders([Path(path)])
+            if get_drawn_timesteps(modelfolder, giventime) is not None
+        ],
+        giventimedays,
+    )
+    if giventimedays is not None and completevalues is not None and isvalid and selects_drawn_timesteps(giventimedays):
+        viewer.giventimedays = (viewer.get_selection_key(newvalues), giventimedays)
+        return newvalues
+    if giventimedays is None and completevalues is not None:
+        reason = "--timestep selects a timestep by its number, and the models have different times for it"
+    else:
+        low, high = viewer.grid.timebounds
+        reason = (
+            f"The time of the command is not inside the times that are valid for all the models, {low:.4g} to"
+            f" {high:.4g} days. --plotinvalidpart accepts each time of the models"
+        )
+    print_warning(f"{reason}. The window shows --timedays {get_timedays_token(viewer, newvalues)}")
     return newvalues
 
 
@@ -1641,8 +1693,8 @@ def open_window(
     # the box writes one of two flags, thus its label names no flag
     emissioneventbox.setToolTip(
         "For each packet, the selected emission sets the emission series of the packet (--use-thermalemissiontype or"
-        " --use-sampledemissiontype). A shell grouping needs the position of this emission, and the packets hold no"
-        " position of the sampled emission"
+        " --use-sampledemissiontype). A shell grouping needs the position of this emission, and plotspectra does not"
+        " read the position of the sampled emission (sampled_em_posx)"
     )
     emissioneventmodel = emissioneventbox.model()
     assert isinstance(emissioneventmodel, QtGui.QStandardItemModel)

@@ -1,5 +1,6 @@
 """Start the Qt application, and open, remember, and reopen the windows of the viewers."""
 
+import contextlib
 import json
 import signal
 import socket
@@ -27,6 +28,7 @@ from artistools.viewertools.core import ThreadOutput
 if t.TYPE_CHECKING:
     import argparse
     from collections.abc import Callable
+    from collections.abc import Generator
     from collections.abc import Mapping
     from collections.abc import Sequence
     from types import ModuleType
@@ -690,32 +692,41 @@ def reopen_session_windows(open_window: OpenWindow, windows: "list[QtWidgets.QMa
         QtCore.QTimer.singleShot(0, open_next_window)
 
 
-def quit_at_interrupt(app: "QtWidgets.QApplication") -> None:
-    """Make Ctrl-C in the terminal quit the application, as the Quit item of the menu does.
+@contextlib.contextmanager
+def quit_at_interrupt(app: "QtWidgets.QApplication") -> "Generator[None]":
+    """Make Ctrl-C in the terminal quit the application in the block, as the Quit item of the menu does.
 
     Python runs the handler of a signal only between two of its own instructions, and the event loop of Qt runs none
     while the window waits. Thus a socket gives the event loop an event for each signal. A second Ctrl-C stops the
-    process at once, e.g. during a long plot.
+    process at once, e.g. during a long plot. The end of the block restores the old handler, because a Python session
+    can open a viewer and then continue.
     """
     from PySide6 import QtCore
-
-    readsocket, writesocket = socket.socketpair()
-    readsocket.settimeout(0.0)
-    writesocket.settimeout(0.0)
-    # detach keeps the socket open until the process ends
-    signal.set_wakeup_fd(writesocket.detach())
-    notifier = QtCore.QSocketNotifier(readsocket.fileno(), QtCore.QSocketNotifier.Type.Read, app)
-
-    def read_signal() -> None:
-        readsocket.recv(16)
-
-    notifier.activated.connect(read_signal)
 
     def on_interrupt(_signalnumber: int, _frame: object) -> None:
         signal.signal(signal.SIGINT, signal.SIG_DFL)
         app.quit()
 
-    signal.signal(signal.SIGINT, on_interrupt)
+    readsocket, writesocket = socket.socketpair()
+    with readsocket, writesocket:
+        readsocket.settimeout(0.0)
+        writesocket.settimeout(0.0)
+        notifier = QtCore.QSocketNotifier(readsocket.fileno(), QtCore.QSocketNotifier.Type.Read, app)
+
+        def read_signal() -> None:
+            readsocket.recv(16)
+
+        notifier.activated.connect(read_signal)
+        oldwakeupfd = signal.set_wakeup_fd(writesocket.fileno())
+        oldhandler = signal.signal(signal.SIGINT, on_interrupt)
+        try:
+            yield
+        finally:
+            # Python gives None for a handler that it did not set
+            signal.signal(signal.SIGINT, signal.SIG_DFL if oldhandler is None else oldhandler)
+            signal.set_wakeup_fd(oldwakeupfd)
+            notifier.setEnabled(False)
+            notifier.deleteLater()
 
 
 def run_viewer_application(
@@ -740,8 +751,8 @@ def run_viewer_application(
     handle_file_open_events(app, open_dock_folder)
     open_window(tokens, windows)
     reopen_session_windows(open_window, windows)
-    quit_at_interrupt(app)
-    app.exec()
+    with quit_at_interrupt(app):
+        app.exec()
 
 
 def run_viewer(
