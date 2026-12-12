@@ -1300,11 +1300,11 @@ def resolve_plot_args(args: argparse.Namespace) -> list[int]:
     return timesteps_selected if timesteps_selected is not None else list(range(args.timestepmin, args.timestepmax + 1))
 
 
-def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None = None, **kwargs: t.Any) -> None:
-    """Plot ARTIS non-LTE populations."""
-    args = parse_cli_args(addargs, __doc__, args, argsraw, kwargs)
-    timesteps_included = resolve_plot_args(args)
+def make_plots(args: argparse.Namespace, timesteps: Sequence[int]) -> None:
+    """Make the figure of each element, or stop with an error if no figure has a population.
 
+    A plot against the level index makes one figure for each element and each timestep.
+    """
     atomic_numbers = get_atomic_numbers(args.elements)
     if args.x in {"time", "velocity"}:
         # each element takes a figure of its own, as in a plot against the level index
@@ -1318,12 +1318,18 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
                 args.modelpath, atomic_number, args.ion_stages, args.modelgridindex, timestep, args
             )
             for atomic_number in atomic_numbers
-            for timestep in timesteps_included
+            for timestep in timesteps
         ]
 
     if not any(hasfigure):
         exit_with_error(
             f"The model holds no NLTE population to plot for {', '.join(map(str, args.elements))} at the timesteps"
-            f" {format_range_list(timesteps_included)}",
+            f" {format_range_list(timesteps)}",
             "Give a different time, cell, or element",
         )
+
+
+def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None = None, **kwargs: t.Any) -> None:
+    """Plot ARTIS non-LTE populations."""
+    args = parse_cli_args(addargs, __doc__, args, argsraw, kwargs)
+    make_plots(args, resolve_plot_args(args))

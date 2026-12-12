@@ -329,6 +329,27 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     addarg_data_output(parser)
 
 
+def get_selected_cells(modelpath: Path, args: argparse.Namespace) -> list[int]:
+    """Return the cells of --modelgridindex and the cell of --velocity, or cell 0 with neither option."""
+    modelgridindexlist: list[int] = list(args.modelgridindex or [])
+    if args.velocity_kmps is not None:
+        modelgridindexlist.append(get_mgi_of_velocity_kms(modelpath, args.velocity_kmps))
+    # the two options can select the same cell, and each cell needs one figure
+    return list(dict.fromkeys(modelgridindexlist)) or [0]
+
+
+def move_table_to_product(framepath: Path, productpath: Path, outputformat: str | None) -> None:
+    """Give the table of the sole frame the name of the product, because combine_frames moves only the figure."""
+    tablesuffix = {"json": ".json", "csv": ".csv"}.get(outputformat or "text", ".txt")
+    frametable = framepath.with_suffix(tablesuffix)
+    if productpath != framepath and frametable.is_file():
+        import shutil
+
+        producttable = productpath.with_suffix(tablesuffix)
+        shutil.move(str(frametable), str(producttable))
+        print_saved(producttable)
+
+
 def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None = None, **kwargs: t.Any) -> None:
     """Plot the radiation field estimators."""
     args = parse_cli_args(addargs, __doc__, args, argsraw, kwargs)
@@ -336,11 +357,7 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
     modelpath = args.modelpath
 
     pdf_list: list[str] = []
-    modelgridindexlist: list[int] = list(args.modelgridindex or [])
-    if args.velocity_kmps is not None:
-        modelgridindexlist.append(get_mgi_of_velocity_kms(modelpath, args.velocity_kmps))
-    # the two options can select the same cell, and each cell needs one figure
-    modelgridindexlist = list(dict.fromkeys(modelgridindexlist)) or [0]
+    modelgridindexlist = get_selected_cells(modelpath, args)
 
     # read_radfield parses a rank file on each call, thus one read of all the cells serves each cell and timestep
     radfielddata_allcells = read_radfield(modelpath, modelgridindex=modelgridindexlist)
@@ -412,13 +429,5 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
     # a run that holds data for one cell or one timestep alone makes one plot, and combine_frames
     # takes that plot for the product, because no plot of a merging run opened on its own
     productpath = frameset.finish(pdf_list, args)
-    if len(pdf_list) == 1 and productpath is not None and Path(productpath) != Path(pdf_list[0]):
-        # the table of the plot must stay beside the figure, which combine_frames moved to the name of the product
-        tablesuffix = {"json": ".json", "csv": ".csv"}.get(getattr(args, "output_format", None) or "text", ".txt")
-        frametable = Path(pdf_list[0]).with_suffix(tablesuffix)
-        if getattr(args, "write_data", False) and frametable.is_file():
-            import shutil
-
-            producttable = Path(productpath).with_suffix(tablesuffix)
-            shutil.move(str(frametable), str(producttable))
-            print_saved(producttable)
+    if len(pdf_list) == 1 and productpath is not None and getattr(args, "write_data", False):
+        move_table_to_product(Path(pdf_list[0]), Path(productpath), getattr(args, "output_format", None))
