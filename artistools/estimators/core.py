@@ -53,6 +53,7 @@ from artistools.misc import clear_at_reload
 from artistools.misc import contiguous_runs
 from artistools.misc import exit_with_error
 from artistools.misc import firstexisting_or_none
+from artistools.misc import folder_is_artis_model
 from artistools.misc import get_artis_option
 from artistools.misc import get_file_identity
 from artistools.misc import get_file_state
@@ -767,20 +768,26 @@ def allranks_parquet_is_current(folderpath: Path | str) -> bool:
 def get_allranks_timesteps(folderpath: Path | str) -> tuple[int, ...] | None:
     """Return the timesteps of the cache of all the estimators, or of the estimator file of all ranks.
 
-    A cache of a batch can hold newer text than both, and its timesteps then win. The function reads a current cache
-    before the text. A stale cache can hold fewer timesteps than the text, e.g. while ARTIS still runs, thus the
-    function then reads the file of all ranks. None says that the folder has neither, thus the caller reads the caches
-    of the batches or the files of the ranks. The tuple keeps the repeated timestep of a restart.
+    The caches of the batches can hold newer text than both. Their timesteps then win, if each batch has a usable cache.
+    Otherwise a scan of all the cells reads the older text, and a later job folder can hold the timesteps that this text
+    lacks. The function reads a current cache before the text. A stale cache can hold fewer timesteps than the text,
+    e.g. while ARTIS still runs, thus the function then reads the file of all ranks. None says that the folder has
+    neither, thus the caller reads the caches of the batches or the files of the ranks. The tuple keeps the repeated
+    timestep of a restart.
     """
     textfile = None
     # the files of the ranks need one stat each, thus a folder with no file of all ranks skips this check
     if get_allranks_textfile(folderpath) is not None:
         textfile, textsource_mtime, _ = get_estimator_textsource(folderpath, (), get_rankfile_stats(folderpath))
-        if textfile is not None:
-            for batchcache in get_batch_caches_newer_than_allranks(folderpath, textsource_mtime):
-                # the cache of a batch that holds only empty cells has no timesteps
-                if timesteps := get_parquet_timesteps(batchcache):
-                    return timesteps
+        if textfile is not None and get_batch_caches_newer_than_allranks(folderpath, textsource_mtime):
+            modelfolder = folderpath if folder_is_artis_model(folderpath) else Path(folderpath).parent
+            mpiranklist = get_mpiranklist(modelfolder, only_ranks_withgridcells=True)
+            batchcaches = [
+                get_rankbatch_parquetpath(folderpath, mpiranks, batchindex)
+                for batchindex, mpiranks in enumerate(batched(mpiranklist, 100, strict=False))
+            ]
+            if all(estimbatch_parquet_is_current(batchcache, folderpath) for batchcache in batchcaches):
+                return tuple(sorted({ts for batchcache in batchcaches for ts in get_parquet_timesteps(batchcache)}))
 
     if allranks_parquet_is_current(folderpath):
         return get_parquet_timesteps(get_allranks_parquetpath(folderpath))
