@@ -857,9 +857,6 @@ def peakmag_risetime_declinerate_init(
                 lcdataframes[dirbin]
                 .filter(is_in_range("time_days", *timerange_days))
                 .fill_nan(0.0)
-                # a time with no luminosity has no magnitude, thus drop the zero and the
-                # non-finite values before the fit
-                .filter(pl.col("mag").is_finite() & (pl.col("mag") != 0.0))
                 .select("time_days", "mag")
                 for dirbin in dirbins
             ]
@@ -885,7 +882,13 @@ def peakmag_risetime_declinerate_init(
                         lightcurve_data_filters_of_dirbin[dirbin], band_name, timemin=args.timemin, timemax=args.timemax
                     )
                 else:
-                    lightcurve_data = dfbolo_of_dirbin[dirbin]
+                    if dfbolo_of_dirbin[dirbin].is_empty():
+                        msg = f"The light curve has no points between timemin {args.timemin} and timemax {args.timemax}"
+                        raise ValueError(msg)
+                    # a time with no luminosity has no magnitude, thus drop the zero and the non-finite values
+                    lightcurve_data = dfbolo_of_dirbin[dirbin].filter(
+                        pl.col("mag").is_finite() & (pl.col("mag") != 0.0)
+                    )
                     brightness = lightcurve_data["mag"].to_numpy()
                     time = lightcurve_data["time_days"].to_list()
 

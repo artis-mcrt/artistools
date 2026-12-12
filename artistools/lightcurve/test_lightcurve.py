@@ -323,6 +323,28 @@ def test_band_magnitude_of_a_filter_with_uneven_steps_takes_each_spectrum_bin(ba
     assert np.allclose([magnitude for _, magnitude in bandpoints], expected, rtol=0.0, atol=0.02)
 
 
+def test_band_magnitude_of_a_spectrum_that_ends_inside_the_filter_takes_no_flux_outside_it() -> None:
+    """The band integral must end where the spectrum ends, and not at the next sample of the filter.
+
+    The samples of the 520 filter are far apart. A zero at the next sample gave 1.94 times the flux of this
+    spectrum.
+    """
+    from artistools.lightcurve.core import get_filter_data
+
+    zeropointenergyflux, _, wavefilter, transmission, _, _ = get_filter_data(
+        at.get_path("artistools_dir") / "data" / "filters", "520"
+    )
+    wavelengths = np.linspace(5050.0, 5350.0, 301)
+    dfspectrum = pl.DataFrame({"lambda_angstroms": wavelengths, "f_lambda": np.full_like(wavelengths, 1e-10)})
+    bandflux = np.trapezoid(1e-10 * np.interp(wavelengths, wavefilter, transmission), wavelengths)
+    expected = float(-2.5 * np.log10(bandflux / zeropointenergyflux) - 25)
+
+    with mock.patch.object(at.lightcurve.core, "scan_spectrum_at_time", return_value=dfspectrum.lazy()):
+        bandpoints = at.lightcurve.generate_band_lightcurve_data(modelpath, ["520"], timemin=293.0, timemax=294.0)
+
+    assert [magnitude for _, magnitude in bandpoints["520"]] == pytest.approx([expected], abs=1e-3)
+
+
 def test_band_magnitude_selection_and_colour() -> None:
     band_magnitude_data = at.lightcurve.generate_band_lightcurve_data(
         modelpath, ["B", "V"], timemin=290.0, timemax=300.0
@@ -475,6 +497,21 @@ def test_band_with_no_flux_keeps_the_other_bands(
     }
     assert np.isnan(peakmags["FUV"]).all()
     assert np.isfinite(peakmags["B"]).all()
+
+
+@pytest.mark.parametrize("bands", [["bol"], []])
+def test_viewing_angle_fit_of_a_range_with_no_time_gives_an_error(tmp_path: Path, bands: list[str]) -> None:
+    """A range between two times of the model is an error of the user, and not a light curve with no flux."""
+    with pytest.raises(ValueError, match="points between timemin"):
+        at.lightcurve.plot(
+            argsraw=[],
+            modelpath=[modelpath],
+            filter=bands,
+            timemin=290.5,
+            timemax=291.0,
+            save_viewing_angle_peakmag_risetime_delta_m15_to_file=True,
+            outputfile=tmp_path,
+        )
 
 
 @pytest.mark.parametrize("bands", [["B"], []])

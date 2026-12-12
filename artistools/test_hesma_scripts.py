@@ -6,6 +6,7 @@ from unittest import mock
 
 import matplotlib.axes as mplax
 import numpy as np
+import polars as pl
 import pytest
 
 import artistools as at
@@ -80,11 +81,15 @@ def test_hesma_width_luminosity_roundtrip(tmp_path: Path) -> None:
     """The widthluminosity action must build a file that plotwidthluminosity can read back.
 
     plotlightcurves writes the viewing angle file of a band such as NOT/B with a _ for each /, thus NOT_Bband_.
-    The reader kept the /, and it looked for the file in a subfolder NOT.
+    The reader kept the /, and it looked for the file in a subfolder NOT. A direction bin with no flux in the band has
+    a NaN fit. Its row had empty fields, and the next reader then took the direction bin as the peak magnitude.
     """
     (tmp_path / "NOT_Bband_testmodel_viewing_angle_data.txt").write_text(
         "dirbin peak_mag_polyfit risetime_polyfit deltam15_polyfit\n"
-        + "".join(f"{i} {-19 + i / 100:.4f} {17.0:.4f} {1.0 + i / 100:.4f}\n" for i in range(100)),
+        + "".join(
+            "7 NaN NaN NaN\n" if i == 7 else f"{i} {-19 + i / 100:.4f} {17.0:.4f} {1.0 + i / 100:.4f}\n"
+            for i in range(100)
+        ),
         encoding="utf-8",
     )
 
@@ -101,7 +106,8 @@ def test_hesma_width_luminosity_roundtrip(tmp_path: Path) -> None:
     assert widthlumfile.is_file()
     dfwidthlum = at.misc.read_wsv(widthlumfile)
     assert dfwidthlum.columns == ["peakmag", "dm15", "angle_bin"]
-    assert dfwidthlum.height == 100
+    assert dfwidthlum["angle_bin"].to_list() == list(range(100))
+    assert dfwidthlum.filter(pl.col("peakmag").is_null())["angle_bin"].to_list() == [7]
 
     # the folder also holds the viewing angle file, and the plot read it as a width-luminosity file
     plotfile = tmp_path / "widthlum.pdf"

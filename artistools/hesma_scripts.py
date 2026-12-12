@@ -225,7 +225,7 @@ def make_hesma_peakmag_dm15_dm40(
         outdata["dm40"] = dfviewingangle["deltam40_polyfit"]
 
     outdataframe = pl.DataFrame(outdata).with_columns(cs.float().round(4))
-    outdataframe.write_csv(outpath / get_width_luminosity_filename(modelname), separator=" ")
+    outdataframe.write_csv(outpath / get_width_luminosity_filename(modelname), separator=" ", null_value="nan")
 
 
 def plot_hesma_peakmag_dm15_dm40(pathtofiles: Path | str, args: argparse.Namespace, outputfile: Path | str) -> None:
@@ -241,7 +241,7 @@ def plot_hesma_peakmag_dm15_dm40(pathtofiles: Path | str, args: argparse.Namespa
     plottedtables = []
     for filepath in filepaths:
         print(f"Reading {filepath}")
-        dfwidthlum = read_wsv(filepath)
+        dfwidthlum = read_wsv(filepath).cast(pl.Float64)
         axis.scatter(dfwidthlum["dm15"], dfwidthlum["peakmag"], label=filepath.stem)
         plottedtables.append(dfwidthlum.select("dm15", "peakmag").with_columns(label=pl.lit(filepath.stem)))
 

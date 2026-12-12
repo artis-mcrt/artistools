@@ -538,15 +538,14 @@ def generate_band_lightcurve_data(
             wavelength_from_spectrum, flux = bracket_spectrum_to_band(spectrum, wavefilter_min, wavefilter_max)
 
             # the samples of a filter can have uneven steps, thus no one grid is the finer one at each wavelength. The
-            # union of the two grids holds each spectrum bin and each filter sample. Outside the sampled range, the
-            # contribution is zero
-            integration_grid = np.union1d(
-                wavefilter,
-                wavelength_from_spectrum[
-                    (wavelength_from_spectrum >= wavefilter_min) & (wavelength_from_spectrum <= wavefilter_max)
-                ],
-            )
-            integrand = np.interp(integration_grid, wavelength_from_spectrum, flux, left=0.0, right=0.0) * np.interp(
+            # union of the two grids holds each spectrum bin and each filter sample. The grid ends where the spectrum or
+            # the filter ends, because a zero at the next filter sample would add the flux of a triangle to the band
+            integration_grid = np.union1d(wavefilter, wavelength_from_spectrum)
+            integration_grid = integration_grid[
+                (integration_grid >= max(wavefilter_min, wavelength_from_spectrum.min()))
+                & (integration_grid <= min(wavefilter_max, wavelength_from_spectrum.max()))
+            ]
+            integrand = np.interp(integration_grid, wavelength_from_spectrum, flux) * np.interp(
                 integration_grid, wavefilter, transmission
             )
 
