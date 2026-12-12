@@ -61,6 +61,12 @@ def write_flambda_spectra(modelpath: Path, outdirectory: Path) -> None:
     if tmin_d_valid is None or tmax_d_valid is None:
         exit_with_error(f"{modelpath} has no time range in which the spectra are valid, e.g. the run stopped early")
     timesteps = [ts for ts in range(tslast + 1) if tmids[ts] >= tmin_d_valid and tmids[ts] <= tmax_d_valid]
+    if not timesteps:
+        print_warning(
+            f"The command writes no spectrum of {modelpath}, because no timestep has its middle time in the valid time"
+            f" range of the spectra, {tmin_d_valid:.2f} to {tmax_d_valid:.2f} d"
+        )
+        return
 
     # scan_spectra raises an error for a model with no angle-averaged spectrum. A model with no direction bins gives
     # no spectrum of the polar angle bin 0
@@ -75,7 +81,7 @@ def write_flambda_spectra(modelpath: Path, outdirectory: Path) -> None:
             )
             for timestep in timesteps
         ]
-        if not lzspectra_of_timestep or dirbin not in lzspectra_of_timestep[0]:
+        if dirbin not in lzspectra_of_timestep[0]:
             continue
         # one collect_all call evaluates the queries of all the timesteps together
         dfspectra = pl.collect_all([lzspectra[dirbin] for lzspectra in lzspectra_of_timestep])

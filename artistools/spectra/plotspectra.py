@@ -97,6 +97,7 @@ from artistools.plottools import add_residual_series
 from artistools.plottools import draw_residual_panel
 from artistools.plottools import FRAMEHEIGHT_INCHES
 from artistools.plottools import FRAMEWIDTH_INCHES
+from artistools.plottools import get_drawn_values
 from artistools.plottools import get_next_color
 from artistools.plottools import get_summary_table
 from artistools.plottools import glasbey_category20_nogreys
@@ -970,13 +971,15 @@ def plot_artis_spectrum(
     linelabel: str | None = None,
     residualseries: list[ResidualSeries] | None = None,
     summaryrows: list[dict[str, t.Any]] | None = None,
+    vspecpoltimeranges: list[tuple[float, float]] | None = None,
     **plotkwargs: t.Any,
 ) -> list[tuple[str, pl.DataFrame]] | None:
     """Plot an ARTIS output spectrum, and return the suffix and the data of each drawn series.
 
     The suffix names the direction bin and the epoch of the panel, e.g. "_dirbin05_300d". The function returns None if
     it draws no series. summaryrows takes the fields of the summary line of each drawn series. read_dirbin_spectra
-    reads the spectra of each panel, and draw_dirbin_spectra draws them.
+    reads the spectra of each panel, and draw_dirbin_spectra draws them. vspecpoltimeranges takes the time range [d] of
+    the bins of each drawn virtual packet spectrum.
     """
     # a model path can name a file of the model, e.g. spec.out
     inputpath = Path(modelpath)
@@ -1065,11 +1068,12 @@ def plot_artis_spectrum(
 
         assert timemin is not None
         assert timemax is not None
-        # the legend gave the times of the timesteps, and the spectrum of the vspecpol files is a mean over its own
-        # time bins. With --frompackets, the virtual packets of timemin to timemax give the spectrum
+        # the spectrum of the vspecpol files is a mean over its own time bins, and not over the timesteps. With
+        # --frompackets, the virtual packets of timemin to timemax give the spectrum
+        readsvspecpolfiles = bool(args.plotvspecpol) and not args.frompackets
         labeltimemin, labeltimemax = (
             get_vspecpol_time_range(modelpath, args.plotvspecpol[0], timemin, timemax)
-            if args.plotvspecpol and not args.frompackets
+            if readsvspecpolfiles
             else (timemin, timemax)
         )
         timeavg = (labeltimemin + labeltimemax) / 2.0
@@ -1127,6 +1131,8 @@ def plot_artis_spectrum(
         spectra, dirbin_definitions = dirbinspectra
         # a missing direction bin drops out of the later panels too
         directionbins = list(spectra)
+        if readsvspecpolfiles and vspecpoltimeranges is not None:
+            vspecpoltimeranges.append((labeltimemin, labeltimemax))
 
         drawnseries.extend(
             draw_dirbin_spectra(
@@ -1355,13 +1361,15 @@ def make_spectrum_plot(
     scale_to_peak: float | None = None,
     residualseries: list[ResidualSeries] | None = None,
     summaryrows: list[dict[str, t.Any]] | None = None,
+    vspecpoltimeranges: list[tuple[float, float]] | None = None,
 ) -> tuple[list[pl.DataFrame], pl.DataFrame]:
     """Plot the reference spectra and the ARTIS spectra, and return the data of each type.
 
     The ARTIS spectra give one wide table for each wavelength grid. residualseries takes each drawn series for a
     residual panel, and summaryrows takes the fields of the summary line of each drawn series. A reference spectrum,
     a code comparison spectrum, and a filter curve of --showfilterfunctions have their own wavelength grids. Thus a
-    different table holds their points, with one row for each point.
+    different table holds their points, with one row for each point. vspecpoltimeranges takes the time range [d] of the
+    bins of each virtual packet spectrum.
     """
     gridtables: list[pl.DataFrame] = []
     dfothers: list[pl.DataFrame] = []
@@ -1422,6 +1430,7 @@ def make_spectrum_plot(
                     linelabel=linelabel,
                     residualseries=residualseries,
                     summaryrows=summaryrows,
+                    vspecpoltimeranges=vspecpoltimeranges,
                     **plotkwargs,
                 )
             except FileNotFoundError as e:
@@ -2177,6 +2186,7 @@ def draw_plot(
 
     residualseries: list[ResidualSeries] | None = [] if residualaxis is not None else None
     summaryrows: list[dict[str, t.Any]] = []
+    vspecpoltimeranges: list[tuple[float, float]] = []
     if args.showemission or args.showabsorption:
         legendncol = 2
         plotobjects, plotobjectlabels, dfemission, dfothers = make_emissionabsorption_plot(
@@ -2201,6 +2211,7 @@ def draw_plot(
             scale_to_peak=scale_to_peak,
             residualseries=residualseries,
             summaryrows=summaryrows,
+            vspecpoltimeranges=vspecpoltimeranges,
         )
         plotobjects, plotobjectlabels = get_legend_entries_of_panels(specaxes)
 
@@ -2212,6 +2223,13 @@ def draw_plot(
     # a Stokes flux Q or U has a sign, and a log axis does not show a negative value
     if args.stokesparam in {"Q", "U"} and args.yscale == "auto":
         args.yscale = "linear"
+    elif args.stokesparam in {"Q", "U"} and args.logscaley:
+        yvalues, _ = get_drawn_values(list(axes))
+        if negativecount := int(np.count_nonzero(yvalues < 0.0)):
+            print_warning(
+                f"The log y axis does not show a negative value, and {negativecount} of {yvalues.size} points of Stokes"
+                f" {args.stokesparam} are negative. Give --yscale linear to show these points"
+            )
 
     # -yscale auto reads the drawn values, thus the scale of the y axis follows the data
     set_auto_yscale(list(axes), args)
@@ -2226,8 +2244,10 @@ def draw_plot(
             if args.multispecplot:
                 timetext = f"{args.timedayslist[index]} days"
             else:
-                timeavg = (args.timemin + args.timemax) / 2.0
-                timetext = f"{timeavg:.2f} days"
+                # the legend gives the time bins of a virtual packet spectrum, thus the text takes the same range
+                timemin = min((low for low, _ in vspecpoltimeranges), default=args.timemin)
+                timemax = max((high for _, high in vspecpoltimeranges), default=args.timemax)
+                timetext = f"{(timemin + timemax) / 2.0:.2f} days"
             # the position is a fraction of the axes, thus the text stays inside for each x unit and each x range
             axis.annotate(
                 timetext,
