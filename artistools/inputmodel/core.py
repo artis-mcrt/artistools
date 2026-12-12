@@ -56,6 +56,7 @@ from artistools.misc import on_model_host
 from artistools.misc import parse_npts_line
 from artistools.misc import path_is_codecomparison
 from artistools.misc import polars_source
+from artistools.misc import positive_int_arg
 from artistools.misc import print_detail
 from artistools.misc import print_saved
 from artistools.misc import print_warning
@@ -192,6 +193,46 @@ def add_position_columns_of_edges(
     return dfmodel.with_columns(expr.cast(pl.Float32).alias(col) for col, expr in positioncols.items()).select(
         "inputcellid", *[col for col in positioncols if col != "logrho"], *rho_and_logrho, *othercols
     )
+
+
+def with_position_names_of_sn3d(
+    dfmodel: pl.LazyFrame, firstinputcellid: int, xmax_tmodel: float, modelmeta: dict[str, t.Any], source: str
+) -> pl.LazyFrame:
+    """Return the cells of a 3D version 1 file, with the names pos_x_min and pos_z_min that fit the values.
+
+    sn3d takes the position of a cell from its index, and x changes fastest. It reads the position values only for a
+    check. The check accepts the order x, y, z or z, y, x. Each value must be not more than half a cell width from the
+    corner of its cell. Thus a header can give the names pos_x_min, pos_y_min, and pos_z_min to the values of z, y,
+    and x. source starts the warning, e.g. the name of the file.
+    """
+    if not {"pos_x_min", "pos_y_min", "pos_z_min"} <= set(dfmodel.collect_schema().names()):
+        return dfmodel
+    cellindex = pl.col("inputcellid") - firstinputcellid
+    n_x, n_y = int(modelmeta["ncoordgridx"]), int(modelmeta["ncoordgridy"])
+    axisindices = {"x": cellindex % n_x, "y": (cellindex // n_x) % n_y, "z": cellindex // (n_x * n_y)}
+
+    def is_near_corner(col: str, axis: str) -> pl.Expr:
+        cellwidth = float(modelmeta[f"wid_init_{axis}"])
+        return ((pl.col(col) - (-xmax_tmodel + axisindices[axis] * cellwidth)).abs() <= cellwidth / 2.0).all()
+
+    fitsxyz, fitszyx = (
+        dfmodel
+        .select(
+            fitsxyz=pl.all_horizontal(is_near_corner(f"pos_{axis}_min", axis) for axis in "xyz"),
+            fitszyx=pl.all_horizontal(
+                is_near_corner(f"pos_{colaxis}_min", axis) for colaxis, axis in zip("zyx", "xyz", strict=True)
+            ),
+        )
+        .collect()
+        .row(0)
+    )
+    if fitsxyz or not fitszyx:
+        return dfmodel
+    print_warning(
+        f"{source}: the header gives the names pos_x_min, pos_y_min, and pos_z_min, but the values fit the order z, y,"
+        " x. sn3d takes the position of a cell from its index, thus artistools exchanges the names of x and z"
+    )
+    return dfmodel.rename({"pos_x_min": "pos_z_min", "pos_z_min": "pos_x_min"})
 
 
 def scan_modelfile_text(
@@ -459,7 +500,28 @@ def scan_modelfile_text(
         raise ValueError(msg)
 
     # an old model.txt names the electron fraction cellYe, and Ye is the name everywhere after this point
-    dfmodel = dfmodel.sort("inputcellid").rename({"velocity_outer": "vel_r_max_kmps", "cellYe": "Ye"}, strict=False)
+    dfmodel = (
+        dfmodel
+        .sort("inputcellid")
+        .rename({"velocity_outer": "vel_r_max_kmps", "cellYe": "Ye"}, strict=False)
+        .rename(get_standard_nuclide_column_names(dfmodel.collect_schema().names(), str(filename)))
+    )
+    if formatversion == 1:
+        # sn3d reads no value after the density of an empty cell of version 1. A NaN there gives NaN to a mass-weighted
+        # mean, also with a mass of 0, and the slow reader gives a null for it
+        schema = dfmodel.collect_schema()
+        densitycol = "rho" if "rho" in schema else "logrho"
+        hasdensity = get_has_density_expr(schema.names())
+        dfmodel = dfmodel.with_columns(
+            pl
+            .when(hasdensity | pl.col(col).is_finite().fill_null(value=False))
+            .then(pl.col(col))
+            .otherwise(0.0)
+            .cast(schema[col])
+            .alias(col)
+            for col in schema.names()[schema.names().index(densitycol) + 1 :]
+            if schema[col].is_numeric()
+        )
     if (
         "tracercount" in dfmodel.collect_schema().names()
         and dfmodel
@@ -617,6 +679,8 @@ def scan_modelfile_text(
                         f"t_model_init_days give {pos:.6e} cm. Make vmax consistent with the cell positions."
                     )
                     raise ValueError(msg)
+            if formatversion == 1:
+                dfmodel = with_position_names_of_sn3d(dfmodel, firstinputcellid, xmax_tmodel, modelmeta, str(filename))
 
         else:
             # sn3d reads the positions from the three columns after inputcellid, whatever names the header gives
@@ -703,11 +767,17 @@ IS_WHOLE_INPUTCELLID = (
 
 # The version of the parquet cache format of every text source that get_text_source_cached() reads,
 # which is model.txt and abundances.txt. Increase it for a change that makes an older cache file
-# incorrect, e.g. a new column or a different data type in either one. Version 2 checks the cell count and the
-# cell ids of model.txt, and it puts the second line of a cell beside the first line in the order of the file.
-# Version 3 gives the key coordinates in the metadata of each model. Version 4 gives the key formatversion.
-# Version 5 checks more values of format version 2, as sn3d does. Version 6 gives tracercount as Int64.
-CACHEVERSION = 8
+# incorrect, e.g. a new column or a different data type in either one.
+#
+# Version 2 checks the cell count and the cell ids of model.txt, and it puts the second line of a cell beside the
+# first line in the order of the file. Version 3 gives the key coordinates in the metadata of each model. Version 4
+# gives the key formatversion. Version 5 checks more values of format version 2, as sn3d does. Version 6 gives
+# tracercount as Int64. Version 9 gives these values:
+# - the standard name of each nuclide column;
+# - the cell positions that sn3d takes from the cell index of a 3D file;
+# - 0 after the end of a short row of abundances.txt;
+# - 0 for a value of an empty cell that is not finite.
+CACHEVERSION = 9
 
 
 def scan_parquet_cache(
@@ -1256,11 +1326,14 @@ def read_modeldata_rows_on_host(
     import io
 
     dfmodel, _ = scan_local_modeldata(modelpath, get_elemabundances=get_elemabundances, printwarningsonly=True)
+    # polars gives n_rows as a slice of the source before the predicate, e.g. for head(20).filter()
+    if n_rows is not None:
+        dfmodel = dfmodel.head(n_rows)
     if predicate is not None:
         dfmodel = dfmodel.filter(pl.Expr.deserialize(io.BytesIO(predicate)))
     if with_columns is not None:
         dfmodel = dfmodel.select(with_columns)
-    return (dfmodel if n_rows is None else dfmodel.head(n_rows)).collect()
+    return dfmodel.collect()
 
 
 def read_remote_modeldata_rows(
@@ -1930,6 +2003,28 @@ def customcolsortkey(col: str) -> tuple[float, int]:
     if col.startswith("X_") and col.endswith(OTHERSTABLE_SUFFIX):
         return (get_atomic_number(col.removeprefix("X_").removesuffix(OTHERSTABLE_SUFFIX)), 10**6)
     return get_z_a_nucname(col) if col.startswith("X_") else (math.inf, 0)
+
+
+def get_standard_nuclide_column_names(colnames: Sequence[str], source: str) -> dict[str, str]:
+    """Return the standard name of each nuclide column with a symbol in a different letter case, e.g. X_Ni56 for X_ni56.
+
+    sn3d reads the element symbol of a nuclide column in each letter case, and it stops for two columns of one nuclide.
+    The neutron has the name X_n1. A name that gives no element, e.g. X_Fegroup, is not a nuclide column. source
+    starts the message of the error, e.g. the name of the file.
+    """
+    standardnames: dict[str, str] = {}
+    for col in colnames:
+        if (match := re.fullmatch(r"X_[A-Za-z]+(\d+)", col)) is not None and (
+            atomic_number := get_atomic_number(col)
+        ) >= 0:
+            standardnames[col] = f"X_{get_elsymbol(atomic_number)}{match[1]}"
+    columnsofnuclide: dict[str, list[str]] = {}
+    for col, standardname in standardnames.items():
+        columnsofnuclide.setdefault(standardname, []).append(col)
+    if samenuclidecols := next((cols for cols in columnsofnuclide.values() if len(cols) > 1), None):
+        msg = f"{source}: the columns {' and '.join(samenuclidecols)} are the same nuclide. sn3d stops for such columns"
+        raise ValueError(msg)
+    return {col: standardname for col, standardname in standardnames.items() if col != standardname}
 
 
 def get_element_columns_of_model(colnames: Sequence[str]) -> dict[int, list[str]]:
@@ -3018,6 +3113,13 @@ def scan_abundance_file(textfilepath: Path, printwarningsonly: bool = False) -> 
             abundancedata = abundancedata.rename({
                 col: colnames[idx] for idx, col in enumerate(abundancedata.columns)
             }).with_columns(cs.starts_with("X_").cast(pl.Float32), (~cs.starts_with("X_")).cast(pl.Int32))
+            # sn3d gives 0 to each element after the end of a short row. A "nan" token also gives a null, but sn3d
+            # stops for it, thus a null before the last value of a row stays
+            nvalues = pl.sum_horizontal(cs.starts_with("X_").is_not_null())
+            abundancedata = abundancedata.with_columns(
+                pl.when(nvalues <= index).then(pl.col(col).fill_null(0.0)).otherwise(pl.col(col)).alias(col)
+                for index, col in enumerate(colnames[1:])
+            )
 
         return abundancedata.lazy(), {}
 
@@ -3137,6 +3239,58 @@ def remap_gridcontributions(
     )
 
 
+def addarg_subcells_per_axis(parser: argparse.ArgumentParser, reduceoption: str) -> None:
+    """Add --subcells-per-axis, which gives subcells_per_axis of dimension_reduce_model for the option reduceoption."""
+    parser.add_argument(
+        "--subcells-per-axis",
+        type=positive_int_arg,
+        default=1,
+        metavar="N",
+        help=(
+            f"With {reduceoption}, divide each cell of a 3D Cartesian model into N x N sub-cells of equal mass in x"
+            " and y. Each sub-cell gives its mass to the 2D cell that holds its mid-point. A value such as 4"
+            " decreases the density error of the 2D cells, which is largest near the axis. The default of 1 gives"
+            " all the mass of a cell to the 2D cell that holds the mid-point of the cell"
+        ),
+    )
+
+
+def get_xycolumn_ring_massfractions(
+    modelmeta: dict[str, t.Any], ncoordgridx: int, ncoordgridy: int, ncoordgridr: int, subcells_per_axis: int
+) -> pl.DataFrame:
+    """Return the fraction of its mass that each x-y column of a 3D Cartesian grid gives to each cylindrical ring.
+
+    Each cell has subcells_per_axis^2 sub-cells of equal mass in x and y, and a sub-cell goes to the ring that holds
+    its mid-point. The cell at the grid indices n_x and n_y has xycolumn = n_x + ncoordgridx * n_y. The ring
+    out_n_r = ncoordgridr holds the sub-cells outside the 2D grid, thus the fractions of each xycolumn have a sum of 1.
+    """
+    n_x = np.arange(ncoordgridx)
+    subcellindex_y = np.arange(ncoordgridy * subcells_per_axis)
+    pos_y_mid = ((subcellindex_y + 0.5) / subcells_per_axis - ncoordgridy / 2) * modelmeta["wid_init_y"]
+    wid_init_rcyl = modelmeta["vmax_cmps"] * modelmeta["t_model_init_days"] * day_to_s / ncoordgridr
+    xycolumn = (n_x[:, np.newaxis] + ncoordgridx * (subcellindex_y // subcells_per_axis)[np.newaxis, :]).ravel()
+    subcellcounts: list[pl.DataFrame] = []
+    # each step takes one sub-cell of each cell in x, thus an array is smaller by the factor subcells_per_axis
+    for subcellindex_x in range(subcells_per_axis):
+        pos_x_mid = (n_x + (subcellindex_x + 0.5) / subcells_per_axis - ncoordgridx / 2) * modelmeta["wid_init_x"]
+        out_n_r = np.minimum(np.hypot(pos_x_mid[:, np.newaxis], pos_y_mid[np.newaxis, :]) // wid_init_rcyl, ncoordgridr)
+        subcellcounts.append(
+            pl
+            .DataFrame(
+                {"xycolumn": xycolumn, "out_n_r": out_n_r.ravel()}, schema={"xycolumn": pl.Int32, "out_n_r": pl.Int32}
+            )
+            .group_by("xycolumn", "out_n_r")
+            .agg(subcellcount=pl.len())
+        )
+    return (
+        pl
+        .concat(subcellcounts)
+        .group_by("xycolumn", "out_n_r")
+        .agg(massfraction=pl.col("subcellcount").sum() / subcells_per_axis**2)
+        .sort("xycolumn", "out_n_r")
+    )
+
+
 def dimension_reduce_model(
     dfmodel: pl.DataFrame | pl.LazyFrame,
     outputdimensions: int,
@@ -3144,11 +3298,15 @@ def dimension_reduce_model(
     dfgridcontributions: pl.DataFrame | None = None,
     *,
     modelmeta: dict[str, t.Any],
+    subcells_per_axis: int = 1,
     **kwargs: t.Any,
 ) -> tuple[pl.DataFrame, pl.DataFrame | None, pl.DataFrame | None, dict[str, t.Any]]:
     """Convert a model to fewer dimensions: to a 2D model, a 1D spherical model, or a model with one zone.
 
     A 3D Cartesian model gives a 2D cylindrical model. Each cell goes to the output cell that holds its mid-point.
+    With subcells_per_axis above 1, the function divides each cell into subcells_per_axis^2 sub-cells of equal mass
+    in x and y, and each sub-cell goes to the output cell that holds its mid-point. The mass of a cell is then in
+    more than one output cell, and tracercount is the sum of its parts to the nearest whole number.
     A model with spherical2d or spherical3d coordinates gives a spherical2d model or a 1D model with the same
     radial edges. Each output cell is then a sum of complete cells, thus the mass of each output cell is exact.
 
@@ -3159,7 +3317,19 @@ def dimension_reduce_model(
 
     dfmodel = dfmodel.lazy()
 
-    hassphericaledges = get_model_coordinates(modelmeta) in SPHERICAL_EDGE_COORDINATES
+    coordinates = get_model_coordinates(modelmeta)
+    ndim_in = modelmeta["dimensions"]
+    if subcells_per_axis < 1:
+        msg = f"subcells_per_axis must be 1 or more, but it is {subcells_per_axis}"
+        raise ValueError(msg)
+    if subcells_per_axis > 1 and (outputdimensions != 2 or coordinates != "cartesian3d"):
+        msg = (
+            f"subcells_per_axis = {subcells_per_axis} applies only to a reduction of a 3D Cartesian model to 2D, but"
+            f" the model has {coordinates} coordinates and outputdimensions is {outputdimensions}"
+        )
+        raise ValueError(msg)
+
+    hassphericaledges = coordinates in SPHERICAL_EDGE_COORDINATES
     # the output has different coordinates, thus it gets the default format version of those coordinates
     edgekeys = (*ALL_MODEL_EDGE_KEYS, "firstinputcellid", "formatversion")
     modelmeta_out = {
@@ -3176,7 +3346,6 @@ def dimension_reduce_model(
     vmax = modelmeta["vmax_cmps"]
     xmax = vmax * t_model_init_seconds
 
-    ndim_in = modelmeta["dimensions"]
     assert ndim_in > outputdimensions
     modelmeta_out["dimensions"] = max(outputdimensions, 1)
     if outputdimensions < 2:
@@ -3198,6 +3367,18 @@ def dimension_reduce_model(
     assert in_ngridpoints > 0
 
     print(f"Resampling {ndim_in:d}D model with {in_ngridpoints} cells to {outputdimensions}D...")
+    if subcells_per_axis > 1:
+        subcellcomment = (
+            f"The reduction to 2D divides each 3D cell into {subcells_per_axis} x {subcells_per_axis} sub-cells of"
+            " equal mass in x and y. Each sub-cell gives its mass to the 2D cell that holds its mid-point"
+        )
+        print_detail(subcellcomment)
+        if "tracercount" in dfmodel.collect_schema().names():
+            print_detail(
+                "Each sub-cell has an equal part of the tracercount of its 3D cell. The tracercount of a 2D cell is"
+                " the sum of these parts, to the nearest whole number"
+            )
+        modelmeta_out["headercommentlines"] = [*modelmeta_out.get("headercommentlines", []), subcellcomment]
     timestart = time.perf_counter()
 
     # the aggregation below makes a list from each column of an unknown kind. Thus, only the velocities and the mass
@@ -3206,7 +3387,6 @@ def dimension_reduce_model(
     dfmodel_out = add_derived_cols_to_modeldata(dfmodel, modelmeta=modelmeta).select(
         cs.by_name(inputcols) | cs.starts_with("vel_") | cs.by_name("mass_g")
     )
-
     # the second axis of a 2D output is z for cylindrical coordinates and cos(theta) for spherical coordinates
     if hassphericaledges:
         in_n_r, in_n_costheta, _ = get_spherical_cell_indices(inputcols, modelmeta)
@@ -3253,13 +3433,37 @@ def dimension_reduce_model(
     # "r" is the cylindrical radius in 2D, or the spherical radius in 1D
     vel_r_bins = [vmax * n / ncoordgridr for n in range(ncoordgridr + 1)]
 
-    if not hassphericaledges:
+    if subcells_per_axis > 1:
+        # the 2D grid has the cell count of the x axis along z
+        ncoordgridxy = {"x": ncoordgridz, "y": int(modelmeta.get("ncoordgridy", ncoordgridz))}
+        # the value before the floor is the grid index + 0.5, thus the rounding of a Float32 position has no effect
+        n_x, n_y = (
+            (pl.col(f"vel_{axis}_mid") * t_model_init_seconds / modelmeta[f"wid_init_{axis}"] + ncoordgridxy[axis] / 2)
+            .floor()
+            .cast(pl.Int32)
+            for axis in ("x", "y")
+        )
+        dfmassfractions = get_xycolumn_ring_massfractions(
+            modelmeta, ncoordgridxy["x"], ncoordgridxy["y"], ncoordgridr, subcells_per_axis
+        )
+        dfmodel_out = (
+            dfmodel_out
+            .with_columns(xycolumn=n_x + ncoordgridxy["x"] * n_y)
+            .join(dfmassfractions.lazy(), on="xycolumn", how="left")
+            # a cell with no row in the table keeps its mass, and the line about the mass outside the grid counts it
+            .with_columns(
+                (cs.by_name("mass_g") | cs.by_name("tracercount", require_all=False))
+                * pl.col("massfraction").fill_null(1.0)
+            )
+            .drop("xycolumn", "massfraction")
+        )
+    elif not hassphericaledges:
         col_vel_r = pl.col("vel_rcyl_mid") if outputdimensions == 2 else pl.col("vel_r_mid")
         # the bins are closed on the left, because the centre cell of an odd grid has a mid-point velocity of zero.
         # A bin that is closed on the right puts that cell below the first bin, and the filter then drops its mass
         dfmodel_out = dfmodel_out.with_columns(get_bin_index_expr(col_vel_r, vel_r_bins).alias("out_n_r"))
-        if outputdimensions == 2:
-            dfmodel_out = dfmodel_out.with_columns(get_bin_index_expr(pl.col("vel_z_mid"), vel_z_bins).alias("out_n_z"))
+    if not hassphericaledges and outputdimensions == 2:
+        dfmodel_out = dfmodel_out.with_columns(get_bin_index_expr(pl.col("vel_z_mid"), vel_z_bins).alias("out_n_z"))
     isinoutputgrid = pl.col("out_n_r").is_between(0, ncoordgridr - 1)
     if outputdimensions == 2:
         isinoutputgrid &= pl.col("out_n_z").is_between(0, ncoordgridz - 1)
@@ -3273,10 +3477,11 @@ def dimension_reduce_model(
         .row(0)
     )
     if mass_g_outside > 0:
+        cellterm = "sub-cells" if subcells_per_axis > 1 else "cells"
         print_detail(
-            f"The {outputdimensions}D grid ends at vmax = {vmax / km_to_cm:.0f} km/s. The cells of the input model"
-            f" outside this grid hold {mass_g_outside / Msun_to_g:.3e} Msun, which is"
-            f" {mass_g_outside / mass_g_total * 100:.3g}% of the mass. The output model leaves these cells out"
+            f"The {outputdimensions}D grid ends at vmax = {vmax / km_to_cm:.0f} km/s. The {cellterm} of the input"
+            f" model outside this grid hold {mass_g_outside / Msun_to_g:.3e} Msun, which is"
+            f" {mass_g_outside / mass_g_total * 100:.3g}% of the mass. The output model leaves these {cellterm} out"
         )
     dfmodel_out = dfmodel_out.filter(isinoutputgrid)
 
@@ -3285,6 +3490,11 @@ def dimension_reduce_model(
     else:
         assert outputdimensions in {0, 1}
         dfmodel_out = dfmodel_out.with_columns(mgiout=pl.col("out_n_r"))
+
+    tracercount_sum = cs.by_name("tracercount", require_all=False).sum()
+    if subcells_per_axis > 1:
+        # a part of a cell gives a fraction of its count, and tracercount is a whole number in model.txt
+        tracercount_sum = tracercount_sum.round().cast(pl.Int64)
 
     dfmodel_out = (
         dfmodel_out
@@ -3297,7 +3507,7 @@ def dimension_reduce_model(
                 / pl.col("mass_g").sum()
             )
             .otherwise(0.0),
-            cs.by_name("tracercount", require_all=False).sum(),
+            tracercount_sum,
             pl
             .when(pl.col("mass_g").sum() > 0)
             .then((cs.by_name(["q"], require_all=False)).dot(pl.col("mass_g")) / pl.col("mass_g").sum())
