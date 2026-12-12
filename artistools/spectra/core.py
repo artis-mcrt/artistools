@@ -1566,13 +1566,16 @@ def get_last_timestep_with_flux(dfemabs: pl.DataFrame, n_nu: int, n_timesteps: i
 
 def check_emission_files_have_the_flux_of_the_spectrum(
     modelpath: Path, dfemabs_of_file: Mapping[Path, pl.DataFrame], n_nu: int, n_timesteps: int, timestepmax: int
-) -> None:
-    """Raise ValueError if the emission files have no flux in a selected timestep where spec.out has flux.
+) -> bool:
+    """Return whether the emission files reach the last timestep with flux in spec.out.
 
-    sn3d writes spec.out at each timestep. It writes the emission and absorption files only at the last timestep of
-    a job, with rows of zeros for the later timesteps. Thus, until a later job ends, the files come from an earlier
-    job, and their series miss the flux of the later timesteps. The files of the direction bins and spec_res.out all
-    come from the last timestep of a job. Thus only the average of all the directions needs this check.
+    The function raises ValueError if they have no flux in a selected timestep where spec.out has flux.
+
+    sn3d writes spec.out at each timestep. Only a job that reaches timestep_finish of input.txt writes the emission and
+    absorption files, with rows of zeros for the later timesteps. A job that stops at its wall time writes none. Thus,
+    after an increase of timestep_finish, the files come from an earlier job until a later job reaches the new value.
+    The same job writes the files of the direction bins, which give spec_res.out. Thus only the average of all the
+    directions needs this check.
 
     A file of the last job can also hold only zeros at late timesteps, e.g. absorption.out if no packet has a line
     absorption. sn3d writes these files together. Thus flux in a different one shows that the job reached the timestep.
@@ -1586,7 +1589,7 @@ def check_emission_files_have_the_flux_of_the_spectrum(
     timestephasflux = scan_spec(modelpath).select(pl.exclude("nu").ne(0.0).any()).collect().row(0)
     lasttimestep_spectrum = int(np.flatnonzero(timestephasflux).max(initial=-1))
     if lasttimestep_spectrum <= lasttimestep_files:
-        return
+        return True
 
     checkedfiles = list(dfemabs_of_file)
     for filenames in (
@@ -1601,26 +1604,28 @@ def check_emission_files_have_the_flux_of_the_spectrum(
         get_emabs_timeblock_count(dfother, n_nu, n_timesteps, str(otherfile))
         lasttimestep_files = max(lasttimestep_files, get_last_timestep_with_flux(dfother, n_nu, n_timesteps))
         if lasttimestep_spectrum <= lasttimestep_files:
-            return
+            return True
         checkedfiles.append(otherfile)
 
     msg = (
         f"There is no flux in {', '.join(file.name for file in checkedfiles)} after timestep {lasttimestep_files}, and"
         f" {specfilename} has flux up to timestep {lasttimestep_spectrum}. sn3d writes {specfilename} at each timestep,"
-        " but it writes the emission and absorption files only at the last timestep of a job. Thus these files come"
-        " from an earlier job of the model"
+        " but only a job that reaches timestep_finish of input.txt writes the emission and absorption files. Thus these"
+        " files come from an earlier job of the model"
     )
     if timestepmax > lasttimestep_files:
         raise add_help_note(
             ValueError(f"{msg}. The selected timesteps end at timestep {timestepmax}, thus the series miss flux"),
-            f"Give a time range that ends at timestep {lasttimestep_files} or before it. As an alternative, wait"
-            " until the current job ends",
+            f"Give a time range that ends at timestep {lasttimestep_files} or before it. As an alternative, continue"
+            " the model until sn3d reaches timestep_finish",
         )
 
     print_warning(
         f"{msg}. A packet that escapes after timestep {lasttimestep_files} can arrive in an earlier timestep, thus the"
-        " series can miss a part of the flux"
+        " series can miss a part of the flux. The plot has no series NOT SET, because the spectrum minus the sum of the"
+        " series also holds the missing flux"
     )
+    return False
 
 
 @clear_at_reload("output")
@@ -1719,8 +1724,9 @@ def get_flux_contributions_cached(
     if any(df.height > len(arraynu) * len(arr_tmid) for df in [*emissiondata.values(), *absorptiondata.values()]):
         print("This ARTIS model contains polarisation data")
 
+    filesreachlastflux = True
     if dbinlist == [-1] and (emissionfiles or absorptionfiles):
-        check_emission_files_have_the_flux_of_the_spectrum(
+        filesreachlastflux = check_emission_files_have_the_flux_of_the_spectrum(
             modelpath,
             dict([*emissionfiles.values(), *absorptionfiles.values()]),
             len(arraynu),
@@ -1776,7 +1782,8 @@ def get_flux_contributions_cached(
         )
         series.append((linelabel, array_fnu_emission, array_fnu_absorption))
 
-    if getemission:
+    # the spectrum minus the series of an old file also holds flux of packets that have an emission type
+    if getemission and filesreachlastflux:
         fnu_notset = get_notset_emission(
             modelpath,
             emissionfiles[dbinlist[0]][0].name,

@@ -1350,14 +1350,19 @@ def test_last_emission_contributions_sum_to_the_spectrum(tmp_path: Path) -> None
 
 
 def write_emabs_file_with_no_late_flux(modelfolder: Path, filename: str) -> None:
-    """Write a copy of an emission or absorption file of the 3D model with zeros after timestep 21."""
+    """Write a copy of an emission or absorption file of the 3D model, as a job that stops after timestep 21 gives it.
+
+    The file has zeros after timestep 21. It has less flux in the timesteps 18 to 21, because some packets arrive in
+    these timesteps and escape after the end of the job.
+    """
     ntimesteps = len(at.get_timestep_times(modelpath_classic_3d))
     dfemabs = atspectra.read_emission_absorption_file(
         at.firstexisting(filename, folder=modelpath_classic_3d, tryzipped=True).absolute()
     )
     # the timestep varies fastest in the rows
     rowtimestep = pl.Series(np.tile(np.arange(ntimesteps), dfemabs.height // ntimesteps))
-    dfemabs.with_columns(pl.when(rowtimestep > 21).then(0.0).otherwise(pl.all()).name.keep()).write_csv(
+    fluxfraction = pl.when(rowtimestep > 21).then(0.0).when(rowtimestep >= 18).then(0.6).otherwise(1.0)
+    dfemabs.with_columns((pl.all() * fluxfraction).name.keep()).write_csv(
         modelfolder / filename, separator=" ", include_header=False
     )
 
@@ -1367,9 +1372,12 @@ def test_emission_files_of_an_earlier_job_stop_the_contributions(
 ) -> None:
     """A selected timestep after the last flux of emission.out gives an error, if spec.out has flux in that timestep.
 
-    sn3d writes spec.out at each timestep, and it writes the emission files only at the last timestep of a job. Until
-    a later job ends, the emission files come from an earlier job, with rows of zeros after its last timestep. The
-    series of the copy of the model then held 39 percent of the flux of spec.out, with no message.
+    sn3d writes spec.out at each timestep, and only a job that reaches timestep_finish writes the emission files. After
+    an increase of timestep_finish, the emission files thus come from an earlier job, with rows of zeros after its
+    last timestep. The series then held 39 percent of the flux of spec.out, with no message.
+
+    An earlier time range gives a warning and no series NOT SET. The spectrum minus the series holds the packets that
+    the old file does not have, and the log said that these packets have no last emission type.
     """
     for filename in ("input.txt", "timesteps.out", "compositiondata.txt", "spec.out"):
         (tmp_path / filename).symlink_to(modelpath_classic_3d / filename)
@@ -4279,6 +4287,7 @@ def test_virtual_average_sums_the_rank_files_of_each_model(tmp_path: Path) -> No
 
     The average read the totals as they were. Thus a first model with rank files only gave no file and no message, and
     an older total gave the flux before a continued run. --makevspecpol summed the rank files of the first model alone.
+    It skips a reference spectrum, which has no rank files.
     """
     # one observer: the I, Q, and U spectra of two times
     header = "0 1.5 2.5 1.5 2.5 1.5 2.5\n"
@@ -4288,10 +4297,12 @@ def test_virtual_average_sums_the_rank_files_of_each_model(tmp_path: Path) -> No
     oldtotal = folders[1] / "vspecpol_total-0.out"
     oldtotal.write_text(f"{header}1000 9 9 0 0 0 0\n2000 9 9 0 0 0 0\n", encoding="utf-8")
     os.utime(oldtotal, (1e9, 1e9))
+    referencefile = tmp_path / "reference.txt"
+    referencefile.write_text("3000 1.0\n4000 2.0\n", encoding="utf-8")
 
     with mock.patch.object(atspectra, "get_vpkt_config", return_value={"nobsdirections": 1, "nspectraperobs": 1}):
         atspectra.make_averaged_vspecfiles(folders[:2])
-        at.spectra.plot(argsraw=[], specpath=[str(folder) for folder in folders[2:]], makevspecpol=True)
+        at.spectra.plot(argsraw=[], specpath=[folders[2], referencefile, folders[3]], makevspecpol=True)
 
     averaged = np.loadtxt(folders[0] / "vspecpol_averaged-0.out")
     np.testing.assert_allclose(averaged[1:, 1:3], 2.0, rtol=1e-12, atol=0.0)

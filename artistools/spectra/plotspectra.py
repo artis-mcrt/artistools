@@ -2908,6 +2908,9 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
 
     if args.makevspecpol:
         for specpath in args.specpath:
+            if path_is_reference_spectrum(specpath):
+                print_warning(f"--makevspecpol skips {specpath}, because it is a reference spectrum and not a model")
+                continue
             make_virtual_spectra_summed_file(specpath)
         return
 
