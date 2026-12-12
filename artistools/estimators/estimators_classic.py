@@ -171,8 +171,8 @@ def read_classic_estimators_cached(modelpath: Path) -> dict[tuple[int, int], t.A
     atomic_composition = get_ionstages_from_outputfile(modelpath)
     modelgridindex_of_classic_index = get_modelgridindex_of_classic_index(modelpath)
     rowlayouts = get_classic_row_layouts(sum(len(ion_stages) for ion_stages in atomic_composition.values()))
-    # one build writes all the files of a model, thus the first row with a known count of numbers sets the count of
-    # each row
+    # the first row with a known count of numbers sets the count of each row of the model. The reader refuses a restart
+    # with a different format, e.g. of a build with FORCE_LTE, because the scan gives zero to a rate that a row lacks
     rowlength: int | None = None
 
     def get_rowlength_text() -> str:
@@ -184,6 +184,8 @@ def read_classic_estimators_cached(modelpath: Path) -> dict[tuple[int, int], t.A
     # later one takes the place of the earlier. folderofkey names the folder that wrote each key, so
     # that this reports the loss rather than passing wrong data to a plot
     folderofkey: dict[tuple[int, int], Path] = {}
+    # the first timestep where the rows of the later job replace the rows of the earlier job, for each pair of folders
+    firstreplacedtimestep: dict[tuple[Path, Path], int] = {}
     # a restarted job writes its first timestep again, as sn3d does, and the check of a repeated key below decides
     # which row stays
     for estfilepath in estimfiles:
@@ -208,8 +210,8 @@ def read_classic_estimators_cached(modelpath: Path) -> dict[tuple[int, int], t.A
                     msg = (
                         f"{estfilepath}: the row at line {cutrow[0]} has {cutrow[1]} numbers, and another row comes"
                         " after it."
-                        f" A row of this model has {get_rowlength_text()} numbers, thus the format of the file is"
-                        " unknown"
+                        f" A row of this model has {get_rowlength_text()} numbers. Thus the format of the file is"
+                        " unknown, or a job folder comes from a different build of ARTIS, e.g. with FORCE_LTE"
                     )
                     raise ValueError(msg)
 
@@ -274,6 +276,15 @@ def read_classic_estimators_cached(modelpath: Path) -> dict[tuple[int, int], t.A
                     # sn3d moves the restart point when the update of the grid ends, thus a job that stopped during
                     # that update leaves rows of a later timestep too. The later job continues from its own packets,
                     # thus its rows of the later timesteps stay. The earlier job keeps its row of the first timestep
+                    if timestep > laterfirst:
+                        folderpair = (
+                            (previousfolder, estfilepath.parent)
+                            if thisfirst == laterfirst
+                            else (estfilepath.parent, previousfolder)
+                        )
+                        firstreplacedtimestep[folderpair] = min(
+                            timestep, firstreplacedtimestep.get(folderpair, timestep)
+                        )
                     if (thisfirst == laterfirst) == (timestep == laterfirst):
                         continue
 
@@ -307,5 +318,11 @@ def read_classic_estimators_cached(modelpath: Path) -> dict[tuple[int, int], t.A
                     f" row of this model has {get_rowlength_text()} numbers and a line break. The job stopped during"
                     " the write of this row, thus the reader skips it."
                 )
+
+    for (earlierfolder, laterfolder), timestep in firstreplacedtimestep.items():
+        print(
+            f"{laterfolder} continues the job of {earlierfolder}. Both hold rows from timestep {timestep}, thus the"
+            f" reader takes the rows of {laterfolder.name} from that timestep"
+        )
 
     return estimators

@@ -1331,6 +1331,45 @@ def test_an_older_file_of_all_ranks_keeps_the_newer_batch_caches(
     assert not (tmp_path / "estimators_allranks.out.parquet").exists()
 
 
+def test_an_older_file_of_all_ranks_does_not_remove_the_newer_batch_caches(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    get_cell_texts: Callable[[str], list[str]],
+    write_zstd_frames: Callable[[Path, Sequence[str]], None],
+    copy_model_inputs: Callable[[Path, Path, Sequence[str]], None],
+) -> None:
+    """A batch that the scan needs has no cache, thus the scan reads the older file of all ranks.
+
+    The conversion of that file removed the caches of the other batches, which held newer data. "cache delete" also
+    removed each batch cache beside an older file of all ranks.
+    """
+    from artistools.cache import main as cachemain
+    from artistools.estimators.core import CACHEVERSION
+    from artistools.misc import write_parquet_atomic
+
+    copy_model_inputs(modelpath, tmp_path, ["estimators_0000.out"])
+    rankfile = tmp_path / "estimators_0000.out"
+    dfbatch = at.rustext.estimparse(tmp_path, 0, 0).with_columns(pl.col("timestep", "modelgridindex").cast(pl.Int32))
+    batchcaches = [tmp_path / f"estimbatch{ranks}.out.parquet" for ranks in ("01_0100_0199", "02_0200_0299")]
+    # the text of the first cache is as old as the file of all ranks, but a scan needs all the caches of the folder
+    for batchcache, textmtime in zip(batchcaches, ("1000.0", "5000.0"), strict=True):
+        write_parquet_atomic(
+            dfbatch, batchcache, metadata={"cacheversion": str(CACHEVERSION), "textsource_mtime": textmtime}
+        )
+    allranksfile = tmp_path / "estimators_allranks.out.zst"
+    write_zstd_frames(allranksfile, get_cell_texts(rankfile.read_text(encoding="utf-8"))[:40])
+    os.utime(allranksfile, (1000.0, 1000.0))
+    rankfile.unlink()
+
+    assert at.estimators.scan_estimators(tmp_path).collect()["timestep"].n_unique() == 40
+    assert "It does not remove the caches of the batches" in capsys.readouterr().err
+    assert all(batchcache.is_file() for batchcache in batchcaches)
+
+    cachemain(argsraw=["delete", "-f", str(tmp_path)])
+    assert all(batchcache.is_file() for batchcache in batchcaches)
+    assert not (tmp_path / "estimators_allranks.out.parquet").exists()
+
+
 def test_conversion_drops_an_incomplete_last_timestep(
     tmp_path: Path,
     get_cell_texts: Callable[[str], list[str]],
@@ -1395,6 +1434,39 @@ def test_conversion_drops_each_incomplete_timestep_of_a_short_rank_file(
     assert dfestim.height == 2 * (len(celltexts) - 3)
     warning = capsys.readouterr().err
     assert all(f"{timestep} (1)" in warning for timestep in shorttimesteps)
+
+
+def test_conversion_keeps_the_timesteps_of_a_file_of_all_ranks_that_lacks_a_rank(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    get_cell_texts: Callable[[str], list[str]],
+    write_zstd_frames: Callable[[Path, Sequence[str]], None],
+    copy_model_inputs: Callable[[Path, Path, Sequence[str]], None],
+) -> None:
+    """No timestep holds the count of cells of modelgridrankassignments.out, thus the timesteps give the count.
+
+    The comparison with the count of the file alone drops each timestep, and the model then shows no data.
+    """
+    copy_model_inputs(modelpath, tmp_path, [])
+    (tmp_path / "modelgridrankassignments.out").write_text(
+        "#rank nstart ndo ndo_nonempty\n0 0 1 1\n1 1 1 1\n2 2 1 1\n", encoding="utf-8"
+    )
+    celltexts = get_cell_texts((modelpath / "estimators_0000.out").read_text(encoding="utf-8"))
+
+    # the text lacks the cell of rank 2, and the last timestep also lacks the cell of rank 1
+    lasttimestep = len(celltexts) - 1
+    texts = [
+        relabel_cell(celltext, modelgridindex)
+        for timestep, celltext in enumerate(celltexts)
+        for modelgridindex in ((0,) if timestep == lasttimestep else (0, 1))
+    ]
+    write_zstd_frames(tmp_path / "estimators_allranks.out.zst", texts)
+
+    dfestim = at.estimators.scan_estimators(tmp_path).collect()
+    assert sorted(dfestim["timestep"].unique()) == list(range(lasttimestep))
+    warning = capsys.readouterr().err
+    assert "gives 3 cells that hold matter" in warning
+    assert f"{lasttimestep} (1)" in warning
 
 
 @pytest.mark.parametrize(
@@ -5573,7 +5645,7 @@ def test_classic_restart_repeats_its_first_timestep(
 
 
 def test_classic_restart_after_a_stop_in_the_update_of_the_grid(
-    tmp_path: Path, copy_model_inputs: Callable[[Path, Path, Sequence[str]], None]
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], copy_model_inputs: Callable[[Path, Path, Sequence[str]], None]
 ) -> None:
     """A job that stopped during the update of the grid leaves rows of a timestep after the restart point.
 
@@ -5604,6 +5676,7 @@ def test_classic_restart_after_a_stop_in_the_update_of_the_grid(
     assert np.isclose(estimators[1, 14]["Te"], 4000.0)
     assert np.isclose(estimators[2, 14]["Te"], 9000.0)
     assert np.isclose(estimators[2, 15]["Te"], 9000.0)
+    assert "the reader takes the rows of job1 from that timestep" in capsys.readouterr().out
 
 
 @mock.patch.object(mplax.Axes, "plot", side_effect=mplax.Axes.plot, autospec=True)

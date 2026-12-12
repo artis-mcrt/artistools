@@ -527,7 +527,8 @@ def get_estimator_cache_only_copy_state(
 
     get_estimator_textsource gives the text that the reader takes. A file of all ranks that is older than a file of a
     rank is not that text. An absent file of a rank then counts. The reader also keeps the cache of all the estimators
-    when the text is older than the text of the cache. Older text cannot hold newer data.
+    when the text is older than the text of the cache. Older text cannot hold newer data. The reader keeps all the batch
+    caches of a folder when the file of all ranks is older than the text of one of them.
 
     rankfilestats keeps the stat results of the rank files of each job folder. A job folder of an earlier artistools
     version can hold one batch cache for each 100 ranks. One scan of the folder then serves all of them.
@@ -559,7 +560,9 @@ def get_estimator_cache_only_copy_state(
     textfile, textsource_mtime, complete = get_estimator_textsource(runfolder, mpiranks, rankfile_stats)
     if textfile is None and not complete:
         return [rank for rank in mpiranks if rank not in rankfile_stats], False
-    return [], allranks and text_is_older_than_cache(pqmetadata, textsource_mtime)
+    if not allranks:
+        return [], textfile is not None and allranks_text_is_older_than_a_batch_cache(runfolder, textsource_mtime)
+    return [], text_is_older_than_cache(pqmetadata, textsource_mtime)
 
 
 def folder_has_estimator_cache(folderpath: Path | str) -> bool:
@@ -719,8 +722,6 @@ def allranks_text_is_older_than_a_batch_cache(folderpath: Path | str, textsource
     job still ran. A conversion of that file removes the caches of the batches and keeps fewer timesteps. Thus the
     caches of the batches stay in use.
     """
-    if get_allranks_parquetpath(folderpath).is_file():
-        return False
     return any(
         text_is_older_than_cache(read_parquet_metadata_or_none(batchcache), textsource_mtime)
         for batchcache in Path(folderpath).glob("estimbatch*.out.parquet*")
@@ -768,7 +769,10 @@ def get_allranks_timesteps(folderpath: Path | str) -> tuple[int, ...] | None:
         )
 
     textfile, textsource_mtime, _ = get_estimator_textsource(folderpath, (), get_rankfile_stats(folderpath))
-    if textfile is None or allranks_text_is_older_than_a_batch_cache(folderpath, textsource_mtime):
+    if textfile is None or (
+        not get_allranks_parquetpath(folderpath).is_file()
+        and allranks_text_is_older_than_a_batch_cache(folderpath, textsource_mtime)
+    ):
         return None
     return tuple(estimtimesteps(textfile))
 
@@ -1024,15 +1028,24 @@ def drop_incomplete_last_timesteps(
 
     nonempty_cellcounts gives the count of cells that hold matter for each rank. The sum is the same for each number of
     ranks, thus it also finds an incomplete timestep in a job of only one timestep. Without these counts, the other
-    timesteps of the job give the count.
+    timesteps of the job give the count. They also give it when no timestep holds the sum, e.g. because the file of all
+    ranks lacks a rank. Otherwise the cache would hold no timestep.
     """
     if not timestepparts:
         return
     cellcounts = {timestep: sum(part.rowcount for part in parts) for timestep, parts in timestepparts.items()}
+    largest_cellcount = max(cellcounts.values())
     if nonempty_cellcounts is not None:
         complete_cellcount = sum(nonempty_cellcounts.values())
+        if len(cellcounts) >= 2 and largest_cellcount < complete_cellcount:
+            print_warning(
+                f"{runfolder}: modelgridrankassignments.out gives {complete_cellcount} cells that hold matter, but no"
+                f" timestep of the estimator text holds more than {largest_cellcount} cells. The text possibly lacks"
+                " the cells of a rank. Thus each timestep of the cache lacks these cells."
+            )
+            complete_cellcount = largest_cellcount
     elif len(cellcounts) >= 2:
-        complete_cellcount = max(cellcounts.values())
+        complete_cellcount = largest_cellcount
     else:
         return
     incompletetimesteps: list[int] = []
@@ -1774,6 +1787,12 @@ def get_estimator_batch_states(
                     )
                 states.extend(batchstates)
                 continue
+            if allranks_text_is_older:
+                print_warning(
+                    f"{runfolder}: {ALLRANKS_TEXTFILENAME} is older than the text of the caches of the batches, but a"
+                    " cache of a batch is absent, damaged, or not current. Thus artistools reads the older text, which"
+                    " can hold fewer timesteps. It does not remove the caches of the batches."
+                )
 
         states.append(
             get_state(
@@ -1784,7 +1803,8 @@ def get_estimator_batch_states(
                 rankfile_stats,
                 allranks_parquetpath,
                 allranks=True,
-                obsolete_batchcaches=batchcaches,
+                # older text cannot give the data of the batch caches again
+                obsolete_batchcaches=() if allranks_text_is_older else batchcaches,
             )
         )
 
