@@ -245,6 +245,8 @@ def start_application(
         sys.stderr = ThreadOutput(sys.stderr)
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     assert isinstance(app, QtWidgets.QApplication)
+    # a Python session can open a viewer again after a quit, and the application then stays
+    app.setProperty("quittime", None)
     app.setOrganizationName("artistools")
     app.setApplicationName("artistools")
     app.setApplicationDisplayName(applicationname)

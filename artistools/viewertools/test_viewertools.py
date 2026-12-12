@@ -1377,19 +1377,23 @@ def test_series_order_keeps_the_residual_series() -> None:
     ],
 )
 def test_drawn_series_counts_agree_with_the_plot(
-    kind: str, options: list[str], make_viewer: Callable[[str, list[str]], t.Any]
+    kind: str, options: list[str], make_viewer: Callable[[str, list[str]], t.Any], tmp_path: Path
 ) -> None:
     """The count of the series of each path must agree with the series that the command gives to the residual panel.
 
-    The second model has no files of the direction bins. plotspectra then draws one spectrum, and plotlightcurves
-    skips the model.
+    The second model has no files of the direction bins, thus the commands draw its angle average.
     """
+    averagemodel = tmp_path / "averagemodel"
+    averagemodel.mkdir()
+    for path in modelpath_classic_3d.iterdir():
+        if "_res.out" not in path.name and path.name != "packets":
+            (averagemodel / path.name).symlink_to(path.resolve())
     module = importlib.import_module(f"artistools.{kind}.interactive")
     plotmodule = importlib.import_module(module.draw_plot.__module__)
     reference = "sn2011fe_PTF11kly_20120822_norm.txt" if kind == "spectra" else "AT2017gfo_smarttetal2017.txt"
     with mock.patch.object(plotmodule, "draw_residual_panel", side_effect=plotmodule.draw_residual_panel) as mockpanel:
-        # --topnucs needs the packets files, which the 1D model does not have
-        secondpath = modelpath if "--topnucs" in options else at.get_path("testdata") / "test-classicmode_1d"
+        # --topnucs needs the packets files
+        secondpath = modelpath if "--topnucs" in options else averagemodel
         viewer = make_viewer(kind, [str(modelpath_classic_3d), str(secondpath), reference, *options, "--residual"])
     residualseries = mockpanel.call_args.args[2]
     counts = module.get_drawn_series_counts(viewer, viewer.values)
@@ -1400,9 +1404,9 @@ def test_drawn_series_counts_agree_with_the_plot(
     seriesfield = "spectra" if kind == "spectra" else "lightcurves"
     moved = dc.replace(viewer.values, **{seriesfield: getattr(viewer.values, seriesfield)[::-1]})
     assert module.get_drawn_series_counts(viewer, moved) == counts[::-1]
-    # without a plot of these values, the options give the count, and they agree for a model with all its files
+    # without a plot of these values, the options and the files of each model give the count
     viewer.drawnvalues = None
-    assert module.get_drawn_series_counts(viewer, viewer.values)[::2] == counts[::2]
+    assert module.get_drawn_series_counts(viewer, viewer.values) == counts
 
 
 def test_option_rows_of_a_moved_series_stay_in_the_command() -> None:

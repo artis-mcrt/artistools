@@ -311,7 +311,6 @@ def get_drawn_series_counts(viewer: "LightCurveViewer", values: "ControlValues")
         for particle in getattr(values, dest)
         for column in get_energy_rate_column_names(dest, particle)
     ]
-    lightcurvecount = max(1, len(values.directionbins)) * (2 if values.plotcmf else 1)
 
     def get_nuclide_count(path: str) -> int:
         """Return the count of the nuclides of --topnucs. plotlightcurves draws none without nuclides.out."""
@@ -332,6 +331,9 @@ def get_drawn_series_counts(viewer: "LightCurveViewer", values: "ControlValues")
         """Return the count that the options give for a path."""
         if path_is_reference_lightcurve(path):
             return 1
+        # plotlightcurves draws the angle average of a model that has no data for the directions
+        hasdirections = values.directionbins and viewer.has_direction_data(get_model_folder(path), values.directionkind)
+        lightcurvecount = (len(values.directionbins) if hasdirections else 1) * (2 if values.plotcmf else 1)
         return lightcurvecount * (1 + get_nuclide_count(path)) + get_rate_count(path)
 
     def without_series(values: "ControlValues") -> "ControlValues":

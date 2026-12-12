@@ -17,6 +17,7 @@ import polars as pl
 from artistools.misc import exit_with_error
 from artistools.misc import get_artis_model_folders
 from artistools.misc import get_escaped_arrivalrange
+from artistools.misc import get_model_folder
 from artistools.misc import get_model_name
 from artistools.misc import get_standard_flag
 from artistools.misc import get_time_range
@@ -739,12 +740,18 @@ class SpectrumViewer:
         # model
         grid = self.grid
         if args.timemin is not None and args.timemax is not None:
-            centre = (args.timemin + args.timemax) / 2.0
-            coversseveral = sum(args.timemin <= tmid <= args.timemax for tmid in grid.tmids) > 1
-            width = args.timemax - args.timemin if coversseveral or (args.notimeclamp and givesdaysrange) else 0.0
-            if args.notimeclamp and not givesdaysrange and args.timedays is not None:
-                # the range above is the union of the timesteps of all the models, and its middle can miss the time
-                centre, width = float(args.timedays), 0.0
+            timemin, timemax = args.timemin, args.timemax
+            if args.notimeclamp and not givesdaysrange:
+                # args holds the union of the timesteps of all the models, and its middle can miss the time. The
+                # interval of the window is the timestep of the first model that has the time
+                for modelfolder in grid.modelfolders:
+                    if (timesteps := get_drawn_timesteps(modelfolder, giventime)) is not None:
+                        timemin = get_timestep_times(modelfolder, loc="start")[timesteps[0]]
+                        timemax = get_timestep_times(modelfolder, loc="end")[timesteps[1]]
+                        break
+            centre = (timemin + timemax) / 2.0
+            coversseveral = sum(timemin <= tmid <= timemax for tmid in grid.tmids) > 1
+            width = timemax - timemin if coversseveral or (args.notimeclamp and givesdaysrange) else 0.0
         else:
             # 4 significant digits of the middle timestep give a short command
             centre, width = float(f"{grid.tmids[grid.validtimesteps[len(grid.validtimesteps) // 2]]:.4g}"), 0.0
@@ -1348,6 +1355,8 @@ def find_time_grid(viewer: SpectrumViewer, values: ControlValues, giventime: "Ma
             f"The time of the command is not inside the times that are valid for all the models, {low:.4g} to"
             f" {high:.4g} days. --plotinvalidpart accepts each time of the models"
         )
+    # the fields of the window take only a time inside the valid times
+    newvalues = viewer.snap(newvalues, *get_grid_selection(viewer.grid, newvalues))
     print_warning(f"{reason}. The window shows --timedays {get_timedays_token(viewer, newvalues)}")
     return newvalues
 
@@ -1357,13 +1366,18 @@ def get_drawn_series_counts(viewer: SpectrumViewer, values: ControlValues) -> li
 
     The last plot gives the counts, because it can skip a model or a direction bin. For a path or for values that it
     does not hold, the options give the count: one series for each viewing direction of a model, and one series for a
-    reference spectrum.
+    reference spectrum. plotspectra draws the angle average of a model that has no data for the directions.
     """
 
     def get_count(path: str) -> int:
         """Return the count that the options give for a path."""
-        isonespectrum = path_is_reference_spectrum(path) or path_is_codecomparison(path)
-        return 1 if isonespectrum else max(1, len(values.directionbins))
+        isonespectrum = (
+            not values.directionbins
+            or path_is_reference_spectrum(path)
+            or path_is_codecomparison(path)
+            or not viewer.has_direction_data(get_model_folder(path), values.directionkind)
+        )
+        return 1 if isonespectrum else len(values.directionbins)
 
     def without_series(values: ControlValues) -> ControlValues:
         """Return the values without the list of the spectra and their styles, which a move changes."""

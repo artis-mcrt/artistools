@@ -151,6 +151,12 @@ def test_interactive_continuous_range_keeps_its_bounds(
     assert viewer.values.widthmode == "dlogt"
     assert viewer.values.width > 0.0
 
+    # the command reads the whole timestep that holds a single time, and the time can be near the end of the timestep
+    viewer = make_viewer("spectra", [str(modelpath_classic_3d), "-t", "5.06", "--notimeclamp", "--interactive"])
+    halfwidth = viewer.values.width / 2.0
+    assert np.isclose(viewer.values.centre - halfwidth, viewer.grid.tstarts[15], rtol=1e-3)
+    assert np.isclose(viewer.values.centre + halfwidth, viewer.grid.tends[15], rtol=1e-3)
+
 
 def test_interactive_continuous_width_is_never_zero(
     make_viewer: Callable[[str, list[str]], interactive.SpectrumViewer],
@@ -1083,6 +1089,10 @@ def test_interactive_window_names_the_valid_times_of_a_cut_range(capsys: pytest.
     viewer = interactive.SpectrumViewer(tokens, mplfig.Figure())
     assert interactive.get_timedays_token(viewer, viewer.values) == "5-6.5"
     assert "valid for all the models, 3.501 to 6.663 days" in capsys.readouterr().err
+    # the fields of the window take only a centre inside the valid times
+    viewer = interactive.SpectrumViewer([str(modelpath_classic_3d), "-t", "7.5"], mplfig.Figure())
+    assert viewer.grid.timebounds[0] < viewer.values.centre < viewer.grid.timebounds[1]
+    capsys.readouterr()
     viewer = interactive.SpectrumViewer([*tokens, "--plotinvalidpart"], mplfig.Figure())
     assert interactive.get_timedays_token(viewer, viewer.values) == "5-8"
     assert "The window shows" not in capsys.readouterr().err
