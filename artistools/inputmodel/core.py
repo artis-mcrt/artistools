@@ -195,6 +195,46 @@ def add_position_columns_of_edges(
     )
 
 
+def with_position_names_of_sn3d(
+    dfmodel: pl.LazyFrame, firstinputcellid: int, xmax_tmodel: float, modelmeta: dict[str, t.Any], source: str
+) -> pl.LazyFrame:
+    """Return the cells of a 3D version 1 file, with the names pos_x_min and pos_z_min that fit the values.
+
+    sn3d takes the position of a cell from its index, and x changes fastest. It reads the position values only for a
+    check. The check accepts the order x, y, z or z, y, x. Each value must be not more than half a cell width from the
+    corner of its cell. Thus a header can give the names pos_x_min, pos_y_min, and pos_z_min to the values of z, y,
+    and x. source starts the warning, e.g. the name of the file.
+    """
+    if not {"pos_x_min", "pos_y_min", "pos_z_min"} <= set(dfmodel.collect_schema().names()):
+        return dfmodel
+    cellindex = pl.col("inputcellid") - firstinputcellid
+    n_x, n_y = int(modelmeta["ncoordgridx"]), int(modelmeta["ncoordgridy"])
+    axisindices = {"x": cellindex % n_x, "y": (cellindex // n_x) % n_y, "z": cellindex // (n_x * n_y)}
+
+    def is_near_corner(col: str, axis: str) -> pl.Expr:
+        cellwidth = float(modelmeta[f"wid_init_{axis}"])
+        return ((pl.col(col) - (-xmax_tmodel + axisindices[axis] * cellwidth)).abs() <= cellwidth / 2.0).all()
+
+    fitsxyz, fitszyx = (
+        dfmodel
+        .select(
+            fitsxyz=pl.all_horizontal(is_near_corner(f"pos_{axis}_min", axis) for axis in "xyz"),
+            fitszyx=pl.all_horizontal(
+                is_near_corner(f"pos_{colaxis}_min", axis) for colaxis, axis in zip("zyx", "xyz", strict=True)
+            ),
+        )
+        .collect()
+        .row(0)
+    )
+    if fitsxyz or not fitszyx:
+        return dfmodel
+    print_warning(
+        f"{source}: the header gives the names pos_x_min, pos_y_min, and pos_z_min, but the values fit the order z, y,"
+        " x. sn3d takes the position of a cell from its index, thus artistools exchanges the names of x and z"
+    )
+    return dfmodel.rename({"pos_x_min": "pos_z_min", "pos_z_min": "pos_x_min"})
+
+
 def scan_modelfile_text(
     filename: Path | str, printwarningsonly: bool = False
 ) -> tuple[pl.LazyFrame, dict[t.Any, t.Any]]:
@@ -460,7 +500,28 @@ def scan_modelfile_text(
         raise ValueError(msg)
 
     # an old model.txt names the electron fraction cellYe, and Ye is the name everywhere after this point
-    dfmodel = dfmodel.sort("inputcellid").rename({"velocity_outer": "vel_r_max_kmps", "cellYe": "Ye"}, strict=False)
+    dfmodel = (
+        dfmodel
+        .sort("inputcellid")
+        .rename({"velocity_outer": "vel_r_max_kmps", "cellYe": "Ye"}, strict=False)
+        .rename(get_standard_nuclide_column_names(dfmodel.collect_schema().names(), str(filename)))
+    )
+    if formatversion == 1:
+        # sn3d reads no value after the density of an empty cell of version 1. A NaN there gives NaN to a mass-weighted
+        # mean, also with a mass of 0, and the slow reader gives a null for it
+        schema = dfmodel.collect_schema()
+        densitycol = "rho" if "rho" in schema else "logrho"
+        hasdensity = get_has_density_expr(schema.names())
+        dfmodel = dfmodel.with_columns(
+            pl
+            .when(hasdensity | pl.col(col).is_finite().fill_null(value=False))
+            .then(pl.col(col))
+            .otherwise(0.0)
+            .cast(schema[col])
+            .alias(col)
+            for col in schema.names()[schema.names().index(densitycol) + 1 :]
+            if schema[col].is_numeric()
+        )
     if (
         "tracercount" in dfmodel.collect_schema().names()
         and dfmodel
@@ -618,6 +679,8 @@ def scan_modelfile_text(
                         f"t_model_init_days give {pos:.6e} cm. Make vmax consistent with the cell positions."
                     )
                     raise ValueError(msg)
+            if formatversion == 1:
+                dfmodel = with_position_names_of_sn3d(dfmodel, firstinputcellid, xmax_tmodel, modelmeta, str(filename))
 
         else:
             # sn3d reads the positions from the three columns after inputcellid, whatever names the header gives
@@ -704,11 +767,17 @@ IS_WHOLE_INPUTCELLID = (
 
 # The version of the parquet cache format of every text source that get_text_source_cached() reads,
 # which is model.txt and abundances.txt. Increase it for a change that makes an older cache file
-# incorrect, e.g. a new column or a different data type in either one. Version 2 checks the cell count and the
-# cell ids of model.txt, and it puts the second line of a cell beside the first line in the order of the file.
-# Version 3 gives the key coordinates in the metadata of each model. Version 4 gives the key formatversion.
-# Version 5 checks more values of format version 2, as sn3d does. Version 6 gives tracercount as Int64.
-CACHEVERSION = 8
+# incorrect, e.g. a new column or a different data type in either one.
+#
+# Version 2 checks the cell count and the cell ids of model.txt, and it puts the second line of a cell beside the
+# first line in the order of the file. Version 3 gives the key coordinates in the metadata of each model. Version 4
+# gives the key formatversion. Version 5 checks more values of format version 2, as sn3d does. Version 6 gives
+# tracercount as Int64. Version 9 gives these values:
+# - the standard name of each nuclide column;
+# - the cell positions that sn3d takes from the cell index of a 3D file;
+# - 0 after the end of a short row of abundances.txt;
+# - 0 for a value of an empty cell that is not finite.
+CACHEVERSION = 9
 
 
 def scan_parquet_cache(
@@ -1257,11 +1326,14 @@ def read_modeldata_rows_on_host(
     import io
 
     dfmodel, _ = scan_local_modeldata(modelpath, get_elemabundances=get_elemabundances, printwarningsonly=True)
+    # polars gives n_rows as a slice of the source before the predicate, e.g. for head(20).filter()
+    if n_rows is not None:
+        dfmodel = dfmodel.head(n_rows)
     if predicate is not None:
         dfmodel = dfmodel.filter(pl.Expr.deserialize(io.BytesIO(predicate)))
     if with_columns is not None:
         dfmodel = dfmodel.select(with_columns)
-    return (dfmodel if n_rows is None else dfmodel.head(n_rows)).collect()
+    return dfmodel.collect()
 
 
 def read_remote_modeldata_rows(
@@ -1931,6 +2003,28 @@ def customcolsortkey(col: str) -> tuple[float, int]:
     if col.startswith("X_") and col.endswith(OTHERSTABLE_SUFFIX):
         return (get_atomic_number(col.removeprefix("X_").removesuffix(OTHERSTABLE_SUFFIX)), 10**6)
     return get_z_a_nucname(col) if col.startswith("X_") else (math.inf, 0)
+
+
+def get_standard_nuclide_column_names(colnames: Sequence[str], source: str) -> dict[str, str]:
+    """Return the standard name of each nuclide column with a symbol in a different letter case, e.g. X_Ni56 for X_ni56.
+
+    sn3d reads the element symbol of a nuclide column in each letter case, and it stops for two columns of one nuclide.
+    The neutron has the name X_n1. A name that gives no element, e.g. X_Fegroup, is not a nuclide column. source
+    starts the message of the error, e.g. the name of the file.
+    """
+    standardnames: dict[str, str] = {}
+    for col in colnames:
+        if (match := re.fullmatch(r"X_[A-Za-z]+(\d+)", col)) is not None and (
+            atomic_number := get_atomic_number(col)
+        ) >= 0:
+            standardnames[col] = f"X_{get_elsymbol(atomic_number)}{match[1]}"
+    columnsofnuclide: dict[str, list[str]] = {}
+    for col, standardname in standardnames.items():
+        columnsofnuclide.setdefault(standardname, []).append(col)
+    if samenuclidecols := next((cols for cols in columnsofnuclide.values() if len(cols) > 1), None):
+        msg = f"{source}: the columns {' and '.join(samenuclidecols)} are the same nuclide. sn3d stops for such columns"
+        raise ValueError(msg)
+    return {col: standardname for col, standardname in standardnames.items() if col != standardname}
 
 
 def get_element_columns_of_model(colnames: Sequence[str]) -> dict[int, list[str]]:
@@ -3019,6 +3113,13 @@ def scan_abundance_file(textfilepath: Path, printwarningsonly: bool = False) -> 
             abundancedata = abundancedata.rename({
                 col: colnames[idx] for idx, col in enumerate(abundancedata.columns)
             }).with_columns(cs.starts_with("X_").cast(pl.Float32), (~cs.starts_with("X_")).cast(pl.Int32))
+            # sn3d gives 0 to each element after the end of a short row. A "nan" token also gives a null, but sn3d
+            # stops for it, thus a null before the last value of a row stays
+            nvalues = pl.sum_horizontal(cs.starts_with("X_").is_not_null())
+            abundancedata = abundancedata.with_columns(
+                pl.when(nvalues <= index).then(pl.col(col).fill_null(0.0)).otherwise(pl.col(col)).alias(col)
+                for index, col in enumerate(colnames[1:])
+            )
 
         return abundancedata.lazy(), {}
 
