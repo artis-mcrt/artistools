@@ -6,6 +6,7 @@ import sys
 import typing as t
 from collections.abc import Callable
 from collections.abc import Sequence
+from pathlib import Path
 
 from artistools.misc import addarg_output
 from artistools.misc import exit_with_error
@@ -439,6 +440,15 @@ def apply_args_to_config(config: VpktConfig, args: argparse.Namespace) -> VpktCo
     return config
 
 
+def write_valid_config(config: VpktConfig, outputfile: Path) -> None:
+    """Write the configuration to a file, or stop with an error if ARTIS would reject the configuration."""
+    if fatalerror := fatal_config_error(config):
+        exit_with_error(fatalerror, f"Correct the settings. The command did not write {outputfile}")
+
+    outputfile.write_text(format_vpkt_input(config), encoding="utf-8")
+    print_saved(outputfile)
+
+
 def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None = None, **kwargs: t.Any) -> None:
     """Create or interactively edit a vpkt.txt virtual packet configuration file for an ARTIS simulation."""
     args = parse_cli_args(addargs, __doc__, args, argsraw, kwargs)
@@ -463,8 +473,4 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
         else:
             print("stdin is not a terminal, so keeping the settings above without prompting")
 
-    if fatalerror := fatal_config_error(config):
-        exit_with_error(fatalerror, f"Correct the settings. The command did not write {outputfile}")
-
-    outputfile.write_text(format_vpkt_input(config), encoding="utf-8")
-    print_saved(outputfile)
+    write_valid_config(config, outputfile)
