@@ -3304,6 +3304,7 @@ def map_grid_with_donor(
     dfgridcontributions: pl.DataFrame | None = None,
     dfdonorcontributions: pl.DataFrame | None = None,
     emptydonor: bool = False,
+    donorcolswithoutdata: tuple[str, ...] = (),
 ) -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame | None]:
     """Return the cells, the abundances, and the particle contributions of a 2x2x2 grid with a model of --replacedyn.
 
@@ -3311,7 +3312,7 @@ def map_grid_with_donor(
     fractions of 0.5. The model of --replacedyn holds He4 with 0.75, and its element abundances give O with 0.25. Each
     of its cells has the density of the grid, thus its weight in a cell is the bin state of the cell. If emptydonor is
     true, each of its cells is empty. dfdonorcontributions gives its gridcontributions.txt, with the cell ids of the
-    grid.
+    grid. Its model.txt does not hold the columns of donorcolswithoutdata.
     """
     from artistools.constants import C_cm_per_s
     from artistools.inputmodel.from_e2e_model import map_to_artis
@@ -3326,9 +3327,10 @@ def map_grid_with_donor(
     lzdonor, donormeta = get_empty_3d_model(2, vmax_on_c * C_cm_per_s, t_model_init_s / day_to_s)
     donorfolder = tmp_path / "donor"
     at.inputmodel.save_modeldata(
-        lzdonor.collect().with_columns(
-            rho=pl.lit(0.0 if emptydonor else rho), q=pl.lit(1e13), Ye=pl.lit(0.3), X_He4=pl.lit(0.75)
-        ),
+        lzdonor
+        .collect()
+        .with_columns(rho=pl.lit(0.0 if emptydonor else rho), q=pl.lit(1e13), Ye=pl.lit(0.3), X_He4=pl.lit(0.75))
+        .drop(donorcolswithoutdata),
         modelmeta=donormeta,
         outpath=donorfolder,
         dfelabundances=pl.DataFrame({
@@ -3390,6 +3392,42 @@ def test_from_e2e_model_interpolation_keeps_the_elements_of_the_donor(tmp_path: 
     np.testing.assert_allclose(dfelabundances["X_Zn"], 0.5 * (1.0 - donorweight), rtol=1e-6)
     np.testing.assert_allclose(dfmodel["X_He4"], 0.75 * donorweight + 0.5 * (1.0 - donorweight), rtol=1e-6)
     np.testing.assert_allclose(dfmodel["X_Zn56"], 0.5 * (1.0 - donorweight), rtol=1e-6)
+
+
+@pytest.mark.parametrize("missingcols", [("q",), ("q", "Ye")])
+def test_from_e2e_model_interpolation_with_a_donor_without_q_or_ye(
+    tmp_path: Path, missingcols: tuple[str, ...]
+) -> None:
+    """The interpolation leaves out q or Ye if the model of --replacedyn does not hold it, and keeps the other column.
+
+    The interpolation stopped with a ColumnNotFoundError.
+    """
+    dfmodel, _, _ = map_grid_with_donor(tmp_path, 1, interpolate=True, donorcolswithoutdata=missingcols)
+
+    assert {"q", "Ye"} - set(dfmodel.columns) == set(missingcols)
+    for col, value in (("q", 1e13), ("Ye", 0.3)):
+        if col not in missingcols:
+            np.testing.assert_allclose(dfmodel[col], value, rtol=1e-6)
+
+
+def test_dyn_mass_scaling_gives_the_mass_before_the_replacement() -> None:
+    """The factor gives the model its mass before the replacement, and a factor of zero or less stops the command.
+
+    -localdynscale gave a factor of -6.2, thus the model had negative densities. --globaldynscale with --nodyn gave a
+    factor of 9e-9 from the rounding of the Float32 densities, which removed the dynamical ejecta.
+    """
+    from artistools.inputmodel.from_e2e_model import get_dyn_mass_scaling
+
+    factor = get_dyn_mass_scaling(0.03, 0.036, 0.008, "replaced cells", "")
+    assert 0.036 - 0.008 + factor * 0.008 == pytest.approx(0.03)
+
+    for mass_before, mass_after, mass_scaled in (
+        (0.03, 0.036, 0.0),  # no mass in the scaled cells
+        (0.03, 0.04, 0.005),  # the other cells hold 0.035 Msun
+        (0.03, 0.036 - 5e-11, 0.006),  # the rounding alone gives the scaled cells a mass
+    ):
+        with pytest.raises(SystemExit):
+            get_dyn_mass_scaling(mass_before, mass_after, mass_scaled, "replaced cells", "")
 
 
 def test_from_e2e_model_mix_keeps_an_element_where_the_dynamical_ejecta_have_no_value() -> None:
@@ -3886,8 +3924,10 @@ def test_from_e2e_model_blocks_of_cells_give_the_map_of_one_block(
     assert oneblock[-2] == (2 if theta_max < np.pi else 1)
     for oneblockvalues, blockvalues in zip(oneblock[:-2], blocks[:-2], strict=True):
         np.testing.assert_allclose(blockvalues, oneblockvalues, rtol=1e-12, atol=0.0)
-    # the particle contributions keep the row order
     pltest.assert_frame_equal(blocks[-1], oneblock[-1], rel_tol=1e-12)
+    # the rows of a cylindrical grid run over z, then rcyl, then the particle id
+    if model_dim == 2:
+        assert blocks[-1]["cellindex"].is_sorted()
 
 
 @pytest.mark.parametrize("coordinates", ["cylindrical2d", "spherical2d", "cartesian3d"])

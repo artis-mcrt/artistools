@@ -48,9 +48,12 @@ from artistools.misc import addarg_output
 from artistools.misc import confirm_overwrite
 from artistools.misc import exit_with_error
 from artistools.misc import parse_cli_args
+from artistools.misc import positive_float_arg
 from artistools.misc import print_warning
 
 t_model_init_s = 0.1 * day_to_s  # snapshot time is fixed by the npz files
+
+REPLACETHR_DEFAULT = 0.5  # the bin state above which the model of --replacedyn replaces a cell
 
 
 def sphkernel(
@@ -912,11 +915,7 @@ def map_to_spherical_artis_model(
     tracers have rotational symmetry around the z axis, thus all the cells of one r and one cos(theta) have equal
     values.
     """
-    for flag, value in (
-        ("--replacedyn", args.replacedyn),
-        ("--perturb3Dmodel", args.perturb3Dmodel),
-        ("--mergecells", args.mergecells),
-    ):
+    for flag, value in (("--replacedyn", args.replacedyn), ("--perturb3Dmodel", args.perturb3Dmodel)):
         if value:
             exit_with_error(
                 f"{flag} reads the cells of a cylindrical grid or a Cartesian grid, and --coordinates is"
@@ -997,7 +996,7 @@ def get_dyn_mass_scaling(
     """Return the density factor of the scaled cells that gives the model the total mass before the replacement.
 
     The other cells keep their density. The command stops if the scaled cells hold no mass. It also stops if the other
-    cells hold more than the total mass before the replacement, because a density cannot be negative.
+    cells hold the total mass before the replacement or more, because the factor is then not above 0.
     """
     if not mass_scaled_msun > 0.0:
         exit_with_error(
@@ -1006,14 +1005,16 @@ def get_dyn_mass_scaling(
             helptext,
         )
     mass_other_msun = mass_after_msun - mass_scaled_msun
-    if mass_other_msun > mass_before_msun:
+    mass_target_msun = mass_before_msun - mass_other_msun
+    # the densities after the replacement are Float32, thus the mass sums of equal densities differ by the rounding
+    if not mass_target_msun > 1e-6 * mass_before_msun:
         exit_with_error(
-            f"The cells other than the {scaledcells} hold {mass_other_msun:.4g} Msun. The model held only"
-            f" {mass_before_msun:.4g} Msun before the replacement. Thus only a negative density of the {scaledcells}"
-            " gives that mass",
-            helptext,
+            f"The cells other than the {scaledcells} hold {mass_other_msun:.4g} Msun. The model held"
+            f" {mass_before_msun:.4g} Msun before the replacement. Thus no density above 0 of the {scaledcells} gives"
+            " that mass",
+            f"{helptext}. --nodyn takes the dynamical ejecta out of the mass before the replacement",
         )
-    return (mass_before_msun - mass_other_msun) / mass_scaled_msun
+    return mass_target_msun / mass_scaled_msun
 
 
 # function added by Luke and Gerrit
@@ -1034,7 +1035,7 @@ def map_to_artis(
     z3d: npt.NDArray[np.floating] | None = None,
     bin_state: npt.NDArray[np.floating] | None = None,
     replacedyn: str | None = None,
-    bs_thr: float = 0.5,
+    bs_thr: float = REPLACETHR_DEFAULT,
     global_dyn_scale: bool = False,
     local_dyn_scale: npt.NDArray[np.floating] | None = None,
     interpolate: bool = False,
@@ -1196,8 +1197,15 @@ def map_to_artis(
             print(f"Interpolate with dynamical ejecta using model {replacedyn}...")
             # define resc_factor if required
             resc_factor = 1.0
-            if M_2Ddyn:
+            if M_2Ddyn is not None:
                 mass_dyn = dyn_model.select((pl.col("rho") * pl.col("volume") * pl.col("bin_state")).sum()).item()
+                if not mass_dyn > 0.0:
+                    exit_with_error(
+                        "The model of --replacedyn gives no mass to the cells. Thus no factor of its density gives the"
+                        f" {M_2Ddyn:.4g} Msun of --interpolrescale",
+                        "Remove --interpolrescale, or give a model of --replacedyn with mass in the cells of the"
+                        " dynamical ejecta",
+                    )
 
                 resc_factor = M_2Ddyn * msol / mass_dyn
                 print(f"Scaling factor to obtain 2D dynamical ejecta mass: {resc_factor}")
@@ -1312,7 +1320,7 @@ def map_to_artis(
                     M_tot_after_replacing,
                     M_dyn_prev,
                     "replaced cells",
-                    "Give a lower -replacethr, or a model of --replacedyn with mass in the replaced cells",
+                    "Give a lower --replacethr, or a model of --replacedyn with mass in the replaced cells",
                 )
                 print(f"  Rescale replaced dynamical ejecta globally by {global_mass_scaling}..")
 
@@ -1342,7 +1350,7 @@ def map_to_artis(
                     M_tot_after_replacing,
                     M_dyn_vrange_prev,
                     f"replaced cells from v = {v_min}c to {v_max}c",
-                    "Give -localdynscale a range of velocities that holds more replaced cells",
+                    "Give --localdynscale a range of velocities that holds more replaced cells",
                 )
                 print(
                     f"  Rescale replaced dynamical ejecta locally by {local_mass_scaling} from v={v_min} to {v_max}.."
@@ -1697,7 +1705,7 @@ def addargs(parser: argparse.ArgumentParser) -> None:
 
     parser.add_argument(
         "-interpolrescale",
-        type=float,
+        type=positive_float_arg,
         default=None,
         help=(
             "Scale so that dynamical ejecta mass matches 2D dynamical ejecta again."
@@ -1708,8 +1716,9 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "-replacethr",
         type=float,
-        default=0.5,
-        help="Threshold in the binary state variable for replacing dynamical ejecta with the 3D model",
+        default=None,
+        help="Threshold in the binary state variable for replacing dynamical ejecta with the 3D model"
+        f" (default: {REPLACETHR_DEFAULT})",
     )
 
     parser.add_argument(
@@ -1799,19 +1808,25 @@ def stop_at_options_with_no_effect(args: argparse.Namespace) -> None:
     """Stop for an option that the other options make inactive.
 
     Such an option gives a model that is different from the requested model. map_to_artis applies the options of
-    --replacedyn to a cartesian3d grid only. It scales the mass for --globaldynscale or -localdynscale only if it
-    replaces the cells, and for -interpolrescale only with --interpolate. merge_neighbour_cells merges the cells of a
-    cylindrical2d grid only.
+    --replacedyn to a cartesian3d grid only. It reads --replacethr, --globaldynscale, and --localdynscale only if it
+    replaces the cells, and it reads --interpolrescale only with --interpolate. merge_neighbour_cells merges the cells
+    of a cylindrical2d grid only.
     """
     replacesdynamicalejecta = args.coordinates == "cartesian3d" and bool(args.replacedyn)
     replacesnotinterpolates = "--replacedyn and --coordinates cartesian3d, without --interpolate"
     for flag, isgiven, hasaneffect, requirement in (
         ("--interpolate", args.interpolate, replacesdynamicalejecta, "--replacedyn and --coordinates cartesian3d"),
         (
-            "-interpolrescale",
+            "--interpolrescale",
             args.interpolrescale is not None,
             replacesdynamicalejecta and args.interpolate,
             "--replacedyn, --interpolate, and --coordinates cartesian3d",
+        ),
+        (
+            "--replacethr",
+            args.replacethr is not None,
+            replacesdynamicalejecta and not args.interpolate,
+            replacesnotinterpolates,
         ),
         (
             "--globaldynscale",
@@ -1820,13 +1835,13 @@ def stop_at_options_with_no_effect(args: argparse.Namespace) -> None:
             replacesnotinterpolates,
         ),
         (
-            "-localdynscale",
+            "--localdynscale",
             args.localdynscale is not None,
             replacesdynamicalejecta and not args.interpolate and not args.globaldynscale,
             f"{replacesnotinterpolates} and without --globaldynscale",
         ),
         (
-            "-mergecells",
+            "--mergecells",
             args.mergecells is not None,
             args.coordinates == "cylindrical2d",
             "--coordinates cylindrical2d",
@@ -1963,7 +1978,7 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
             y3d=y3d,
             z3d=z3d,
             bin_state=bsinterpol,
-            bs_thr=float(args.replacethr),
+            bs_thr=REPLACETHR_DEFAULT if args.replacethr is None else float(args.replacethr),
             replacedyn=args.replacedyn,
             global_dyn_scale=args.globaldynscale,
             local_dyn_scale=args.localdynscale,

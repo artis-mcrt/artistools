@@ -667,7 +667,7 @@ def maptogrid(
     snapshot_columns_used = ["id", "h", "x", "y", "z", "vx", "vy", "vz", "pmass", "rho", "p", "rho_rst", "ye"]
 
     dfsnapshot = read_ejectasnapshot(
-        ejectasnapshotpath, usecols=snapshot_columns_used, downsamplefactor=downsamplefactor
+        ejectasnapshotpath, usecols=snapshot_columns_used, downsamplefactor=downsamplefactor, logprint=logprint
     )
 
     logprint(dfsnapshot)
@@ -1011,7 +1011,8 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         "-downsamplefactor",
         type=int,
         default=1,
-        help="Randomly sample particles, reducing the number by this factor (e.g. 2 will ignore half of the particles)",
+        help="Randomly sample particles, reducing the number by this factor (e.g. 2 will ignore half of the particles)."
+        " The command multiplies the mass of each kept particle, thus the sample has the total mass of the snapshot",
     )
     parser.add_argument(
         "-modifysmoothinglength",
@@ -1079,7 +1080,8 @@ def print_next_step(snapshotfolder: Path, gridfolder: Path) -> None:
         timefiles = [
             path for pattern in ("*_info.dat*", "tmerger.txt") for path in sorted(snapshotfolder.glob(pattern))
         ]
-        commands.append(f"cp {' '.join(shlex.quote(str(path)) for path in [*timefiles, gridfolder])}")
+        if timefiles:
+            commands.append(f"cp {' '.join(shlex.quote(str(path)) for path in [*timefiles, gridfolder])}")
     commands.append(
         "artistools inputmodel makeartismodelfromparticlegridmap"
         f" -i {shlex.quote(str(gridfolder))} --dimensions 3 --trajroot TRAJECTORYFOLDER"
