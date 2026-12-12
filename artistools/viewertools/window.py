@@ -121,12 +121,13 @@ def reload_models(
     """
 
     def read() -> None:
-        # the controls of the window read the caches, thus the caches stay when no folder is there to read again
-        if not any(
-            is_remote_path(modelfolder) or path_is_codecomparison(modelfolder) or Path(modelfolder).is_dir()
+        # the controls of the window read the caches, thus the caches stay when a folder is not there to read again
+        if missingfolders := [
+            str(modelfolder)
             for modelfolder in modelfolders
-        ):
-            msg = f"No model folder exists: {', '.join(str(modelfolder) for modelfolder in modelfolders)}"
+            if not (is_remote_path(modelfolder) or path_is_codecomparison(modelfolder) or Path(modelfolder).is_dir())
+        ]:
+            msg = f"These model folders do not exist: {', '.join(missingfolders)}"
             raise FileNotFoundError(msg)
         clear_reload_caches(("estimators",) if estimatorsonly else ("estimators", "output"))
         # the call above cleared the caches of this process, thus only the host of a remote model has caches to clear

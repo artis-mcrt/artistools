@@ -62,6 +62,7 @@ from artistools.viewertools.core import get_nearest_range
 from artistools.viewertools.core import get_nearest_range_start
 from artistools.viewertools.core import get_option_row_tokens
 from artistools.viewertools.core import get_option_tokens
+from artistools.viewertools.core import get_residual_counts
 from artistools.viewertools.core import get_resized_range
 from artistools.viewertools.core import get_row_values
 from artistools.viewertools.core import get_series_model_folders
@@ -549,6 +550,8 @@ class RenderedSpectrum(t.NamedTuple):
     # to its viewer. Thus an array here kept the figure of each closed window
     axes: "tuple[mplax.Axes, ...]"
     residualaxis: "mplax.Axes | None"
+    # the count of the residual series of each path, which is empty without a residual panel
+    residualcounts: dict[str, int]
     dfalldata: pl.DataFrame
     # the bin width factor of -deltalogx in the drawn plot, and the note of a keyword of -deltalogx, e.g. largestscale
     deltalogx: float | None
@@ -811,6 +814,9 @@ class SpectrumViewer:
         self.fig = fig
         self.axes: tuple[mplax.Axes, ...] = ()
         self.residualaxis: mplax.Axes | None = None
+        self.residualcounts: dict[str, int] = {}
+        # the values of the plot on the screen
+        self.drawnvalues: ControlValues | None = None
         # the colours of the window in Dark Mode, which the window sets and the worker thread reads
         self.darkcolours: tuple[str, str] | None = None
         # the last warning of the last plot, which the status bar shows
@@ -1029,17 +1035,21 @@ class SpectrumViewer:
             if rejection is not None:
                 return rejection
             _, axes, residualaxis = make_plot_figure(plotargs, fig=fig)
-            dfalldata = draw_plot(plotargs, axes, residualaxis)[""]
+            residualstarts: list[int] = []
+            dfalldata = draw_plot(plotargs, axes, residualaxis, residualstarts)[""]
             return RenderedSpectrum(
                 axes=tuple(axes),
                 residualaxis=residualaxis,
+                residualcounts=get_residual_counts(values.spectra, residualstarts) if residualaxis else {},
                 dfalldata=dfalldata,
                 deltalogx=plotargs.deltalogx,
                 deltalogxnote=plotargs.deltalogxnote,
             )
 
         def keep(plot: RenderedSpectrum) -> None:
-            self.axes, self.residualaxis, self.dfalldata, self.drawndeltalogx, self.deltalogxnote = plot
+            self.axes, self.residualaxis, self.residualcounts = plot.axes, plot.residualaxis, plot.residualcounts
+            self.dfalldata, self.drawndeltalogx, self.deltalogxnote = plot.dfalldata, plot.deltalogx, plot.deltalogxnote
+            self.drawnvalues = values
 
         return render_command(self, values, draw, keep, quiet=quiet)
 
@@ -1290,15 +1300,26 @@ def find_time_grid(viewer: SpectrumViewer, values: ControlValues, giventime: "Ma
     return newvalues
 
 
-def get_drawn_series_counts(values: ControlValues) -> list[int]:
+def get_drawn_series_counts(viewer: SpectrumViewer, values: ControlValues) -> list[int]:
     """Return the count of the series that plotspectra draws for each spectrum, in the order of the command.
 
-    A model gives one series for each viewing direction. A reference spectrum gives one series.
+    The last plot gives the counts, because it can skip a model or a direction bin. For a path or for values that it
+    does not hold, the options give the count: one series for each viewing direction of a model, and one series for a
+    reference spectrum.
     """
-    return [
-        1 if path_is_reference_spectrum(path) or path_is_codecomparison(path) else max(1, len(values.directionbins))
-        for path in values.spectra
-    ]
+
+    def get_count(path: str) -> int:
+        """Return the count that the options give for a path."""
+        isonespectrum = path_is_reference_spectrum(path) or path_is_codecomparison(path)
+        return 1 if isonespectrum else max(1, len(values.directionbins))
+
+    def without_series(values: ControlValues) -> ControlValues:
+        """Return the values without the list of the spectra and their styles, which a move changes."""
+        return dc.replace(values, spectra=(), otheroptions=(), timegrid="")
+
+    isdrawn = viewer.drawnvalues is not None and without_series(values) == without_series(viewer.drawnvalues)
+    drawncounts = viewer.residualcounts if isdrawn else {}
+    return [drawncounts[path] if path in drawncounts else get_count(path) for path in values.spectra]
 
 
 def set_models(
@@ -1327,7 +1348,7 @@ def set_models(
             oldvalues.spectra,
             spectra,
             sourceindices,
-            (get_drawn_series_counts(oldvalues), get_drawn_series_counts(values)),
+            (get_drawn_series_counts(viewer, oldvalues), get_drawn_series_counts(viewer, values)),
         ),
     )
     if values.notimeclamp:

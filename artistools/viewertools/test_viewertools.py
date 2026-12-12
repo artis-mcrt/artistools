@@ -1377,17 +1377,30 @@ def test_series_order_keeps_the_residual_series() -> None:
 def test_drawn_series_counts_agree_with_the_plot(
     kind: str, options: list[str], make_viewer: Callable[[str, list[str]], t.Any]
 ) -> None:
-    """The count of the series of each path must agree with the series that the command gives to the residual panel."""
+    """The count of the series of each path must agree with the series that the command gives to the residual panel.
+
+    The second model has no files of the direction bins. plotspectra then draws one spectrum, and plotlightcurves
+    skips the model.
+    """
     module = importlib.import_module(f"artistools.{kind}.interactive")
     plotmodule = importlib.import_module(module.draw_plot.__module__)
     reference = "sn2011fe_PTF11kly_20120822_norm.txt" if kind == "spectra" else "AT2017gfo_smarttetal2017.txt"
     with mock.patch.object(plotmodule, "draw_residual_panel", side_effect=plotmodule.draw_residual_panel) as mockpanel:
-        viewer = make_viewer(kind, [str(modelpath_classic_3d), reference, *options, "--residual"])
+        # --topnucs needs the packets files, which the 1D model does not have
+        secondpath = modelpath if "--topnucs" in options else at.get_path("testdata") / "test-classicmode_1d"
+        viewer = make_viewer(kind, [str(modelpath_classic_3d), str(secondpath), reference, *options, "--residual"])
     residualseries = mockpanel.call_args.args[2]
-    counts = module.get_drawn_series_counts(viewer.values)
+    counts = module.get_drawn_series_counts(viewer, viewer.values)
     assert counts[0] > 1
-    assert counts[1] == 1
+    assert counts[2] == 1
     assert sum(counts) == len(residualseries)
+    # a new order keeps the count of each path
+    seriesfield = "spectra" if kind == "spectra" else "lightcurves"
+    moved = dc.replace(viewer.values, **{seriesfield: getattr(viewer.values, seriesfield)[::-1]})
+    assert module.get_drawn_series_counts(viewer, moved) == counts[::-1]
+    # without a plot of these values, the options give the count, and they agree for a model with all its files
+    viewer.drawnvalues = None
+    assert module.get_drawn_series_counts(viewer, viewer.values)[::2] == counts[::2]
 
 
 def test_option_rows_of_a_moved_series_stay_in_the_command() -> None:
@@ -1548,8 +1561,13 @@ def test_viewer_reload_of_a_removed_folder_gives_an_error(
         return True
 
     queue, show_error = mock.Mock(run_task=run_task), mock.Mock()
+    # the other model still exists, and the controls can need the times of each model
     on_reload = viewerwindow.make_reload_handler(
-        queue, lambda: [modelfolder], lambda: viewer.load_models([str(modelfolder)]), mock.Mock(), show_error
+        queue,
+        lambda: [modelfolder, modelpath_classic_3d],
+        lambda: viewer.load_models([str(modelfolder)]),
+        mock.Mock(),
+        show_error,
     )
     on_reload()
     show_error.assert_called_once()

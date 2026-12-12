@@ -11,6 +11,7 @@ import sys
 import threading
 import traceback
 import typing as t
+from itertools import pairwise
 from pathlib import Path
 
 from artistools.misc import addarg_quiet
@@ -809,6 +810,13 @@ def move_series_styles(
             changes[flag] = newvalues
     oldcounts, newcounts = drawncounts or ([1] * len(oldpaths), [1] * len(newpaths))
     return move_residual_indices(set_row_values(rows, changes), oldcounts, newcounts, sourceindices)
+
+
+def get_residual_counts(paths: "Sequence[str]", residualstarts: "Sequence[int]") -> dict[str, int]:
+    """Return the count of the residual series that the plot drew for each path, from residualstarts of draw_plot."""
+    counts = [end - start for start, end in pairwise(residualstarts)]
+    # the command can add paths after the paths of the list
+    return dict(zip(paths, counts, strict=False))
 
 
 def move_residual_indices(

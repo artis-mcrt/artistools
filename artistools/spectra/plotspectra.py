@@ -1274,6 +1274,7 @@ def make_spectrum_plot(
     scale_to_peak: float | None = None,
     residualseries: list[ResidualSeries] | None = None,
     summaryrows: list[dict[str, t.Any]] | None = None,
+    residualstarts: list[int] | None = None,
 ) -> tuple[list[pl.DataFrame], pl.DataFrame]:
     """Plot the reference spectra and the ARTIS spectra, and return the data of each type.
 
@@ -1281,6 +1282,8 @@ def make_spectrum_plot(
     residual panel, and summaryrows takes the fields of the summary line of each drawn series. A reference spectrum,
     a code comparison spectrum, and a filter curve of --showfilterfunctions have their own wavelength grids. Thus a
     different table holds their points, with one row for each point.
+
+    residualstarts takes the index of the first residual series of each path, then the count for all the paths.
     """
     gridtables: list[pl.DataFrame] = []
     dfothers: list[pl.DataFrame] = []
@@ -1294,6 +1297,8 @@ def make_spectrum_plot(
 
     for seriesindex, specpath in enumerate(speclist):
         seriesname = "UNKNOWN"
+        if residualstarts is not None:
+            residualstarts.append(len(residualseries or []))
 
         # only an ARTIS spectrum produces writable series data. Reset it every iteration, so that a reference
         # spectrum neither reads an unset variable nor re-writes the previous model's spectrum under its own name
@@ -1370,6 +1375,9 @@ def make_spectrum_plot(
                     get_series_table(dfspectrum, f"{seriesname}{seriessuffix}", args.xunit, args.yvariable),
                     get_grid_columns(args.xunit),
                 )
+
+    if residualstarts is not None:
+        residualstarts.append(len(residualseries or []))
 
     if nseriesplotted == 0:
         exit_with_error(
@@ -1980,7 +1988,10 @@ def make_plot_figure(
 
 
 def draw_plot(
-    args: argparse.Namespace, axes: npt.NDArray[t.Any], residualaxis: mplax.Axes | None
+    args: argparse.Namespace,
+    axes: npt.NDArray[t.Any],
+    residualaxis: mplax.Axes | None,
+    residualstarts: list[int] | None = None,
 ) -> dict[str, pl.DataFrame]:
     """Draw the spectra that args selects, and return the tables of the plotted data.
 
@@ -1991,6 +2002,8 @@ def draw_plot(
     - "_references" gives the reference spectra, the code comparison spectra, and the filter curves;
     - "_residuals" gives the statistics of the residuals, and "_residualcurves" gives the drawn residual curves;
     - "_summary" gives the fields of the summary line of each drawn spectrum, see print_spectrum_summary.
+
+    residualstarts takes the index of the first residual series of each path, see make_spectrum_plot.
     """
     filterfunc = get_filterfunc(args)
 
@@ -2027,6 +2040,7 @@ def draw_plot(
             scale_to_peak=scale_to_peak,
             residualseries=residualseries,
             summaryrows=summaryrows,
+            residualstarts=residualstarts,
         )
         plotobjects, plotobjectlabels = specaxes[0].get_legend_handles_labels()
 

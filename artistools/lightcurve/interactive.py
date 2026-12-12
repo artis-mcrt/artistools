@@ -49,6 +49,7 @@ from artistools.viewertools.core import get_figure_option_tokens
 from artistools.viewertools.core import get_given_dpi
 from artistools.viewertools.core import get_option_row_tokens
 from artistools.viewertools.core import get_option_tokens
+from artistools.viewertools.core import get_residual_counts
 from artistools.viewertools.core import get_series_model_folders
 from artistools.viewertools.core import join_command
 from artistools.viewertools.core import keep_figwidthscale
@@ -296,11 +297,12 @@ def get_energy_rate_column_names(dest: str, particle: str) -> tuple[str, ...]:
     return (columns[dest][particle],) if particle in columns[dest] else ()
 
 
-def get_drawn_series_counts(values: "ControlValues") -> list[int]:
+def get_drawn_series_counts(viewer: "LightCurveViewer", values: "ControlValues") -> list[int]:
     """Return the count of the curves that plotlightcurves draws for each light curve, in the order of the command.
 
-    A model gives its light curves and its energy rates. A reference light curve gives one curve. The thermalisation
-    ratios go on a different panel, thus they do not count.
+    The last plot gives the counts, because it can skip a model or draw fewer nuclides. For a path or for values that
+    it does not hold, the options give the count. A model gives its light curves and its energy rates. A reference
+    light curve gives one curve. The thermalisation ratios go on a different panel, thus they do not count.
     """
     ratecolumns = [
         column
@@ -326,12 +328,19 @@ def get_drawn_series_counts(values: "ControlValues") -> list[int]:
         modelcolumns = get_energy_rate_columns([get_model_folder(path)])
         return sum(column in modelcolumns for column in ratecolumns)
 
-    return [
-        1
-        if path_is_reference_lightcurve(path)
-        else lightcurvecount * (1 + get_nuclide_count(path)) + get_rate_count(path)
-        for path in values.lightcurves
-    ]
+    def get_count(path: str) -> int:
+        """Return the count that the options give for a path."""
+        if path_is_reference_lightcurve(path):
+            return 1
+        return lightcurvecount * (1 + get_nuclide_count(path)) + get_rate_count(path)
+
+    def without_series(values: "ControlValues") -> "ControlValues":
+        """Return the values without the list of the light curves and their styles, which a move changes."""
+        return dc.replace(values, lightcurves=(), otheroptions=())
+
+    isdrawn = viewer.drawnvalues is not None and without_series(values) == without_series(viewer.drawnvalues)
+    drawncounts = viewer.residualcounts if isdrawn else {}
+    return [drawncounts[path] if path in drawncounts else get_count(path) for path in values.lightcurves]
 
 
 def sort_particles(particles: "set[str] | Sequence[str]") -> tuple[str, ...]:
@@ -410,6 +419,8 @@ class RenderedLightCurve(t.NamedTuple):
     axis: "mplax.Axes"
     thermaxis: "mplax.Axes | None"
     residualaxis: "mplax.Axes | None"
+    # the count of the residual series of each path, which is empty without a residual panel
+    residualcounts: dict[str, int]
 
 
 class LoadedModels(t.NamedTuple):
@@ -523,6 +534,9 @@ class LightCurveViewer:
         self.axis: mplax.Axes | None = None
         self.thermaxis: mplax.Axes | None = None
         self.residualaxis: mplax.Axes | None = None
+        self.residualcounts: dict[str, int] = {}
+        # the values of the plot on the screen
+        self.drawnvalues: ControlValues | None = None
         # the colours of the window in Dark Mode, which the window sets and the worker thread reads
         self.darkcolours: tuple[str, str] | None = None
         # the last warning of the last plot, which the status bar shows
@@ -658,11 +672,18 @@ class LightCurveViewer:
             resolve_plot_args(plotargs)
             check_viewer_args(plotargs)
             _, axis, thermaxis, residualaxis = make_plot_figure(plotargs, fig=fig)
-            draw_plot(plotargs, axis, thermaxis, residualaxis)
-            return RenderedLightCurve(axis=axis, thermaxis=thermaxis, residualaxis=residualaxis)
+            residualstarts: list[int] = []
+            draw_plot(plotargs, axis, thermaxis, residualaxis, residualstarts)
+            return RenderedLightCurve(
+                axis=axis,
+                thermaxis=thermaxis,
+                residualaxis=residualaxis,
+                residualcounts=get_residual_counts(values.lightcurves, residualstarts) if residualaxis else {},
+            )
 
         def keep(plot: RenderedLightCurve) -> None:
-            self.axis, self.thermaxis, self.residualaxis = plot
+            self.axis, self.thermaxis, self.residualaxis, self.residualcounts = plot
+            self.drawnvalues = values
 
         return render_command(self, values, draw, keep, quiet=quiet)
 
@@ -1098,7 +1119,7 @@ def open_window(
             oldvalues.lightcurves,
             lightcurves,
             sourceindices,
-            (get_drawn_series_counts(oldvalues), get_drawn_series_counts(values)),
+            (get_drawn_series_counts(viewer, oldvalues), get_drawn_series_counts(viewer, values)),
         )
         apply(dc.replace(values, otheroptions=otheroptions))
 
