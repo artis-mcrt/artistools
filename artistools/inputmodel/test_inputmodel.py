@@ -766,6 +766,100 @@ def test_makemodel_dimensionreduce_writes_the_gridcontributions(tmp_path: Path) 
     assert dfcontribs["cellindex"].max() <= modelmeta["npts_model"]
 
 
+def test_makemodel_dimensionreduce_subcells_divide_the_cells(tmp_path: Path) -> None:
+    """--subcells-per-axis 2 gives each quarter of a 3D cell to the 2D cell that holds it, in each output file.
+
+    Each particle has the number of its 3D cell, thus the particles of a 2D cell name the 3D cells that it holds.
+    In each z layer of a 4^3 grid, an inner cell gives 3/4 of its mass to ring 0 and 1/4 to ring 1. An edge cell
+    gives all its mass to ring 1. A corner cell gives 1/4 to ring 1, and the other 3/4 is outside the 2D grid.
+    """
+    dfmodel, modelmeta = get_empty_3d_model(4, 1e9, 1.0, includenico57=True)
+    dfmodel = dfmodel.with_columns(rho=pl.col("inputcellid").cast(pl.Float32), tracercount=pl.lit(4))
+    abundances = dfmodel.select("inputcellid").with_columns(
+        X_Fe=1.0 - pl.col("inputcellid") / 100, X_Ni=pl.col("inputcellid") / 100
+    )
+    modelfolder = tmp_path / "model3d"
+    modelfolder.mkdir()
+    at.inputmodel.save_modeldata(dfmodel, outpath=modelfolder, modelmeta=modelmeta)
+    at.inputmodel.save_initelemabundances(abundances, outpath=modelfolder)
+    (modelfolder / "gridcontributions.txt").write_text(
+        "particleid cellindex frac_of_cellmass\n" + "".join(f"{cellid} {cellid} 1.0\n" for cellid in range(1, 65)),
+        encoding="utf-8",
+    )
+
+    at.inputmodel.makeartismodel.main(
+        argsraw=[
+            "-modelpath",
+            str(modelfolder),
+            "-dimensionreduce",
+            "2",
+            "--subcells-per-axis",
+            "2",
+            "--format-version",
+            "1",
+            "-o",
+            str(tmp_path / "out"),
+        ]
+    )
+
+    massfractions: dict[int, dict[int, float]] = {outcellid: {} for outcellid in range(1, 9)}
+    for n_x, n_y, n_z in itertools.product(range(4), repeat=3):
+        cellid = 1 + n_x + 4 * n_y + 16 * n_z
+        ring0cellid = 1 + 2 * n_z
+        match (n_x in {0, 3}) + (n_y in {0, 3}):
+            case 0:
+                massfractions[ring0cellid][cellid] = 0.75
+                massfractions[ring0cellid + 1][cellid] = 0.25
+            case 1:
+                massfractions[ring0cellid + 1][cellid] = 1.0
+            case _:
+                massfractions[ring0cellid + 1][cellid] = 0.25
+    # rho is the number of the 3D cell, and each 3D cell has the same volume
+    cellmasses = {
+        outcellid: sum(cellid * fraction for cellid, fraction in fractions.items())
+        for outcellid, fractions in massfractions.items()
+    }
+
+    outfolder = tmp_path / "out" / "model3d_dimreduce_2d"
+    dfcontribs = at.inputmodel.rprocess_from_trajectory.get_gridparticlecontributions(outfolder)
+    dfparticles = dfcontribs.group_by("cellindex").agg(pl.col("particleid"))
+    particleids = dict(zip(dfparticles["cellindex"], dfparticles["particleid"].to_list(), strict=True))
+    assert {outcellid: set(cellids) for outcellid, cellids in particleids.items()} == {
+        outcellid: set(fractions) for outcellid, fractions in massfractions.items()
+    }
+    np.testing.assert_allclose(
+        dfcontribs["frac_of_cellmass"],
+        [
+            cellid * massfractions[outcellid][cellid] / cellmasses[outcellid]
+            for outcellid, cellid in zip(dfcontribs["cellindex"], dfcontribs["particleid"], strict=True)
+        ],
+        rtol=1e-5,
+        atol=0,
+    )
+
+    lzdfmodel_out, modelmeta_out = get_derived_modeldata(outfolder)
+    dfmodel_out = lzdfmodel_out.sort("inputcellid").collect()
+    np.testing.assert_allclose(
+        dfmodel_out["mass_g"],
+        [cellmass * modelmeta["wid_init"] ** 3 for cellmass in cellmasses.values()],
+        rtol=1e-5,
+        atol=0,
+    )
+    assert dfmodel_out["tracercount"].to_list() == [4 * 3, 4 * 8 + 4 + 4] * 4
+    assert any("2 x 2 sub-cells" in line for line in modelmeta_out["headercommentlines"])
+    dfabundances_out = at.inputmodel.scan_initelemabundances(outfolder).sort("inputcellid").collect()
+    np.testing.assert_allclose(
+        dfabundances_out["X_Ni"],
+        [
+            sum(cellid**2 * fraction for cellid, fraction in massfractions[outcellid].items())
+            / (100 * cellmasses[outcellid])
+            for outcellid in massfractions
+        ],
+        rtol=1e-5,
+        atol=0,
+    )
+
+
 @pytest.mark.parametrize(("sliceaxis", "radialaxis"), [("x", "+y"), ("x", "-y"), ("y", "+x"), ("z", "-x")])
 def test_make_cylindrical_slice_preserves_selected_cells(sliceaxis: str, radialaxis: str) -> None:
     from artistools.inputmodel.makeartismodel import make_cylindrical_slice
