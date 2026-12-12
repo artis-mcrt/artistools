@@ -166,6 +166,21 @@ def test_decayproducts_process_trajectory_takes_no_plot_times(trajectory_copy: P
     assert all(len(values) == 0 for values in decay_powers.values())
 
 
+def test_alpha_emitters_have_no_neutrino_energy() -> None:
+    """A nuclide with only an alpha branch gives no neutrino, and a nuclide with a beta-minus branch keeps its value.
+
+    The table gives 0.079 MeV for Ra223, which is the remainder of the Q value.
+    """
+    nuc_data = at.gsinetwork.decayproducts.get_nuc_data("Hotokezaka")
+    neutrino_energy = {(A, Z): E_nu for A, Z, E_nu in nuc_data.select("A", "Z", "Eneutrino[MeV]").iter_rows()}
+
+    assert math.isclose(neutrino_energy[223, 88], 0.0, abs_tol=1e-12)
+    assert math.isclose(neutrino_energy[229, 90], 0.0, abs_tol=1e-12)
+    # Bi212 has both branches, and Cs137 has no alpha branch
+    assert neutrino_energy[212, 83] > 0.5
+    assert neutrino_energy[137, 55] > 0.1
+
+
 def test_electroncapture_betaplus_energies_sum_to_the_q_value() -> None:
     """Each electron capture and beta-plus row must split Q between the gamma, the electron, and the neutrino.
 
