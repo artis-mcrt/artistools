@@ -542,7 +542,7 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "-ion_stage", type=int, default=None, help=packetfilterhelp.format("this ionisation stage, e.g. 2 for Fe II")
     )
-    parser.add_argument("-cmap", default=None, type=str, help="Matplotlib color map name")
+    parser.add_argument("-cmap", default=None, type=str, help="Matplotlib colour map name")
 
     addarg_figscale(parser)
 

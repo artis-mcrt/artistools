@@ -29,7 +29,7 @@ Use one of these ways to get the artistools command:
 Some features need the optional packages of `artistools[extras]`:
 
 - the windows of `--interactive` need PySide6;
-- `plotviewingangles` needs plotly;
+- `plotviewingangles` needs plotly, and an image file also needs kaleido, which `artistools[extras]` does not hold;
 - `spencerfano` needs pynonthermal;
 - the 3D view of `plotinitialcomposition` needs pyvista.
 

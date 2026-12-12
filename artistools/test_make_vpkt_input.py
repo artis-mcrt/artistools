@@ -143,6 +143,42 @@ def test_make_vpkt_input_cli_keeps_existing_settings(tmp_path: Path) -> None:
     assert config.tau_max_vpkt == pytest.approx(7.5), "the tau-max from the first run must survive the second"
 
 
+@pytest.mark.parametrize(
+    ("options", "flagattr"),
+    [
+        (["-vspec-tmin", "1.0"], "override_tminmax"),
+        (["-cell-is-optically-thick", "50"], "override_thickcell_tau"),
+        (["-vgrid-lambdaranges", "4000,5000"], "vgrid_on"),
+    ],
+)
+def test_make_vpkt_input_value_of_the_command_line_sets_its_flag(
+    tmp_path: Path, options: list[str], flagattr: str
+) -> None:
+    """ARTIS ignores a value while its flag is 0, thus a value option on a file with the flag 0 had no effect."""
+    outfile = tmp_path / "vpkt.txt"
+    config = at.misc.modelinfo.VpktConfig(override_tminmax=False, override_thickcell_tau=False, vgrid_on=False)
+    outfile.write_text(at.make_vpkt_input.format_vpkt_input(config), encoding="utf-8")
+
+    at.make_vpkt_input.main(argsraw=[*options, "-o", str(outfile), "--non-interactive"])
+    newconfig = at.misc.parse_vpkt_input(outfile.read_text(encoding="utf-8"))
+    flagattrs = ("override_tminmax", "override_thickcell_tau", "vgrid_on")
+    assert {attr for attr in flagattrs if getattr(newconfig, attr)} == {flagattr}
+
+
+@pytest.mark.parametrize("option", ["vspec-tmin", "vgrid-tmin"])
+def test_make_vpkt_input_value_after_the_end_of_its_range_gives_a_message(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], option: str
+) -> None:
+    """A start after the end of the default range sets the flag, and the command then stops and writes no file."""
+    outfile = tmp_path / "vpkt.txt"
+    with pytest.raises(SystemExit):
+        at.make_vpkt_input.main(argsraw=[f"-{option}", "2", "-o", str(outfile), "--non-interactive"])
+    stderr = capsys.readouterr().err
+    assert f"--{option}" in stderr
+    assert f"--{option.replace('tmin', 'tmax')}" in stderr
+    assert not outfile.exists()
+
+
 def test_make_vpkt_input_interactive_edit() -> None:
     """An empty reply keeps the current value, and an invalid reply is asked again."""
     replies = iter([

@@ -8,6 +8,8 @@ from collections.abc import Callable
 from collections.abc import Sequence
 
 from artistools.misc import addarg_output
+from artistools.misc import exit_with_error
+from artistools.misc import get_standard_flag
 from artistools.misc import parse_cli_args
 from artistools.misc import parse_vpkt_input
 from artistools.misc import print_saved
@@ -135,7 +137,7 @@ def fatal_config_error(config: VpktConfig) -> str | None:
     if config.override_tminmax and not config.vspec_tmin_in_days < config.vspec_tmax_in_days:
         return (
             f"The time window [{fmtnum(config.vspec_tmin_in_days)}, {fmtnum(config.vspec_tmax_in_days)}] d is empty."
-            " The start must be before the end"
+            " The start (--vspec-tmin) must be before the end (--vspec-tmax)"
         )
 
     # ARTIS reads the ranges of the velocity grid map only when the map is on
@@ -157,7 +159,8 @@ def fatal_config_error(config: VpktConfig) -> str | None:
         if not config.tmin_vgrid_in_days < config.tmax_vgrid_in_days:
             return (
                 f"The velocity grid map time range [{fmtnum(config.tmin_vgrid_in_days)},"
-                f" {fmtnum(config.tmax_vgrid_in_days)}] d is empty. The start must be before the end"
+                f" {fmtnum(config.tmax_vgrid_in_days)}] d is empty. The start (--vgrid-tmin) must be before the end"
+                " (--vgrid-tmax)"
             )
         if not config.vgrid_lambda_ranges:
             return "The velocity grid map needs at least one wavelength range"
@@ -340,7 +343,7 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         "--override-tminmax",
         action="store_true",
         default=None,
-        help="Restrict the virtual packets to the time window of --vspec-tmin and --vspec-tmax",
+        help="Restrict the virtual packets to the time of --vspec-tmin and --vspec-tmax, which also set this flag",
     )
     parser.add_argument("-vspec-tmin", type=float, default=None, help="Start of the virtual packet time window [days]")
     parser.add_argument("-vspec-tmax", type=float, default=None, help="End of the virtual packet time window [days]")
@@ -369,7 +372,12 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "-tau-max", type=float, default=None, help="Maximum optical depth before a virtual packet is discarded"
     )
-    parser.add_argument("--vgrid", action="store_true", default=None, help="Produce a velocity grid map")
+    parser.add_argument(
+        "--vgrid",
+        action="store_true",
+        default=None,
+        help="Produce a velocity grid map. Each --vgrid-* option also sets this flag",
+    )
     parser.add_argument("-vgrid-tmin", type=float, default=None, help="Start of the velocity grid map range [days]")
     parser.add_argument("-vgrid-tmax", type=float, default=None, help="End of the velocity grid map range [days]")
     parser.add_argument(
@@ -387,7 +395,10 @@ def addargs(parser: argparse.ArgumentParser) -> None:
 
 
 def apply_args_to_config(config: VpktConfig, args: argparse.Namespace) -> VpktConfig:
-    """Apply the settings that were given explicitly on the command line, leaving the rest alone."""
+    """Apply the settings that were given explicitly on the command line, leaving the rest alone.
+
+    ARTIS ignores a value while its flag in vpkt.txt is 0, thus a value of the command line also sets its flag.
+    """
     argname_of_attr = {
         "directions_costheta_phi": "directions",
         "opacityexclusions": "opacityexclusions",
@@ -407,6 +418,23 @@ def apply_args_to_config(config: VpktConfig, args: argparse.Namespace) -> VpktCo
         value = getattr(args, argname)
         if value is not None:
             setattr(config, attr, value)
+
+    valueargs_of_flag = {
+        "override_tminmax": ("vspec_tmin", "vspec_tmax"),
+        "override_thickcell_tau": ("cell_is_optically_thick",),
+        "vgrid_on": ("vgrid_tmin", "vgrid_tmax", "vgrid_lambdaranges"),
+    }
+    for flagattr, valueargs in valueargs_of_flag.items():
+        givenflags = [get_standard_flag(f"--{name}") for name in valueargs if getattr(args, name) is not None]
+        if not givenflags or getattr(config, flagattr):
+            continue
+        if getattr(args, argname_of_attr[flagattr]) is False:
+            exit_with_error(
+                f"{givenflags[0]} has no effect together with --no-override-thickcell-tau",
+                "Remove one of the two options",
+            )
+        setattr(config, flagattr, True)
+        print(f"{' and '.join(givenflags)} also set {flagattr} to 1, because ARTIS ignores the value while it is 0")
 
     return config
 
@@ -434,6 +462,9 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
             config = edit_config_interactively(config)
         else:
             print("stdin is not a terminal, so keeping the settings above without prompting")
+
+    if fatalerror := fatal_config_error(config):
+        exit_with_error(fatalerror, f"Correct the settings. The command did not write {outputfile}")
 
     outputfile.write_text(format_vpkt_input(config), encoding="utf-8")
     print_saved(outputfile)

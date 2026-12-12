@@ -102,19 +102,22 @@ def plothesmaresspec(ax: mplax.Axes, specfiles: Sequence[Path | str], timedays: 
 
 
 def make_hesma_vspecfiles(modelpath: Path, outpath: Path) -> None:
-    """Write the first five virtual packet spectra of a model in HESMA format.
+    """Write each virtual packet spectrum of a model in HESMA format.
 
     vpkt.txt names one observer direction for each group of nspectraperobs spectra. The spectra of one
-    observer differ in the opacity that ARTIS excluded, thus the label names both indexes.
+    observer differ in the opacity that ARTIS excluded, thus the label names the direction and the opacity choice.
     """
     modelname = get_model_name(modelpath)
     vpkt_config = get_vpkt_config(modelpath)
     nspectraperobs = vpkt_config["nspectraperobs"]
-    vspecindexes = list(range(min(5, vpkt_config["nobsdirections"] * nspectraperobs)))
+    vspecindexes = list(range(vpkt_config["nobsdirections"] * nspectraperobs))
     angle_names = []
     for vspecindex in vspecindexes:
         obsdirindex, opacchoiceindex = divmod(vspecindex, nspectraperobs)
-        angle_name = rf"cos(theta) = {vpkt_config['cos_theta'][obsdirindex]}"
+        # two observers can have the same cos(theta)
+        angle_name = (
+            f"cos(theta) = {vpkt_config['cos_theta'][obsdirindex]}, phi = {vpkt_config['phi'][obsdirindex]} deg"
+        )
         if nspectraperobs > 1:
             angle_name += f", opacity choice {opacchoiceindex}"
         angle_names.append(angle_name)
