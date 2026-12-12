@@ -2340,11 +2340,12 @@ def get_other_plot_flag(args: argparse.Namespace) -> str | None:
     Such a plot reads the spectra or the light curve files of ARTIS, and no packets files.
     """
     otherplotflags = (
-        ("--filter", args.filter),
-        ("--colour-evolution", args.colour_evolution),
+        # main selects the plot in this sequence, e.g. --filter with --colouratpeak gives the plot of --colouratpeak
+        *((get_standard_flag(f"--{dest}"), getattr(args, dest)) for dest in PEAKMAGDESTS),
         ("--colouratpeak", args.colouratpeak),
         ("--brightnessattime", args.brightnessattime),
-        *((get_standard_flag(f"--{dest}"), getattr(args, dest)) for dest in PEAKMAGDESTS),
+        ("--filter", args.filter),
+        ("--colour-evolution", args.colour_evolution),
     )
     return next((flag for flag, isgiven in otherplotflags if isgiven), None)
 
@@ -2426,8 +2427,7 @@ def get_refused_options(args: argparse.Namespace) -> list[RefusedOption]:
                 "Give --frompackets, or remove --use-pellet-decay-time",
             )
         )
-    isscatterplot = args.colouratpeak or args.brightnessattime or any(getattr(args, dest) for dest in PEAKMAGDESTS)
-    if args.plot_hesma_model and (isscatterplot or not args.filter):
+    if args.plot_hesma_model and otherplotflag != "--filter":
         refused.append(
             RefusedOption(
                 "--plot-hesma-model",
@@ -2436,7 +2436,7 @@ def get_refused_options(args: argparse.Namespace) -> list[RefusedOption]:
                 "Give --filter with the bands of the HESMA model, or remove --plot-hesma-model",
             )
         )
-    if isscatterplot and args.legendposition != "best":
+    if otherplotflag not in {None, "--filter", "--colour-evolution"} and args.legendposition != "best":
         refused.append(
             RefusedOption(
                 "--legendposition",
