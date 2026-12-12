@@ -1,3 +1,4 @@
+import argparse
 import typing as t
 from collections.abc import Callable
 from pathlib import Path
@@ -98,6 +99,53 @@ def test_kurucz_transitions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
 
     # the two lines give the same transition, thus the same A value
     assert np.isclose(dftransitions["A"][0], dftransitions["A"][1], rtol=1e-12)
+
+
+def test_lte_series_of_a_line_list_take_the_partition_function_of_the_line_levels() -> None:
+    """Each LTE series of a line list divides by the sum of the Boltzmann factors of the levels of its lines.
+
+    The two lines share their upper level, which counts one time. The series took Z = 1, thus the ratio of two
+    series was the ratio of the Boltzmann factors of the upper level alone.
+    """
+    levels = {0.0: 10.0, 0.1: 8.0, 2.0: 6.0}  # the energy in eV and the statistical weight of each level
+    dftransitions = pl.DataFrame({
+        "Z": [26, 26],
+        "ion_stage": [2, 2],
+        "lambda_angstroms": [6000.0, 7000.0],
+        "A": [1.0, 1.0],
+        "lower_energy_ev": [0.0, 0.1],
+        "upper_energy_ev": [2.0, 2.0],
+        "lower_statweight": [levels[0.0], levels[0.1]],
+        "upper_statweight": [levels[2.0], levels[2.0]],
+    })
+    args = argparse.Namespace(
+        atomicdatabase="kurucz",
+        include_permitted=True,
+        print_lines=False,
+        normalised=False,
+        sigma_v=5500.0,
+        gaussian_window=3,
+        xmin=5000.0,
+        xmax=8000.0,
+    )
+    temperatures = {"Te": 3000.0, "Te_2": 6000.0}
+    conditions = at.plottransitions.PlotConditions(
+        ionpopdict={(26, 2): 1.0}, temperature_list=list(temperatures), vardict=temperatures, figure_title=""
+    )
+    xvalues = np.arange(args.xmin, args.xmax, 2.0)
+
+    yvalues, _ = at.plottransitions.get_ion_spectra(xvalues, [(26, 2)], conditions, None, dftransitions, 2, args)
+
+    def get_partition_function(temperature: float) -> float:
+        return sum(g * np.exp(-energy / K_B_ev_per_K / temperature) for energy, g in levels.items())
+
+    expected_ratio = (
+        np.exp(-2.0 / K_B_ev_per_K / temperatures["Te_2"])
+        / np.exp(-2.0 / K_B_ev_per_K / temperatures["Te"])
+        * get_partition_function(temperatures["Te"])
+        / get_partition_function(temperatures["Te_2"])
+    )
+    assert np.isclose(yvalues[1][0].sum() / yvalues[0][0].sum(), expected_ratio, rtol=1e-10)
 
 
 @mock.patch.object(mplax.Axes, "plot", side_effect=mplax.Axes.plot, autospec=True)
