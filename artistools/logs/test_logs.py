@@ -833,6 +833,34 @@ def test_plotlogfiles_reads_the_logs_in_the_archive(
     assert {tuple(call.args[1]) for call in mockplot.call_args_list} == {(0, 1)}
 
 
+def test_plotlogfiles_takes_the_ranks_of_a_timestep_from_one_job(
+    tmp_path: Path, write_log_archive: Callable[[Path, dict[str, str]], None]
+) -> None:
+    """A restart repeats timestep 5, and the archive holds the logs of the first job only.
+
+    The archived logs came after all the log files. Thus rank 0 took its time from the first job, and rank 1 took its
+    time from the second job.
+    """
+    from artistools.logs.plotlogfiles import read_model_time_taken
+
+    def get_logtext(rank: int, seconds: int) -> str:
+        return f"timestep 5: time after update packets on all processes (rank {rank} took {seconds}s, waited 0s)\n"
+
+    # the lexical order puts job10 before job9
+    for jobname, seconds, ranks in (("job9", 100, (0,)), ("job10", 200, (0, 1))):
+        (tmp_path / jobname).mkdir()
+        for rank in ranks:
+            (tmp_path / jobname / f"output_{rank}-0.txt").write_text(
+                get_logtext(rank, seconds + rank), encoding="utf-8"
+            )
+    write_log_archive(
+        tmp_path / "logfiles.tar.zst",
+        {"job9/output_0-0.txt": get_logtext(0, 100), "job9/output_1-0.txt.zst": get_logtext(1, 101)},
+    )
+
+    assert read_model_time_taken(tmp_path)["update_packets"] == {5: {0: 100.0, 1: 101.0}}
+
+
 def test_read_time_taken_keeps_the_times_before_a_cut(capsys: pytest.CaptureFixture[str]) -> None:
     """One cut log in the archive raised an EOFError, and plotlogfiles then gave no plot of the other logs."""
     import gzip
