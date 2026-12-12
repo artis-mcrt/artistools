@@ -35,6 +35,23 @@ def test_linefluxes_emfeaturesearch_parsing() -> None:
             parser.parse_args(["-emfeaturesearch", badfeature])
 
 
+def test_linefluxes_emitting_regions_take_one_feature_and_need_packets() -> None:
+    """Only a flux ratio needs two features, and only the plot of the emitting regions needs packets."""
+
+    def resolve(*flags: str) -> argparse.Namespace:
+        parser = argparse.ArgumentParser()
+        at.plotlinefluxes.addargs(parser)
+        args = parser.parse_args([str(modelpath), "-emfeaturesearch", "(26, 2, 7155, 7150, 7160)", *flags])
+        at.plotlinefluxes.resolve_plot_args(args)
+        return args
+
+    assert resolve("--plotemittingregions").emfeaturesearch == [(26, 2, 7155, 7150, 7160)]
+    with pytest.raises(ValueError, match="At least two emission features"):
+        resolve()
+    with pytest.raises(ValueError, match="--frompops reads no packets"):
+        resolve("--plotemittingregions", "--frompops")
+
+
 def test_linefluxes_timebins_keep_a_rounding_gap_and_drop_a_real_gap() -> None:
     """A packet between two bins that meet within rounding takes a bin, and a packet in a real gap takes none.
 

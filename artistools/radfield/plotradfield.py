@@ -61,6 +61,9 @@ from artistools.radfield.core import read_radfield
 from artistools.radfield.core import select_radfield_subset
 from artistools.spectra import scan_spectra
 
+if t.TYPE_CHECKING:
+    from artistools.misc import FrameSet
+
 
 def plot_line_estimators(
     axis: mplax.Axes,
@@ -329,6 +332,27 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     addarg_data_output(parser)
 
 
+def get_frame_paths(
+    outputfile: Path | str, modelgridindexlist: Sequence[int], timesteplist: Sequence[int]
+) -> tuple["FrameSet", dict[tuple[int, int], str]]:
+    """Return the frame set and the path of the plot of each cell and timestep, or stop for a repeated path."""
+    framecount = len(modelgridindexlist) * len(timesteplist)
+    # a merge makes one pdf of every plot, thus each plot is a part of the product and not the product
+    frameset = resolve_frameset_paths(
+        outputfile,
+        framecount=framecount,
+        framename="plotradfield_cell{cell:05d}_ts{timestep:03d}.pdf",
+        combines=framecount > 1,
+    )
+    framepaths = {
+        (cell, timestep): format_frame_path(frameset.frametemplate, cell=cell, timestep=timestep)
+        for cell in modelgridindexlist
+        for timestep in timesteplist
+    }
+    raise_if_frame_paths_repeat(list(framepaths.values()))
+    return frameset, framepaths
+
+
 def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None = None, **kwargs: t.Any) -> None:
     """Plot the radiation field estimators."""
     args = parse_cli_args(addargs, __doc__, args, argsraw, kwargs)
@@ -360,19 +384,7 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
         print(f"Using the last timestep with radiation field data: {timesteplast}")
         timesteplist = [timesteplast]
 
-    # a merge makes one pdf of every plot, thus each plot is a part of the product and not the product
-    frameset = resolve_frameset_paths(
-        args.outputfile,
-        framecount=len(modelgridindexlist) * len(timesteplist),
-        framename="plotradfield_cell{cell:05d}_ts{timestep:03d}.pdf",
-        combines=len(modelgridindexlist) * len(timesteplist) > 1,
-    )
-    framepaths = {
-        (cell, timestep): format_frame_path(frameset.frametemplate, cell=cell, timestep=timestep)
-        for cell in modelgridindexlist
-        for timestep in timesteplist
-    }
-    raise_if_frame_paths_repeat(list(framepaths.values()))
+    frameset, framepaths = get_frame_paths(args.outputfile, modelgridindexlist, timesteplist)
 
     # one query of the model gives the velocity of every cell. A query in each frame ran the derivation
     # of the model columns again for each cell and timestep

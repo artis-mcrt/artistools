@@ -135,6 +135,23 @@ def make_plot(
     output_data(args, {"": get_time_taken_table(dfdrawnlines)}, outputfile)
 
 
+def get_model_output_files(outputfile: Path | str, modelnames: Sequence[str]) -> list[str]:
+    """Return the path of the file of each model, or stop if two models get the same path."""
+    if len(modelnames) > 1 and "{" not in str(outputfile):
+        exit_with_error(
+            f"The output file {outputfile} has no field, thus each model would replace the file of the model before it",
+            "Give a name with the field {modelname}, e.g. -o plotlogfiles_{modelname}.pdf",
+        )
+    # {0} is the field of the earlier default name
+    modeloutputfiles = [format_frame_path(outputfile, modelname, modelname=modelname) for modelname in modelnames]
+    raise_if_frame_paths_repeat(
+        modeloutputfiles,
+        "Two models have the same name. Plot each model with its own command, or give each model a different name in"
+        " the plotlabel.txt of its model folder",
+    )
+    return modeloutputfiles
+
+
 def addargs(parser: argparse.ArgumentParser) -> None:
     """Add arguments to an argparse parser object."""
     addarg_legend(parser)
@@ -157,21 +174,8 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
     args = parse_cli_args(addargs, __doc__, args, argsraw, kwargs)
 
     modelpaths = normalize_path_list(args.modelpath)
-    outputfile = args.outputfile
-    if len(modelpaths) > 1 and "{" not in str(outputfile):
-        exit_with_error(
-            f"The output file {outputfile} has no field, thus each model would replace the file of the model before it",
-            "Give a name with the field {modelname}, e.g. -o plotlogfiles_{modelname}.pdf",
-        )
-
     modelnames = [get_model_name(modelpath) for modelpath in modelpaths]
-    # {0} is the field of the earlier default name
-    modeloutputfiles = [format_frame_path(outputfile, modelname, modelname=modelname) for modelname in modelnames]
-    raise_if_frame_paths_repeat(
-        modeloutputfiles,
-        "Two models have the same name. Plot each model with its own command, or give each model a different name in"
-        " the plotlabel.txt of its model folder",
-    )
+    modeloutputfiles = get_model_output_files(args.outputfile, modelnames)
     for modelpath, modelname, modeloutputfile in zip(modelpaths, modelnames, modeloutputfiles, strict=True):
         make_plot(
             read_model_time_taken(get_model_folder(modelpath)),
