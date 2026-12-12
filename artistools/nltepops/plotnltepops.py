@@ -585,7 +585,7 @@ def make_ionsubplot(
     )
 
     # a comparison with reference data needs the estimator values of the cell, thus skip it if they are absent
-    if args.plotrefdata and (timestep, modelgridindex) in estimators:
+    if args.plotrefdata and {"Te", "TR", "W", "nne"} <= estimators.get((timestep, modelgridindex), {}).keys():
         referenceseries += plot_reference_data(
             ax, atomic_number, ion_stage, estimators[timestep, modelgridindex], dfpopthision, annotatelines=True
         )

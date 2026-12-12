@@ -398,8 +398,8 @@ def get_readonly_cache_error(parquetfilepath: Path) -> PermissionError:
 
 
 @contextlib.contextmanager
-def temporary_parts_folder(parquetfilepath: Path) -> Generator[Path]:
-    """Give a temporary folder beside a cache for the parts of the cache, and remove the folder after use.
+def temporary_parts_folder(filepath: Path) -> Generator[Path]:
+    """Give a temporary folder beside a file for the parts of a cache or of a text, and remove the folder after use.
 
     The folder is on the file system of the cache, because the parts of a large model need as much space as the cache.
     The name of the folder starts with a dot, thus no glob of the caches finds it. The folder holds the write lock and a
@@ -409,12 +409,16 @@ def temporary_parts_folder(parquetfilepath: Path) -> Generator[Path]:
 
     try:
         partsfolder = tempfile.TemporaryDirectory(
-            dir=parquetfilepath.parent, prefix=f".{parquetfilepath.name}.parts", ignore_cleanup_errors=True
+            dir=filepath.parent, prefix=f".{filepath.name}.parts", ignore_cleanup_errors=True
         )
     except OSError as exc:
         if not is_readonly_error(exc):
             raise
-        raise get_readonly_cache_error(parquetfilepath) from exc
+        msg = (
+            f"artistools cannot write its temporary files for {filepath.name}, because the folder {filepath.parent} is"
+            " read-only"
+        )
+        raise PermissionError(msg) from exc
     with partsfolder as partsfoldername:
         lockfd = os.open(Path(partsfoldername) / PARTS_FOLDER_LOCK_NAME, os.O_CREAT | os.O_RDWR, 0o644)
         try:

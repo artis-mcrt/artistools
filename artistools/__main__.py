@@ -231,10 +231,28 @@ def get_error_help(exc: BaseException) -> str:
     from artistools.misc import get_decompress_errors
     from artistools.misc import get_help_notes
 
-    istruncated = isinstance(exc, EOFError) or (isinstance(exc, OSError) and "unexpected end of file" in str(exc))
-    isdamaged = isinstance(exc, get_decompress_errors())
+    # polars gives an OSError with one of these messages for a cut .gz file and for a cut .zst file
+    istruncated = isinstance(exc, EOFError) or (
+        isinstance(exc, OSError) and any(text in str(exc) for text in ("unexpected end of file", "incomplete frame"))
+    )
+    isdamaged = isinstance(exc, get_decompress_errors()) or is_damaged_file_oserror(exc)
     filehelp = [TRUNCATED_FILE_HELP] if istruncated else [DAMAGED_FILE_HELP] if isdamaged else []
     return "\n".join([*get_help_notes(exc), *filehelp])
+
+
+def is_damaged_file_oserror(exc: BaseException) -> bool:
+    """Return whether an OSError comes from a compressed file with damaged data.
+
+    polars gives an OSError for a damaged .gz or .zst file that it reads itself, and the gzip module gives a
+    BadGzipFile. Such an error has no errno, and polars_error_note adds the name of the file.
+    """
+    import gzip
+
+    return isinstance(exc, gzip.BadGzipFile) or (
+        isinstance(exc, OSError)
+        and exc.errno is None
+        and any(note.startswith("while reading ") and note.endswith((".gz", ".zst")) for note in get_context_notes(exc))
+    )
 
 
 def is_truncated_file_panic(exc: BaseException) -> bool:

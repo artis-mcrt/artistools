@@ -34,6 +34,7 @@ from artistools.misc.fileio import get_decompress_open
 from artistools.misc.fileio import get_text_compression
 from artistools.misc.fileio import natural_sort_key
 from artistools.misc.fileio import normalised_lines
+from artistools.misc.fileio import polars_error_note
 from artistools.misc.fileio import polars_source_open
 from artistools.misc.fileio import read_wsv
 from artistools.misc.fileio import readnoncommentline
@@ -1229,7 +1230,7 @@ def iter_readable_line_batches(textfile: Path, tempfolder: Path) -> Iterator[pl.
         for dflines in normalised_lines(textfile).collect_batches(chunk_size=TEXT_BATCH_ROWS):
             readrows += dflines.height
             yield dflines
-    except (OSError, pl.exceptions.PanicException, *get_decompress_errors()):
+    except (OSError, pl.exceptions.ComputeError, pl.exceptions.PanicException, *get_decompress_errors()):
         completepath = tempfolder / "complete_lines.txt"
         if not write_complete_lines_of_cut_file(textfile, completepath):
             raise
@@ -1666,17 +1667,35 @@ def read_rank_outputfiles(
                 default=pl.col("folderindex").max().over("timestep"),
                 return_dtype=pl.Int32,
             )
+            dfout = dfout.filter(pl.col("folderindex") == givingfolder)
         else:
             # scan_estimators keeps the first row of each cell and timestep, thus this keeps it as well. A later folder
             # can hold a cell that the earlier folder never wrote. Thus the pair of the timestep and the cell decides,
             # and not the timestep alone. A folder with complete rows comes before a folder whose rows can be partial.
-            # The key is one integer for each pair of a folder and a timestep, because a join copies all the rows
-            pairkey = pl.col("folderindex").cast(pl.Int64) * 2**32 + pl.col("timestep")
-            ispaircomplete = pairkey.is_in([folderindex * 2**32 + timestep for folderindex, timestep in completepairs])
-            foldercount = len(folders_with_text)
-            folderorder = pl.col("folderindex") + pl.when(ispaircomplete).then(0).otherwise(foldercount)
-            givingfolder = folderorder.min().over(["timestep", "modelgridindex"]) % foldercount
-        dfout = dfout.filter(pl.col("folderindex") == givingfolder)
+            # Between two such folders, the count of the rows of the cell decides, because a partial cell has fewer rows
+            dftimesteps = dfout.select("folderindex", "timestep").unique()
+            repeatedtimesteps = dftimesteps.filter(pl.col("timestep").is_duplicated())["timestep"].unique()
+            dfcells = (
+                dfout
+                .filter(pl.col("timestep").is_in(repeatedtimesteps.implode()))
+                .group_by("folderindex", "timestep", "modelgridindex")
+                .len("rowcount")
+                .join(
+                    pl.DataFrame(
+                        completepairs, schema={"folderindex": pl.Int32, "timestep": pl.Int64}, orient="row"
+                    ).with_columns(iscomplete=pl.lit(value=True)),
+                    on=["folderindex", "timestep"],
+                    how="left",
+                )
+                .with_columns(pl.col("iscomplete").fill_null(value=False))
+                .sort(["iscomplete", "rowcount", "folderindex"], descending=[True, True, False])
+            )
+            # one integer for each cell of a folder, because a join with the rows copies all the rows
+            cellkey = (pl.col("folderindex").cast(pl.Int64) * 2**16 + pl.col("timestep")) * 2**32 + pl.col(
+                "modelgridindex"
+            )
+            repeatedcells = dfcells.filter(~pl.struct("timestep", "modelgridindex").is_first_distinct()).select(cellkey)
+            dfout = dfout.filter(~cellkey.is_in(repeatedcells.to_series().implode()))
 
     if readscells != selectedcells:
         dfout = dfout.filter(pl.col("modelgridindex").is_in(selectedcells))
@@ -1687,22 +1706,23 @@ def read_rank_outputfiles(
 def get_complete_timesteps_of_folders(
     heldtimesteps_of_folder: "Mapping[Path, set[int]]", holdspacketevents: bool
 ) -> dict[Path, set[int]]:
-    """Return the timesteps of each job folder whose rows in the rank files are complete.
+    """Return the timesteps of each job folder whose rows in the rank files are certainly complete.
 
     The estimator files of a folder give its timesteps. A job that stops in the update of the grid at timestep n
     restarts from the saved state of timestep n - 1. Thus the next folder starts before n, and the rows of n can be
     partial. The conversion of the estimators drops such an incomplete timestep, thus the rows of a timestep with no
     estimators can also be partial. ARTIS writes the packet events of a timestep after its estimators. Thus only the
     estimators of a later timestep show that the packet events are complete, and a restart repeats the last timestep.
+    The job of the last folder can still write its last timestep.
     """
     folders = list(heldtimesteps_of_folder)
     completetimesteps: dict[Path, set[int]] = {}
     for folderpath, nextfolder in itertools.zip_longest(folders, folders[1:]):
         heldtimesteps = heldtimesteps_of_folder[folderpath]
-        lastispartial = nextfolder is not None and (
-            holdspacketevents or min(heldtimesteps_of_folder[nextfolder]) < max(heldtimesteps)
+        lastcanbepartial = (
+            holdspacketevents or nextfolder is None or min(heldtimesteps_of_folder[nextfolder]) < max(heldtimesteps)
         )
-        completetimesteps[folderpath] = heldtimesteps - {max(heldtimesteps)} if lastispartial else heldtimesteps
+        completetimesteps[folderpath] = heldtimesteps - {max(heldtimesteps)} if lastcanbepartial else heldtimesteps
     return completetimesteps
 
 
@@ -1736,10 +1756,9 @@ def read_complete_lines_of_rank_file(filepath: Path, line_filter: pl.Expr | None
     try:
         return read_wsv(filepath, line_filter=line_filter)
     except (OSError, pl.exceptions.PanicException, *get_decompress_errors()):
-        import tempfile
-
-        with tempfile.TemporaryDirectory() as tempfolder:
-            completepath = Path(tempfolder) / without_compressed_extension(filepath).name
+        # the text of a file of all ranks can be larger than the temporary folder of a compute node
+        with temporary_parts_folder(filepath) as tempfolder:
+            completepath = tempfolder / without_compressed_extension(filepath).name
             if not write_complete_lines_of_cut_file(filepath, completepath):
                 raise
             print_warning(get_cut_line_warning(filepath))
@@ -1768,14 +1787,15 @@ def write_complete_lines_of_cut_file(filepath: Path, destpath: Path) -> bool:
     """Write the complete lines of a compressed file to a text file. Return True if the data is cut.
 
     Only an EOFError shows a cut. The error of damaged data goes to the caller, because the rows before it can be
-    incorrect. A file that is not compressed gives False.
+    incorrect. polars can read damaged data as text and then give a ComputeError, thus this function gives the error of
+    the decompression. A file that is not compressed gives False.
     """
     if filepath.suffix not in COMPRESSED_EXTENSIONS:
         return False
     iscut = False
     lastlineend = -1
     writtenbytes = 0
-    with destpath.open("wb") as fout:
+    with polars_error_note(filepath), destpath.open("wb") as fout:
         try:
             for chunk in iter_decompressed_chunks(filepath):
                 fout.write(chunk)

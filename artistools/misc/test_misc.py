@@ -2821,6 +2821,27 @@ def test_read_rank_outputfiles_takes_the_last_timestep_of_a_stopped_job_from_the
     ]
 
 
+def test_read_rank_outputfiles_takes_the_complete_cell_of_two_jobs_that_stopped_at_one_timestep(tmp_path: Path) -> None:
+    """The last timestep of the stopped job and of its restart can both be partial, thus the count of the rows decides.
+
+    The reader took the rows of the restart, also when the restart still wrote the cell.
+    """
+    from artistools.misc.modelinfo import read_rank_outputfiles
+
+    completecell = [(2, 0, 0.5), (2, 0, 1.5)]
+    partialcell = [(2, 0, 10.5)]
+    earlierrows = [(timestep, 0, 0.5) for timestep in (0, 1)]
+    for modelname, stoppedrows, restartrows in (
+        ("partialrestart", completecell, partialcell),
+        ("partialstoppedjob", partialcell, completecell),
+    ):
+        write_rank_output_model(
+            tmp_path / modelname, {"job0": [*earlierrows, *stoppedrows], "job1": [(1, 0, 10.5), *restartrows]}
+        )
+        dfout = read_rank_outputfiles(tmp_path / modelname, "nlte_{mpirank:04d}.out", timestep=2)
+        assert dfout.rows() == completecell
+
+
 def test_read_rank_outputfiles_takes_the_packet_events_of_a_repeated_timestep_from_the_restart(tmp_path: Path) -> None:
     """A restart at timestep 2 does the propagation of timestep 2 again, thus it gives the macro atom rows of 2.
 
@@ -4470,6 +4491,38 @@ def test_read_rank_outputfiles_gives_an_error_for_damaged_compressed_data(
         with pytest.raises((OSError, pl.exceptions.PolarsError, *get_decompress_errors())):
             modelinfo.read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out", cachefilename=cachefilename)
         assert not list(tmp_path.glob("**/*.parquet")), "no cache keeps the rows before the damage"
+
+
+def test_damaged_data_that_is_not_text_gives_the_error_of_the_decompression(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The conversion to the cache gave "invalid utf-8 sequence", because polars read the damaged data as text.
+
+    The check of the data is at the end of the file, thus polars finds the damage in a large file before that check.
+    """
+    import gzip
+
+    from artistools.__main__ import is_damaged_file_oserror
+    from artistools.misc import modelinfo
+
+    monkeypatch.setattr(modelinfo, "MIN_TEXT_BYTES_FOR_RANK_CACHE", 1)
+    write_rank_output_model(tmp_path, {".": [(0, 0, 0.5)]})
+    (tmp_path / "nlte_0000.out").unlink()
+    header = b"timestep modelgridindex nnlevel\n"
+    damageddata = bytearray(gzip.compress(header + b"0 0 \xff\xfe\n" + b"0 0 0.5\n" * 100_000))
+    damageddata[-5] ^= 0xFF
+    (tmp_path / "nlte_allranks.out.gz").write_bytes(damageddata)
+    for cachefilename in (None, "nltecache.parquet"):
+        with pytest.raises(gzip.BadGzipFile):
+            modelinfo.read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out", cachefilename=cachefilename)
+
+    # polars gives an OSError for a file that it reads itself
+    damageddata = bytearray(gzip.compress(header + b"0 0 0.5\n"))
+    damageddata[-5] ^= 0xFF
+    (tmp_path / "small.out.gz").write_bytes(damageddata)
+    with pytest.raises(OSError, match="checksum") as excinfo:
+        at.misc.read_wsv(tmp_path / "small.out.gz")
+    assert is_damaged_file_oserror(excinfo.value)
 
 
 def test_one_timestep_grid_from_timesteps_out_and_from_input_txt_gives_one_range(tmp_path: Path) -> None:

@@ -70,8 +70,11 @@ CACHE_BASENAME: t.Final = (
 CACHE_NAME_PATTERN: t.Final = re.compile(rf"{CACHE_BASENAME}(?:\.tmp)?")
 
 # write_parquet_atomic writes a cache to a temporary file of the name of mkstemp, and a conversion of estimators
-# writes its parts into a temporary folder. A conversion that stops, e.g. at the time limit of a job, can leave them
-LEFTOVER_NAME_PATTERN: t.Final = re.compile(rf"\.{CACHE_BASENAME}\.(?:partial\w+\.partial|parts\w+)")
+# writes its parts into a temporary folder. A conversion that stops, e.g. at the time limit of a job, can leave them.
+# The reader of a cut rank file, e.g. nlte_0000.out.zst, writes the complete lines into such a folder
+LEFTOVER_NAME_PATTERN: t.Final = re.compile(
+    rf"\.{CACHE_BASENAME}\.(?:partial\w+\.partial|parts\w+)|\.\w+_(?:\d+|allranks)\.out\.(?:gz|xz|zst)\.parts\w+"
+)
 
 
 def get_cache_folders(modelfolder: Path) -> list[Path]:
@@ -109,6 +112,18 @@ def find_cache_files(modelfolder: Path) -> tuple[list[Path], list[Path], list[Pa
             elif LEFTOVER_NAME_PATTERN.fullmatch(path.name):
                 (inprogress if write_is_in_progress(path) else leftovers).append(path)
     return caches, leftovers, inprogress
+
+
+def get_inprogress_text(inprogress: Sequence[Path]) -> str:
+    """Return the text for the temporary files that artistools does not delete.
+
+    artistools cannot test the lock of a temporary file of a different user. Such a file can thus be a leftover.
+    """
+    return (
+        f"{len(inprogress)} temporary files belong to a conversion that runs now or to a different user, e.g."
+        f" {inprogress[0]}. artistools does not delete them. Only their owner can delete a file that a stopped"
+        " conversion left"
+    )
 
 
 def get_size_bytes(path: Path) -> int:
@@ -330,10 +345,7 @@ def delete_caches(modelfolder: Path, force: bool, include_only_copies: bool) -> 
     """
     caches, leftovers, inprogress = find_cache_files(modelfolder)
     if inprogress:
-        print_warning(
-            f"{len(inprogress)} temporary files belong to a conversion that runs now or to a different user, e.g."
-            f" {inprogress[0]}. artistools does not delete them"
-        )
+        print_warning(get_inprogress_text(inprogress))
     onlycopies = get_only_copies(modelfolder, caches)
     for cachepath, reason in onlycopies.items():
         print_warning(f"{cachepath} is the only copy of its data, because {reason}")
@@ -401,5 +413,7 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
             print_detail(f"Total: {dftable['size_mb'].sum():.1f} MB in {dftable.height} files")
             if (dftable["kind"] == "leftover").any():
                 print_warning("A conversion stopped and left files. Run `artistools cache delete` to delete them")
+            if inprogress := dftable.filter(pl.col("kind") == "in progress")["path"].to_list():
+                print_detail(get_inprogress_text([modelfolder / path for path in inprogress]))
         case "delete":
             delete_caches(modelfolder, args.force, args.include_only_copies)
