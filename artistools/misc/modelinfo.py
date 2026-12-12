@@ -4,7 +4,9 @@ import contextlib
 import dataclasses as dc
 import itertools
 import math
+import os
 import re
+import sys
 import typing as t
 import warnings
 from collections.abc import Callable
@@ -28,6 +30,7 @@ from artistools.misc.fileio import COMPRESSED_EXTENSIONS
 from artistools.misc.fileio import firstexisting
 from artistools.misc.fileio import firstexisting_or_none
 from artistools.misc.fileio import get_decompress_errors
+from artistools.misc.fileio import get_decompress_open
 from artistools.misc.fileio import get_text_compression
 from artistools.misc.fileio import natural_sort_key
 from artistools.misc.fileio import normalised_lines
@@ -42,6 +45,7 @@ from artistools.misc.modelpaths import modelpath_cache
 from artistools.misc.modelpaths import path_is_codecomparison
 from artistools.misc.modelpaths import resolve_modelpath
 from artistools.misc.parquetcache import get_file_identity
+from artistools.misc.parquetcache import get_file_state
 from artistools.misc.parquetcache import MTIME_TOLERANCE_S
 from artistools.misc.parquetcache import rankbatch_parquet_staleness
 from artistools.misc.parquetcache import read_parquet_cache_metadata
@@ -52,6 +56,7 @@ from artistools.misc.remote import is_remote_path
 from artistools.misc.remote import on_model_host
 
 if t.TYPE_CHECKING:
+    import io
     from collections.abc import Mapping
 
 
@@ -563,7 +568,9 @@ def get_escape_surface_radial_velocity_cmps(modelpath: Path, modelmeta: "Mapping
     gridcornervmax_cmps = get_grid_max_radial_velocity_cmps(
         modelmeta if hasmodelgrid else {"coordinates": "cartesian3d", "vmax_cmps": vmax_cmps}
     )
-    if get_artis_option(modelpath, "FORCE_SPHERICAL_ESCAPE_SURFACE") != "true":
+    # a spherical propagation grid already ends at vmax, thus FORCE_SPHERICAL_ESCAPE_SURFACE changes nothing there
+    isspherical = hasmodelgrid and get_model_coordinates(modelmeta).startswith("spherical")
+    if isspherical or get_artis_option(modelpath, "FORCE_SPHERICAL_ESCAPE_SURFACE") != "true":
         return gridcornervmax_cmps
     celldiagonal_cmps = get_propagation_cell_diagonal_cmps(modelpath, modelmeta, hasmodelgrid=hasmodelgrid)
     if celldiagonal_cmps is None:
@@ -961,6 +968,59 @@ def get_runfolder_timesteps(folderpath: Path) -> tuple[int, ...]:
     return tuple(read_runfolder_timesteps(folderpath))
 
 
+def get_current_runfolder_timesteps(folderpath: Path) -> tuple[int, ...]:
+    """Return the timesteps of a job folder. Read a folder with no timesteps again after its estimators change.
+
+    get_runfolder_timesteps keeps each result until a reload. ARTIS makes the estimator files at the start of a job,
+    and it writes the first timestep later. Thus that cache alone keeps the empty result of a new job folder. A folder
+    with no timesteps costs one stat for each call, and one more stat if it holds an estimator file.
+    """
+    if timesteps := get_runfolder_timesteps(folderpath):
+        return timesteps
+    try:
+        foldermtime_ns = folderpath.stat().st_mtime_ns
+        estimatorfile = get_first_estimator_file(folderpath, foldermtime_ns)
+        if estimatorfile is None:
+            return ()
+        timesteps = get_runfolder_timesteps_in_state(folderpath, foldermtime_ns, get_file_state(estimatorfile))
+    except FileNotFoundError:
+        # e.g. the temporary folder of a conversion that is now complete
+        return ()
+    if timesteps:
+        # the first timestep appeared after get_runfolder_timesteps read the folder
+        get_runfolder_timesteps.cache_clear()
+    return timesteps
+
+
+@clear_at_reload("estimators")
+@lru_cache(maxsize=1024)
+def get_first_estimator_file(folderpath: Path, foldermtime_ns: int) -> Path | None:
+    """Return the first estimator file or cache of a job folder, or None if the folder holds neither.
+
+    ARTIS writes each timestep to the files of all ranks, thus a change of one file shows a new timestep. A new file
+    changes the modification time of the folder, which is a key of the cache. A glob of a folder that the user cannot
+    read gives no file and no error, thus the function gives a warning.
+    """
+    del foldermtime_ns
+    try:
+        with os.scandir(folderpath) as entries:
+            names = [entry.name for entry in entries if entry.name.startswith("estim") and ".out" in entry.name]
+    except PermissionError:
+        print_warning(f"The user cannot read the folder {folderpath}, thus artistools reads no estimator file in it")
+        return None
+    return folderpath / min(names) if names else None
+
+
+@clear_at_reload("estimators")
+@lru_cache(maxsize=1024)
+def get_runfolder_timesteps_in_state(
+    folderpath: Path, foldermtime_ns: int, estimatorfilestate: tuple[int, int, int, int]
+) -> tuple[int, ...]:
+    """Return the timesteps of a job folder for one state of the folder and its first estimator file."""
+    del foldermtime_ns, estimatorfilestate
+    return tuple(read_runfolder_timesteps(folderpath))
+
+
 def read_runfolder_timesteps(folderpath: Path) -> Sequence[int]:
     """Return the sorted timesteps of the estimators of a job folder, with the repeated timestep of a restart."""
     # this import runs at call time, because artistools.estimators imports artistools.misc
@@ -1029,7 +1089,7 @@ def get_runfolders(modelpath: Path | str, timesteps: Sequence[int] | None = None
     ownedtimesteps_of_folder: dict[Path, set[int]] = {}
     earliertimesteps: set[int] = set()
     for folderpath in get_run_subfolders(modelpath):
-        foldertimesteps = get_runfolder_timesteps(folderpath)
+        foldertimesteps = get_current_runfolder_timesteps(folderpath)
         ownedtimesteps_of_folder[folderpath] = set(foldertimesteps) - earliertimesteps
         earliertimesteps.update(foldertimesteps)
 
@@ -1103,6 +1163,10 @@ def get_rank_outputfiles(folderpath: Path, filenameformat: str) -> dict[int, Pat
 # the number of lines of a rank file that give the types of its columns when a filter keeps no row
 FIRST_LINES_FOR_TYPES = 100
 
+# ARTIS writes a row of these files for an event of a packet. Each rank moves packets through all cells, thus each rank
+# writes a file, and the file holds rows of any cell
+RANK_FILE_PREFIXES_OF_PACKET_EVENTS = ("macroatom_",)
+
 # A read of less text than this size takes the text, thus only a large model gets a cache. At 1e7 lines/s, 1 GiB of
 # text takes about 3 s to read
 MIN_TEXT_BYTES_FOR_RANK_CACHE = 1024**3
@@ -1154,16 +1218,54 @@ def read_rank_file_rows(filepath: Path, line_filter: pl.Expr | None = None) -> p
     )
 
 
+def iter_readable_line_batches(textfile: Path, tempfolder: Path) -> Iterator[pl.DataFrame]:
+    """Yield the normalised lines of a text file in batches. After a cut zstd frame, continue in the complete lines.
+
+    A cut compressed file stops the read with an error after some batches. The read then continues in a copy of the
+    complete lines, at the first line that it did not read.
+    """
+    readrows = 0
+    try:
+        for dflines in normalised_lines(textfile).collect_batches(chunk_size=TEXT_BATCH_ROWS):
+            readrows += dflines.height
+            yield dflines
+    except (OSError, pl.exceptions.PanicException, *get_decompress_errors()):
+        completepath = tempfolder / "complete_lines.txt"
+        if not write_complete_lines_of_cut_file(textfile, completepath):
+            raise
+        print_warning(get_cut_line_warning(textfile))
+        yield from normalised_lines(completepath).slice(readrows).collect_batches(chunk_size=TEXT_BATCH_ROWS)
+
+
+def iter_complete_line_batches(textfile: Path, tempfolder: Path) -> Iterator[pl.DataFrame]:
+    """Yield the normalised lines of a text file in batches, without a cut last line, see read_rank_file.
+
+    Only the end of a plain file shows a cut, thus the last line of each batch goes into the next batch.
+    """
+    lastline: pl.DataFrame | None = None
+    for dfnewlines in iter_readable_line_batches(textfile, tempfolder):
+        dflines = dfnewlines if lastline is None else pl.concat([lastline, dfnewlines])
+        lastline = dflines.tail(1)
+        if dflines.height > 1:
+            yield dflines.head(-1)
+
+    if lastline is not None and textfile.suffix not in COMPRESSED_EXTENSIONS and plain_file_has_cut_line(textfile):
+        print_warning(get_cut_line_warning(textfile))
+    elif lastline is not None:
+        yield lastline
+
+
 def iter_allranks_text_batches(textfile: Path, partsfolder: Path) -> Iterator[pl.DataFrame]:
     """Yield the rows of a file of all ranks in batches. The file can be larger than the memory."""
     batchpath = partsfolder / "text_batch.txt"
     dfheader: pl.DataFrame | None = None
-    for dflines in normalised_lines(textfile).collect_batches(chunk_size=TEXT_BATCH_ROWS):
-        if dflines.is_empty():
+    for dflines in iter_complete_line_batches(textfile, partsfolder):
+        dfrowlines = dflines if dfheader is not None else dflines.slice(1)
+        dfheader = dflines.head(1) if dfheader is None else dfheader
+        # a batch of the header alone gives a String column for each value
+        if dfrowlines.is_empty():
             continue
-        dftext = dflines if dfheader is None else pl.concat([dfheader, dflines])
-        dfheader = dftext.head(1)
-        dftext.write_csv(batchpath, include_header=False, quote_style="never")
+        pl.concat([dfheader, dfrowlines]).write_csv(batchpath, include_header=False, quote_style="never")
         if (dfbatch := read_rank_file_rows(batchpath)) is not None:
             yield dfbatch
     batchpath.unlink(missing_ok=True)
@@ -1172,7 +1274,9 @@ def iter_allranks_text_batches(textfile: Path, partsfolder: Path) -> Iterator[pl
 def iter_text_batches(textfiles: Sequence[Path], partsfolder: Path) -> Iterator[pl.DataFrame]:
     """Yield the rows of the text files of a job folder in batches of about TEXT_BATCH_ROWS rows."""
     if len(textfiles) == 1 and "allranks" in textfiles[0].name:
-        yield from iter_allranks_text_batches(textfiles[0], partsfolder)
+        # a text with no complete line gives no batch. The caller then reads the text, and that read gives the warning
+        with contextlib.suppress(pl.exceptions.NoDataError):
+            yield from iter_allranks_text_batches(textfiles[0], partsfolder)
         return
 
     pending: list[pl.DataFrame] = []
@@ -1216,8 +1320,7 @@ def convert_rank_text_to_parquet(
                 parts.append(partsfolder / f"ts{timestep:08d}_part{len(parts):06d}.parquet")
                 dftimestep.write_parquet(parts[-1], compression="lz4")
 
-        # a file that holds only the header gives a batch with no rows, thus the test of the batches is not sufficient
-        if dfnorows is None or not partsoftimestep:
+        if dfnorows is None:
             return False
 
         sortedparts: list[Path] = []
@@ -1387,7 +1490,9 @@ def read_rank_outputfiles(
     folder, e.g. radfield_allranks.out. The script scripts/combine_allrank_out_files.py of ARTIS makes the same file
     from the files of the ranks, and it keeps them by default. A read of some cells takes the files of their ranks,
     because a file of all ranks holds every cell. A read of all cells takes the file of all ranks, unless a file of a
-    rank is newer. When the file of a rank is missing, the read also takes the file of all ranks.
+    rank is newer. When the file of a rank is missing, the read also takes the file of all ranks. Each rank writes the
+    rows of packet events, e.g. macroatom_{mpirank:04d}.out, for any cell. Thus each read of such a family takes all
+    ranks.
     """
     prefix, suffix = re.split(r"\{mpirank[^}]*\}", filenameformat)
     # the format holds a field for the rank, thus a message names the family rather than one file
@@ -1407,13 +1512,15 @@ def read_rank_outputfiles(
         cellstext = f"Cell {selectedcells[0]} holds" if len(selectedcells) == 1 else f"The cells {selectedcells} hold"
         msg = f"{cellstext} no matter. ARTIS writes no {filefamily} data for a cell with no matter"
         raise ValueError(msg)
+    holdspacketevents = Path(prefix).name in RANK_FILE_PREFIXES_OF_PACKET_EVENTS
+    ranks_with_text = list(range(get_nprocs(Path(modelpath)))) if holdspacketevents else ranks_with_matter
 
     # a restart that repeats a timestep can hold a cell that the earlier folder never wrote. Thus each folder that holds
     # a selected timestep counts, and the rows decide below
     heldtimesteps_of_folder = {
         folder: heldtimesteps
         for folder in get_run_subfolders(modelpath)
-        if (heldtimesteps := set(get_runfolder_timesteps(folder)))
+        if (heldtimesteps := set(get_current_runfolder_timesteps(folder)))
     }
     runfolders = [
         folder
@@ -1430,12 +1537,20 @@ def read_rank_outputfiles(
     # a timestep of a list that no job folder holds gives no row, and the empty result still has the types of the
     # columns
     runfolders = runfolders or list(heldtimesteps_of_folder)
+    if not heldtimesteps_of_folder:
+        # with no estimator file, no folder gives its timesteps, e.g. after a user deletes the estimator files. Each
+        # folder with a file or a cache of the family then counts, and the rows give the timesteps
+        runfolders = [
+            folder
+            for folder in get_run_subfolders(modelpath)
+            if any(folder.glob(f"{prefix}*{suffix}*")) or rank_text_cache_is_readable(folder, cachefilename)
+        ]
 
     filepathsofeachfolder: list[list[Path]] = []
     folders_with_text: list[Path] = []
     for folderpath in runfolders:
         folderfilepaths, missingranks = get_folder_text_files(
-            folderpath, filenameformat, ranks_with_matter, selectscells=bool(selectedcells)
+            folderpath, filenameformat, ranks_with_text, selectscells=bool(selectedcells) and not holdspacketevents
         )
         if missingranks and rank_text_cache_is_readable(folderpath, cachefilename):
             filepathsofeachfolder.append([])
@@ -1461,10 +1576,13 @@ def read_rank_outputfiles(
     # memory of a read small. The filter keeps the header line, which starts with "timestep modelgridindex"
     leadingfields = pl.col("line").str.extract_groups(r"^[ \t]*(?<timestep>[^ \t]+)[ \t]+(?<cell>[^ \t]+)")
     rowconditions: list[pl.Expr] = []
+    # with no estimator file, only the rows of all the cells show which job folder repeats a timestep. Thus the filter
+    # of the cells comes after the selection of the folder of the packet events
+    readscells = selectedcells if heldtimesteps_of_folder or not holdspacketevents else []
     if selectedtimesteps:
         rowconditions.append(leadingfields.struct.field("timestep").is_in([str(ts) for ts in selectedtimesteps]))
-    if selectedcells:
-        rowconditions.append(leadingfields.struct.field("cell").is_in([str(mgi) for mgi in selectedcells]))
+    if readscells:
+        rowconditions.append(leadingfields.struct.field("cell").is_in([str(mgi) for mgi in readscells]))
     line_filter = (
         (leadingfields.struct.field("timestep") == "timestep") | pl.all_horizontal(rowconditions)
         if rowconditions
@@ -1476,7 +1594,9 @@ def read_rank_outputfiles(
         return None if dffile is None else dffile.with_columns(pl.lit(folderindex, dtype=pl.Int32).alias("folderindex"))
 
     allranks_with_matter: Sequence[int] = ()
-    if cachefilename is not None:
+    if cachefilename is not None and holdspacketevents:
+        allranks_with_matter = ranks_with_text
+    elif cachefilename is not None:
         allranks_with_matter = [
             rank
             for rank in get_mpiranklist(modelpath, only_ranks_withgridcells=True)
@@ -1484,7 +1604,7 @@ def read_rank_outputfiles(
         ]
     cacheconditions: list[pl.Expr] = [
         *([pl.col("timestep").is_in(selectedtimesteps)] if selectedtimesteps else []),
-        *([pl.col("modelgridindex").is_in(selectedcells)] if selectedcells else []),
+        *([pl.col("modelgridindex").is_in(readscells)] if readscells else []),
     ]
 
     dfsoffiles: list[pl.DataFrame] = []
@@ -1527,14 +1647,63 @@ def read_rank_outputfiles(
         ][:1] or dfsoffiles[:1]
     dfout = pl.concat(nonemptyframes, how="vertical_relaxed")
 
-    # the first timestep of a restarted run repeats the last timestep of the folder before it.
-    # scan_estimators keeps the first row of each cell and timestep, thus this keeps it as well.
-    # A later folder can hold a cell that the earlier folder never wrote. Thus the pair of the
-    # timestep and the cell decides, and not the timestep alone, and the earliest folder of the pair keeps its rows
+    # the first timestep of a restarted run repeats the last timestep of the folder before it
     if len(filepathsofeachfolder) > 1:
-        dfout = dfout.filter(pl.col("folderindex") == pl.col("folderindex").min().over(["timestep", "modelgridindex"]))
+        completetimesteps = get_complete_timesteps_of_folders(heldtimesteps_of_folder, holdspacketevents)
+        completepairs = [
+            (folderindex, timestep)
+            for folderindex, folderpath in enumerate(folders_with_text)
+            for timestep in completetimesteps.get(folderpath, ())
+        ]
+        if holdspacketevents:
+            # one folder gives all the packet events of a timestep, because a cell with no row there had no event. The
+            # first folder with the complete timestep gives them. If no folder shows a complete timestep, e.g. with no
+            # estimator file, the last folder gives them, because a restart repeats the propagation
+            folderindex_of_timestep = {timestep: folderindex for folderindex, timestep in reversed(completepairs)}
+            givingfolder = pl.col("timestep").replace_strict(
+                list(folderindex_of_timestep),
+                list(folderindex_of_timestep.values()),
+                default=pl.col("folderindex").max().over("timestep"),
+                return_dtype=pl.Int32,
+            )
+        else:
+            # scan_estimators keeps the first row of each cell and timestep, thus this keeps it as well. A later folder
+            # can hold a cell that the earlier folder never wrote. Thus the pair of the timestep and the cell decides,
+            # and not the timestep alone. A folder with complete rows comes before a folder whose rows can be partial.
+            # The key is one integer for each pair of a folder and a timestep, because a join copies all the rows
+            pairkey = pl.col("folderindex").cast(pl.Int64) * 2**32 + pl.col("timestep")
+            ispaircomplete = pairkey.is_in([folderindex * 2**32 + timestep for folderindex, timestep in completepairs])
+            foldercount = len(folders_with_text)
+            folderorder = pl.col("folderindex") + pl.when(ispaircomplete).then(0).otherwise(foldercount)
+            givingfolder = folderorder.min().over(["timestep", "modelgridindex"]) % foldercount
+        dfout = dfout.filter(pl.col("folderindex") == givingfolder)
+
+    if readscells != selectedcells:
+        dfout = dfout.filter(pl.col("modelgridindex").is_in(selectedcells))
 
     return dfout.drop("folderindex")
+
+
+def get_complete_timesteps_of_folders(
+    heldtimesteps_of_folder: "Mapping[Path, set[int]]", holdspacketevents: bool
+) -> dict[Path, set[int]]:
+    """Return the timesteps of each job folder whose rows in the rank files are complete.
+
+    The estimator files of a folder give its timesteps. A job that stops in the update of the grid at timestep n
+    restarts from the saved state of timestep n - 1. Thus the next folder starts before n, and the rows of n can be
+    partial. The conversion of the estimators drops such an incomplete timestep, thus the rows of a timestep with no
+    estimators can also be partial. ARTIS writes the packet events of a timestep after its estimators. Thus only the
+    estimators of a later timestep show that the packet events are complete, and a restart repeats the last timestep.
+    """
+    folders = list(heldtimesteps_of_folder)
+    completetimesteps: dict[Path, set[int]] = {}
+    for folderpath, nextfolder in itertools.zip_longest(folders, folders[1:]):
+        heldtimesteps = heldtimesteps_of_folder[folderpath]
+        lastispartial = nextfolder is not None and (
+            holdspacketevents or min(heldtimesteps_of_folder[nextfolder]) < max(heldtimesteps)
+        )
+        completetimesteps[folderpath] = heldtimesteps - {max(heldtimesteps)} if lastispartial else heldtimesteps
+    return completetimesteps
 
 
 def read_rank_file(filepath: Path, line_filter: pl.Expr | None = None) -> pl.DataFrame | None:
@@ -1544,10 +1713,111 @@ def read_rank_file(filepath: Path, line_filter: pl.Expr | None = None) -> pl.Dat
     true, see read_wsv.
     """
     try:
-        return read_wsv(filepath, line_filter=line_filter)
+        return read_complete_lines_of_rank_file(filepath, line_filter)
     except pl.exceptions.NoDataError:
         print_warning(f"{filepath} is empty, thus it gives no rows. The job stopped before its first write")
         return None
+
+
+def read_complete_lines_of_rank_file(filepath: Path, line_filter: pl.Expr | None) -> pl.DataFrame:
+    """Read a rank file without a cut last line, which a job that stops during a write leaves.
+
+    A cut inside the last value gives a valid number, thus the missing line end of a plain file shows the cut. ARTIS
+    ends a zstd frame at the flush of each timestep, thus a cut compressed file has a cut frame, and its read fails.
+    The function then reads a copy of the complete lines.
+    """
+    if filepath.suffix not in COMPRESSED_EXTENSIONS:
+        if plain_file_has_cut_line(filepath):
+            print_warning(get_cut_line_warning(filepath))
+            droplastline = pl.int_range(pl.len()) < pl.len() - 1
+            line_filter = droplastline if line_filter is None else line_filter & droplastline
+        return read_wsv(filepath, line_filter=line_filter)
+
+    try:
+        return read_wsv(filepath, line_filter=line_filter)
+    except (OSError, pl.exceptions.PanicException, *get_decompress_errors()):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tempfolder:
+            completepath = Path(tempfolder) / without_compressed_extension(filepath).name
+            if not write_complete_lines_of_cut_file(filepath, completepath):
+                raise
+            print_warning(get_cut_line_warning(filepath))
+            return read_wsv(completepath, line_filter=line_filter)
+
+
+def get_cut_line_warning(filepath: Path) -> str:
+    """Return the warning for a rank file that ends with a cut line."""
+    return (
+        f"{filepath} ends with a cut line, thus artistools reads the file without that line. A job that stops during"
+        " a write leaves such a file"
+    )
+
+
+def plain_file_has_cut_line(filepath: Path) -> bool:
+    """Return True if a text file that is not compressed holds text after its last line end.
+
+    The readers drop a blank line. Thus a last line of spaces is no cut line, and the line before it is complete.
+    """
+    with filepath.open("rb") as fin:
+        fin.seek(max(0, fin.seek(0, os.SEEK_END) - 4096))
+        return bool(fin.read().rpartition(b"\n")[2].strip())
+
+
+def write_complete_lines_of_cut_file(filepath: Path, destpath: Path) -> bool:
+    """Write the complete lines of a compressed file to a text file. Return True if the data is cut.
+
+    Only an EOFError shows a cut. The error of damaged data goes to the caller, because the rows before it can be
+    incorrect. A file that is not compressed gives False.
+    """
+    if filepath.suffix not in COMPRESSED_EXTENSIONS:
+        return False
+    iscut = False
+    lastlineend = -1
+    writtenbytes = 0
+    with destpath.open("wb") as fout:
+        try:
+            for chunk in iter_decompressed_chunks(filepath):
+                fout.write(chunk)
+                if (chunklineend := chunk.rfind(b"\n")) >= 0:
+                    lastlineend = writtenbytes + chunklineend
+                writtenbytes += len(chunk)
+        except EOFError:
+            iscut = True
+    os.truncate(destpath, lastlineend + 1)
+    return iscut
+
+
+def iter_decompressed_chunks(filepath: Path) -> Iterator[bytes]:
+    """Yield the data of a .gz, .xz, or .zst file in chunks, and raise EOFError if the compressed data is cut.
+
+    read1 gives the data of one read of the file, thus the error loses no line of an earlier frame. The zstandard
+    module of Python 3.13 gives no error at a cut. Thus each frame has its own decompressor, which shows its end.
+    """
+    if sys.version_info >= (3, 14) or filepath.suffix != ".zst":
+        with get_decompress_open(filepath.suffix)(filepath, mode="rb") as fin:
+            reader = t.cast("io.BufferedIOBase", fin)
+            while chunk := reader.read1(1 << 20):
+                yield chunk
+        return
+
+    import zstandard
+
+    decompressioncontext = zstandard.ZstdDecompressor()
+    framedecompressor = decompressioncontext.decompressobj()
+    isframeopen = False
+    with filepath.open("rb") as fin:
+        while compressed := fin.read(1 << 20):
+            while compressed:
+                yield framedecompressor.decompress(compressed)
+                isframeopen = not framedecompressor.eof
+                if isframeopen:
+                    break
+                compressed = framedecompressor.unused_data
+                framedecompressor = decompressioncontext.decompressobj()
+    if isframeopen:
+        msg = f"{filepath} ends inside a zstd frame"
+        raise EOFError(msg)
 
 
 @modelpath_cache(maxsize=16)

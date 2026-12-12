@@ -104,6 +104,7 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
     from artistools.commands import build_script_parser
     from artistools.commands import get_hidden_commands
     from artistools.commands import get_older_flag_spellings
+    from artistools.misc import get_decompress_errors
     from artistools.misc import separate_trailing_folders
 
     # a per-command console script such as plotartisestimators runs this same function. The name that
@@ -153,12 +154,21 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
             os.dup2(nullfd, sys.stdout.fileno())
         os.close(nullfd)
         raise SystemExit(1) from None
-    except (AssertionError, EOFError, ImportError, OSError, ValueError, pl.exceptions.NoDataError) as exc:
+    # Python evaluates the tuple only for an error, thus the compression modules do not slow the start of a command
+    except (
+        AssertionError,
+        EOFError,
+        ImportError,
+        OSError,
+        ValueError,
+        pl.exceptions.NoDataError,
+        *get_decompress_errors(),
+    ) as exc:
         if os.environ.get("ARTISTOOLS_TRACEBACK"):
             raise
         # each of these is a user problem, thus report it without a traceback:
         # - a bad argument;
-        # - a missing, empty, or incomplete input file (polars gives NoDataError for an empty file);
+        # - a missing, empty, incomplete, or damaged input file (polars gives NoDataError for an empty file);
         # - a read-only model folder;
         # - a server that stopped;
         # - an optional package that does not import.
@@ -178,12 +188,14 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
         raise SystemExit(1) from exc
     # a panic of polars is a BaseException, and not an Exception
     except pl.exceptions.PanicException as exc:
-        if not is_truncated_file_panic(exc) or os.environ.get("ARTISTOOLS_TRACEBACK"):
+        istruncated = is_truncated_file_panic(exc)
+        if not (istruncated or is_damaged_file_panic(exc)) or os.environ.get("ARTISTOOLS_TRACEBACK"):
             raise
         from artistools.misc import print_error
 
+        problem = "an input file ends before the end of its data" if istruncated else "an input file has damaged data"
         print_error(
-            "\n".join(["an input file ends before the end of its data", *get_context_notes(exc)]), TRUNCATED_FILE_HELP
+            "\n".join([problem, *get_context_notes(exc)]), TRUNCATED_FILE_HELP if istruncated else DAMAGED_FILE_HELP
         )
         raise SystemExit(1) from exc
 
@@ -192,6 +204,10 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
 TRUNCATED_FILE_HELP = (
     "A compressed file can be incomplete, e.g. a partial copy or the output of a run that has not finished."
     " Without --quiet, the last line that starts with 'Reading' names the file"
+)
+DAMAGED_FILE_HELP = (
+    "A compressed file has damaged data, e.g. after a copy that failed. Without --quiet, the last line that starts"
+    " with 'Reading' names the file"
 )
 
 
@@ -211,11 +227,14 @@ def get_context_notes(exc: BaseException) -> list[str]:
 
 
 def get_error_help(exc: BaseException) -> str:
-    """Return the help line of an error: the notes of add_help_note, or the help for an input file that ends early."""
+    """Return the notes of add_help_note for an error, or the help for a damaged or cut input file."""
+    from artistools.misc import get_decompress_errors
     from artistools.misc import get_help_notes
 
     istruncated = isinstance(exc, EOFError) or (isinstance(exc, OSError) and "unexpected end of file" in str(exc))
-    return "\n".join([*get_help_notes(exc), *([TRUNCATED_FILE_HELP] if istruncated else [])])
+    isdamaged = isinstance(exc, get_decompress_errors())
+    filehelp = [TRUNCATED_FILE_HELP] if istruncated else [DAMAGED_FILE_HELP] if isdamaged else []
+    return "\n".join([*get_help_notes(exc), *filehelp])
 
 
 def is_truncated_file_panic(exc: BaseException) -> bool:
@@ -225,6 +244,17 @@ def is_truncated_file_panic(exc: BaseException) -> bool:
     different panic is a fault of polars, thus it keeps its traceback.
     """
     return "EOFError" in str(exc)
+
+
+def is_damaged_file_panic(exc: BaseException) -> bool:
+    """Return whether a panic of polars comes from a compressed source file with damaged data.
+
+    polars panics when the reader of a compressed source raises the error of its module, e.g. LZMAError for a damaged
+    .xz file. The message of the panic names the type of that error.
+    """
+    from artistools.misc import get_decompress_errors
+
+    return any(f"{errortype.__module__}.{errortype.__qualname__}" in str(exc) for errortype in get_decompress_errors())
 
 
 if __name__ == "__main__":

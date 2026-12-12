@@ -490,14 +490,24 @@ def check_packet_noise(modelpath: Path, frompackets: bool) -> tuple[str, str]:
         "Packet noise: the relative noise of a time step is sqrt(Σ e²) / Σ e over the energies e of its escaped"
         " r-packets, for the angle average"
     )
+    # outside the valid range, the light of only a part of the ejecta arrives. Such a time step has few packets, and
+    # the commands that read packets do not use it
+    _, validstart_days, validend_days = get_escaped_arrivalrange(modelpath)
+    if validstart_days is None or validend_days is None:
+        return "not checked", "no arrival time has the light of all the ejecta, thus no time step is in the valid range"
     dfalltimesteps = (
         scan_lightcurve_from_packets(modelpath)[-1]
+        .filter(pl.col("time_days").is_between(validstart_days, validend_days))
         .select("timestep", "time_days", "packetcount", "luminosity_Lsun", "relnoise")
         .collect()
     )
+    print_detail(
+        f"Packet noise: the check takes the {dfalltimesteps.height} time steps with a mid time in the valid range of"
+        f" the arrival times, {validstart_days:.2f} to {validend_days:.2f} d"
+    )
     dflightcurve = dfalltimesteps.filter(pl.col("relnoise").is_not_null())
     if dflightcurve.is_empty():
-        return "warning", "no time step has an escaped r-packet"
+        return "warning", "no time step in the valid range of the arrival times has an escaped r-packet"
     # a time step with no escaped packet has no sampled luminosity and no noise, thus the check names it
     nopackettimesteps = dfalltimesteps.filter(pl.col("relnoise").is_null())["timestep"].to_list()
 
@@ -505,15 +515,16 @@ def check_packet_noise(modelpath: Path, frompackets: bool) -> tuple[str, str]:
     peak = dflightcurve.sort("luminosity_Lsun", descending=True).row(0, named=True)
     noisycount = dflightcurve.filter(pl.col("relnoise") > PACKET_RELNOISE_MAX).height
     detail = (
-        f"the largest relative noise is {100 * worst['relnoise']:.1f}% at {worst['time_days']:.2f} d"
-        f" (with {worst['packetcount']} escaped packets), {noisycount} of {dflightcurve.height} time steps with"
-        f" packets are above {100 * PACKET_RELNOISE_MAX:g}%, and the noise at the peak ({peak['time_days']:.2f} d) is"
+        f"in the valid range of the arrival times ({validstart_days:.2f} to {validend_days:.2f} d), the largest"
+        f" relative noise is {100 * worst['relnoise']:.1f}% at {worst['time_days']:.2f} d, with"
+        f" {worst['packetcount']} escaped packets. {noisycount} of {dflightcurve.height} time steps with packets are"
+        f" above {100 * PACKET_RELNOISE_MAX:g}%. The noise at the peak ({peak['time_days']:.2f} d) is"
         f" {100 * peak['relnoise']:.2f}%"
     )
     if nopackettimesteps:
         detail += (
-            f"; the time steps {format_range_list(nopackettimesteps)} have no escaped r-packet, thus their luminosity"
-            " and their noise are not known"
+            f". Also, the time steps {format_range_list(nopackettimesteps)} have no escaped r-packet, thus their"
+            " luminosity and their noise are not known"
         )
         return "warning", detail
     return ("warning" if worst["relnoise"] > PACKET_RELNOISE_MAX else "ok"), detail
@@ -566,7 +577,7 @@ def check_caches(modelpath: Path) -> tuple[str, str]:
     """Count the parquet caches and the files of conversions that stopped, and return the status and the detail."""
     from artistools.cache import find_cache_files
 
-    caches, leftovers = find_cache_files(modelpath)
+    caches, leftovers, _ = find_cache_files(modelpath)
     sizemb = sum(path.stat().st_size for path in caches) / 1e6
     detail = f"{len(caches)} parquet caches of {sizemb:.1f} MB (`artistools cache list` gives them)"
     if leftovers:

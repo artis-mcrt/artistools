@@ -85,6 +85,57 @@ def replace_outdated_file(newfilepath: Path, destpath: Path, outdatedfile: tuple
         os.close(lockfd)
 
 
+# the lock file of a parts folder, see temporary_parts_folder
+PARTS_FOLDER_LOCK_NAME: t.Final = ".lock"
+
+
+def take_write_lock(fd: int) -> bool:
+    """Take an exclusive flock on a temporary file of a write, which write_is_in_progress then finds.
+
+    The operating system releases the lock of a process that stops, thus a lock that is free shows a leftover file.
+    Return False if the platform or the file system gives no lock.
+    """
+    try:
+        import fcntl
+    except ImportError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+    except OSError:
+        # e.g. ENOLCK on an NFS mount with no lock service. The write is then correct, and cache delete calls it a
+        # leftover
+        return False
+    return True
+
+
+def write_is_in_progress(path: Path) -> bool:
+    """Return True if a process holds the write lock of a temporary file or of a parts folder.
+
+    A platform without flock gives False. A parts folder of an artistools version before 2026-12 has no lock file, thus
+    it also gives False. A file that the user cannot open gives True, because the write of a different user can run.
+    """
+    try:
+        import fcntl
+    except ImportError:
+        return False
+    try:
+        fd = os.open(path / PARTS_FOLDER_LOCK_NAME if path.is_dir() else path, os.O_RDONLY)
+    except PermissionError:
+        # only the owner can open a parts folder, thus only the owner can delete a leftover one
+        return True
+    except OSError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+    return False
+
+
 def format_mtime(mtime: float | str | None) -> str:
     """Return a file modification time as a local time string with the raw number.
 
@@ -351,7 +402,8 @@ def temporary_parts_folder(parquetfilepath: Path) -> Generator[Path]:
     """Give a temporary folder beside a cache for the parts of the cache, and remove the folder after use.
 
     The folder is on the file system of the cache, because the parts of a large model need as much space as the cache.
-    The name of the folder starts with a dot, thus no glob of the caches finds it.
+    The name of the folder starts with a dot, thus no glob of the caches finds it. The folder holds the write lock and a
+    subfolder for the parts, because a caller can delete each file in the folder of the parts.
     """
     import tempfile
 
@@ -364,7 +416,13 @@ def temporary_parts_folder(parquetfilepath: Path) -> Generator[Path]:
             raise
         raise get_readonly_cache_error(parquetfilepath) from exc
     with partsfolder as partsfoldername:
-        yield Path(partsfoldername)
+        lockfd = os.open(Path(partsfoldername) / PARTS_FOLDER_LOCK_NAME, os.O_CREAT | os.O_RDWR, 0o644)
+        try:
+            take_write_lock(lockfd)
+            (Path(partsfoldername) / "parts").mkdir()
+            yield Path(partsfoldername) / "parts"
+        finally:
+            os.close(lockfd)
 
 
 # up to 2026-10, the parquet caches had this suffix after .parquet. The suffix did not show a temporary file,
@@ -421,15 +479,19 @@ def write_parquet_atomic(
         if not is_readonly_error(exc):
             raise
         raise get_readonly_cache_error(parquetfilepath) from exc
-    os.close(fd)
     partialfilepath = Path(partialfilename)
-    # mkstemp creates the file 0600, and the destination takes the mode of the file that lands on it, so a
-    # cache written into a group-shared model directory would be unreadable to everyone but its author.
-    # Reuse the mode the destination already has, or else the read/write bits of the directory holding it —
-    # reading the process umask would need a get-and-restore that is not safe against other threads.
-    destmode = deststat.st_mode if deststat else parquetfilepath.parent.stat().st_mode & 0o666
-    partialfilepath.chmod(destmode & 0o777)
+    # the lock shows cache delete that the write runs, thus cache delete keeps the file
+    islocked = take_write_lock(fd)
+    if not islocked:
+        # Windows cannot rename a file that is open, and the descriptor has no other use
+        os.close(fd)
     try:
+        # mkstemp creates the file 0600, and the destination takes the mode of the file that lands on it, so a
+        # cache written into a group-shared model directory would be unreadable to everyone but its author.
+        # Reuse the mode the destination already has, or else the read/write bits of the directory holding it —
+        # reading the process umask would need a get-and-restore that is not safe against other threads.
+        destmode = deststat.st_mode if deststat else parquetfilepath.parent.stat().st_mode & 0o666
+        partialfilepath.chmod(destmode & 0o777)
         pldf.lazy().sink_parquet(
             partialfilepath,
             compression="zstd",
@@ -446,4 +508,7 @@ def write_parquet_atomic(
             # replace the out-of-date file, or keep a rival's
             replace_outdated_file(partialfilepath, parquetfilepath, replaces)
     finally:
+        # the close comes first, because NFS keeps a file that is open after its unlink under a different name
+        if islocked:
+            os.close(fd)
         partialfilepath.unlink(missing_ok=True)
