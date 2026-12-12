@@ -15,8 +15,14 @@ if t.TYPE_CHECKING:
 
 
 def pytest_configure(config: t.Any) -> None:
-    """Clear the test output of previous runs."""
+    """Select the matplotlib backend of the tests, and clear the test output of previous runs."""
+    import os
     import shutil
+
+    # some viewer tests leave a QCoreApplication in the process. matplotlib then selects its Qt backend, and the next
+    # plt.figure() stops the process, because a Qt widget needs a QApplication. matplotlib reads the variable one time,
+    # thus this line comes before the import of artistools, which imports matplotlib
+    os.environ["MPLBACKEND"] = "agg"
 
     from artistools.paths import get_path
 
