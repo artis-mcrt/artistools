@@ -22,9 +22,22 @@ from artistools.misc import on_model_host
 from artistools.misc import read_rank_outputfiles
 from artistools.misc import resolve_modelpath
 
+# a term of jK coupling or of jj coupling, e.g. "2{7/2}o[4]" or "(1/2,3/2)o[1]"
+BRACKET_TERM: t.Final = re.compile(r"[a-z]?(\d?)(\{[\d/]+\}|\([\d/,]+\))([eo]?)(?:\[([^\]]+)\])?")
+
 
 def texifyterm(strterm: str) -> str:
     """Replace a term string with TeX notation equivalent."""
+    if bracketterm := BRACKET_TERM.fullmatch(strterm):
+        multiplicity, coupling, parity, jvalue = bracketterm.groups()
+        # braces are a group in TeX, and the usual notation of jK coupling has square brackets
+        return (
+            (f"$^{{{multiplicity}}}$" if multiplicity else "")
+            + coupling.replace("{", "[").replace("}", "]")
+            + (r"$^{\rm o}$" if parity == "o" else "")
+            + (f"$_{{{jvalue}}}$" if jvalue else "")
+        ).replace("$$", "")
+
     strtermtex = ""
     passed_term_Lchar = False
 
@@ -50,8 +63,15 @@ def texifyterm(strterm: str) -> str:
     return strtermtex.replace("$$", "")
 
 
-# a configuration and a term with no underscore between them, e.g. "1s2s1Se[0]", "4s21Se[0]", or "3d3(2D)1Pbo[1]"
-JOINED_CONFIGURATION_AND_TERM: t.Final = re.compile(r"(\d+[a-z]\S*)(\d[A-Z][a-z]?[eo]?(?:\[[^\]]+\])?)")
+# a configuration and a term with no underscore between them, e.g. "1s2s1Se[0]", "4s21Se[0]", or "3d3(2D)1Pbo[1]".
+# After a parenthesis, a letter in front of the term is the index of the term, e.g. "4p(3P)z8Po[5/2]"
+JOINED_CONFIGURATION_AND_TERM: t.Final = re.compile(
+    r"(\d+[a-z]\S*?)((?:(?<=\))[a-z])?\d[A-Z][a-z]?[eo]?(?:\[[^\]]+\])?)"
+)
+
+
+# a level name of a term alone, e.g. "v5Po[3]"
+TERM_WITH_J: t.Final = re.compile(r"[a-z]?\d[A-Z][a-z]?[eo]?\[[^\]]+\]")
 
 
 def split_configuration_and_term(levelname: str) -> tuple[str, str]:
@@ -59,7 +79,11 @@ def split_configuration_and_term(levelname: str) -> tuple[str, str]:
 
     The configuration is empty for a name in an unknown format.
     """
-    configuration, separator, term = levelname.strip().rpartition("_")
+    levelname = levelname.strip()
+    if re.search(r"[\s=]", levelname):
+        # only a name of a different data set than CMFGEN holds an underscore and also a space or "="
+        return "", levelname
+    configuration, separator, term = levelname.rpartition("_")
     if joinedname := JOINED_CONFIGURATION_AND_TERM.fullmatch(term):
         return f"{configuration}{separator}{joinedname[1]}", joinedname[2]
     return configuration, term
@@ -68,16 +92,19 @@ def split_configuration_and_term(levelname: str) -> tuple[str, str]:
 def texifyconfiguration(levelname: str) -> str:
     """Replace a level configuration with the formatted LaTeX equivalent.
 
-    A name in a different format, e.g. "5s2 1S,enpercm=0.0,j=0.0", stays as plain text. Its digits have no known
-    meaning, and a superscript for each number gave text that matplotlib cannot draw.
+    A name in an unknown format, e.g. "5s2 1S,enpercm=0.0,j=0.0", stays as plain text. Its digits have no known
+    meaning, and a superscript for each number gave text that matplotlib cannot draw. Some names hold many
+    spaces in sequence, which become one space. A name of a term alone, e.g. "v5Po[3]", gives the term.
     """
     configuration, strterm = split_configuration_and_term(levelname)
+    if not configuration and TERM_WITH_J.fullmatch(strterm):
+        return texifyterm(strterm)
     if not configuration:
-        return levelname.strip().replace("$", r"\$")
+        return " ".join(levelname.split()).replace("$", r"\$")
 
     # the underscore gets confused with LaTeX subscript operator, so switch it to the hash symbol
     strout = configuration.replace("_", "#") + "#"
-    for strorbitalocc in re.findall(r"[0-9][a-z][0-9]?[#(]", strout):
+    for strorbitalocc in re.findall(r"[0-9][a-z][0-9]{0,2}[#(]", strout):
         n, lchar, occ = re.split(r"([a-z])", strorbitalocc)
         lastchar = "(" if occ.endswith("(") else "#"
         occ = occ.rstrip("#(")

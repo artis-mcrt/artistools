@@ -393,23 +393,41 @@ def test_spencerfano_quiet_keeps_the_energy_fractions(capsys: pytest.CaptureFixt
     assert len(stdout.strip().splitlines()) == 1
 
 
-@pytest.mark.parametrize("plotflags", [(), ("--makeplot", "--print-data")])
-def test_spencerfano_json_is_one_document(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], plotflags: tuple[str, ...]
+@pytest.mark.parametrize("outputformat", ["text", "json", "csv"])
+@pytest.mark.parametrize(
+    ("outputflags", "hastable"),
+    [
+        (("--ostat", "ntstats.txt"), True),
+        (("--makeplot",), True),
+        (("--ostat", "ntstats.txt", "--makeplot"), True),
+        # no table follows, thus the line of the energy fractions is the product
+        ((), False),
+    ],
+)
+def test_spencerfano_print_data_gives_the_table_or_the_energy_fractions(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    outputflags: tuple[str, ...],
+    hastable: bool,
+    outputformat: str,
 ) -> None:
-    """The line of the energy fractions stays out of the document, and --print-data gives each table one time."""
+    """A parser reads the table, thus the line of the energy fractions stays out of the standard output."""
     import artistools.__main__
 
-    ostatfile = tmp_path / "ntstats.txt"
+    # --ostat takes its path from the current folder
+    monkeypatch.chdir(tmp_path)
     artistools.__main__.main(
         argsraw=[
             "spencerfano",
             *("--composition", "Fe", "--x-e", "0.5", "--npts", "50", "--noexcitation"),
-            *("--ostat", str(ostatfile), "-o", str(tmp_path), "--output-format", "json"),
-            *plotflags,
+            *("-o", str(tmp_path), "--print-data", "--output-format", outputformat, *outputflags),
         ]
     )
 
     captured = capsys.readouterr()
-    assert json.loads(captured.out)
-    assert "frac_heating" in captured.err
+    energyfractions = "x_e 0.5: frac_heating"
+    assert (energyfractions in captured.out) == (not hastable)
+    assert (energyfractions in captured.err) == hastable
+    if hastable and outputformat == "json":
+        assert json.loads(captured.out)

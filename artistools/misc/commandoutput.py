@@ -213,6 +213,11 @@ def get_provenance_lines(args: argparse.Namespace) -> list[str]:
     ]
 
 
+def get_data_file_suffix(outputformat: str | None) -> str:
+    """Return the suffix of the file that --write-data writes for a value of --output-format."""
+    return {"json": ".json", "csv": ".csv"}.get(outputformat or "text", ".txt")
+
+
 def output_data(args: argparse.Namespace, tables: "Mapping[str, pl.DataFrame]", outputfile: Path | str) -> None:
     """Print the plotted data, write it to files, or both, as --print-data and --write-data ask.
 
@@ -253,7 +258,7 @@ def output_data(args: argparse.Namespace, tables: "Mapping[str, pl.DataFrame]", 
                 print_product(args, "")
             print_product(args, dfdata)
     if getattr(args, "write_data", False):
-        filesuffix = {"json": ".json", "csv": ".csv"}.get(outputformat or "text", ".txt")
+        filesuffix = get_data_file_suffix(outputformat)
         for suffix, dfdata in tables.items():
             datafile = Path(outputfile).with_name(f"{Path(outputfile).stem}{suffix}{filesuffix}")
             if dfdata.is_empty() and not datafile.exists(follow_symlinks=False):

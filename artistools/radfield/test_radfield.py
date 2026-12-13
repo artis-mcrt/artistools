@@ -195,7 +195,7 @@ def test_plotradfield_takes_the_cells_of_mgi_and_of_velocity(tmp_path: Path) -> 
         mock.patch.object(at.radfield.plotradfield, "get_mgi_of_velocity_kms", return_value=0),
     ):
         at.radfield.plotradfield.main(
-            argsraw=["--mgi", "0-1", "--velocity", "4000", "--nospec", "--write-data"],
+            argsraw=["--mgi", "1", "--velocity", "4000", "--nospec", "--write-data"],
             modelpath=modelpath,
             timestep=40,
             outputfile=tmp_path / "rf.pdf",
@@ -224,7 +224,8 @@ def test_plotradfield_table_follows_the_sole_frame_to_the_product(
     assert {path.name for path in tmp_path.iterdir()} == {"rf.pdf", f"rf{suffix}"}
 
 
-@pytest.mark.parametrize(("xmin", "xmax"), [(1000, 20000), (6000, 9000)])
+# a reversed range gave no normalisation, and a warning about a spectrum with no flux
+@pytest.mark.parametrize(("xmin", "xmax"), [(1000, 20000), (6000, 9000), (9000, 6000)])
 def test_plotradfield_normalised_takes_the_peak_of_the_data(
     tmp_path: Path, read_data_file: Callable[[Path], pl.DataFrame], xmin: int, xmax: int
 ) -> None:
@@ -255,6 +256,39 @@ def test_plotradfield_normalised_takes_the_peak_of_the_data(
         peaks.append(peakofseries.pop("Emergent spectrum (normalised)"))
         assert np.isclose(peaks[-1], max(peakofseries.values()), rtol=1e-6)
     assert np.isclose(peaks[0], peaks[1], rtol=1e-12)
+
+
+def test_plotradfield_normalised_ignores_a_line_outside_the_range(
+    tmp_path: Path, read_data_file: Callable[[Path], pl.DataFrame]
+) -> None:
+    """A strong line estimator outside the axis scaled the emergent spectrum to a peak that the axis does not show."""
+    read_radfield = at.radfield.plotradfield.read_radfield
+
+    def read_radfield_with_line(*args: t.Any, **kwargs: t.Any) -> pl.DataFrame:
+        dfradfield = read_radfield(*args, **kwargs)
+        # a bin number below -1 is a line estimator, and 1e15 Hz is at 2998 Å
+        dfline = dfradfield.filter(pl.col("bin_num") == -1).with_columns(
+            bin_num=pl.lit(-2).cast(dfradfield.schema["bin_num"]), nu_upper=pl.lit(1e15), J_nu_avg=pl.lit(1e-8)
+        )
+        return pl.concat([dfradfield, dfline], how="vertical_relaxed")
+
+    peaks: list[float] = []
+    for reader in (read_radfield, read_radfield_with_line):
+        with mock.patch.object(at.radfield.plotradfield, "read_radfield", reader):
+            at.radfield.plotradfield.main(
+                argsraw=[],
+                modelpath=modelpath,
+                modelgridindex=0,
+                timestep=40,
+                normalised=True,
+                xmin=6000,
+                xmax=9000,
+                outputfile=tmp_path / "rf.pdf",
+                write_data=True,
+            )
+        dftable = read_data_file(tmp_path / "rf.txt").filter(pl.col("series") == "Emergent spectrum (normalised)")
+        peaks.append(float(dftable["J_lambda_erg_per_s_per_cm2_per_angstrom"].to_numpy().max()))
+    assert np.isclose(peaks[1], peaks[0], rtol=1e-12)
 
 
 @mock.patch.object(mplax.Axes, "step", side_effect=mplax.Axes.step, autospec=True)

@@ -120,24 +120,28 @@ def make_ntstats_plot(ntstatfile: str | Path, args: argparse.Namespace) -> None:
     if not args.print_data:
         print_product(args, dfstats)
 
-    sweepcolumn = get_sweep_column(dfstats)
+    # a sweep that stops after its first step changes no column of the file
+    sweepcolumn = args.vary.split(",")[0] if args.vary and dfstats.height == 1 else get_sweep_column(dfstats)
     xarr = np.log10(dfstats[sweepcolumn])
-    ax.plot(xarr, dfstats["frac_ionization"], label="Ionisation")
+    # a line through one point is not visible
+    marker = "o" if dfstats.height == 1 else None
+    ax.plot(xarr, dfstats["frac_ionization"], label="Ionisation", marker=marker)
     max_frac_excitation = dfstats["frac_excitation"].max()
     assert isinstance(max_frac_excitation, int | float)
     if max_frac_excitation > 0.0:
-        ax.plot(xarr, dfstats["frac_excitation"], label="Excitation")
-    ax.plot(xarr, dfstats["frac_heating"], label="Heating")
+        ax.plot(xarr, dfstats["frac_excitation"], label="Excitation", marker=marker)
+    ax.plot(xarr, dfstats["frac_heating"], label="Heating", marker=marker)
     ioncols = [col for col in dfstats.columns if col.startswith("frac_ionization_")]
     for ioncol in ioncols:
         ion = ioncol.replace("frac_ionization_", "")
-        ax.plot(xarr, dfstats[ioncol], label=f"{ion} ionisation")
+        ax.plot(xarr, dfstats[ioncol], label=f"{ion} ionisation", marker=marker)
 
     xlabels = {"x_e": r"log x$_e$", "emax": r"log E$_{max}$ [eV]", "emin": r"log E$_{min}$ [eV]", "npts": "log npts"}
     ax.set_ylabel(r"Energy fraction")
     ax.set_xlabel(xlabels[sweepcolumn])
     set_legend(ax, args)
-    ax.autoscale(enable=True, axis="both", tight=True)
+    # tight limits put the lowest point of one step on the edge of the frame
+    ax.autoscale(enable=True, axis="both", tight=dfstats.height > 1)
     outputfilename = Path(ntstatfile).with_suffix(".pdf")
     save_figure(fig, outputfilename, format="pdf", args=args)
     # the usual name of the data file is the name of the statistics file that this plot reads
@@ -611,7 +615,7 @@ def add_ions_to_solver(
             continue
         if ion_stage > Z:
             # a bare nucleus has no bound electron to ionise or to excite, and ARTIS skips it (nonthermal.cc)
-            print(f"   Z={Z} ion_stage {ion_stage} is a bare nucleus with no bound electron, thus the solver skips it")
+            print(f"   Z={Z} ion_stage {ion_stage} is a bare nucleus, thus it has no ionisation and no excitation")
             continue
 
         if artiscell is None or artiscell.topionstages.get(Z) != ion_stage:
@@ -796,9 +800,12 @@ def plot_solution(sf: "pynt.SpencerFanoSolver", args: argparse.Namespace, output
     fig, axesgrid = make_frame_figure(args, rows=2, fullwidth=False)
     sf.plot_spec_channels(axes=axesgrid[:, 0])
     axesgrid[0, 0].set_xlabel("")
-    if args.nolegend and (solverlegend := axesgrid[1, 0].get_legend()) is not None:
+    # set_legend draws the legend, thus the legend of the solver must go, also with --nolegend
+    if (solverlegend := axesgrid[1, 0].get_legend()) is not None:
         solverlegend.remove()
-    set_legend(axesgrid[1, 0], args)
+    handles, labels = axesgrid[1, 0].get_legend_handles_labels()
+    # a legend above the lower frame covers a part of the upper frame
+    set_legend(axesgrid[0 if args.legend_above else 1, 0], args, handles=handles, labels=labels)
 
     # the figure shows each column times the energy: log10 for the spectrum, and a peak of one for the channels
     dfsolution = pl.DataFrame({
@@ -859,8 +866,9 @@ def solve_step(
             f" frac_heating {sf.get_frac_heating():.4f} frac_ionization {sf.get_frac_ionisation_tot():.4f}"
             f" frac_excitation {sf.get_frac_excitation_tot():.4f} frac_sum {sf.get_frac_sum():.4f}"
         )
-        if (args.print_data or args.ostat) and args.output_format in {"json", "csv"}:
-            # a parser of JSON or CSV reads the standard output, thus the document must stand there alone
+        printstable = args.ostat or (args.print_data and args.makeplot)
+        if printstable and (args.print_data or args.output_format in {"json", "csv"}):
+            # a parser reads the table on the standard output, thus the table must stand there alone
             print(energyfractions)
         else:
             # the energy fractions are the product of the command, thus --quiet keeps them. The solver prints its
@@ -902,17 +910,17 @@ def solve_steps(
         conditions = artisconditions if artisconditions is not None else get_element_conditions(args, step, stepcount)
         # each step doubles emin or npts, thus a step that the solver cannot solve is the end of the sweep
         variesnpts = "npts" in str(args.vary).split(",")
-        sweepend = get_memory_shortage(get_sweep_parameters(args, step)[2]) if variesnpts and step > 0 else None
+        stopreason = get_memory_shortage(get_sweep_parameters(args, step)[2]) if variesnpts and step > 0 else None
         ostatrow = None
-        if sweepend is None:
+        if stopreason is None:
             try:
                 ostatrow = solve_step(args, modelpath, conditions, step)
             except ValueError as exc:
                 if step == 0 or args.vary != "emin":
                     raise
-                sweepend = str(exc)
-        if sweepend is not None:
-            print_warning(f"The sweep of {args.vary} stops after {step} of {stepcount} steps. {sweepend}")
+                stopreason = str(exc)
+        if stopreason is not None:
+            print_warning(f"The sweep of {args.vary} stops after {step} of {stepcount} steps. {stopreason}")
             break
         if ostatrow is not None:
             ostatrows.append(ostatrow)

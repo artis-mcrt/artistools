@@ -36,6 +36,7 @@ from artistools.misc import exit_with_error
 from artistools.misc import firstexisting
 from artistools.misc import format_frame_path
 from artistools.misc import format_range_list
+from artistools.misc import get_data_file_suffix
 from artistools.misc import get_model_logname
 from artistools.misc import get_model_name
 from artistools.misc import get_timestep_of_timedays
@@ -315,7 +316,9 @@ def addargs(parser: argparse.ArgumentParser) -> None:
 
     addarg_timestep(parser)
 
-    addarg_modelgridindex(parser, helptext="Model grid cell to plot, or a range e.g. 3-7")
+    addarg_modelgridindex(
+        parser, helptext="Model grid cell to plot, or a range e.g. 3-7. --velocity adds its cell to these cells"
+    )
 
     addarg_cellvelocity(parser)
 
@@ -355,13 +358,14 @@ def get_selected_cells(modelpath: Path, args: argparse.Namespace) -> list[int]:
     modelgridindexlist: list[int] = list(args.modelgridindex or [])
     if args.velocity_kmps is not None:
         modelgridindexlist.append(get_mgi_of_velocity_kms(modelpath, args.velocity_kmps))
-    # the two options can select the same cell, and each cell needs one figure
-    return list(dict.fromkeys(modelgridindexlist)) or [0]
+    # the two options can select the same cell, and each cell needs one figure. The name of the merged file
+    # gives the first cell and the last cell, thus the cells must be in order
+    return sorted(set(modelgridindexlist)) or [0]
 
 
 def move_table_to_product(framepath: Path, productpath: Path, outputformat: str | None) -> None:
     """Give the table of the sole frame the name of the product, because combine_frames moves only the figure."""
-    tablesuffix = {"json": ".json", "csv": ".csv"}.get(outputformat or "text", ".txt")
+    tablesuffix = get_data_file_suffix(outputformat)
     frametable = framepath.with_suffix(tablesuffix)
     if productpath != framepath and frametable.is_file():
         import shutil
@@ -376,6 +380,7 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
     args = parse_cli_args(addargs, __doc__, args, argsraw, kwargs)
 
     modelpath = args.modelpath
+    args.xmin, args.xmax = sorted((args.xmin, args.xmax))
 
     pdf_list: list[str] = []
     modelgridindexlist = get_selected_cells(modelpath, args)

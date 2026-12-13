@@ -47,6 +47,8 @@ def test_get_levels() -> None:
         ("                            Nahar: 7Se index 1 '3d64s  (6D ) 4d  a7S '", ""),
         (" ", ""),
         ("", ""),
+        # ARTIS takes a tab as a space
+        ("\ta5De[4]", "a5De[4]"),
     ],
 )
 def test_parse_adata_keeps_each_word_of_a_level_name(leveltext: str, levelname: str) -> None:

@@ -83,9 +83,15 @@ def parse_adata(
             continue
 
         ionheader = line.split()
-        Z = int(ionheader[0])
-        ion_stage = int(ionheader[1])
-        level_count = int(ionheader[2])
+        try:
+            Z, ion_stage, level_count = (int(value) for value in ionheader[:3])
+            ionisation_energy_ev = float(ionheader[3])
+        except (ValueError, IndexError) as exc:
+            msg = (
+                f"adata.txt has the line {line.strip()!r} in the place of the header line of an ion. Make sure that the"
+                " header line of the ion before it gives the correct level count"
+            )
+            raise ValueError(msg) from exc
 
         if not ionlist or (Z, ion_stage) in ionlist:
             level_list: list[
@@ -95,13 +101,16 @@ def parse_adata(
                 levelline = read_level_line(fadata, Z, ion_stage)
                 try:
                     strlevelnumber, strenergy_ev, strg, tail = levelline.split(maxsplit=3)
-                    strtransition_count, _, namefield = tail.partition(" ")
+                    strtransition_count = tail.split(maxsplit=1)[0]
+                    # one space or one tab stands in front of the name, and a blank name field starts with a space
+                    namefield = tail[len(strtransition_count) + 1 :]
                     inputlevelnumber = int(strlevelnumber)
                     energy_ev, statweight, transition_count = float(strenergy_ev), float(strg), int(strtransition_count)
                 except ValueError as exc:
                     msg = (
                         f"adata.txt: Z={Z} ion_stage={ion_stage} has the level line {levelline.strip()!r}, but a level"
-                        " line needs the level number, the energy, the statistical weight, and the transition count"
+                        " line needs the level number, the energy, the statistical weight, and the transition count."
+                        " Make sure that the header line of the ion gives the correct level count"
                     )
                     raise ValueError(msg) from exc
 
@@ -146,7 +155,6 @@ def parse_adata(
                 .with_columns(pl.col("levelindex").cast(pl.Int32))
             )
 
-            ionisation_energy_ev = float(ionheader[3])
             yield Z, ion_stage, level_count, ionisation_energy_ev, dflevels
 
         else:
@@ -163,7 +171,7 @@ def get_level_name(namefield: str) -> str:
     """
     if namefield[:1].isspace():
         return ""
-    return re.split(r"\s+Nahar: ", namefield, maxsplit=1)[0].strip()
+    return namefield.partition(" Nahar: ")[0].strip()
 
 
 def read_level_line(fadata: t.IO[str], atomic_number: int, ion_stage: int) -> str:
