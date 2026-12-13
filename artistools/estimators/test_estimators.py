@@ -1338,8 +1338,23 @@ def test_an_older_file_of_all_ranks_keeps_the_newer_batch_caches(
     ):
         assert len(get_runfolder_timesteps(tmp_path)) == ntimesteps
         assert at.estimators.scan_estimators(tmp_path).collect()["timestep"].n_unique() == ntimesteps
+        allrankscache = tmp_path / "estimators_allranks.out.parquet"
+        assert not allrankscache.exists()
+
+        # the cache of all ranks can also come from the removed files of the ranks
+        metadata = {
+            "cacheversion": str(CACHEVERSION),
+            "textsource_mtime": batchmtime,
+            "textsource": "rank files",
+            "rank_min": "0",
+            "rank_max": "2",
+        }
+        write_parquet_atomic(dfbatch, allrankscache, metadata=metadata)
+        get_runfolder_timesteps.cache_clear()
+        assert len(get_runfolder_timesteps(tmp_path)) == ntimesteps
+        assert at.estimators.scan_estimators(tmp_path).collect()["timestep"].n_unique() == ntimesteps
+    assert pl.read_parquet(allrankscache)["timestep"].n_unique() == ntimesteps
     assert all(batchcache.is_file() for batchcache in batchcaches)
-    assert not (tmp_path / "estimators_allranks.out.parquet").exists()
 
 
 def test_an_older_file_of_all_ranks_does_not_remove_the_newer_batch_caches(
@@ -1441,12 +1456,10 @@ def test_each_scan_takes_the_same_text_of_a_job_folder_with_an_older_file_of_all
 
     restartfolder = tmp_path / "200.slurm"
     restartfolder.mkdir()
-    restarttexts = [
-        relabel_cell(celltexts[timestep], modelgridindex) for timestep in (1, 2) for modelgridindex in (0, 1)
-    ]
+    restarttexts = [relabel_cell(celltexts[1], modelgridindex) for modelgridindex in (0, 1)]
     write_zstd_frames(restartfolder / "estimators_allranks.out.zst", restarttexts)
     dfall = scan_cells(None)
-    assert dfall["timestep"].to_list() == [0, 0, 1, 1, 2, 2]
+    assert dfall["timestep"].to_list() == [0, 0, 1, 1]
     # the batch cache holds 9000 K
     assert dfall["Te"].max() != pytest.approx(9000.0)
     iscell1, istimestep1 = pl.col("modelgridindex") == 1, pl.col("timestep") == 1
@@ -1457,7 +1470,7 @@ def test_each_scan_takes_the_same_text_of_a_job_folder_with_an_older_file_of_all
     # each batch now has a cache, thus the batch caches win over the cache of the older file
     dfbatch0 = dfbatch.with_columns(modelgridindex=pl.lit(0, pl.Int32))
     write_parquet_atomic(dfbatch0, jobfolder / "estimbatch00_0000_0000.out.parquet", metadata=metadata)
-    assert scan_cells(None)["Te"].to_list()[:4] == [9000.0] * 4
+    assert scan_cells(None)["Te"].to_list() == [9000.0] * 4
     assert scan_cells(1, timestep=1)["Te"].to_list() == [9000.0]
 
     # the job stopped before rank 1 wrote timestep 1, thus the restart gives this cell
@@ -1465,7 +1478,7 @@ def test_each_scan_takes_the_same_text_of_a_job_folder_with_an_older_file_of_all
     batchcache1.unlink()
     write_parquet_atomic(dfbatch.filter(pl.col("timestep") == 0), batchcache1, metadata=metadata)
     dfall = scan_cells(None)
-    assert dfall["timestep"].to_list() == [0, 0, 1, 1, 2, 2]
+    assert dfall["timestep"].to_list() == [0, 0, 1, 1]
     pltest.assert_frame_equal(scan_cells(None, timestep=1), dfall.filter(istimestep1))
     pltest.assert_frame_equal(scan_cells(1, timestep=1), dfall.filter(iscell1, istimestep1))
 

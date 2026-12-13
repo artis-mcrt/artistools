@@ -4057,24 +4057,24 @@ def test_a_cached_reader_goes_through_pickle_and_to_the_server(tmp_path: Path) -
 def test_get_runfolders_gives_each_folder_of_a_repeated_timestep(tmp_path: Path) -> None:
     """A restarted run repeats the last timestep of the folder before it, and the result holds both folders.
 
-    The earlier folder can hold that timestep with some cells only, thus a scan needs the two folders. A folder that
-    holds no other timestep than the earlier folders adds no data. A folder with no earlier folder keeps its first
+    The earlier folder can hold that timestep with some cells only, thus a scan needs the two folders. This also
+    applies to a restart that stopped after the repeated timestep. A folder with no earlier folder keeps its first
     timestep, e.g. a model whose first job folder is gone. The rule of a restart dropped that timestep, thus no folder
     held it, and a plot of that timestep stopped.
     """
     import shutil
 
-    for foldername, timesteps in (("job0", (0, 1, 2)), ("job1", (2, 3, 4)), ("job2", (3, 4))):
+    for foldername, timesteps in (("job0", (0, 1, 2)), ("job1", (2, 3, 4)), ("job2", (4,))):
         (tmp_path / foldername).mkdir()
         (tmp_path / foldername / "estimators_0000.out").write_text(
             "".join(f"timestep {timestep} modelgridindex 0\n\n" for timestep in timesteps), encoding="utf-8"
         )
 
-    job0, job1 = tmp_path / "job0", tmp_path / "job1"
-    assert at.misc.get_runfolders(tmp_path) == [job0, job1]
+    job0, job1, job2 = (tmp_path / foldername for foldername in ("job0", "job1", "job2"))
+    assert at.misc.get_runfolders(tmp_path) == [job0, job1, job2]
     assert at.misc.get_runfolders(tmp_path, timesteps=[1]) == [job0]
     assert at.misc.get_runfolders(tmp_path, timesteps=[2]) == [job0, job1]
-    assert at.misc.get_runfolders(tmp_path, timesteps=[3]) == [job1]
+    assert at.misc.get_runfolders(tmp_path, timesteps=[4]) == [job1, job2]
 
     shutil.rmtree(job0)
     assert at.misc.get_runfolders(tmp_path, timesteps=[2]) == [job1]

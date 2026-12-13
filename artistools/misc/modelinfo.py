@@ -1020,23 +1020,16 @@ def get_run_subfolders(modelpath: Path | str) -> tuple[Path, ...]:
 def get_runfolders(modelpath: Path | str, timesteps: Sequence[int] | None = None) -> Sequence[Path]:
     """Get a list of folders containing ARTIS output files from a modelpath, optionally with a timestep restriction.
 
-    Without a timestep, the list holds each folder whose estimator files give a timestep that no earlier folder holds.
-    With timesteps, the list holds each of these folders that holds a selected timestep. A restarted run repeats the
-    last timestep of the folder before it. The earlier folder can hold that timestep with some cells only, because the
-    job stopped during the write. Thus the list holds both folders, and scan_estimators keeps one row for each cell.
+    The list holds each folder whose estimator files give at least one timestep, or at least one of the selected
+    timesteps. A restarted run repeats the last timestep of the folder before it. The earlier folder can hold that
+    timestep with some cells only, because the job stopped during the write. Thus the list holds both folders, and
+    scan_estimators keeps one row for each timestep and cell.
     """
-    heldtimesteps_of_folder: dict[Path, set[int]] = {}
-    earliertimesteps: set[int] = set()
-    for folderpath in get_run_subfolders(modelpath):
-        foldertimesteps = set(get_runfolder_timesteps(folderpath))
-        if not foldertimesteps <= earliertimesteps:
-            heldtimesteps_of_folder[folderpath] = foldertimesteps
-        earliertimesteps |= foldertimesteps
-
     return [
         folderpath
-        for folderpath, heldtimesteps in heldtimesteps_of_folder.items()
-        if not timesteps or not heldtimesteps.isdisjoint(timesteps)
+        for folderpath in get_run_subfolders(modelpath)
+        if (heldtimesteps := get_runfolder_timesteps(folderpath))
+        and (not timesteps or not set(heldtimesteps).isdisjoint(timesteps))
     ]
 
 
