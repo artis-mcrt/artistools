@@ -1414,9 +1414,9 @@ def test_batch_caches_win_only_if_each_one_is_newer(
 ) -> None:
     """The file of all ranks holds timesteps 0 to 4, and a batch cache holds 0 to 2 (older) or 0 to 6 (newer).
 
-    One newer batch cache made the reader take them all, thus the cells of an older cache lost two timesteps. A cache
-    of a batch that the count of ranks does not give comes from a different run, and its cells were absent. A job
-    folder that is a link gave the ranks of the folder that holds the target of the link.
+    One newer batch cache made the reader take them all, thus the cells of an older cache lost two timesteps. A batch
+    cache of other ranks comes from a different run, and its cells were absent. A job folder that is a link gave the
+    ranks of the folder that holds the target of the link.
     """
     import artistools.estimators.core
     from artistools.estimators.core import CACHEVERSION
@@ -1467,7 +1467,7 @@ def test_batch_caches_win_only_if_each_one_is_newer(
     assert dfestim.group_by("modelgridindex").len().sort("modelgridindex").rows() == [
         (rank, expectedtimesteps) for rank in ranks
     ]
-    # only the cache that is older than the file of all ranks goes
+    # the scan removes only the cache that is older than the file of all ranks
     assert [
         (jobfolder / f"estimbatch{rank:02d}_{rank:04d}_{rank:04d}.out.parquet").is_file()
         for rank in range(len(cachetimes))

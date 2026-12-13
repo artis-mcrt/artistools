@@ -415,8 +415,8 @@ class ModelData(t.NamedTuple):
     validtimesteps: list[int]
     cells: list[int]
     cellvelocities: dict[int, float]
-    # the velocity of the middle of each cell of cells, which selects the cells in a direction range. Thus a new range
-    # reads no model, and a remote model needs no call to its host
+    # the velocity of the middle of each cell in the list above. It selects the cells in a direction range. Thus a new
+    # range reads no model, and a remote model needs no call to its host
     cellpositions: pl.DataFrame
     defaultsubplots: tuple[tuple[str, ...], ...]
     skippeddefaults: tuple[str, ...]
@@ -615,7 +615,7 @@ def get_session_tokens(viewer: "EstimatorViewer") -> list[str]:
 
     A command with no folder reads the working folder, and the next start can be in a different folder. The full path
     of the working folder takes the place of the folder in the command. The path cannot go at the end, because a
-    folder after an empty -plot removes that -plot.
+    folder after an empty --plot removes that --plot.
     """
     # a window for a command with no time and no cell starts with a snapshot. Thus the command of a plot against time
     # over all the timesteps gives -x
@@ -923,7 +923,7 @@ class EstimatorViewer:
         if modeltoken is None:
             modeltoken = self.modeltoken
         subplots = [get_command_items(subplot, self.modeldata.estimatorcolumns) for subplot in values.subplots]
-        # a first subplot with no item cannot go before the folder, thus it follows -plot as the others do
+        # a first subplot with no item cannot go before the folder, thus it follows --plot as the others do
         firstpositional = bool(subplots and subplots[0])
         tokens = [*(subplots[0] if firstpositional else ()), *([modeltoken] if modeltoken else [])]
         timetokens = self.get_time_tokens(values)

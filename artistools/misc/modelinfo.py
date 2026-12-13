@@ -977,7 +977,7 @@ def read_runfolder_timesteps(folderpath: Path, modelfolder: Path) -> Sequence[in
         return allranks_timesteps
 
     # a stale cache can hold fewer timesteps than the text files, e.g. while ARTIS still runs.
-    # Thus the function reads only the current caches. If a batch has no current cache, it also reads the text files.
+    # Thus the function reads only the current caches. If one of the caches is stale, it also reads one file of a rank.
     # One batch can hold fewer timesteps than the others, and a batch of empty cells holds none
     currentcaches = get_current_batch_caches(folderpath)
     cachetimesteps = {timestep for batchcache in currentcaches for timestep in get_parquet_timesteps(batchcache)}
@@ -1424,8 +1424,8 @@ def read_rank_outputfiles(
     if not runfolders and isinstance(timestep, int) and heldtimesteps_of_folder:
         alltimesteps = set().union(*heldtimesteps_of_folder.values())
         msg = (
-            f"No job folder of {modelpath} holds timestep {timestep}. The estimators of the job folders give the "
-            f"complete timesteps {min(alltimesteps)} to {max(alltimesteps)}"
+            f"No job folder of {modelpath} holds timestep {timestep}. The estimators of the job folders give "
+            f"timesteps {min(alltimesteps)} to {max(alltimesteps)}"
         )
         raise ValueError(msg)
     # a timestep of a list that no job folder holds gives no row, and the empty result still has the types of the

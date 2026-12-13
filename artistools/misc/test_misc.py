@@ -4154,7 +4154,7 @@ def test_read_rank_outputfiles_names_a_timestep_that_no_run_folder_holds(tmp_pat
 
     write_rank_output_model(tmp_path, {".": [(0, 0, 1.0), (1, 0, 2.0)]})
 
-    with pytest.raises(ValueError, match=r"holds timestep 5\. .* give the complete timesteps 0 to 1"):
+    with pytest.raises(ValueError, match=r"holds timestep 5\. .* give timesteps 0 to 1"):
         read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out", timestep=5)
 
 

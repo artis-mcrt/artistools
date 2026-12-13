@@ -360,7 +360,7 @@ def write_comparison_files(
 ) -> list[Path]:
     """Write the code comparison files of one model, and return the path of each file that the export wrote."""
     writtenpaths = []
-    # write_spectra stops for timesteps with no spectrum, thus it runs before a different function writes a file
+    # write_spectra stops if no selected timestep has a spectrum. Thus it runs before a different function writes a file
     spectrapath = Path(outputfolder, f"spectra_{model_id}_artisnebular.txt")
     write_spectra(modelpath, selected_timesteps, spectrapath)
     writtenpaths.append(spectrapath)

@@ -1084,8 +1084,8 @@ def test_interactive_cells_stay_inside_the_direction_range(
     """The cell steps and the cell of a new geometry mode stay inside the direction range of the options.
 
     The list of the cells held each cell with matter. A step then went to a cell outside the range of --costhetamin,
-    and plotestimators found no data for that cell. The menu of a plot also named such a cell. A read of the model for
-    a new range stops the window, because a remote model can need seconds.
+    and plotestimators found no data for that cell. The menu of a plot also named such a cell. A new
+    range must not read the model, because a read of a remote model can block the window for seconds.
     """
     tokens = ["Te", str(modelpath_classic_3d), "-t", "5", "--costhetamin", "0.9", "--interactive"]
     viewer = make_viewer("estimators", tokens)

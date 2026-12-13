@@ -207,8 +207,8 @@ def read_classic_estimators_cached(modelpath: Path) -> dict[tuple[int, int], t.A
             timestep = 0
         with zopen(estfilepath) as estfile:
             previousclassicindex = -1
-            # a stopped job can cut only the last row of a file, because sn3d writes each row at once. A cut in the last
-            # number keeps the count of numbers, thus the line break shows a complete row
+            # a stopped job can cut only the last row of a file, because sn3d writes a row in one operation. A cut in
+            # the last number keeps the count of numbers, thus the line break shows a complete row
             skippedlinenumber: int | None = None
             skippedrowlength = 0
             hasbreak = True
@@ -289,7 +289,7 @@ def read_classic_estimators_cached(modelpath: Path) -> dict[tuple[int, int], t.A
                             "their estimator files"
                         )
                         raise ValueError(msg)
-                    # sn3d moves the restart point when the update of the grid ends, thus a job that stopped during
+                    # sn3d moves the restart point when the update of the grid ends. Thus a job that stopped during
                     # that update leaves rows of one more timestep. The later job writes these rows again. It also
                     # repeats the first timestep, and the earlier job keeps that row if its own first timestep is lower
                     thisjobislater = (thisfirst, folderorder[estfilepath.parent]) > (
@@ -358,7 +358,7 @@ def read_classic_estimators_cached(modelpath: Path) -> dict[tuple[int, int], t.A
             msg = (
                 f"{earlierfolder} holds rows up to timestep {earlierlast}, but {laterfolder} starts at timestep"
                 f" {laterfirst}. A stopped job of the classic code holds at most one timestep after the restart point."
-                " Thus the later job does not continue the earlier job, and one model must not join their rows"
+                " Thus the later job does not continue the earlier job, and the reader cannot join their rows"
             )
             raise ValueError(msg)
         print(
