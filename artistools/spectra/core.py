@@ -1094,6 +1094,41 @@ def get_vspecpol_total_file(modelpath: Path | str, totalname: str) -> Path:
     return firstexisting(totalname, folder=modelpath, tryzipped=True, search_subfolders=False)
 
 
+def check_models_have_the_same_observers(modelpaths: Sequence[Path]) -> None:
+    """Raise ValueError if the vpkt.txt files of the models give different observer directions or opacity choices.
+
+    The index of a vspecpol file gives the direction and the opacity choice by their place in vpkt.txt. Thus the files
+    with the same index hold the same observer only if each model has the same list.
+    """
+    modelpaths_noconfig = [str(modelpath) for modelpath in modelpaths if not Path(modelpath, "vpkt.txt").is_file()]
+    if modelpaths_noconfig:
+        print_warning(
+            f"No vpkt.txt in {', '.join(modelpaths_noconfig)}, thus the average assumes that each model has the same"
+            " observer directions and opacity choices in the same order"
+        )
+
+    config_of_model = {
+        str(modelpath): get_vpkt_config(Path(modelpath))
+        for modelpath in modelpaths
+        if str(modelpath) not in modelpaths_noconfig
+    }
+    for (previouspath, previousconfig), (modelpath, config) in itertools.pairwise(config_of_model.items()):
+        for key, description in (
+            ("cos_theta", "cos(theta) of the observers"),
+            ("phi", "phi [degrees] of the observers"),
+            ("z_excludelist", "opacity choices"),
+        ):
+            # a difference of 1e-3 in cos(theta) or in phi comes from the rounding of the same direction
+            if len(config[key]) != len(previousconfig[key]) or not np.allclose(
+                config[key], previousconfig[key], rtol=0.0, atol=1e-3
+            ):
+                msg = (
+                    f"The vpkt.txt files give different {description}: {previousconfig[key]} in"
+                    f" {previouspath} and {config[key]} in {modelpath}. The average needs the same list in each model"
+                )
+                raise ValueError(msg)
+
+
 def make_averaged_vspecfiles(modelpaths: Sequence[Path]) -> None:
     """Average the vspecpol_total files of several models into one vspecpol_averaged file per observer direction.
 
@@ -1110,6 +1145,8 @@ def make_averaged_vspecfiles(modelpaths: Sequence[Path]) -> None:
             f" remote model: {', '.join(remotepaths)}"
         )
         raise ValueError(msg)
+
+    check_models_have_the_same_observers(modelpaths)
 
     # a plain file and its compressed sibling give one observer direction
     observer_indices = sorted({
@@ -1663,7 +1700,7 @@ def get_flux_contributions_cached(
     an absorption column, i.e. bound-free, free-free, and NOT SET. With maxseriescount, merge_other_flux_series puts
     the small series into one "Other" series. A 3D kilonova model has 647 series, and a remote model sends each one
     through ssh. get_flux_contributions applies the filter, because a filter function has no stable hash. Thus the
-    cache serves each plot of the viewer, whatever filter the plot gives.
+    cache serves each filter of the viewer.
 
     The arrays hold each bin of the frequency grid. A filter of the plot must also see the bins beyond the x range, as
     in scan_spectra. nu_select gives the bins with a centre from lambda_min to lambda_max [Å], and the
@@ -1840,8 +1877,8 @@ def merge_other_flux_series(
     """Return the series that rank_flux_series_names keeps, the 3 largest other series, and one "Other" series.
 
     print_contribution_table names the 3 largest other series, thus they stay. "Other" sums the rest.
-    The ranking takes the f_nu with no filter in the bins of nu_select. A filter of a plot is linear, thus the filter of
-    the sum is the sum of the filtered series.
+    The ranking takes the f_nu in the bins of nu_select. get_flux_contributions does not merge the series of a plot with
+    a filter, because the filter changes the ranking.
     """
     seriesofname = {row[0]: row for row in series}
     keptnames, othernames = rank_flux_series_names(
@@ -1941,6 +1978,9 @@ def get_flux_contributions(
     get_flux_contributions_cached reads the files, gives the f_nu of each series, and merges the small series. This
     function applies the filter and converts each series to f_lambda. The arrays hold the bins of the x range.
     The cache takes the absolute path, thus a change of the working folder gives the new model.
+
+    With a filter, the function returns every series, and the caller ranks them by the filtered flux. A filter moves
+    flux into the x range, thus the largest series after the filter can be a small series before it.
     """
     series, arraynu, arraylambda, nu_select = get_flux_contributions_cached(
         resolve_modelpath(modelpath),
@@ -1954,8 +1994,8 @@ def get_flux_contributions(
         average_over_theta=average_over_theta,
         lambda_min=lambda_min,
         lambda_max=lambda_max,
-        maxseriescount=maxseriescount,
-        fixedionlist=None if fixedionlist is None else tuple(fixedionlist),
+        maxseriescount=None if filterfunc else maxseriescount,
+        fixedionlist=None if filterfunc or fixedionlist is None else tuple(fixedionlist),
     )
     if filterfunc:
         print("Applying filter to ARTIS spectrum")

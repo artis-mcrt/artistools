@@ -1630,6 +1630,29 @@ def test_filter_moves_the_flux_of_not_set_into_the_wavelength_window() -> None:
     assert "NOT SET" in {contribution.linelabel for contribution in contributions}
 
 
+def test_filter_changes_the_ranking_of_the_emission_series() -> None:
+    """The plot ranks the series by the filtered flux, because the filter moves flux into the x range.
+
+    Ni IV has no flux in the bins of this x range, and it has 67 percent of the filtered flux. The ranking before the
+    filter put it into "Other", and the plot named three other series as the largest of "Other".
+    """
+    from artistools.misc import moving_average_filter
+
+    contributions, _, arraylambda = at.spectra.get_flux_contributions(
+        modelpath_classic_3d,
+        7,
+        7,
+        filterfunc=functools.partial(moving_average_filter, n=5),
+        getabsorption=False,
+        lambda_min=3540.0,
+        lambda_max=3590.0,
+        maxseriescount=3,
+    )
+    reduced = plotspectra.sort_and_reduce_flux_contribution_list(contributions, 3, arraylambda)
+    assert reduced[0].linelabel == "Ni IV"
+    assert reduced[0].fluxcontrib > 0.5 * sum(row.fluxcontrib for row in reduced)
+
+
 def test_spectra_get_flux_contributions_from_packets(benchmark: BenchmarkFixture) -> None:
     lambdamin = 200.0
     lambdamax = 20000.0
@@ -4589,6 +4612,27 @@ def test_virtual_average_sums_the_rank_files_if_one_total_is_absent(tmp_path: Pa
     for observer_index in (0, 1):
         averaged = np.loadtxt(folders[0] / f"vspecpol_averaged-{observer_index}.out")
         np.testing.assert_allclose(averaged[1:, 1:3], 2.0, rtol=1e-12, atol=0.0)
+
+
+@pytest.mark.parametrize(
+    ("secondconfig", "difference"),
+    [("2\n0 0\n180 0\n1 2 0 -2\n", "different phi"), ("2\n0 0\n0 180\n1 2 -2 0\n", "different opacity choices")],
+)
+def test_virtual_average_refuses_different_observers(tmp_path: Path, secondconfig: str, difference: str) -> None:
+    """Two models with a different order of the observers give no average.
+
+    The files with the same index then hold different directions. The average of the fluxes 1 and 9 was 5 for each one.
+    """
+    folders = [tmp_path / "first", tmp_path / "second"]
+    for folder, observers in zip(folders, ("2\n0 0\n0 180\n1 2 0 -2\n", secondconfig), strict=True):
+        folder.mkdir()
+        (folder / "vpkt.txt").write_text(f"{observers}0 0 0\n0\n0 1e6 5.0\n0\n", encoding="utf-8")
+        for observer_index in range(4):
+            (folder / f"vspecpol_total-{observer_index}.out").write_text("0 1 2\n10 1 2\n20 3 4\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match=difference):
+        atspectra.make_averaged_vspecfiles(folders)
+    assert not list(folders[0].glob("vspecpol_averaged-*"))
 
 
 @pytest.mark.parametrize("firstranktimes", ["1 2", "1.5 2"])
