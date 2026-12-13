@@ -3,6 +3,7 @@
 import argparse
 import contextlib
 import dataclasses as dc
+import io
 import math
 import typing as t
 from functools import cache
@@ -35,6 +36,7 @@ from artistools.spectra.core import convert_unit_to_angstroms
 from artistools.spectra.core import EmissionEvent
 from artistools.spectra.core import get_x_quantity_label
 from artistools.spectra.core import has_gamma_spec_file
+from artistools.spectra.core import model_covers_timedays
 from artistools.spectra.core import REFERENCE_SPECTRA_FOLDER
 from artistools.spectra.plotspectra import addargs
 from artistools.spectra.plotspectra import DEFAULT_MAXSERIESCOUNT
@@ -53,6 +55,7 @@ from artistools.viewertools.core import exit_for_other_actions
 from artistools.viewertools.core import get_actions_by_flag
 from artistools.viewertools.core import get_centred_range
 from artistools.viewertools.core import get_clamped_range
+from artistools.viewertools.core import get_counts_of_last_plot
 from artistools.viewertools.core import get_direction_kind
 from artistools.viewertools.core import get_direction_kinds
 from artistools.viewertools.core import get_end_range
@@ -75,10 +78,12 @@ from artistools.viewertools.core import make_command_tokens
 from artistools.viewertools.core import make_parser
 from artistools.viewertools.core import model_has_direction_data
 from artistools.viewertools.core import move_series_styles
+from artistools.viewertools.core import names_residual_series
 from artistools.viewertools.core import OptionRows
 from artistools.viewertools.core import parse_viewer_tokens
 from artistools.viewertools.core import read_finite_number
 from artistools.viewertools.core import run_command_step
+from artistools.viewertools.core import send_output
 from artistools.viewertools.core import SERIES_STYLE_FLAGS
 from artistools.viewertools.core import SLIDER_STEPS
 from artistools.viewertools.menus import add_default_options
@@ -331,10 +336,11 @@ def set_packet_type(values: ControlValues, *, gamma: bool) -> ControlValues:
 
     The two spectra have different units, x ranges, and series, thus the x unit, the x range, the y range, the
     grouping, and the locked series return to the defaults of the new spectrum. The data source stays. For a model
-    folder with no gamma_spec.out, plotspectra reads the packets of a gamma-ray spectrum. The new x range can be many
-    times wider, also in the same unit. A --deltax then gave 1e8 bins, thus it does not apply. --deltalogx has no
-    unit. ARTIS makes the virtual packets from the r-packets, thus a change to the gamma packets removes an observer
-    of the virtual packets.
+    folder with no gamma_spec.out, plotspectra reads the packets of a gamma-ray spectrum.
+
+    The new x range can be many times wider, also in the same unit. A --deltax then gave 1e8 bins, thus it does not
+    apply. --deltalogx has no unit. ARTIS makes the virtual packets from the r-packets, thus a change to the gamma
+    packets removes an observer of the virtual packets.
     """
     xunit = get_default_xunit(gamma=gamma)
     xmin, xmax = get_default_xlimits(xunit, gamma=gamma)
@@ -424,6 +430,18 @@ def get_grid_selection(grid: TimestepGrid, values: ControlValues) -> tuple[int, 
         return inside[0], inside[-1]
     nearest = min(grid.validtimesteps, key=lambda timestep: abs(grid.tmids[timestep] - values.centre))
     return nearest, nearest
+
+
+# the folders of the models, the model of the time grid, and the first and the last timestep of a selection
+type SelectionKey = tuple[frozenset[Path], Path, int, int]
+
+
+def get_selection_key(grid: TimestepGrid, values: ControlValues) -> SelectionKey:
+    """Return the models of the grid and the timesteps that the values select.
+
+    A reference spectrum has no timesteps, thus the key does not change with the references or with the order.
+    """
+    return (frozenset(grid.modelfolders), grid.gridfolder, *get_grid_selection(grid, values))
 
 
 def get_model_times(modelfolder: Path, *, plotinvalidpart: bool) -> ModelTimes:
@@ -551,7 +569,8 @@ class RenderedSpectrum(t.NamedTuple):
     # to its viewer. Thus an array here kept the figure of each closed window
     axes: "tuple[mplax.Axes, ...]"
     residualaxis: "mplax.Axes | None"
-    # the count of the residual series of each path, which is empty without a residual panel
+    # the count of the residual series of each path, which is empty without a residual panel. A model with no timestep
+    # at the time of the plot has no count, because the plot of a different time can draw it
     residualcounts: dict[str, int]
     dfalldata: pl.DataFrame
     # the bin width factor of -deltalogx in the drawn plot, and the note of a keyword of -deltalogx, e.g. largestscale
@@ -664,7 +683,15 @@ def read_timestep_grid(spectra: "Sequence[str | Path]", timegrid: str, *, plotin
         if tstarts[timestep] >= timebounds[0]
         and tends[timestep] <= timebounds[1]
         and fits_each_model(modelfoldertimes, get_snapped_timedays_argument(tmids, tstarts, tends, timestep, timestep))
-    ] or list(range(len(tmids)))
+    ]
+    if not validtimesteps:
+        # no timestep fits each model, and plotspectra skips a model with no timestep at the time of the plot
+        gridtimes = next(times for folder, times in modelfoldertimes if folder == gridfolder)
+        validtimesteps = [
+            timestep
+            for timestep in range(len(tmids))
+            if tstarts[timestep] >= gridtimes.validstart and tends[timestep] <= gridtimes.validend
+        ] or list(range(len(tmids)))
     return TimestepGrid(
         modeltimes=MappingProxyType(modeltimes_of_path),
         modelfolders=tuple(modelfolders),
@@ -813,7 +840,8 @@ class SpectrumViewer:
             self.clamp_time(values) if values.notimeclamp else self.snap(values, *get_grid_selection(self.grid, values))
         )
         # the --timedays of the command that opened the window, and the selection for which the command keeps it
-        self.giventimedays: tuple[tuple[tuple[str, ...], str, int, int] | None, str] = (None, "")
+        self.giventimedays = ""
+        self.givenselection: SelectionKey | None = None
         if not values.notimeclamp and any(value is not None for value in giventime.values()):
             self.values = find_time_grid(self, self.values, giventime)
 
@@ -864,10 +892,6 @@ class SpectrumViewer:
         validtimesteps = self.grid.validtimesteps
         return self.snap(values, validtimesteps[positions[0]], validtimesteps[positions[1]])
 
-    def get_selection_key(self, values: ControlValues) -> tuple[tuple[str, ...], str, int, int]:
-        """Return the spectra, the time grid, and the first and the last timestep that the values select."""
-        return (values.spectra, values.timegrid, *get_grid_selection(self.grid, values))
-
     def get_plot_tokens(self, values: ControlValues | None = None) -> list[str]:
         """Return the plotspectra arguments of the values, or of the current values if the caller gives none."""
         if values is None:
@@ -876,10 +900,9 @@ class SpectrumViewer:
         if values.notimeclamp:
             timedays = get_timedays_argument(values.centre, values.width, grid.timebounds)
         else:
-            selectionkey, giventimedays = self.giventimedays
             timedays = (
-                giventimedays
-                if self.get_selection_key(values) == selectionkey
+                self.giventimedays
+                if get_selection_key(grid, values) == self.givenselection
                 else get_snapped_timedays_argument(
                     grid.tmids, grid.tstarts, grid.tends, *get_grid_selection(grid, values)
                 )
@@ -1052,10 +1075,15 @@ class SpectrumViewer:
             _, axes, residualaxis = make_plot_figure(plotargs, fig=fig)
             residualstarts: list[int] = []
             dfalldata = draw_plot(plotargs, axes, residualaxis, residualstarts)[""]
+            residualcounts = get_residual_counts(values.spectra, residualstarts) if residualaxis else {}
             return RenderedSpectrum(
                 axes=tuple(axes),
                 residualaxis=residualaxis,
-                residualcounts=get_residual_counts(values.spectra, residualstarts) if residualaxis else {},
+                residualcounts={
+                    path: count
+                    for path, count in residualcounts.items()
+                    if covers_timedays(path, plotargs.timedays, notimeclamp=values.notimeclamp)
+                },
                 dfalldata=dfalldata,
                 deltalogx=plotargs.deltalogx,
                 deltalogxnote=plotargs.deltalogxnote,
@@ -1262,7 +1290,7 @@ def get_binmode(values: ControlValues) -> str:
 
 def get_timedays_token(viewer: SpectrumViewer, values: ControlValues) -> str:
     """Return the --timedays value of the command of the values."""
-    # a path does not start with "-", and the -t of the controls comes before each other option
+    # no option row gives a separate "-t", because get_option_row_tokens joins a single value to its flag
     tokens = viewer.get_plot_tokens(values)
     return tokens[tokens.index("-t") + 1]
 
@@ -1280,13 +1308,17 @@ def get_drawn_timesteps(modelfolder: Path, giventime: "Mapping[str, t.Any]") -> 
 
 
 def get_given_timedays(grid: TimestepGrid, giventime: "Mapping[str, t.Any]") -> str | None:
-    """Return the time of the command as a --timedays value, or None for a command with --timestep."""
+    """Return the time of the command as a --timedays value, or None for a command with --timestep.
+
+    A command with no --timemax runs to the end of each model, thus the model with the latest end gives the limit.
+    """
     if giventime["timedays_range_str"] is not None:
         return str(giventime["timedays_range_str"])
     if giventime["timestep_range_str"] is not None:
         return None
     timemin = 0.0 if giventime["timemin"] is None else float(giventime["timemin"])
-    timemax = grid.tends[-1] if giventime["timemax"] is None else float(giventime["timemax"])
+    latestend = max(modeltimes.tend for modeltimes in grid.modeltimes.values())
+    timemax = latestend if giventime["timemax"] is None else float(giventime["timemax"])
     return f"{timemin:.10g}-{timemax:.10g}"
 
 
@@ -1297,17 +1329,23 @@ def find_time_grid(viewer: SpectrumViewer, values: ControlValues, giventime: "Ma
     Thus a command from the grid of a later model gave a different time on the grid of the first model. A grid that
     gives the --timedays of the command again comes first. The next choice is a grid whose --timedays selects the same
     timesteps of each model. A short --timedays can select a different timestep of another model, and the viewer then
-    keeps the time of the command in giventimedays. If the time is not valid for each model, the window takes the valid
-    part of the first model that has the time, and a warning gives the reason.
+    keeps the time of the command in giventimedays.
+
+    If the time is not valid for each model, the window takes the valid part of the first model that has the time. A
+    warning then gives the reason.
     """
-    modelfolders = viewer.grid.modelfolders
     giventimedays = get_given_timedays(viewer.grid, giventime)
-    drawntimesteps = [get_drawn_timesteps(modelfolder, giventime) for modelfolder in modelfolders]
+    # resolve_plot_args printed the warning of a model with no timestep at this time
+    with send_output(None, io.StringIO()):
+        drawntimesteps = {
+            modelfolder: get_drawn_timesteps(modelfolder, giventime) for modelfolder in viewer.grid.modelfolders
+        }
 
     def selects_drawn_timesteps(timedays: str) -> bool:
-        return drawntimesteps == [
-            get_drawn_timesteps(modelfolder, {"timedays_range_str": timedays}) for modelfolder in modelfolders
-        ]
+        return all(
+            get_drawn_timesteps(modelfolder, {"timedays_range_str": timedays}) == timesteps
+            for modelfolder, timesteps in drawntimesteps.items()
+        )
 
     exactvalues: ControlValues | None = None
     # the values of the first grid that can show all the timesteps of the command, and of the first grid with the time
@@ -1316,7 +1354,7 @@ def find_time_grid(viewer: SpectrumViewer, values: ControlValues, giventime: "Ma
     for timegrid in dict.fromkeys(("", *list(viewer.grid.modeltimes)[1:])):
         if timegrid:
             viewer.load_models(values.spectra, timegrid)
-        if (timesteps := get_drawn_timesteps(viewer.grid.gridfolder, giventime)) is None:
+        if (timesteps := drawntimesteps[viewer.grid.gridfolder]) is None:
             continue
         candidate = viewer.snap(dc.replace(values, timegrid=timegrid), *timesteps)
         timedays = get_timedays_token(viewer, candidate)
@@ -1337,33 +1375,50 @@ def find_time_grid(viewer: SpectrumViewer, values: ControlValues, giventime: "Ma
             (modelfolder, viewer.grid.modeltimes[path])
             for path in viewer.grid.modeltimes
             for modelfolder in get_artis_model_folders([Path(path)])
-            if get_drawn_timesteps(modelfolder, giventime) is not None
+            if drawntimesteps[modelfolder] is not None
         ],
         giventimedays,
     )
     if giventimedays is not None and completevalues is not None and isvalid and selects_drawn_timesteps(giventimedays):
-        viewer.giventimedays = (viewer.get_selection_key(newvalues), giventimedays)
+        viewer.giventimedays, viewer.givenselection = giventimedays, get_selection_key(viewer.grid, newvalues)
         return newvalues
-    if giventimedays is None and completevalues is not None:
-        reason = "--timestep selects a timestep by its number, and the models have different times for it"
+    if not any(drawntimesteps.values()):
+        reason = "The time of the command selects no timestep of the models"
     else:
         low, high = viewer.grid.timebounds
         reason = (
             f"The time of the command is not inside the times that are valid for all the models, {low:.4g} to"
-            f" {high:.4g} days. --plotinvalidpart accepts each time of the models"
+            f" {high:.4g} days"
         )
+        if all(drawntimesteps.values()) and not values_give_plotinvalidpart(values):
+            reason += ". --plotinvalidpart accepts each time of the models"
     # the fields of the window take only a time inside the valid times
     newvalues = viewer.snap(newvalues, *get_grid_selection(viewer.grid, newvalues))
     print_warning(f"{reason}. The window shows --timedays {get_timedays_token(viewer, newvalues)}")
     return newvalues
 
 
+def covers_timedays(path: str, timedays: str, *, notimeclamp: bool) -> bool:
+    """Return False for a model that plotspectra skips, because it has no timestep at the time.
+
+    A reference spectrum gives True. A model whose folder does not exist also gives True, because nothing gives its
+    times.
+    """
+    if path_is_reference_spectrum(path) or path_is_codecomparison(path):
+        return True
+    try:
+        return model_covers_timedays(get_model_folder(path), timedays, clamp_to_timesteps=not notimeclamp, quiet=True)
+    except FileNotFoundError:
+        return True
+
+
 def get_drawn_series_counts(viewer: SpectrumViewer, values: ControlValues) -> list[int]:
     """Return the count of the series that plotspectra draws for each spectrum, in the order of the command.
 
-    The last plot gives the counts, because it can skip a model or a direction bin. For a path or for values that it
-    does not hold, the options give the count: one series for each viewing direction of a model, and one series for a
-    reference spectrum. plotspectra draws the angle average of a model that has no data for the directions.
+    The last plot gives the counts, because it can skip a model or a direction bin. A model with no timestep at the
+    time of the values gives 0. For a path or for values that the last plot does not hold, the options give the count.
+    Each direction bin of a model is then one series, and a reference spectrum is one series. plotspectra draws the
+    angle average of a model that has no data for the direction bins.
     """
 
     def get_count(path: str) -> int:
@@ -1376,13 +1431,17 @@ def get_drawn_series_counts(viewer: SpectrumViewer, values: ControlValues) -> li
         )
         return 1 if isonespectrum else len(values.directionbins)
 
-    def without_series(values: ControlValues) -> ControlValues:
-        """Return the values without the list of the spectra and their styles, which a move changes."""
-        return dc.replace(values, spectra=(), otheroptions=(), timegrid="")
-
-    isdrawn = viewer.drawnvalues is not None and without_series(values) == without_series(viewer.drawnvalues)
-    drawncounts = viewer.residualcounts if isdrawn else {}
-    return [drawncounts[path] if path in drawncounts else get_count(path) for path in values.spectra]
+    # the time only selects the models that plotspectra skips, and covers_timedays finds these
+    drawncounts = get_counts_of_last_plot(
+        viewer, values, spectra=(), otheroptions=(), timegrid="", centre=1.0, width=0.0, widthmode="days", dlogt=1.0
+    )
+    timedays = get_timedays_token(viewer, values)
+    return [
+        (drawncounts[path] if path in drawncounts else get_count(path))
+        if covers_timedays(path, timedays, notimeclamp=values.notimeclamp)
+        else 0
+        for path in values.spectra
+    ]
 
 
 def set_models(
@@ -1394,29 +1453,27 @@ def set_models(
     grid, e.g. after a change of the order, keeps the middle and the count of timesteps of a snapped range. A
     continuous range keeps its days. Each series style option, e.g. --label, stays on its spectrum.
     """
-    first, last = get_grid_selection(viewer.grid, viewer.values)
+    oldvalues = viewer.values
+    first, last = get_grid_selection(viewer.grid, oldvalues)
+    movesresiduals = names_residual_series(oldvalues.otheroptions)
+    # the old time belongs to the old grid, thus get the old counts before load_models reads the models
+    oldcounts = get_drawn_series_counts(viewer, oldvalues) if movesresiduals else []
     if timegrid not in spectra:
         timegrid = ""
     viewer.load_models(spectra, timegrid)
     grid = viewer.grid
-    oldvalues = viewer.values
     values = dc.replace(oldvalues, spectra=tuple(spectra), timegrid=timegrid)
     # a new first model can have no observers of the virtual packets, thus the kind of viewing direction can go
     if values.directionkind not in grid.directionkinds:
         values = dc.replace(values, directionkind="", directionbins=())
-    values = dc.replace(
-        values,
-        otheroptions=move_series_styles(
-            oldvalues.otheroptions,
-            oldvalues.spectra,
-            spectra,
-            sourceindices,
-            (get_drawn_series_counts(viewer, oldvalues), get_drawn_series_counts(viewer, values)),
-        ),
-    )
     if values.notimeclamp:
-        return viewer.clamp_time(values)
-    return viewer.select_positions(values, get_nearest_range(grid.validtmids, values.centre, last - first + 1))
+        values = viewer.clamp_time(values)
+    else:
+        values = viewer.select_positions(values, get_nearest_range(grid.validtmids, values.centre, last - first + 1))
+    # the new time sets the models that the plot skips, thus the new counts come after it
+    drawncounts = (oldcounts, get_drawn_series_counts(viewer, values)) if movesresiduals else None
+    otheroptions = move_series_styles(oldvalues.otheroptions, oldvalues.spectra, spectra, sourceindices, drawncounts)
+    return dc.replace(values, otheroptions=otheroptions)
 
 
 def get_time_slider_ranges(grid: TimestepGrid, values: ControlValues) -> tuple[tuple[float, float], float, float, int]:

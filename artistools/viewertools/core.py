@@ -788,9 +788,10 @@ def move_series_styles(
 
     Thus a --label stays on its series when the order changes. The values of a removed series go out of the rows. The
     values after the paths stay after the new paths, because a command can add series after them, e.g. --obsspec.
+
     The indices of the residual options also stay on their series. drawncounts gives the count of the series that the
-    command draws for each old path and for each new path, e.g. one for each direction bin. With None, each path gives
-    one series.
+    command draws for each old path and for each new path. For example, each direction bin gives one series. With None,
+    each path gives one series.
     """
     if sourceindices is None:
         positions: dict[str, list[int]] = {}
@@ -810,6 +811,25 @@ def move_series_styles(
             changes[flag] = newvalues
     oldcounts, newcounts = drawncounts or ([1] * len(oldpaths), [1] * len(newpaths))
     return move_residual_indices(set_row_values(rows, changes), oldcounts, newcounts, sourceindices)
+
+
+def names_residual_series(rows: OptionRows) -> bool:
+    """Return True if a row selects a series of the residual panel by its index.
+
+    Only these rows need the counts of the drawn series, which can read files on the host of a remote model.
+    """
+    return any(flag in RESIDUAL_BASELINE_FLAGS or flag == "--residual" for flag, _ in rows)
+
+
+def get_counts_of_last_plot(viewer: t.Any, values: "PlotValues", **otherfields: t.Any) -> dict[str, int]:
+    """Return the residual series count of each path in the last plot, or {} if the values are different.
+
+    otherfields gives a common value to each field that does not change the counts, e.g. the list of the series.
+    """
+    if viewer.drawnvalues is None:
+        return {}
+    hassamecounts = dc.replace(values, **otherfields) == dc.replace(viewer.drawnvalues, **otherfields)
+    return viewer.residualcounts if hassamecounts else {}
 
 
 def get_residual_counts(paths: "Sequence[str]", residualstarts: "Sequence[int]") -> dict[str, int]:

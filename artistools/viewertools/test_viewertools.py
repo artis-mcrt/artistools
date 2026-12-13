@@ -336,7 +336,8 @@ def test_interrupt_quits_the_event_loop() -> None:
     from PySide6 import QtCore
 
     app = QtCore.QCoreApplication.instance() or QtCore.QCoreApplication([])
-    handler = signal.getsignal(signal.SIGINT)
+    # a background job starts with an ignored SIGINT, and the viewer then keeps that state
+    handler = signal.signal(signal.SIGINT, signal.default_int_handler)
     # the second timer ends a loop that the signal did not end
     interrupt = threading.Timer(0.1, signal.raise_signal, [signal.SIGINT])
     latequit = QtCore.QTimer()
@@ -348,11 +349,49 @@ def test_interrupt_quits_the_event_loop() -> None:
             latequit.start(20000)
             assert app.exec() == 0
         # a Python session that opened the viewer must get the KeyboardInterrupt of a later Ctrl-C
-        assert signal.getsignal(signal.SIGINT) is handler
+        assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
         assert signal.set_wakeup_fd(-1) == -1
     finally:
         latequit.stop()
         interrupt.join()
+        signal.signal(signal.SIGINT, handler)
+
+
+def test_interrupt_waits_for_the_window_that_opens() -> None:
+    """Ctrl-C must quit the application only after a window is complete, because the session then saves the window."""
+    pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
+    from PySide6 import QtCore
+
+    app = QtCore.QCoreApplication.instance() or QtCore.QCoreApplication([])
+    steps: list[str] = []
+
+    def quit_application() -> None:
+        steps.append("quit")
+        app.exit(0)
+
+    application = t.cast("t.Any", QtCore.QObject())
+    application.quit = quit_application
+
+    def open_window() -> None:
+        signal.raise_signal(signal.SIGINT)
+        steps.append("the window is open")
+
+    handler = signal.signal(signal.SIGINT, signal.default_int_handler)
+    latequit = QtCore.QTimer()
+    latequit.setSingleShot(True)
+    latequit.timeout.connect(lambda: app.exit(1))
+    try:
+        with viewerapplication.quit_at_interrupt(application):
+            QtCore.QTimer.singleShot(0, open_window)
+            latequit.start(20000)
+            assert app.exec() == 0
+        assert steps == ["the window is open", "quit"]
+        # a shell script starts a background job with Ctrl-C ignored, thus a Ctrl-C for the script keeps the viewer
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        with viewerapplication.quit_at_interrupt(t.cast("t.Any", app)):
+            assert signal.getsignal(signal.SIGINT) is signal.SIG_IGN
+    finally:
+        latequit.stop()
         signal.signal(signal.SIGINT, handler)
 
 
@@ -1412,6 +1451,23 @@ def test_drawn_series_counts_agree_with_the_plot(
     assert module.get_drawn_series_counts(viewer, viewer.values) == counts
 
 
+def test_drawn_series_counts_leave_out_a_light_curve_with_no_direction_bins(
+    make_viewer: Callable[[str, list[str]], t.Any], tmp_path: Path
+) -> None:
+    """A model with spectra of the direction bins and no light curves of them gives no curve, thus it counts 0."""
+    spectramodel = tmp_path / "spectramodel"
+    spectramodel.mkdir()
+    for path in modelpath_classic_3d.iterdir():
+        if not path.name.startswith(("light_curve_res", "packets")):
+            (spectramodel / path.name).symlink_to(path.resolve())
+    module = importlib.import_module("artistools.lightcurve.interactive")
+    paths = [str(spectramodel), str(modelpath_classic_3d), "AT2017gfo_smarttetal2017.txt"]
+    viewer = make_viewer("lightcurve", [*paths, "--plotviewingangle", "0", "1", "--residual"])
+    assert module.get_drawn_series_counts(viewer, viewer.values) == [0, 2, 1]
+    viewer.drawnvalues = None
+    assert module.get_drawn_series_counts(viewer, viewer.values) == [0, 2, 1]
+
+
 def test_option_rows_of_a_moved_series_stay_in_the_command() -> None:
     """The command must keep the dashed line style and a label that is the name of a model folder after a move.
 
@@ -1452,6 +1508,38 @@ def test_pointer_readout_agrees_with_the_drawn_lines() -> None:
         assert viewerwindow.get_line_readouts(axis, 1000.0) == []
         assert viewerwindow.get_line_readouts(axis, 1e5) == []
         assert viewerwindow.get_line_readouts(axis, 1e9) == []
+
+
+def test_pointer_readout_gives_a_value_beside_an_empty_bin() -> None:
+    """A spectrum with empty bins must have a readout on a log axis, because the figure draws a line to each bin.
+
+    The logarithm of 0 counted as a gap, thus most peaks of a noisy spectrum had no readout.
+    """
+    axis = mplfig.Figure().add_subplot()
+    axis.plot([1.0, 2.0, 3.0, 4.0], [0.0, 8.0, 0.0, 0.0], label="series")
+    axis.set_yscale("log")
+    assert viewerwindow.get_line_readouts(axis, 2.0) == ["8 series"]
+    assert viewerwindow.get_line_readouts(axis, 1.75) == ["6 series"]
+    assert viewerwindow.get_line_readouts(axis, 3.5) == ["0 series"]
+
+
+def test_pointer_readout_follows_a_symlog_axis() -> None:
+    """The readout must be on the drawn line in the scale of the axis, and not on a straight line in the data."""
+    axis = mplfig.Figure().add_subplot()
+    (line,) = axis.plot([0.0, 2.0], [10.0, 1e5], label="series")
+    axis.set_yscale("symlog", linthresh=1.0)
+    value = viewerwindow.get_line_value(line, 1.0)
+    assert value is not None
+    ypixels = axis.transData.transform([(0.0, 10.0), (1.0, value), (2.0, 1e5)])[:, 1]
+    assert np.isclose(ypixels[1], (ypixels[0] + ypixels[2]) / 2.0, rtol=1e-9)
+
+
+def test_pointer_readout_gives_no_value_for_a_cloud_of_cells() -> None:
+    """Markers of many cells at each velocity have no single value there, because no line joins them."""
+    axis = mplfig.Figure().add_subplot()
+    axis.plot([1.0, 1.0, 2.0, 2.0], [5.0, 9.0, 1.0, 7.0], linestyle="None", marker=".", label="cells")
+    axis.plot([1.0, 2.0], [4.0, 6.0], linestyle="None", marker=".", label="points")
+    assert viewerwindow.get_line_readouts(axis, 1.5) == ["5 points"]
 
 
 def test_pointer_readout_gives_the_power_of_ten_one_time() -> None:
@@ -1549,34 +1637,39 @@ def test_viewer_queue_polls_a_task_that_after_draw_starts() -> None:
     queue.close()
 
 
-@pytest.mark.parametrize("kind", ["spectra", "lightcurve"])
-def test_viewer_reload_of_a_removed_folder_gives_an_error(
-    kind: str, tmp_path: Path, make_viewer: Callable[[str, list[str]], t.Any]
-) -> None:
-    """Reload Data must name the folder that the user moved or deleted, and it must keep the plot.
-
-    The window gave no message. An IndexError showed only in the terminal.
-    """
-    modelfolder = tmp_path / "mymodel"
+def copy_model(modelfolder: Path) -> Path:
+    """Copy the files of a model that the plots of the viewers read, thus a test can change or delete them."""
     modelfolder.mkdir()
     for filename in ("input.txt", "timesteps.out", "light_curve.out", "spec.out", "model.txt", "abundances.txt"):
         for filepath in modelpath_classic_3d.glob(f"{filename}*"):
             shutil.copy(filepath, modelfolder)
+    return modelfolder
+
+
+def run_task_at_once(task: Callable[[], str | None], _statustext: str, on_done: Callable[[str | None], None]) -> bool:
+    """Run a task of the plot queue in the thread of the test."""
+    on_done(task())
+    return True
+
+
+@pytest.mark.parametrize("keepsfolder", [False, True])
+@pytest.mark.parametrize("kind", ["spectra", "lightcurve"])
+def test_viewer_reload_of_a_removed_folder_gives_an_error(
+    kind: str, keepsfolder: bool, tmp_path: Path, make_viewer: Callable[[str, list[str]], t.Any]
+) -> None:
+    """Reload Data must name the folder that the user moved, deleted, or emptied, and it must keep the plot.
+
+    The window gave no message. An IndexError showed only in the terminal.
+    """
+    modelfolder = copy_model(tmp_path / "mymodel")
     viewer = make_viewer(kind, [str(modelfolder), *(["-t", "5"] if kind == "spectra" else [])])
     modelfolder.rename(tmp_path / "othername")
+    if keepsfolder:
+        modelfolder.mkdir()
 
-    def run_task(task: Callable[[], str | None], _statustext: str, on_done: Callable[[str | None], None]) -> bool:
-        on_done(task())
-        return True
-
-    queue, show_error = mock.Mock(run_task=run_task), mock.Mock()
-    # the other model still exists, and the controls can need the times of each model
+    queue, show_error = mock.Mock(run_task=run_task_at_once), mock.Mock()
     on_reload = viewerwindow.make_reload_handler(
-        queue,
-        lambda: [modelfolder, modelpath_classic_3d],
-        lambda: viewer.load_models([str(modelfolder)]),
-        mock.Mock(),
-        show_error,
+        queue, lambda: [modelfolder], lambda: viewer.load_models([str(modelfolder)]), mock.Mock(), show_error
     )
     on_reload()
     show_error.assert_called_once()
@@ -1585,6 +1678,42 @@ def test_viewer_reload_of_a_removed_folder_gives_an_error(
     # the window shows its values again after the error, and the text of the time reads the timesteps of the model
     if kind == "spectra":
         assert viewer.get_time_range_text()
+
+
+@pytest.mark.parametrize("kind", ["spectra", "lightcurve"])
+def test_viewer_reload_reads_the_other_models_of_a_removed_folder(
+    kind: str, tmp_path: Path, make_viewer: Callable[[str, list[str]], t.Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Reload Data must read the new data of a model also if the folder of the first model does not exist."""
+    models = [copy_model(tmp_path / name) for name in ("removedmodel", "othermodel")]
+    viewer = make_viewer(kind, [*(str(model) for model in models), *(["-t", "5"] if kind == "spectra" else [])])
+
+    def get_peak() -> float:
+        axis = viewer.axes[0] if kind == "spectra" else viewer.axis
+        return float(np.nanmax(np.asarray(axis.get_lines()[-1].get_ydata(), dtype=float)))
+
+    oldpeak = get_peak()
+    models[0].rename(tmp_path / "othername")
+    outputfile = models[1] / ("spec.out" if kind == "spectra" else "light_curve.out")
+    # the first line of spec.out and the first column of each file hold the times and the frequencies
+    headercount = 1 if kind == "spectra" else 0
+    lines = outputfile.read_text(encoding="utf-8").splitlines()
+    rows = [line.split() for line in lines[headercount:]]
+    newlines = [" ".join([row[0], *(str(10.0 * float(value)) for value in row[1:])]) for row in rows]
+    outputfile.write_text("\n".join([*lines[:headercount], *newlines]) + "\n", encoding="utf-8")
+
+    queue, show_error = mock.Mock(run_task=run_task_at_once), mock.Mock()
+    folders = viewer.grid.modelfolders if kind == "spectra" else viewer.models.modelfolders
+    paths = viewer.values.spectra if kind == "spectra" else viewer.values.lightcurves
+    capsys.readouterr()
+    viewerwindow.make_reload_handler(
+        queue, lambda: folders, lambda: viewer.load_models(paths), mock.Mock(), show_error
+    )()
+    show_error.assert_not_called()
+    queue.redraw.assert_called_once()
+    assert str(models[0]) in capsys.readouterr().err
+    assert viewerwindow.draw_values(viewer) is None
+    assert np.isclose(get_peak(), 10.0 * oldpeak, rtol=1e-6, atol=0.0)
 
 
 def test_viewer_cancel_keeps_the_status_of_a_task() -> None:

@@ -10,12 +10,15 @@ from pathlib import Path
 from types import MappingProxyType
 
 import numpy as np
+from matplotlib.transforms import IdentityTransform
 
 from artistools.misc import clear_reload_caches
+from artistools.misc import folder_is_artis_model
 from artistools.misc import is_remote_path
 from artistools.misc import on_model_host
 from artistools.misc import path_is_codecomparison
 from artistools.misc import print_error
+from artistools.misc import print_warning
 from artistools.misc import resolve_modelpath
 from artistools.plottools import apply_dark_colours
 from artistools.plottools import DARKMODE_COLOURS
@@ -79,10 +82,13 @@ if t.TYPE_CHECKING:
 
     import matplotlib.axes as mplax
     import matplotlib.figure as mplfig
+    import numpy.typing as npt
+    from matplotlib.axis import Axis
     from matplotlib.backend_bases import FigureCanvasBase
     from matplotlib.backend_bases import MouseEvent
     from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
     from matplotlib.lines import Line2D
+    from matplotlib.transforms import Transform
     from PySide6 import QtCore
     from PySide6 import QtWidgets
 
@@ -121,14 +127,19 @@ def reload_models(
     """
 
     def read() -> None:
-        # the controls of the window read the caches, thus the caches stay when a folder is not there to read again
-        if missingfolders := [
+        missingfolders = [
             str(modelfolder)
             for modelfolder in modelfolders
-            if not (is_remote_path(modelfolder) or path_is_codecomparison(modelfolder) or Path(modelfolder).is_dir())
-        ]:
-            msg = f"These model folders do not exist: {', '.join(missingfolders)}"
-            raise FileNotFoundError(msg)
+            if not (
+                is_remote_path(modelfolder) or path_is_codecomparison(modelfolder) or folder_is_artis_model(modelfolder)
+            )
+        ]
+        if missingfolders:
+            msg = f"These folders hold no input.txt of an ARTIS model: {', '.join(missingfolders)}"
+            # the controls of the window read the caches, thus the caches stay when no model is there to read again
+            if len(missingfolders) == len(modelfolders):
+                raise FileNotFoundError(msg)
+            print_warning(f"{msg}. The viewer reloads the other models")
         clear_reload_caches(("estimators",) if estimatorsonly else ("estimators", "output"))
         # the call above cleared the caches of this process, thus only the host of a remote model has caches to clear
         for modelfolder in modelfolders:
@@ -1062,35 +1073,40 @@ def hide_readout_tag(window: "QtCore.QObject") -> None:
         tag.hide()
 
 
+def get_scale_transform(axis: "Axis", ends: "npt.NDArray[np.float64]") -> "Transform":
+    """Return the transform of the axis scale, or the identity if a log scale has an end below or at 0.
+
+    Such an end has no logarithm. The figure draws a steep line to it, and a linear scale gives each point a value.
+    """
+    return IdentityTransform() if axis.get_scale() == "log" and ends.min() <= 0.0 else axis.get_transform()
+
+
 def get_line_value(line: "Line2D", x: float) -> float | None:
     """Return the y value of a drawn line at x, or None if the line has a gap there or does not reach x.
 
     The figure draws a straight line between two points in the scale of each axis, thus the function interpolates in
-    the logarithm on a log axis. A point with no logarithm gives a gap, as a point that is not finite does.
+    that scale. If no line joins the markers and an x value repeats, the function returns None, e.g. for the cells of
+    plotestimators --xbins 0.
     """
     axis = line.axes
     assert axis is not None
-    islogx, islogy = axis.get_xscale() == "log", axis.get_yscale() == "log"
-    with np.errstate(divide="ignore", invalid="ignore"):
-        xdata, ydata, xvalue = (
-            np.log10(values) if islog else values
-            for values, islog in (
-                (np.asarray(line.get_xdata(), dtype=float), islogx),
-                (np.asarray(line.get_ydata(), dtype=float), islogy),
-                (np.asarray(x, dtype=float), islogx),
-            )
-        )
+    xdata, ydata = np.asarray(line.get_xdata(), dtype=float), np.asarray(line.get_ydata(), dtype=float)
+    if line.get_linestyle() == "None" and (np.diff(xdata) == 0.0).any():
+        return None
     isdrawn = np.isfinite(xdata) & np.isfinite(ydata)
     left, right = np.minimum(xdata[:-1], xdata[1:]), np.maximum(xdata[:-1], xdata[1:])
     # a step line has a vertical segment at the edge of each bin, which has no single value
-    segments = np.flatnonzero(isdrawn[:-1] & isdrawn[1:] & (left < right) & (left <= xvalue) & (xvalue <= right))
+    segments = np.flatnonzero(isdrawn[:-1] & isdrawn[1:] & (left < right) & (left <= x) & (x <= right))
     if not segments.size:
         return None
     # at the edge of two bins, the bin after the edge gives the value
-    start = segments[-1]
-    fraction = (xvalue - xdata[start]) / (xdata[start + 1] - xdata[start])
-    value = float(ydata[start] + fraction * (ydata[start + 1] - ydata[start]))
-    return 10.0**value if islogy else value
+    segment = slice(segments[-1], segments[-1] + 2)
+    xtransform = get_scale_transform(axis.xaxis, xdata[segment])
+    ytransform = get_scale_transform(axis.yaxis, ydata[segment])
+    xstart, xend, xvalue = xtransform.transform(np.array([*xdata[segment], x]))
+    ystart, yend = ytransform.transform(ydata[segment])
+    value = ystart + (xvalue - xstart) / (xend - xstart) * (yend - ystart)
+    return float(ytransform.inverted().transform(np.array([value]))[0])
 
 
 def get_line_readouts(axis: "mplax.Axes", x: float, firstlinelabel: str | None = None) -> list[str]:

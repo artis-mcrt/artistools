@@ -43,6 +43,7 @@ from artistools.misc import print_warning
 from artistools.misc import scan_deposition
 from artistools.paths import get_path
 from artistools.viewertools.core import exit_for_other_actions
+from artistools.viewertools.core import get_counts_of_last_plot
 from artistools.viewertools.core import get_direction_choices
 from artistools.viewertools.core import get_direction_kind
 from artistools.viewertools.core import get_direction_kinds
@@ -58,6 +59,7 @@ from artistools.viewertools.core import make_command_tokens
 from artistools.viewertools.core import make_parser
 from artistools.viewertools.core import model_has_direction_data
 from artistools.viewertools.core import move_series_styles
+from artistools.viewertools.core import names_residual_series
 from artistools.viewertools.core import OptionRows
 from artistools.viewertools.core import parse_viewer_tokens
 from artistools.viewertools.core import SLIDER_STEPS
@@ -332,28 +334,27 @@ def get_drawn_series_counts(viewer: "LightCurveViewer", values: "ControlValues")
         """Return the count that the options give for a path."""
         if path_is_reference_lightcurve(path):
             return 1
-        # plotlightcurves draws the angle average of a model that has no data for the directions. It looks for the files
-        # of exspec in the model folder alone, and has_direction_data also looks in the job folders
         modelfolder = get_model_folder(path)
-        hasdirections = (
-            values.directionbins
-            and viewer.has_direction_data(modelfolder, values.directionkind)
-            and (
+        bincount = 1
+        if values.directionbins:
+            hasdata = viewer.has_direction_data(modelfolder, values.directionkind)
+            # plotlightcurves looks for the files of exspec in the model folder alone, and has_direction_data also looks
+            # in the job folders
+            readsbins = (
                 values.directionkind == "vpkt"
                 or values.frompackets
                 or values.topnucs > 0
                 or folder_holds_match(modelfolder, "*_res.out*")
             )
-        )
-        lightcurvecount = (len(values.directionbins) if hasdirections else 1) * (2 if values.plotcmf else 1)
+            if readsbins and not hasdata and values.directionkind != "vpkt":
+                # e.g. a model with spec_res.out and no light_curve_res.out, which plotlightcurves skips
+                return 0
+            # plotlightcurves draws the angle average of a model that has no file of the direction bins
+            bincount = len(values.directionbins) if readsbins and hasdata else 1
+        lightcurvecount = bincount * (2 if values.plotcmf else 1)
         return lightcurvecount * (1 + get_nuclide_count(path)) + get_rate_count(path)
 
-    def without_series(values: "ControlValues") -> "ControlValues":
-        """Return the values without the list of the light curves and their styles, which a move changes."""
-        return dc.replace(values, lightcurves=(), otheroptions=())
-
-    isdrawn = viewer.drawnvalues is not None and without_series(values) == without_series(viewer.drawnvalues)
-    drawncounts = viewer.residualcounts if isdrawn else {}
+    drawncounts = get_counts_of_last_plot(viewer, values, lightcurves=(), otheroptions=())
     return [drawncounts[path] if path in drawncounts else get_count(path) for path in values.lightcurves]
 
 
@@ -1127,13 +1128,14 @@ def open_window(
         # set_direction also removes the --frompackets that the viewer gave to the observers
         if values.directionkind not in viewer.models.directionkinds:
             values = viewer.set_direction(values, DirectionChoice(kind="", bins=(), usedegrees=values.usedegrees))
+        drawncounts = (
+            (get_drawn_series_counts(viewer, oldvalues), get_drawn_series_counts(viewer, values))
+            if names_residual_series(oldvalues.otheroptions)
+            else None
+        )
         # each series style option, e.g. --label, stays on its light curve
         otheroptions = move_series_styles(
-            oldvalues.otheroptions,
-            oldvalues.lightcurves,
-            lightcurves,
-            sourceindices,
-            (get_drawn_series_counts(viewer, oldvalues), get_drawn_series_counts(viewer, values)),
+            oldvalues.otheroptions, oldvalues.lightcurves, lightcurves, sourceindices, drawncounts
         )
         apply(dc.replace(values, otheroptions=otheroptions))
 

@@ -698,16 +698,24 @@ def reopen_session_windows(open_window: OpenWindow, windows: "list[QtWidgets.QMa
 def quit_at_interrupt(app: "QtWidgets.QApplication") -> "Generator[None]":
     """Make Ctrl-C in the terminal quit the application in the block, as the Quit item of the menu does.
 
-    Python runs the handler of a signal only between two of its own instructions, and the event loop of Qt runs none
-    while the window waits. Thus a socket gives the event loop an event for each signal. A second Ctrl-C stops the
-    process at once, e.g. during a long plot. The end of the block restores the old handler, because a Python session
-    can open a viewer and then continue.
+    Python runs the handler of a signal only between two of its own instructions. The event loop of Qt runs no such
+    instruction while the window waits, thus a socket gives the event loop an event for each signal. That event
+    then quits the application. When the handler quit the application, a window could not open fully, and the session
+    lost that window.
+
+    A second Ctrl-C stops the process at once if the application did not quit. The end of the block restores the old
+    handler, because a Python session can open a viewer and then continue. A shell script starts a background job
+    with Ctrl-C ignored, and the viewer then ignores it too. Python accepts a handler only in the main thread.
     """
     from PySide6 import QtCore
 
+    isignored = signal.getsignal(signal.SIGINT) is signal.SIG_IGN
+    if isignored or threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
     def on_interrupt(_signalnumber: int, _frame: object) -> None:
         signal.signal(signal.SIGINT, signal.SIG_DFL)
-        app.quit()
 
     readsocket, writesocket = socket.socketpair()
     with readsocket, writesocket:
@@ -716,7 +724,9 @@ def quit_at_interrupt(app: "QtWidgets.QApplication") -> "Generator[None]":
         notifier = QtCore.QSocketNotifier(readsocket.fileno(), QtCore.QSocketNotifier.Type.Read, app)
 
         def read_signal() -> None:
-            readsocket.recv(16)
+            # the socket gives the number of each signal, e.g. also of a change of the size of the terminal
+            if signal.SIGINT in readsocket.recv(64):
+                app.quit()
 
         notifier.activated.connect(read_signal)
         oldwakeupfd = signal.set_wakeup_fd(writesocket.fileno())
