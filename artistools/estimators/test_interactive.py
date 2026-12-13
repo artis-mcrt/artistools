@@ -310,6 +310,22 @@ results["yaxisfocus"] = all(
     button.focusPolicy() == QtCore.Qt.FocusPolicy.StrongFocus
     for button in window.findChildren(QtWidgets.QToolButton, "yaxis")
 )
+
+# a suggestion button adds a series, and the expression in the field of the card keeps its chip
+addedit = next(edit for edit in window.findChildren(QtWidgets.QLineEdit, "add") if edit.isVisible())
+addedit.setText("=Te / 2")
+QtTest.QTest.keyClick(addedit, QtCore.Qt.Key.Key_Return)
+settle()
+next(
+    button for button in window.findChildren(QtWidgets.QToolButton) if button.accessibleName() == "Edit =Te / 2"
+).click()
+next(
+    button
+    for button in window.findChildren(QtWidgets.QToolButton, "suggestion")
+    if button.isVisible() and button.text() == "+ TJ"
+).click()
+settle()
+results["suggestioncommand"] = get_command()
 print(json.dumps(results))
 window.close()
 settle(0.3)
@@ -330,7 +346,8 @@ def test_estimator_window_keeps_the_keyboard_and_the_popup_values(tmp_path: Path
     - the window wrote the state of each section when it opened, thus a new default of closed did not apply;
     - a grip showed the arrow pointer, because it was a disabled button;
     - Add Series on a collapsed card gave the focus back to the header;
-    - no menu item added a subplot, and Tab on macOS reaches no button that adds one.
+    - no menu item added a subplot, and Tab on macOS reaches no button that adds one;
+    - a suggestion button replaced the expression chip whose text was in the field of the card.
     """
     pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
     environment = os.environ | {"QT_QPA_PLATFORM": "offscreen", viewercore.MACOS_BUNDLE_VARIABLE: "1"}
@@ -360,6 +377,7 @@ def test_estimator_window_keeps_the_keyboard_and_the_popup_values(tmp_path: Path
     assert results["addsubplotcommand"].count("--plot") == 1
     assert results["addsubplotfocus"] == "add"
     assert results["yaxisfocus"]
+    assert " Te '=Te / 2' TJ " in results["suggestioncommand"]
 
 
 def test_colour_note_follows_the_colours_of_the_plot(
@@ -1061,12 +1079,13 @@ def test_interactive_cells_apply_only_where_cell_selects_the_cells(
 
 
 def test_interactive_cells_stay_inside_the_direction_range(
-    make_viewer: Callable[[str, list[str]], interactive.EstimatorViewer],
+    make_viewer: Callable[[str, list[str]], interactive.EstimatorViewer], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The cell steps and the cell of a new geometry mode stay inside the direction range of the options.
 
     The list of the cells held each cell with matter. A step then went to a cell outside the range of --costhetamin,
-    and plotestimators found no data for that cell.
+    and plotestimators found no data for that cell. The menu of a plot also named such a cell. A read of the model for
+    a new range stops the window, because a remote model can need seconds.
     """
     tokens = ["Te", str(modelpath_classic_3d), "-t", "5", "--costhetamin", "0.9", "--interactive"]
     viewer = make_viewer("estimators", tokens)
@@ -1080,6 +1099,9 @@ def test_interactive_cells_stay_inside_the_direction_range(
         .to_list()
     )
     assert 0 < len(incells) < len(viewer.modeldata.cells)
+    monkeypatch.setattr(interactive, "scan_modeldata", mock.Mock(side_effect=AssertionError("a read of the model")))
+    nearestcells = {interactive.get_nearest_cell(viewer, velocity) for velocity in np.linspace(0.0, 30000.0, 50)}
+    assert nearestcells <= set(incells)
 
     viewer.values = viewer.set_xvariable(viewer.values, "time")
     steppedcells = []

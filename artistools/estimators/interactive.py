@@ -415,12 +415,18 @@ class ModelData(t.NamedTuple):
     validtimesteps: list[int]
     cells: list[int]
     cellvelocities: dict[int, float]
+    # the velocity of the middle of each cell of cells, which selects the cells in a direction range. Thus a new range
+    # reads no model, and a remote model needs no call to its host
+    cellpositions: pl.DataFrame
     defaultsubplots: tuple[tuple[str, ...], ...]
     skippeddefaults: tuple[str, ...]
 
 
-def read_cell_velocities(modelpath: Path, estimators: pl.LazyFrame) -> dict[int, float]:
-    """Return the radial velocity [cm/s] of the middle of each cell that the viewer lists, sorted by cell.
+def read_cell_positions(modelpath: Path, estimators: pl.LazyFrame) -> pl.DataFrame:
+    """Return the velocity of the middle of each cell that the viewer lists, sorted by cell.
+
+    The frame holds vel_r_mid [cm/s]. For an ARTIS model, it also holds the columns that get_cell_direction_selection
+    reads.
 
     The cells of an ARTIS model come from model.txt. The file of a code comparison path holds its own shells, which
     can differ from the cells of the ARTIS model of the comparison. Thus these cells come from the estimators, which
@@ -428,24 +434,22 @@ def read_cell_velocities(modelpath: Path, estimators: pl.LazyFrame) -> dict[int,
     shells of all the timesteps, and a shell has the velocity of the first timestep that holds it.
     """
     if path_is_codecomparison(modelpath):
-        dfcells = (
+        return (
             estimators
             .group_by("modelgridindex")
             .agg(pl.col("vel_r_mid").sort_by("timestep").first())
             .sort("modelgridindex")
             .collect()
         )
-    else:
-        # ARTIS writes the estimators of each cell that holds matter
-        lzmodel, modelmeta = scan_modeldata(modelpath)
-        dfcells = (
-            add_derived_cols_to_modeldata(lzmodel, modelmeta=modelmeta)
-            .filter(pl.col("rho") > 0.0)
-            .select("modelgridindex", "vel_r_mid")
-            .sort("modelgridindex")
-            .collect()
-        )
-    return dict(zip(dfcells["modelgridindex"].to_list(), dfcells["vel_r_mid"].to_list(), strict=True))
+    # ARTIS writes the estimators of each cell that holds matter
+    lzmodel, modelmeta = scan_modeldata(modelpath)
+    return (
+        add_derived_cols_to_modeldata(lzmodel, modelmeta=modelmeta)
+        .filter(pl.col("rho") > 0.0)
+        .select("modelgridindex", "vel_r_mid", "^vel_[rxyz]_mid_on_c$")
+        .sort("modelgridindex")
+        .collect()
+    )
 
 
 @on_model_host
@@ -477,7 +481,8 @@ def read_model_data(modelpath: Path, args: argparse.Namespace, ntimesteps: int) 
     _, estimatorschema = add_plot_columns(args, estimators, modelmeta)
     # a run that stopped early has no estimators for the last timesteps, and a plot of those timesteps fails
     validtimesteps = get_estimator_timesteps(modelpath, estimators) or list(range(ntimesteps))
-    cellvelocities = read_cell_velocities(modelpath, estimators)
+    cellpositions = read_cell_positions(modelpath, estimators)
+    cells = cellpositions["modelgridindex"].to_list()
     modeldefaultplotlist, skippedplotlist = get_model_default_plotlist(estimatorschema, modelpath)
     # the window gives each subplot to the command as --plot tokens, and --plot has no syntax for a polars expression
     defaultplotlist: list[t.Any] = []
@@ -491,9 +496,10 @@ def read_model_data(modelpath: Path, args: argparse.Namespace, ntimesteps: int) 
         estimatorcolumns=tuple(estimatorschema),
         emptyestimatorframe=pl.DataFrame(schema=estimatorschema),
         validtimesteps=validtimesteps,
-        cells=list(cellvelocities),
-        cellvelocities=cellvelocities,
-        # the subplots of plotestimators for a command with no -plot, which the window shows first
+        cells=cells,
+        cellvelocities=dict(zip(cells, cellpositions["vel_r_mid"].to_list(), strict=True)),
+        cellpositions=cellpositions,
+        # the subplots of plotestimators for a command with no --plot, which the window shows first
         defaultsubplots=tuple(get_plotitem_tokens(plotitems) for plotitems in defaultplotlist),
         # the window hides the output of the command, which names each default subplot that the model cannot show
         skippeddefaults=tuple(
@@ -638,11 +644,9 @@ def read_listed_cells(viewer: "EstimatorViewer", otheroptions: OptionRows) -> li
     )
     if directionrange is None:
         return viewer.modeldata.cells
-    lzmodel, modelmeta = scan_modeldata(viewer.modelpath)
-    dfcells = add_derived_cols_to_modeldata(lzmodel, modelmeta=modelmeta)
-    selection = get_cell_direction_selection(directionrange, dfcells.collect_schema().names())
-    selectedcells = set(dfcells.filter(selection).select("modelgridindex").collect()["modelgridindex"].to_list())
-    return [cell for cell in viewer.modeldata.cells if cell in selectedcells]
+    cellpositions = viewer.modeldata.cellpositions
+    selection = get_cell_direction_selection(directionrange, cellpositions.columns)
+    return cellpositions.filter(selection)["modelgridindex"].to_list()
 
 
 def set_geometry_mode(viewer: "EstimatorViewer", values: "ControlValues", mode: str) -> "ControlValues":
@@ -1145,12 +1149,11 @@ def get_nearest_cell(viewer: EstimatorViewer, xdata: float) -> int | None:
 
     A 3D model has many cells at one radial velocity, and the function gives one of them.
     """
-    if viewer.values.x not in {"velocity", "beta"} or not viewer.modeldata.cellvelocities:
+    if viewer.values.x not in {"velocity", "beta"} or not (cells := viewer.get_listed_cells()):
         return None
     axisisbeta = viewer.values.x == "beta" or viewer.xlimitscale != 1.0
     velocity = xdata * (C_cm_per_s if axisisbeta else km_to_cm)
-    cells = list(viewer.modeldata.cellvelocities)
-    velocities = np.array(list(viewer.modeldata.cellvelocities.values()))
+    velocities = np.array([viewer.modeldata.cellvelocities[cell] for cell in cells])
     return cells[int(np.argmin(np.abs(velocities - velocity)))]
 
 

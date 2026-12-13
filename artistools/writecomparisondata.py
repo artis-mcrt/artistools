@@ -85,14 +85,10 @@ def write_spectra(modelpath: str | Path, selected_timesteps: Sequence[int], outf
     times = [float(colname) for colname in dfspec.columns[1:]]
     # sn3d writes a column for each timestep that it finished. The estimators of a stopped run can hold one more
     if missing := sorted(ts for ts in selected_timesteps if ts >= len(times)):
+        missingtext = f"spec.out holds no spectrum for the timesteps {', '.join(map(str, missing))}"
         if len(missing) == len(selected_timesteps):
-            exit_with_error(
-                f"{modelpath}: spec.out holds no spectrum for the timesteps {', '.join(map(str, missing))}",
-                "Give --selected-timesteps that spec.out holds",
-            )
-        print_warning(
-            f"spec.out holds no spectrum for timesteps {missing}, thus artistools leaves them out of {outfilepath.name}"
-        )
+            exit_with_error(f"{modelpath}: {missingtext}", "Give --selected-timesteps that spec.out holds")
+        print_warning(f"{missingtext}, thus artistools leaves them out of {outfilepath.name}")
         selected_timesteps = [ts for ts in selected_timesteps if ts < len(times)]
     freqs = dfspec["nu"].to_numpy()
     lambdas = c_ang_per_s / freqs
@@ -364,6 +360,11 @@ def write_comparison_files(
 ) -> list[Path]:
     """Write the code comparison files of one model, and return the path of each file that the export wrote."""
     writtenpaths = []
+    # write_spectra stops for timesteps with no spectrum, thus it runs before a different function writes a file
+    spectrapath = Path(outputfolder, f"spectra_{model_id}_artisnebular.txt")
+    write_spectra(modelpath, selected_timesteps, spectrapath)
+    writtenpaths.append(spectrapath)
+
     lbolpath = Path(outputfolder, f"lbol_edep_{model_id}_artisnebular.txt")
     try:
         write_lbol_edep(modelpath, selected_timesteps, lbolpath)
@@ -371,10 +372,6 @@ def write_comparison_files(
         print("Can't write deposition because files are missing")
     else:
         writtenpaths.append(lbolpath)
-
-    spectrapath = Path(outputfolder, f"spectra_{model_id}_artisnebular.txt")
-    write_spectra(modelpath, selected_timesteps, spectrapath)
-    writtenpaths.append(spectrapath)
 
     edeppath = Path(outputfolder, f"edep_{model_id}_artisnebular.txt")
     if write_edep(modelpath, selected_timesteps, dfestimators, edeppath):

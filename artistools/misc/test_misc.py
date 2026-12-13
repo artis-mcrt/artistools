@@ -352,6 +352,34 @@ def test_a_stale_estimator_cache_does_not_hide_new_timesteps(tmp_path: Path) -> 
     assert get_runfolder_timesteps(current_folder) == (0,)
 
 
+def test_each_batch_cache_gives_the_timesteps_of_a_job_folder(tmp_path: Path) -> None:
+    """The first batch cache can be of empty cells, or it can hold fewer timesteps than the next one.
+
+    The function read the first batch cache alone. Thus it stopped with the error of an absent column, or the folder
+    did not show its last timesteps. A copy of the user with the suffix .bak is not a cache.
+    """
+    from artistools.estimators import CACHEVERSION
+    from artistools.misc.modelinfo import get_runfolder_timesteps
+    from artistools.misc.modelinfo import get_runfolders
+
+    for batchindex, dfcache in enumerate((
+        pl.DataFrame(),
+        pl.DataFrame({"timestep": [0]}),
+        pl.DataFrame({"timestep": [0, 1]}),
+    )):
+        at.misc.write_parquet_atomic(
+            dfcache,
+            tmp_path / f"estimbatch{batchindex:02d}_{batchindex:04d}_{batchindex:04d}.out.parquet",
+            metadata={"cacheversion": str(CACHEVERSION), "textsource_mtime": "1000.0"},
+        )
+    (tmp_path / "estimbatch00_0000_0000.out.parquet.bak").write_bytes(b"damaged")
+
+    assert get_runfolder_timesteps(tmp_path) == (0, 1)
+    # a numpy array has no truth value
+    assert get_runfolders(tmp_path, timesteps=np.array([1, 2])) == [tmp_path]
+    assert get_runfolders(tmp_path, timesteps=np.array([2])) == []
+
+
 def test_add_cli_arg_helpers() -> None:
     """The shared argument helpers must define the standard flags and types."""
     parser = argparse.ArgumentParser()
@@ -1726,7 +1754,7 @@ def test_server_protocol_changes_with_the_readers(package_modules: list[Path]) -
     digest = hashlib.sha256("\n".join(hashedlines).encode()).hexdigest()[:16]
 
     # each release keeps its server protocol, thus give each new digest a new number
-    assert (remote.SERVER_PROTOCOL, digest) == (39, "5bf8bf25d87c834c"), (
+    assert (remote.SERVER_PROTOCOL, digest) == (39, "e0492847d28c07f7"), (
         f"The readers on the server have the digest {digest}. Increase SERVER_PROTOCOL in remote.py. Then write the"
         " new number and the digest in this test"
     )
@@ -2779,7 +2807,7 @@ def test_read_rank_outputfiles_of_a_timestep_list_equals_the_filter_of_a_full_re
 @pytest.mark.parametrize("timestep", [1, [1]])
 def test_read_nltepops_of_one_timestep_keeps_the_cells_of_a_restart(tmp_path: Path, timestep: int | list[int]) -> None:
     """A read of one timestep must read each job folder, because a later job folder can hold more cells."""
-    # the restart stopped after its repeated timestep, thus its folder owns no timestep
+    # the restart stopped after its repeated timestep, thus its folder holds no new timestep
     write_rank_output_model(tmp_path, {"job0": [(1, 0, 2.0)], "job1": [(1, 0, 9.0), (1, 4, 8.0)]})
 
     dfpops = at.nltepops.read_nltepops(tmp_path, timestep=timestep).sort("modelgridindex")
@@ -4126,7 +4154,7 @@ def test_read_rank_outputfiles_names_a_timestep_that_no_run_folder_holds(tmp_pat
 
     write_rank_output_model(tmp_path, {".": [(0, 0, 1.0), (1, 0, 2.0)]})
 
-    with pytest.raises(ValueError, match=r"holds timestep 5\. .* give timesteps 0 to 1"):
+    with pytest.raises(ValueError, match=r"holds timestep 5\. .* give the complete timesteps 0 to 1"):
         read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out", timestep=5)
 
 

@@ -188,6 +188,7 @@ def read_reference_estimators(modelpath: str | Path) -> dict[tuple[int, int], t.
                         )
                         raise ValueError(msg)
                     assert len(iontuples) == nstages
+                    rowholdsfraction = False
                     for (atomic_number, ion_stage), strionfrac in zip(iontuples, strionfracs, strict=True):
                         elsym = get_elsymbol(atomic_number)
                         ionstr = get_ionstring(atomic_number, ion_stage, sep="_", style="spectral")
@@ -196,6 +197,7 @@ def read_reference_estimators(modelpath: str | Path) -> dict[tuple[int, int], t.
                         except ValueError:
                             estimators[tsmgi][f"nnion_{ionstr}"] = math.nan
                         else:
+                            rowholdsfraction |= math.isfinite(ionfrac)
                             # the format gives n_ion / n_element and no element density. nntot takes its place, thus
                             # only a ratio of two populations of one element is a physical value
                             ionpop = ionfrac * estimators[tsmgi]["nntot"]
@@ -203,6 +205,11 @@ def read_reference_estimators(modelpath: str | Path) -> dict[tuple[int, int], t.
                                 estimators[tsmgi][f"nnion_{ionstr}"] = ionpop
                                 estimators[tsmgi].setdefault(f"nnelement_{elsym}", 0.0)
                                 estimators[tsmgi][f"nnelement_{elsym}"] += ionpop
+
+                    if not rowholdsfraction:
+                        # a plot of an ion can need the column of its element, e.g. for a ratio of the two
+                        for atomic_number, _ in iontuples:
+                            estimators[tsmgi][f"nnelement_{get_elsymbol(atomic_number)}"] = math.nan
 
                     assert np.isclose(float(row[0]), estimators[tsmgi]["vel_mid"], rtol=0.01)
                     assert estimators[tsmgi]["vel_mid"]

@@ -56,10 +56,19 @@ CLASSIC_RATE_NAMES = (
 def get_classic_row_layouts(nions: int) -> dict[int, tuple[bool, bool]]:
     """Return whether a row of the classic code holds the rates and the energy deposition, for each count of numbers.
 
-    nions is the count of ions of all the elements. A row starts with the cell index, TR, Te, W, TJ, and grey_depth,
-    then one population for each ion. A build without FORCE_LTE then writes corrphotoionrenorm and gammaestimator for
-    each ion, and the eight rates. The last number is energy_deposition, which the code wrote from 2012-08-01. The
-    source is update_grid.c of the classic branch of ARTIS, and of commit e730e7cf for the earlier format.
+    nions is the count of ions of all the elements. A row starts with these six numbers:
+
+    - the cell index;
+    - TR;
+    - Te;
+    - W;
+    - TJ;
+    - grey_depth.
+
+    The row then has one population for each ion. A build without FORCE_LTE then writes corrphotoionrenorm and
+    gammaestimator for each ion, and the eight rates. The last number is energy_deposition, which the code wrote from
+    2012-08-01. The source is update_grid.c of the classic branch of ARTIS, and of commit e730e7cf for the earlier
+    format.
     """
     return {
         15 + 3 * nions: (True, True),
@@ -171,8 +180,8 @@ def read_classic_estimators_cached(modelpath: Path) -> dict[tuple[int, int], t.A
     atomic_composition = get_ionstages_from_outputfile(modelpath)
     modelgridindex_of_classic_index = get_modelgridindex_of_classic_index(modelpath)
     rowlayouts = get_classic_row_layouts(sum(len(ion_stages) for ion_stages in atomic_composition.values()))
-    # the first row with a known count of numbers sets the count of each row of the model. The reader refuses a restart
-    # with a different format, e.g. of a build with FORCE_LTE, because the scan gives zero to a rate that a row lacks
+    # the first row with a known count of numbers sets the count of each row of the model. The scan gives zero to a rate
+    # that a row lacks. Thus the reader refuses a restart with a different format, e.g. of a build with FORCE_LTE
     rowlength: int | None = None
 
     def get_rowlength_text() -> str:
@@ -184,6 +193,8 @@ def read_classic_estimators_cached(modelpath: Path) -> dict[tuple[int, int], t.A
     # later one takes the place of the earlier. folderofkey names the folder that wrote each key, so
     # that this reports the loss rather than passing wrong data to a plot
     folderofkey: dict[tuple[int, int], Path] = {}
+    lasttimestep_of_folder: dict[Path, int] = {}
+    folderorder = {folder: index for index, folder in enumerate(get_run_subfolders(modelpath))}
     # the first timestep where the rows of the later job replace the rows of the earlier job, for each pair of folders
     firstreplacedtimestep: dict[tuple[Path, Path], int] = {}
     # a restarted job writes its first timestep again, as sn3d does, and the check of a repeated key below decides
@@ -196,22 +207,23 @@ def read_classic_estimators_cached(modelpath: Path) -> dict[tuple[int, int], t.A
             timestep = 0
         with zopen(estfilepath) as estfile:
             previousclassicindex = -1
-            # the line number and the count of numbers of a row with a different count or with no line break. sn3d
-            # writes each row at once, and it ends each row with a line break. Thus a stopped job can cut only the last
-            # row of a file. A cut in the last number keeps the count of numbers
-            cutrow: tuple[int, int] | None = None
+            # a stopped job can cut only the last row of a file, because sn3d writes each row at once. A cut in the last
+            # number keeps the count of numbers, thus the line break shows a complete row
+            skippedlinenumber: int | None = None
+            skippedrowlength = 0
+            hasbreak = True
             for linenumber, line in enumerate(estfile, start=1):
                 row = line.split()
                 # a restart, or the concatenation of two rank files, can leave a blank line
                 if not row:
                     continue
 
-                if cutrow is not None:
+                if skippedlinenumber is not None:
                     msg = (
-                        f"{estfilepath}: the row at line {cutrow[0]} has {cutrow[1]} numbers, and another row comes"
-                        " after it."
-                        f" A row of this model has {get_rowlength_text()} numbers. Thus the format of the file is"
-                        " unknown, or a job folder comes from a different build of ARTIS, e.g. with FORCE_LTE"
+                        f"{estfilepath}: the row at line {skippedlinenumber} has {skippedrowlength} numbers, and"
+                        f" another row comes after it. A row of this model has {get_rowlength_text()} numbers. Thus the"
+                        " format of the file is unknown, or a job folder comes from a different build of ARTIS, e.g."
+                        " with FORCE_LTE"
                     )
                     raise ValueError(msg)
 
@@ -232,13 +244,17 @@ def read_classic_estimators_cached(modelpath: Path) -> dict[tuple[int, int], t.A
                 if rowlength is None and len(row) in rowlayouts and hasbreak:
                     rowlength = len(row)
                 if rowlength is None or len(row) != rowlength or not hasbreak:
-                    cutrow = (linenumber, len(row))
+                    skippedlinenumber, skippedrowlength = linenumber, len(row)
                     continue
 
                 classicindex = int(row[0])
                 if classicindex <= previousclassicindex:
                     timestep += 1
                 previousclassicindex = classicindex
+                # the timesteps of a file ascend, but a rank can stop one timestep before a different rank
+                lasttimestep_of_folder[estfilepath.parent] = max(
+                    timestep, lasttimestep_of_folder.get(estfilepath.parent, timestep)
+                )
                 if modelgridindex_of_classic_index is None:
                     modelgridindex = classicindex
                 elif classicindex < len(modelgridindex_of_classic_index):
@@ -265,7 +281,7 @@ def read_classic_estimators_cached(modelpath: Path) -> dict[tuple[int, int], t.A
                         )
                         raise ValueError(msg)
                     laterfirst = max(previousfirst, thisfirst)
-                    if previousfirst == thisfirst or timestep < laterfirst:
+                    if timestep < laterfirst:
                         msg = (
                             f"{estfilepath.parent} and {previousfolder} both give timestep {timestep} of cell "
                             f"{modelgridindex}. A restarted job repeats only its first timestep and the later "
@@ -274,18 +290,23 @@ def read_classic_estimators_cached(modelpath: Path) -> dict[tuple[int, int], t.A
                         )
                         raise ValueError(msg)
                     # sn3d moves the restart point when the update of the grid ends, thus a job that stopped during
-                    # that update leaves rows of a later timestep too. The later job continues from its own packets,
-                    # thus its rows of the later timesteps stay. The earlier job keeps its row of the first timestep
-                    if timestep > laterfirst:
+                    # that update leaves rows of one more timestep. The later job writes these rows again. It also
+                    # repeats the first timestep, and the earlier job keeps that row if its own first timestep is lower
+                    thisjobislater = (thisfirst, folderorder[estfilepath.parent]) > (
+                        previousfirst,
+                        folderorder[previousfolder],
+                    )
+                    laterrowstays = timestep > laterfirst or previousfirst == thisfirst
+                    if laterrowstays:
                         folderpair = (
                             (previousfolder, estfilepath.parent)
-                            if thisfirst == laterfirst
+                            if thisjobislater
                             else (estfilepath.parent, previousfolder)
                         )
                         firstreplacedtimestep[folderpair] = min(
                             timestep, firstreplacedtimestep.get(folderpair, timestep)
                         )
-                    if (thisfirst == laterfirst) == (timestep == laterfirst):
+                    if thisjobislater != laterrowstays:
                         continue
 
                 folderofkey[timestep, modelgridindex] = estfilepath.parent
@@ -312,17 +333,37 @@ def read_classic_estimators_cached(modelpath: Path) -> dict[tuple[int, int], t.A
                 if hasdeposition:
                     estimcell["energy_deposition"] = float(row[-1])
 
-            if cutrow is not None:
+            if skippedlinenumber is not None:
+                rowiscut = not hasbreak or (rowlength is not None and skippedrowlength < rowlength)
+                reason = (
+                    "The job stopped during the write of this row" if rowiscut else "The format of the row is unknown"
+                )
                 print_warning(
-                    f"{estfilepath}: the last row (line {cutrow[0]}) is incomplete. It has {cutrow[1]} numbers, and a"
-                    f" row of this model has {get_rowlength_text()} numbers and a line break. The job stopped during"
-                    " the write of this row, thus the reader skips it."
+                    f"{estfilepath}: the last row (line {skippedlinenumber}) has {skippedrowlength} numbers. A complete"
+                    f" row of this model has {get_rowlength_text()} numbers and a line break. {reason}, thus the reader"
+                    " skips it."
                 )
 
+    if not estimators:
+        msg = (
+            f"{modelpath}: no estimator file holds a complete row of a known format. A row of this model has"
+            f" {get_rowlength_text()} numbers"
+        )
+        raise ValueError(msg)
+
     for (earlierfolder, laterfolder), timestep in firstreplacedtimestep.items():
+        laterfirst = first_timesteps_in_dir[str(laterfolder)]
+        earlierlast = lasttimestep_of_folder[earlierfolder]
+        if earlierlast > laterfirst + 1:
+            msg = (
+                f"{earlierfolder} holds rows up to timestep {earlierlast}, but {laterfolder} starts at timestep"
+                f" {laterfirst}. A stopped job of the classic code holds at most one timestep after the restart point."
+                " Thus the later job does not continue the earlier job, and one model must not join their rows"
+            )
+            raise ValueError(msg)
         print(
-            f"{laterfolder} continues the job of {earlierfolder}. Both hold rows from timestep {timestep}, thus the"
-            f" reader takes the rows of {laterfolder.name} from that timestep"
+            f"{laterfolder} starts at timestep {laterfirst}, and {earlierfolder} holds rows up to timestep"
+            f" {earlierlast}. The reader takes the rows of {laterfolder.name} from timestep {timestep}"
         )
 
     return estimators

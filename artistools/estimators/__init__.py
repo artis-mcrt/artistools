@@ -6,13 +6,15 @@ __all__ = ("plot", "read_estimators", "scan_estimators")
 # the plot modules below import such modules, thus a name must exist before a cycle comes back here
 from artistools.estimators.core import add_derived_estimator_columns as add_derived_estimator_columns
 from artistools.estimators.core import CACHEVERSION as CACHEVERSION
-from artistools.estimators.core import estimbatch_parquet_is_current as estimbatch_parquet_is_current
 from artistools.estimators.core import get_allranks_timesteps as get_allranks_timesteps
 from artistools.estimators.core import get_averageexcitation as get_averageexcitation
+from artistools.estimators.core import get_batch_caches as get_batch_caches
 from artistools.estimators.core import get_cells_of_slice as get_cells_of_slice
+from artistools.estimators.core import get_current_batch_caches as get_current_batch_caches
 from artistools.estimators.core import get_deposition_channels as get_deposition_channels
 from artistools.estimators.core import get_estimator_cache_only_copy_state as get_estimator_cache_only_copy_state
 from artistools.estimators.core import get_estimator_timesteps as get_estimator_timesteps
+from artistools.estimators.core import get_parquet_timesteps as get_parquet_timesteps
 from artistools.estimators.core import get_temperature_limits as get_temperature_limits
 from artistools.estimators.core import get_units as get_units
 from artistools.estimators.core import RankFileStat as RankFileStat

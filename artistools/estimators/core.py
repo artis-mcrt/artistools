@@ -8,6 +8,7 @@ import contextlib
 import dataclasses as dc
 import datetime as dt
 import math
+import re
 import stat
 import string
 import textwrap
@@ -53,7 +54,6 @@ from artistools.misc import clear_at_reload
 from artistools.misc import contiguous_runs
 from artistools.misc import exit_with_error
 from artistools.misc import firstexisting_or_none
-from artistools.misc import folder_is_artis_model
 from artistools.misc import get_artis_option
 from artistools.misc import get_file_identity
 from artistools.misc import get_file_state
@@ -527,9 +527,8 @@ def get_estimator_cache_only_copy_state(
     metadata.
 
     get_estimator_textsource gives the text that the reader takes. A file of all ranks that is older than a file of a
-    rank is not that text. An absent file of a rank then counts. The reader also keeps the cache of all the estimators
-    when the text is older than the text of the cache. Older text cannot hold newer data. The reader keeps all the batch
-    caches of a folder when the file of all ranks is older than the text of one of them.
+    rank is not that text. An absent file of a rank then counts. The reader also keeps a cache when the text is older
+    than the text of the cache. Older text cannot hold newer data.
 
     rankfilestats keeps the stat results of the rank files of each job folder. A job folder of an earlier artistools
     version can hold one batch cache for each 100 ranks. One scan of the folder then serves all of them.
@@ -562,17 +561,13 @@ def get_estimator_cache_only_copy_state(
     if textfile is None and not complete:
         return [rank for rank in mpiranks if rank not in rankfile_stats], False
     if not allranks:
-        return [], textfile is not None and bool(
-            get_batch_caches_newer_than_allranks(runfolder, textfile, textsource_mtime)
-        )
+        return [], bool(get_newer_batch_caches(runfolder, [parquetfilepath], textfile, rankfile_stats))
     return [], text_is_older_than_cache(pqmetadata, textfile, textsource_mtime)
 
 
 def folder_has_estimator_cache(folderpath: Path | str) -> bool:
     """Return True when a job folder holds a readable cache of all the estimators, or a batch cache."""
-    return parquet_is_readable(get_allranks_parquetpath(folderpath)) or any(
-        Path(folderpath).glob("estimbatch*.out.parquet*")
-    )
+    return parquet_is_readable(get_allranks_parquetpath(folderpath)) or bool(get_batch_caches(folderpath))
 
 
 # The name of a column of a quantity of one ion, element, or isotope, e.g. gamma_R_Fe_II, nnelement_Fe, or nniso_Ni56.
@@ -636,18 +631,46 @@ def rankbatch_parquet_is_current(
     return rankbatch_cache_cannot_be_rebuilt(parquetfilepath, textsource_complete=textsource_complete)
 
 
-def estimbatch_parquet_is_current(parquetfilepath: Path, folderpath: Path | str) -> bool:
-    """Return True when a batch cache is current for the estimator text files of its own ranks.
+# the suffix .tmp is the name of a cache of an artistools version before 2026-10. A copy of the user has a different
+# suffix, e.g. .bak
+BATCH_CACHE_NAME_PATTERN = re.compile(r"estimbatch\d+_(\d+)_(\d+)\.out\.parquet(?:\.tmp)?")
 
-    The name of the cache gives the range of the MPI ranks, e.g. estimbatch00_0000_0099, thus a
-    caller such as get_runfolder_timesteps() needs no rank list.
-    """
-    nameparts = parquetfilepath.name.split("_")
-    rankmin, rankmax = int(nameparts[1]), int(nameparts[2].split(".")[0])
-    textsource_mtime, textsource_complete = get_batch_textsource_state(
-        get_textsource_mtimes(folderpath), rankmin, rankmax
+
+def get_batch_caches(folderpath: Path | str) -> list[Path]:
+    """Return the path of each batch cache of a job folder."""
+    return sorted(
+        path
+        for path in Path(folderpath).glob("estimbatch*.out.parquet*")
+        if BATCH_CACHE_NAME_PATTERN.fullmatch(path.name)
     )
-    return rankbatch_parquet_is_current(parquetfilepath, textsource_mtime, textsource_complete=textsource_complete)
+
+
+def get_batch_cache_textsource_state(
+    batchcache: Path, textsource_mtimes: Mapping[int, float]
+) -> tuple[float | None, bool]:
+    """Return the newest time of the files of the ranks of a batch cache, and whether the folder holds them all.
+
+    The name of the cache gives the range of its ranks, e.g. estimbatch00_0000_0099, thus no caller needs a rank list.
+    """
+    match = BATCH_CACHE_NAME_PATTERN.fullmatch(batchcache.name)
+    assert match is not None
+    return get_batch_textsource_state(textsource_mtimes, int(match[1]), int(match[2]))
+
+
+def get_current_batch_caches(folderpath: Path | str) -> list[Path]:
+    """Return each batch cache of a job folder whose data the reader takes in place of the files of its ranks."""
+    batchcaches = get_batch_caches(folderpath)
+    if not batchcaches:
+        return []
+    textsource_mtimes = get_textsource_mtimes(folderpath)
+    currentcaches = []
+    for batchcache in batchcaches:
+        mtime, complete = get_batch_cache_textsource_state(batchcache, textsource_mtimes)
+        if text_is_older_than_cache(
+            read_parquet_metadata_or_none(batchcache), None, mtime
+        ) or rankbatch_parquet_is_current(batchcache, mtime, textsource_complete=complete):
+            currentcaches.append(batchcache)
+    return currentcaches
 
 
 def get_textsource_name(textfile: Path | None) -> str:
@@ -697,68 +720,90 @@ def allranks_textsource_change(
     return None
 
 
+# zstd and the ustar format of tar cut the fraction of the second of the time of a file, e.g. of the file of all ranks
+CUT_MTIME_TOLERANCE_S = 1.0
+
+
 def text_is_older_than_cache(
     pqmetadata: Mapping[str, str] | None, textfile: Path | None, textsource_mtime: float | None
 ) -> bool:
-    """Return True when the estimator text is older than the text of the cache of all the estimators.
+    """Return True when the estimator text is older than the text of a cache of the estimators.
 
     Older text cannot hold newer data. For example, the script of ARTIS combined the files of the ranks while the job
     still ran, and the user later removed the files of the ranks. A conversion of the older text would then replace
     the cache with fewer timesteps, thus the cache stays. A cache of a different format version cannot stay, because
-    the reader cannot read it. The conversion of the older text then replaces it.
+    the reader cannot read it. The conversion of the older text then replaces it. A cache with no format version comes
+    from an earlier artistools version, and the reader can read it.
 
-    The tolerance applies only to a cache of the same form of the text, because a file system can move the time of a
-    file. The two forms are different files. A short timestep takes a few seconds, thus the files of the ranks can hold
-    one more timestep than a file of all ranks that is a few seconds older.
+    The tolerance of MTIME_TOLERANCE_S applies only to a cache of the same form of the text, because a file system can
+    move the time of a file. The two forms are different files. A short timestep takes a few seconds. Thus the files of
+    the ranks can hold one more timestep than a file of all ranks that is a few seconds older.
 
-    pqmetadata holds the metadata of the cache, or None for a cache that is absent or damaged. textfile is the file of
-    all ranks, or None for the files of the ranks.
+    pqmetadata holds the metadata of the cache, or None for a cache that is absent or damaged. The text of a batch
+    cache is always the files of the ranks. textfile is the file of all ranks, or None for the files of the ranks.
     """
-    if textsource_mtime is None or pqmetadata is None or pqmetadata.get("cacheversion") != str(CACHEVERSION):
+    if textsource_mtime is None or pqmetadata is None:
         return False
-    stampedmtime = pqmetadata.get("textsource_mtime")
-    tolerance_s = MTIME_TOLERANCE_S if pqmetadata.get("textsource") == get_textsource_name(textfile) else 0.0
+    if pqmetadata.get("cacheversion", str(CACHEVERSION)) != str(CACHEVERSION):
+        return False
+    stampedmtime = get_stamped_mtime(pqmetadata)
+    issameform = pqmetadata.get("textsource", get_textsource_name(None)) == get_textsource_name(textfile)
+    tolerance_s = MTIME_TOLERANCE_S if issameform else CUT_MTIME_TOLERANCE_S
+    return stampedmtime is not None and textsource_mtime < stampedmtime - tolerance_s
+
+
+def get_stamped_mtime(pqmetadata: Mapping[str, str] | None) -> float | None:
+    """Return the time of the text of a cache from its metadata, or None for a cache with no such time."""
     try:
-        return stampedmtime is not None and textsource_mtime < float(stampedmtime) - tolerance_s
-    except ValueError:
-        return False
+        return None if pqmetadata is None else float(pqmetadata["textsource_mtime"])
+    except (KeyError, ValueError):
+        return None
 
 
-def get_batch_caches_newer_than_allranks(
-    folderpath: Path | str, textfile: Path, textfile_mtime: float | None
+def get_newer_batch_caches(
+    folderpath: Path | str,
+    batchcaches: Sequence[Path],
+    textfile: Path | None,
+    rankfile_stats: Mapping[int, RankFileStat],
 ) -> list[Path]:
-    """Return each cache of a batch with newer text than the estimator file of all ranks and the cache of all ranks.
+    """Return each of the batch caches that holds newer text than the folder and the cache of all the estimators.
 
-    An earlier artistools version made the caches of the batches from the files of the ranks. A user can later remove
-    these files and keep an older file of all ranks. An example is a file that the script of ARTIS combined while the
-    job still ran. That file holds fewer timesteps, thus the caches of the batches stay in use. textfile is the file of
-    all ranks, and textfile_mtime is its time.
+    An earlier artistools version made the batch caches from the files of the ranks. A user can later remove these
+    files and keep an older file of all ranks. An example is a file that the script of ARTIS combined while the job
+    still ran. That file holds fewer timesteps, thus such a batch cache is the only copy of its data. textfile is the
+    file of all ranks that is the text source, or None for the files of the ranks.
     """
-    batchcaches = sorted(Path(folderpath).glob("estimbatch*.out.parquet*"))
     if not batchcaches:
         return []
-    allranks_mtime = textfile_mtime
-    allranksmetadata = read_parquet_metadata_or_none(get_allranks_parquetpath(folderpath))
-    if allranksmetadata is not None and text_is_older_than_cache(allranksmetadata, textfile, textfile_mtime):
-        allranks_mtime = float(allranksmetadata["textsource_mtime"])
-    return [
-        batchcache
-        for batchcache in batchcaches
-        if text_is_older_than_cache(read_parquet_metadata_or_none(batchcache), textfile, allranks_mtime)
-    ]
+    allranks_stamp = get_stamped_mtime(read_parquet_metadata_or_none(get_allranks_parquetpath(folderpath)))
+    allranks_mtime = None if textfile is None else textfile.stat().st_mtime
+    rankfile_mtimes = {rank: filestat.mtime for rank, filestat in rankfile_stats.items()}
+    newercaches = []
+    for batchcache in batchcaches:
+        text_mtime = allranks_mtime
+        if textfile is None:
+            rankfiles_mtime, complete = get_batch_cache_textsource_state(batchcache, rankfile_mtimes)
+            text_mtime = rankfiles_mtime if complete else None
+        othermtimes = [mtime for mtime in (text_mtime, allranks_stamp) if mtime is not None]
+        pqmetadata = read_parquet_metadata_or_none(batchcache)
+        if othermtimes and text_is_older_than_cache(pqmetadata, textfile, max(othermtimes)):
+            newercaches.append(batchcache)
+    return newercaches
 
 
-def get_usable_batch_caches(folderpath: Path | str, mpiranklist: Sequence[int]) -> list[Path]:
-    """Return the cache of each batch of the ranks, or an empty list if a batch has no usable cache.
+def is_complete_set_of_batch_caches(
+    folderpath: Path | str, newercaches: Sequence[Path], mpiranklist: Sequence[int]
+) -> bool:
+    """Return True if the reader takes the newer batch caches as the only source of a job folder.
 
-    The batch caches can hold newer text than the file of all ranks. The reader then takes them only when no batch lacks
-    a usable cache, also when it reads a few cells. Otherwise the selection of the cells changes the source of the data.
+    newercaches comes from get_newer_batch_caches. The folder must hold one newer cache for each batch of the ranks,
+    and no other batch cache. An older cache can hold fewer timesteps than the text. A cache of other ranks comes from
+    an earlier run with a different count of ranks. The check is the same for a scan of a few cells. Otherwise the
+    selection of the cells changes the source of the data.
     """
-    batchcaches = [
-        get_rankbatch_parquetpath(folderpath, mpiranks, batchindex)
-        for batchindex, mpiranks in enumerate(batched(mpiranklist, 100, strict=False))
-    ]
-    return batchcaches if all(estimbatch_parquet_is_current(cache, folderpath) for cache in batchcaches) else []
+    batches = enumerate(batched(mpiranklist, 100, strict=False))
+    expectedcaches = [get_rankbatch_parquetpath(folderpath, mpiranks, batchindex) for batchindex, mpiranks in batches]
+    return bool(newercaches) and set(newercaches) == set(expectedcaches) == set(get_batch_caches(folderpath))
 
 
 def get_parquet_timesteps(parquetfilepath: Path) -> tuple[int, ...]:
@@ -789,28 +834,44 @@ def allranks_parquet_is_current(folderpath: Path | str) -> bool:
     return rankbatch_parquet_is_current(parquetfilepath, textsource_mtime, textsource_complete=textsource_complete)
 
 
-def get_allranks_timesteps(folderpath: Path | str) -> tuple[int, ...] | None:
+def get_allranks_timesteps(folderpath: Path, modelfolder: Path) -> tuple[int, ...] | None:
     """Return the timesteps of the cache of all the estimators, or of the estimator file of all ranks.
 
-    The caches of the batches can hold newer text than both. Their timesteps then win, if get_usable_batch_caches()
+    The batch caches can hold newer text than both. Their timesteps then win, if is_complete_set_of_batch_caches()
     gives them to the reader. The function reads a current cache before the text. A stale cache can hold fewer timesteps
     than the text, e.g. while ARTIS still runs, thus the function then reads the file of all ranks. None says that the
-    folder has neither, thus the caller reads the caches of the batches or the files of the ranks. The tuple keeps the
-    repeated timestep of a restart.
+    folder has neither, thus the caller reads the batch caches or the files of the ranks. The tuple keeps the repeated
+    timestep of a restart. modelfolder gives the ranks. The folder of folderpath can be a link to a different disk, thus
+    its parent is not always the model folder.
     """
-    textfile = None
-    # the files of the ranks need one stat each, thus a folder with no file of all ranks skips this check
-    if get_allranks_textfile(folderpath) is not None:
-        textfile, textsource_mtime, _ = get_estimator_textsource(folderpath, (), get_rankfile_stats(folderpath))
-        if textfile is not None and get_batch_caches_newer_than_allranks(folderpath, textfile, textsource_mtime):
-            modelfolder = folderpath if folder_is_artis_model(folderpath) else Path(folderpath).parent
-            mpiranklist = get_mpiranklist(modelfolder, only_ranks_withgridcells=True)
-            if batchcaches := get_usable_batch_caches(folderpath, mpiranklist):
-                return tuple(sorted({ts for batchcache in batchcaches for ts in get_parquet_timesteps(batchcache)}))
+    hastextfile = get_allranks_textfile(folderpath) is not None
+    batchcaches = get_batch_caches(folderpath)
+    if batchcaches and (hastextfile or get_allranks_parquetpath(folderpath).is_file()):
+        rankfile_stats = get_rankfile_stats(folderpath)
+        textfile = get_folder_textfile(folderpath, modelfolder, rankfile_stats)
+        newercaches = get_newer_batch_caches(folderpath, batchcaches, textfile, rankfile_stats)
+        if newercaches and is_complete_set_of_batch_caches(
+            folderpath, newercaches, get_mpiranklist(modelfolder, only_ranks_withgridcells=True)
+        ):
+            return tuple(sorted({ts for batchcache in newercaches for ts in get_parquet_timesteps(batchcache)}))
 
     if allranks_parquet_is_current(folderpath):
         return get_parquet_timesteps(get_allranks_parquetpath(folderpath))
+    textfile = get_folder_textfile(folderpath, modelfolder, get_rankfile_stats(folderpath)) if hastextfile else None
     return None if textfile is None else tuple(estimtimesteps(textfile))
+
+
+def get_folder_textfile(folderpath: Path, modelfolder: Path, rankfile_stats: Mapping[int, RankFileStat]) -> Path | None:
+    """Return the estimator file of all ranks if it is the text source of a job folder, else None.
+
+    Only a newer file of a rank makes the ranks of the model necessary. Thus the timesteps of most folders need no
+    input.txt and no model.txt.
+    """
+    textfile, _, _ = get_estimator_textsource(folderpath, (), rankfile_stats)
+    if textfile is None and get_allranks_textfile(folderpath) is not None:
+        mpiranklist = get_mpiranklist(modelfolder, only_ranks_withgridcells=True)
+        textfile, _, _ = get_estimator_textsource(folderpath, mpiranklist, rankfile_stats)
+    return textfile
 
 
 # The minimum size of one text batch. 1 GiB of the text of a 3D kilonova model gives a table of about 0.35 GB. On a
@@ -836,7 +897,7 @@ class ParquetPart(t.NamedTuple):
     """
 
     path: Path
-    rowcount: int
+    cellcount: int
     firstcell: int
     lastcell: int
     cellsinorder: bool
@@ -854,7 +915,7 @@ def write_parquet_part(dftimestep: pl.DataFrame, partpath: Path) -> ParquetPart:
     cells = dftimestep["modelgridindex"]
     return ParquetPart(
         path=partpath,
-        rowcount=dftimestep.height,
+        cellcount=cells.n_unique(),
         firstcell=int(cells[0]),
         lastcell=int(cells[-1]),
         cellsinorder=cells.is_sorted(),
@@ -942,6 +1003,27 @@ def convert_text_to_parts(state: "EstimatorBatchState", partsfolder: Path) -> Ti
         # row adds nothing to a scan
         print_warning(f"{state.runfolder}: the estimator text holds no complete cell, thus the cache holds no row")
     return timestepparts
+
+
+def get_timestep_cellcount(parts: Sequence[ParquetPart]) -> int:
+    """Return the count of the cells of a timestep.
+
+    A text can hold a cell more than one time, e.g. a text that a user joined from two jobs. Thus the count of the
+    rows can be larger. The parts hold different cells if their ranges of cells are apart. Otherwise the function
+    reads the cells of the parts.
+    """
+    if all(part.cellsinorder for part in parts) and all(
+        earlier.lastcell < later.firstcell for earlier, later in pairwise(sorted(parts, key=get_firstcell))
+    ):
+        return sum(part.cellcount for part in parts)
+    if len(parts) == 1:
+        return parts[0].cellcount
+    return pl.concat([pl.read_parquet(part.path, columns=["modelgridindex"]) for part in parts]).n_unique()
+
+
+def get_firstcell(part: ParquetPart) -> int:
+    """Return the cell of the first row of a parquet part."""
+    return part.firstcell
 
 
 def sort_timestep_parts(timestepparts: TimestepParts, schema: pl.Schema) -> None:
@@ -1059,8 +1141,9 @@ def drop_incomplete_last_timesteps(
     """Remove the parts of the last timesteps that hold fewer cells than a complete timestep.
 
     Each timestep holds a row for each cell that holds matter. A job that stopped during the write of a timestep leaves
-    that timestep with the cells of some ranks only. The next job writes the timestep again after the restart, thus the
-    reader loses no data. A file of a rank that is shorter than the others leaves more than one such timestep.
+    that timestep with the cells of some ranks only. If a restart continues the job, the next job writes the timestep
+    again. A file of a rank that is shorter than the others leaves more than one such timestep. The cache then also
+    lacks the rows of the other ranks for these timesteps.
 
     nonempty_cellcounts gives the count of cells that hold matter for each rank. The sum is the same for each number of
     ranks, thus it also finds an incomplete timestep in a job of only one timestep. Without these counts, the other
@@ -1069,10 +1152,12 @@ def drop_incomplete_last_timesteps(
     """
     if not timestepparts:
         return
-    cellcounts = {timestep: sum(part.rowcount for part in parts) for timestep, parts in timestepparts.items()}
+    cellcounts = {timestep: get_timestep_cellcount(parts) for timestep, parts in timestepparts.items()}
     largest_cellcount = max(cellcounts.values())
+    largesttext = f"the largest timestep of the text holds {largest_cellcount} cells"
     if nonempty_cellcounts is not None:
         complete_cellcount = sum(nonempty_cellcounts.values())
+        sourcetext = f"modelgridrankassignments.out gives {complete_cellcount} cells for a complete timestep"
         if len(cellcounts) >= 2 and largest_cellcount < complete_cellcount:
             print_warning(
                 f"{runfolder}: modelgridrankassignments.out gives {complete_cellcount} cells that hold matter, but no"
@@ -1080,8 +1165,10 @@ def drop_incomplete_last_timesteps(
                 " the cells of a rank. Thus each timestep of the cache lacks these cells."
             )
             complete_cellcount = largest_cellcount
+            sourcetext = largesttext
     elif len(cellcounts) >= 2:
         complete_cellcount = largest_cellcount
+        sourcetext = largesttext
     else:
         return
     incompletetimesteps: list[int] = []
@@ -1092,11 +1179,11 @@ def drop_incomplete_last_timesteps(
     if not incompletetimesteps:
         return
 
-    counttexts = ", ".join(f"{timestep} ({cellcounts[timestep]})" for timestep in incompletetimesteps)
+    counttexts = ", ".join(f"{cellcounts[timestep]} in timestep {timestep}" for timestep in incompletetimesteps)
     print_warning(
-        f"{runfolder}: a complete timestep holds {complete_cellcount} cells, and the last timesteps hold fewer:"
-        f" {counttexts}. The job stopped during the write of the text, a file of a rank is short, or the job still"
-        " writes the text. Thus artistools drops these timesteps."
+        f"{runfolder}: {sourcetext}. The last timesteps hold fewer cells: {counttexts}. The job stopped during the"
+        " write of the text, a file of a rank is short, or the job still writes the text. Thus artistools drops these"
+        " timesteps."
     )
     for timestep in incompletetimesteps:
         del timestepparts[timestep]
@@ -1756,12 +1843,16 @@ def get_estimator_batch_states(
         # one metadata read of each cache gives its freshness to the conversion
         stalereason = rankbatch_parquet_staleness(cachepath, CACHEVERSION, mtime, textsource_complete=complete)
         pqmetadata = (
-            read_parquet_metadata_or_none(cachepath) if allranks and (complete or stalereason is not None) else None
+            read_parquet_metadata_or_none(cachepath) if (allranks and complete) or stalereason is not None else None
         )
         if stalereason is None and allranks and complete:
             stalereason = allranks_textsource_change(pqmetadata, textfile, rankfile_stats)
-        if stalereason is not None and allranks and text_is_older_than_cache(pqmetadata, textfile, mtime):
-            print_warning(f"{runfolder}: the estimator text is older than {cachepath.name}, thus artistools keeps it.")
+        if stalereason is not None and text_is_older_than_cache(pqmetadata, textfile, mtime):
+            # one message below names all the batch caches
+            if allranks:
+                print_warning(
+                    f"{runfolder}: the estimator text is older than {cachepath.name}, thus artistools keeps it."
+                )
             stalereason = None
         return EstimatorBatchState(
             runfolder=runfolder,
@@ -1780,8 +1871,7 @@ def get_estimator_batch_states(
             and not rankbatch_cache_cannot_be_rebuilt(cachepath, textsource_complete=complete),
         )
 
-    states: list[EstimatorBatchState] = []
-    for runfolder in runfolders:
+    def get_folder_states(runfolder: Path) -> list[EstimatorBatchState]:
         rankfile_stats = get_rankfile_stats(runfolder)
         textsource = get_estimator_textsource(runfolder, mpiranklist, rankfile_stats)
         # incomplete files of the ranks do not make the file of all ranks stale, see get_estimator_textsource()
@@ -1792,18 +1882,13 @@ def get_estimator_batch_states(
             )
 
         allranks_parquetpath = get_allranks_parquetpath(runfolder)
-        batchcaches = tuple(sorted(runfolder.glob("estimbatch*.out.parquet*")))
-        allranks_text_is_older = textsource[0] is not None and bool(
-            get_batch_caches_newer_than_allranks(runfolder, textsource[0], textsource[1])
-        )
-        if (allranks_text_is_older and get_usable_batch_caches(runfolder, mpiranklist)) or (
-            textsource[0] is None and batchcaches and not allranks_parquetpath.is_file()
-        ):
-            # an earlier artistools version made the caches of the batches. They stay in use while they are all
-            # current, or while some files of the ranks are absent, e.g. in a model folder that is partly archived. A
-            # conversion then rebuilds only the stale batches. Otherwise the whole folder goes into one cache
-            # one glob of the folder gives the text file mtimes of every batch, because a glob of a folder
-            # that holds one file for each MPI rank is slow
+        batchcaches = get_batch_caches(runfolder)
+        newercaches = get_newer_batch_caches(runfolder, batchcaches, textsource[0], rankfile_stats)
+        usesnewercaches = is_complete_set_of_batch_caches(runfolder, newercaches, mpiranklist)
+        if usesnewercaches or (textsource[0] is None and batchcaches and not parquet_is_readable(allranks_parquetpath)):
+            # an earlier artistools version made the batch caches. They stay in use while they are all current, or
+            # while some files of the ranks are absent, e.g. in a model folder that is partly archived. A conversion
+            # then rebuilds only the stale batches. Otherwise the whole folder goes into one cache
             rankfile_mtimes = {rank: filestat.mtime for rank, filestat in rankfile_stats.items()}
             batchstates = [
                 get_state(
@@ -1818,21 +1903,20 @@ def get_estimator_batch_states(
                 for batchindex, mpiranks in mpirank_groups
             ]
             if not textsource[2] or all(not state.rebuild and state.parquetfile.is_file() for state in batchstates):
-                if allranks_text_is_older:
+                if usesnewercaches:
                     print_warning(
-                        f"{runfolder}: {ALLRANKS_TEXTFILENAME} is older than the text of the caches of the batches,"
-                        " thus artistools keeps these caches."
+                        f"{runfolder}: the batch caches hold newer text than the other estimator files, thus artistools"
+                        " reads the batch caches."
                     )
-                states.extend(batchstates)
-                continue
-        elif allranks_text_is_older:
+                return batchstates
+        elif newercaches:
             print_warning(
-                f"{runfolder}: {ALLRANKS_TEXTFILENAME} is older than the text of the caches of the batches, but a"
-                " cache of a batch is absent, damaged, or not current. Thus artistools reads the older text, which"
-                " can hold fewer timesteps. It does not remove the caches of the batches."
+                f"{runfolder}: {newercaches[0].name} holds newer text than the other estimator files. The folder does"
+                " not hold one such cache for each batch of ranks. Thus artistools reads the older text or its cache,"
+                " which can hold fewer timesteps. It does not remove the newer caches."
             )
 
-        states.append(
+        return [
             get_state(
                 runfolder,
                 0,
@@ -1841,10 +1925,30 @@ def get_estimator_batch_states(
                 rankfile_stats,
                 allranks_parquetpath,
                 allranks=True,
-                # older text cannot give the data of the batch caches again
-                obsolete_batchcaches=() if allranks_text_is_older else batchcaches,
+                # older text cannot give the data of a newer batch cache again
+                obsolete_batchcaches=tuple(batchcache for batchcache in batchcaches if batchcache not in newercaches),
             )
-        )
+        ]
+
+    states: list[EstimatorBatchState] = []
+    earliertimesteps: set[int] = set()
+    for runfolder in runfolders:
+        folderstates = get_folder_states(runfolder)
+        foldertimesteps = set(get_runfolder_timesteps(runfolder, Path(modelpath)))
+        if match_timestep:
+            foldertimesteps.intersection_update(match_timestep)
+        # a user can copy only some files of a restart. The scan must not stop for timesteps that the earlier folders
+        # hold
+        if foldertimesteps <= earliertimesteps and any(
+            state.rebuild and not state.textsource_complete for state in folderstates
+        ):
+            print_warning(
+                f"{runfolder}: the files of some ranks are absent, thus artistools cannot convert the estimators."
+                " It skips this folder, because earlier job folders hold the same timesteps."
+            )
+            continue
+        earliertimesteps |= foldertimesteps
+        states.extend(folderstates)
 
     return states
 
@@ -1886,7 +1990,8 @@ def convert_selected_estimator_batches(
 
     get_estimator_batch_states selects the job folders from the timesteps of the text. A conversion can drop an
     incomplete last timestep, and the job folder then no longer holds that timestep. Thus the selection runs again
-    after a conversion until it finds no new job folder. The result then agrees with the result of the next scan.
+    after a conversion until it finds no new job folder. If no job folder then holds the timesteps, the result has no
+    rows.
     """
     batchcaches: list[EstimatorBatchCache] = []
     seenrunfolders: set[Path] = set()
@@ -2363,7 +2468,9 @@ def get_estimator_timesteps(modelpath: Path, estimators: pl.LazyFrame | None = N
     """
     # a codecomparison path names a reference file and not a folder, thus it has no job folders
     runfolders: Sequence[Path] = () if path_is_codecomparison(modelpath) else get_runfolders(modelpath)
-    timesteps = {timestep for runfolder in runfolders for timestep in get_runfolder_timesteps(runfolder)}
+    timesteps = {
+        timestep for runfolder in runfolders for timestep in get_runfolder_timesteps(runfolder, Path(modelpath))
+    }
     if not timesteps:
         if estimators is None:
             estimators = scan_estimators(modelpath=modelpath)

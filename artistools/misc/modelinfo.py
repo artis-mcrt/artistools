@@ -952,30 +952,37 @@ def get_inputparams(modelpath: Path) -> dict[str, t.Any]:
 # a window checks every job folder for each plot, and a model with many restarts has more than 16 of them
 @clear_at_reload("estimators")
 @modelpath_cache(maxsize=1024)
-def get_runfolder_timesteps(folderpath: Path) -> tuple[int, ...]:
+def get_runfolder_timesteps(folderpath: Path, modelfolder: Path | None = None) -> tuple[int, ...]:
     """Return the sorted timesteps of the estimator files in an ARTIS job folder.
 
-    A restarted run repeats the last timestep of the folder before it, and the result holds that timestep.
+    A restarted run repeats the last timestep of the folder before it, and the result holds that timestep. The cache
+    of this function resolves a link in folderpath. Thus a caller that knows the model folder gives it. The default is
+    the parent of a job folder, or the folder itself if it is a model folder.
     """
-    return tuple(read_runfolder_timesteps(folderpath))
+    if modelfolder is None:
+        modelfolder = folderpath if folder_is_artis_model(folderpath) else folderpath.parent
+    return tuple(read_runfolder_timesteps(folderpath, modelfolder))
 
 
-def read_runfolder_timesteps(folderpath: Path) -> Sequence[int]:
+def read_runfolder_timesteps(folderpath: Path, modelfolder: Path) -> Sequence[int]:
     """Return the sorted timesteps of the estimators of a job folder, with the repeated timestep of a restart."""
     # this import runs at call time, because artistools.estimators imports artistools.misc
-    from artistools.estimators import estimbatch_parquet_is_current
     from artistools.estimators import get_allranks_timesteps
+    from artistools.estimators import get_batch_caches
+    from artistools.estimators import get_current_batch_caches
+    from artistools.estimators import get_parquet_timesteps
     from artistools.rustext import estimtimesteps
 
-    if (allranks_timesteps := get_allranks_timesteps(folderpath)) is not None:
+    if (allranks_timesteps := get_allranks_timesteps(folderpath, modelfolder)) is not None:
         return allranks_timesteps
 
     # a stale cache can hold fewer timesteps than the text files, e.g. while ARTIS still runs.
-    # Thus the function reads only a current cache. For a stale cache, it reads the text files
-    estimparquetfiles = sorted(Path(folderpath).glob("estimbatch*.out.parquet*"))
-    if estimparquetfiles and estimbatch_parquet_is_current(estimparquetfiles[0], folderpath):
-        dfestfile = pl.scan_parquet(estimparquetfiles[0], glob=False)
-        return dfestfile.select(pl.col("timestep")).unique().sort("timestep").collect().to_series().to_list()
+    # Thus the function reads only the current caches. If a batch has no current cache, it also reads the text files.
+    # One batch can hold fewer timesteps than the others, and a batch of empty cells holds none
+    currentcaches = get_current_batch_caches(folderpath)
+    cachetimesteps = {timestep for batchcache in currentcaches for timestep in get_parquet_timesteps(batchcache)}
+    if currentcaches and len(currentcaches) == len(get_batch_caches(folderpath)):
+        return sorted(cachetimesteps)
     # a leftover sibling such as estimators_0000.out.bak sorts before estimators_0000.out.zst, thus
     # the glob alone cannot pick the file. firstexisting_or_none applies the precedence that zopen reads
     # the estimator file of all ranks, estimators_allranks.out, has no rank number and is not a file of a rank
@@ -996,9 +1003,9 @@ def read_runfolder_timesteps(folderpath: Path) -> Sequence[int]:
     if estimfilepath is not None:
         # estimtimesteps reads a compressed file that a stopped job cut, as the parser does. Thus such a file stops no
         # command that looks for the job folders
-        return estimtimesteps(estimfilepath)
+        return sorted(cachetimesteps.union(estimtimesteps(estimfilepath)))
 
-    return ()
+    return sorted(cachetimesteps)
 
 
 def get_run_subfolders(modelpath: Path | str) -> tuple[Path, ...]:
@@ -1017,7 +1024,9 @@ def get_run_subfolders(modelpath: Path | str) -> tuple[Path, ...]:
     )
 
 
-def get_runfolders(modelpath: Path | str, timesteps: Sequence[int] | None = None) -> Sequence[Path]:
+def get_runfolders(
+    modelpath: Path | str, timesteps: Sequence[int] | npt.NDArray[np.integer] | None = None
+) -> Sequence[Path]:
     """Get a list of folders containing ARTIS output files from a modelpath, optionally with a timestep restriction.
 
     The list holds each folder whose estimator files give at least one timestep, or at least one of the selected
@@ -1028,8 +1037,8 @@ def get_runfolders(modelpath: Path | str, timesteps: Sequence[int] | None = None
     return [
         folderpath
         for folderpath in get_run_subfolders(modelpath)
-        if (heldtimesteps := get_runfolder_timesteps(folderpath))
-        and (not timesteps or not set(heldtimesteps).isdisjoint(timesteps))
+        if (heldtimesteps := get_runfolder_timesteps(folderpath, Path(modelpath)))
+        and (timesteps is None or len(timesteps) == 0 or not set(heldtimesteps).isdisjoint(timesteps))
     ]
 
 
@@ -1405,7 +1414,7 @@ def read_rank_outputfiles(
     heldtimesteps_of_folder = {
         folder: heldtimesteps
         for folder in get_run_subfolders(modelpath)
-        if (heldtimesteps := set(get_runfolder_timesteps(folder)))
+        if (heldtimesteps := set(get_runfolder_timesteps(folder, Path(modelpath))))
     }
     runfolders = [
         folder
@@ -1415,8 +1424,8 @@ def read_rank_outputfiles(
     if not runfolders and isinstance(timestep, int) and heldtimesteps_of_folder:
         alltimesteps = set().union(*heldtimesteps_of_folder.values())
         msg = (
-            f"No job folder of {modelpath} holds timestep {timestep}. The estimator files of the job folders give "
-            f"timesteps {min(alltimesteps)} to {max(alltimesteps)}"
+            f"No job folder of {modelpath} holds timestep {timestep}. The estimators of the job folders give the "
+            f"complete timesteps {min(alltimesteps)} to {max(alltimesteps)}"
         )
         raise ValueError(msg)
     # a timestep of a list that no job folder holds gives no row, and the empty result still has the types of the
