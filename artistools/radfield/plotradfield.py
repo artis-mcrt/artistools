@@ -153,6 +153,8 @@ def plot_celltimestep(
     A plot that the merge takes in is one part of the product, thus --show and --open leave it alone.
     merge_pdf_files also deletes such a file, thus an application that opened it would hold nothing.
     """
+    # each filter of a range takes the lower limit first, thus a reversed range gave no normalisation
+    xmin, xmax = sorted((xmin, xmax))
     radfielddata = radfielddata_cell.filter(pl.col("timestep") == timestep)
     if radfielddata.is_empty():
         print(f"No data for timestep {timestep:d} modelgridindex {modelgridindex:d}")
@@ -380,7 +382,6 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
     args = parse_cli_args(addargs, __doc__, args, argsraw, kwargs)
 
     modelpath = args.modelpath
-    args.xmin, args.xmax = sorted((args.xmin, args.xmax))
 
     pdf_list: list[str] = []
     modelgridindexlist = get_selected_cells(modelpath, args)
