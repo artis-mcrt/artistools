@@ -2678,8 +2678,7 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         "--makevspecpol", action="store_true", help="Make file summing the virtual packet spectra from all ranks"
     )
 
-    # To get better statistics for polarisation use multiple runs of the same simulation. This will then average the
-    # files produced by makevspecpol for all simulations.
+    # several models of the same simulation give better statistics for the polarisation
     arggroup(parser, "Viewing direction").add_argument(
         "--averagevspecpolfiles", action="store_true", help="Average the vspecpol-total files for multiple simulations"
     )
@@ -3112,6 +3111,15 @@ def check_bin_drawing_args(args: argparse.Namespace) -> None:
         )
 
 
+def sum_virtual_spectra_of_models(specpaths: Sequence[Path]) -> None:
+    """Sum the virtual packet spectra of the ranks of each model, and skip each reference spectrum with a warning."""
+    for specpath in specpaths:
+        if path_is_reference_spectrum(specpath):
+            print_warning(f"--makevspecpol skips {specpath}, because it is a reference spectrum and not a model")
+            continue
+        make_virtual_spectra_summed_file(specpath)
+
+
 def write_spectra_of_timesteps(args: argparse.Namespace) -> None:
     """Write the spectrum of each timestep of each ARTIS model to a text file, for --output-spectra."""
     if not args.modelspecpaths:
@@ -3148,7 +3156,7 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
     resolve_plot_args(args)
 
     if args.makevspecpol:
-        make_virtual_spectra_summed_file(args.specpath[0])
+        sum_virtual_spectra_of_models(args.specpath)
         return
 
     if args.averagevspecpolfiles:
@@ -3386,7 +3394,9 @@ def sort_and_reduce_flux_contribution_list(
     rowofname = {row.linelabel: row for row in contribution_list_in}
     # each plot gives its contributions to this function, thus this is the one warning for a missing item. The plot
     # shows only the first maxseriescount items, and the packet reader puts each item after them in "Other"
-    if fixedionlist and (unrecognised_items := [x for x in fixedionlist[:maxseriescount] if x not in rowofname]):
+    # rank_flux_series_names keeps the first place of a repeated item, thus the list of the plot has no repeats
+    drawnitems = list(dict.fromkeys(fixedionlist or []))[:maxseriescount]
+    if unrecognised_items := [x for x in drawnitems if x not in rowofname]:
         print_warning(f"Did not find {len(unrecognised_items)} items in fixedionlist: {unrecognised_items}")
 
     keptnames, othernames = rank_flux_series_names(
