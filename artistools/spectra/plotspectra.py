@@ -1362,6 +1362,7 @@ def make_spectrum_plot(
     residualseries: list[ResidualSeries] | None = None,
     summaryrows: list[dict[str, t.Any]] | None = None,
     vspecpoltimeranges: list[tuple[float, float]] | None = None,
+    residualstarts: list[int] | None = None,
 ) -> tuple[list[pl.DataFrame], pl.DataFrame]:
     """Plot the reference spectra and the ARTIS spectra, and return the data of each type.
 
@@ -1370,6 +1371,8 @@ def make_spectrum_plot(
     a code comparison spectrum, and a filter curve of --showfilterfunctions have their own wavelength grids. Thus a
     different table holds their points, with one row for each point. vspecpoltimeranges takes the time range [d] of the
     bins of each virtual packet spectrum.
+
+    residualstarts takes the index of the first residual series of each path, then the count for all the paths.
     """
     gridtables: list[pl.DataFrame] = []
     dfothers: list[pl.DataFrame] = []
@@ -1383,6 +1386,8 @@ def make_spectrum_plot(
 
     for seriesindex, specpath in enumerate(speclist):
         seriesname = "UNKNOWN"
+        if residualstarts is not None:
+            residualstarts.append(len(residualseries or []))
 
         # only an ARTIS spectrum produces writable series data. Reset it every iteration, so that a reference
         # spectrum neither reads an unset variable nor re-writes the previous model's spectrum under its own name
@@ -1457,6 +1462,9 @@ def make_spectrum_plot(
                     get_series_table(dfspectrum, f"{seriesname}{seriessuffix}", args.xunit, args.yvariable),
                     get_grid_columns(args.xunit),
                 )
+
+    if residualstarts is not None:
+        residualstarts.append(len(residualseries or []))
 
     if nseriesplotted == 0:
         exit_with_error(
@@ -2164,7 +2172,10 @@ def get_legend_entries_of_panels(axes: Sequence[mplax.Axes]) -> tuple[list[Artis
 
 
 def draw_plot(
-    args: argparse.Namespace, axes: npt.NDArray[t.Any], residualaxis: mplax.Axes | None
+    args: argparse.Namespace,
+    axes: npt.NDArray[t.Any],
+    residualaxis: mplax.Axes | None,
+    residualstarts: list[int] | None = None,
 ) -> dict[str, pl.DataFrame]:
     """Draw the spectra that args selects, and return the tables of the plotted data.
 
@@ -2175,6 +2186,8 @@ def draw_plot(
     - "_references" gives the reference spectra, the code comparison spectra, and the filter curves;
     - "_residuals" gives the statistics of the residuals, and "_residualcurves" gives the drawn residual curves;
     - "_summary" gives the fields of the summary line of each drawn spectrum, see print_spectrum_summary.
+
+    residualstarts takes the index of the first residual series of each path, see make_spectrum_plot.
     """
     filterfunc = get_filterfunc(args)
 
@@ -2212,6 +2225,7 @@ def draw_plot(
             residualseries=residualseries,
             summaryrows=summaryrows,
             vspecpoltimeranges=vspecpoltimeranges,
+            residualstarts=residualstarts,
         )
         plotobjects, plotobjectlabels = get_legend_entries_of_panels(specaxes)
 
@@ -2664,8 +2678,7 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         "--makevspecpol", action="store_true", help="Make file summing the virtual packet spectra from all ranks"
     )
 
-    # To get better statistics for polarisation use multiple runs of the same simulation. This will then average the
-    # files produced by makevspecpol for all simulations.
+    # several models of the same simulation give better statistics for the polarisation
     arggroup(parser, "Viewing direction").add_argument(
         "--averagevspecpolfiles", action="store_true", help="Average the vspecpol-total files for multiple simulations"
     )
@@ -3098,6 +3111,15 @@ def check_bin_drawing_args(args: argparse.Namespace) -> None:
         )
 
 
+def sum_virtual_spectra_of_models(specpaths: Sequence[Path]) -> None:
+    """Sum the virtual packet spectra of the ranks of each model, and skip each reference spectrum with a warning."""
+    for specpath in specpaths:
+        if path_is_reference_spectrum(specpath):
+            print_warning(f"--makevspecpol skips {specpath}, because it is a reference spectrum and not a model")
+            continue
+        make_virtual_spectra_summed_file(specpath)
+
+
 def write_spectra_of_timesteps(args: argparse.Namespace) -> None:
     """Write the spectrum of each timestep of each ARTIS model to a text file, for --output-spectra."""
     if not args.modelspecpaths:
@@ -3134,7 +3156,7 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
     resolve_plot_args(args)
 
     if args.makevspecpol:
-        make_virtual_spectra_summed_file(args.specpath[0])
+        sum_virtual_spectra_of_models(args.specpath)
         return
 
     if args.averagevspecpolfiles:
@@ -3372,7 +3394,9 @@ def sort_and_reduce_flux_contribution_list(
     rowofname = {row.linelabel: row for row in contribution_list_in}
     # each plot gives its contributions to this function, thus this is the one warning for a missing item. The plot
     # shows only the first maxseriescount items, and the packet reader puts each item after them in "Other"
-    if fixedionlist and (unrecognised_items := [x for x in fixedionlist[:maxseriescount] if x not in rowofname]):
+    # rank_flux_series_names keeps the first place of a repeated item, thus the list of the plot has no repeats
+    drawnitems = list(dict.fromkeys(fixedionlist or []))[:maxseriescount]
+    if unrecognised_items := [x for x in drawnitems if x not in rowofname]:
         print_warning(f"Did not find {len(unrecognised_items)} items in fixedionlist: {unrecognised_items}")
 
     keptnames, othernames = rank_flux_series_names(

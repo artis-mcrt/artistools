@@ -3516,10 +3516,12 @@ def test_brightness_at_time_takes_the_output_folder_and_one_time(
     [
         "#time magnitude band\n55800.0 12.0 B\n55801.0 12.5 B\n",
         "#time,magnitude,band\n55800.0,12.0,B\n55801.0,12.5,B\n",
+        "# A citation, with 2 commas, 2018\n#a note\n#time magnitude band\n55800.0 12.0 B\n55801.0 12.5 B\n",
+        "# A citation, 2018\n# time, magnitude, band\n#d, mag, -\n55800.0,12.0,B\n55801.0,12.5,B\n",
     ],
 )
 def test_reference_band_data_takes_a_header_line_that_starts_with_a_hash(tmp_path: Path, datatext: str) -> None:
-    """A header line can start with "#", as in a bolometric reference light curve.
+    """A header line can start with "#", as in a bolometric reference light curve. A citation can come before it.
 
     The reader cut each line at the "#", thus it lost the header and stopped with ColumnNotFoundError.
     """

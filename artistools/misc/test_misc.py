@@ -16,6 +16,8 @@ import os
 import subprocess
 import sys
 import typing as t
+from collections.abc import Callable
+from collections.abc import Sequence
 from pathlib import Path
 from unittest import mock
 
@@ -800,6 +802,29 @@ def test_read_wsv_prefers_uncompressed_file(tmp_path: Path) -> None:
     pltest.assert_frame_equal(dfheader, pl.DataFrame({"freshA": [1], "freshB": [2]}))
 
 
+def test_read_wsv_takes_the_header_comment_after_a_citation(tmp_path: Path) -> None:
+    """A bolometric reference light curve can start with a citation, and its column names come in the next comment.
+
+    The first comment gave the names. A citation of 7 words gave a SchemaError for the 4 columns of the data.
+    """
+    filepath = tmp_path / "bol.txt"
+    filepath.write_text(
+        "# Waxman et al. (2018), MNRAS 481, 3423\n"
+        "#time_days luminosity_erg/s luminosity_errminus_erg/s luminosity_errplus_erg/s\n"
+        "0.5 7.82e41 9.6e40 2.9e40\n"
+    )
+    dfdata = at.misc.read_wsv(filepath, has_header=False, comment_prefix="#", header_from_comment=True)
+    assert dfdata.columns == ["time_days", "luminosity_erg/s", "luminosity_errminus_erg/s", "luminosity_errplus_erg/s"]
+
+    # a line of units after the names has the same count of words, and the names come first
+    filepath.write_text("# Waxman et al. (2018), MNRAS 481, 3423\n#time_days lum\n#days erg/s\n1 2\n")
+    assert at.misc.read_wsv(filepath, comment_prefix="#", header_from_comment=True).columns == ["time_days", "lum"]
+
+    # a first comment with the count of the columns gives the names, also when a later comment has the same count
+    filepath.write_text("#a b\n#c d\n1 2\n")
+    assert at.misc.read_wsv(filepath, comment_prefix="#", header_from_comment=True).columns == ["a", "b"]
+
+
 def test_read_wsv_all_null_inference_sample(tmp_path: Path) -> None:
     """A column whose first 10000 rows are all null tokens must still infer as numeric from the later rows."""
     filepath = tmp_path / "nullsample.txt"
@@ -962,6 +987,19 @@ def test_get_file_metadata(tmp_path: Path) -> None:
     (tmp_path / "ebv.txt").write_text("data")
     (tmp_path / "ebv.txt.meta.yml").write_text("a_v: 2.0\nr_v: 4.0\n")
     assert at.misc.get_file_metadata(tmp_path / "ebv.txt")["e_bminusv"] == pytest.approx(0.5)
+
+    # a source with no extinction gives no R_V. The division gave a ZeroDivisionError, also for a caller of the label
+    (tmp_path / "noext.txt").write_text("data")
+    (tmp_path / "noext.txt.meta.yml").write_text("label: no extinction\na_v: 0\ne_bminusv: 0\n")
+    assert "r_v" not in at.misc.get_file_metadata(tmp_path / "noext.txt")
+
+    # the extinction law divides by R_V, thus an r_v of zero gave a flux of infinity. An a_v alone gives no R_V
+    (tmp_path / "zerorv.txt.meta.yml").write_text("a_v: 1.0\nr_v: 0\n")
+    assert at.misc.get_file_metadata(tmp_path / "zerorv.txt") == {"a_v": 1.0}
+
+    # an a_v of zero gave an r_v of zero, and the extinction law then gave a flux of NaN
+    (tmp_path / "zeroav.txt.meta.yml").write_text("a_v: 0\ne_bminusv: 0.3\n")
+    assert "r_v" not in at.misc.get_file_metadata(tmp_path / "zeroav.txt")
 
     # no metadata file present -> empty dict
     (tmp_path / "nometa.txt").write_text("data")
@@ -1726,7 +1764,7 @@ def test_server_protocol_changes_with_the_readers(package_modules: list[Path]) -
     digest = hashlib.sha256("\n".join(hashedlines).encode()).hexdigest()[:16]
 
     # each release keeps its server protocol, thus give each new digest a new number
-    assert (remote.SERVER_PROTOCOL, digest) == (39, "5bf8bf25d87c834c"), (
+    assert (remote.SERVER_PROTOCOL, digest) == (42, "29c986d6701639b3"), (
         f"The readers on the server have the digest {digest}. Increase SERVER_PROTOCOL in remote.py. Then write the"
         " new number and the digest in this test"
     )
@@ -2168,8 +2206,23 @@ def test_get_timestep_of_timedays(tmp_path: Path) -> None:
     assert at.get_timestep_of_timedays(tmp_path, 150) == 4
 
     # the message names the range that the model covers, so that the user can correct the value
-    with pytest.raises(ValueError, match=r"No timestep of this model covers 500 days.*100\.00 to 150\.00 days"):
+    with pytest.raises(ValueError, match=r"No timestep of this model covers 500 days.*100 to 150 days"):
         at.get_timestep_of_timedays(tmp_path, 500)
+
+
+def test_get_timestep_of_timedays_takes_the_end_of_a_rounded_timesteps_out(tmp_path: Path) -> None:
+    """The end of the last timestep is a time of the model, also with the rounded times of timesteps.out.
+
+    ARTIS writes timesteps.out with 6 significant digits. Thus tstart plus twidth gave 349.99967 for an end of 350
+    days, and the command refused the end time that its message gave.
+    """
+    (tmp_path / "timesteps.out").write_text(
+        "#timestep tstart_days tmid_days twidth_days\n0 347.653 348.238 1.17172\n1 348.824 349.412 1.17567\n"
+    )
+
+    assert at.get_timestep_of_timedays(tmp_path, 350) == 1
+    with pytest.raises(ValueError, match="No timestep of this model covers 351 days"):
+        at.get_timestep_of_timedays(tmp_path, 351)
 
 
 def test_scan_deposition(tmp_path: Path) -> None:
@@ -2494,6 +2547,33 @@ def test_get_time_range_without_clamping_inside_the_outer_half_timesteps(tmp_pat
         at.misc.get_time_range(tmp_path, timedays_range_str="90-95", clamp_to_timesteps=False)
 
 
+def test_get_time_range_refuses_a_reversed_range_and_a_range_with_no_width(tmp_path: Path) -> None:
+    """A caller divides by the width of the range in days.
+
+    Without the clamp, 130-120 gave a negative width and a plot of zeros, and 130-130 gave a width of zero.
+    """
+    write_timesteps_out(tmp_path)
+
+    for clamp in (True, False):
+        with pytest.raises(ValueError, match="starts after its end"):
+            at.misc.get_time_range(tmp_path, timedays_range_str="130-120", clamp_to_timesteps=clamp)
+
+    with pytest.raises(ValueError, match="has no width"):
+        at.misc.get_time_range(tmp_path, timedays_range_str="130-130", clamp_to_timesteps=False)
+
+    # -timemin and -timemax reach the same bounds
+    with pytest.raises(ValueError, match="has no width"):
+        at.misc.get_time_range(tmp_path, timemin=130, timemax=130, clamp_to_timesteps=False)
+    with pytest.raises(ValueError, match="starts after its end"):
+        at.misc.get_time_range(tmp_path, timemin=130, timemax=125, clamp_to_timesteps=False)
+
+    # a bound that only touches the model gives the result of a time outside it. An error stopped a plot of several
+    # models, and the plot must skip this model alone
+    for clamp in (True, False):
+        assert at.misc.get_time_range(tmp_path, timemin=150, clamp_to_timesteps=clamp)[:2] == (-1, -1)
+        assert at.misc.get_time_range(tmp_path, timemax=100, clamp_to_timesteps=clamp)[:2] == (-1, -1)
+
+
 def test_get_time_range_timesteps_without_clamping(tmp_path: Path) -> None:
     """A timestep range gives no times in days, so the timestep bounds must be used even when not clamping."""
     write_timesteps_out(tmp_path)
@@ -2629,6 +2709,8 @@ def test_check_time_selection_refuses_two_ways_to_name_one_range() -> None:
         [".", "-timedays", "250-300", "-timemin", "280"],
         [".", "-timestep", "40", "-timedays", "300"],
         [".", "-timedays", "250-300", "-timemax", "280"],
+        # plotspectra replaced -timedays with the first time of the list, and gave no message
+        [".", "-timedayslist", "280", "300", "-timedays", "290"],
     ):
         with pytest.raises(SystemExit) as excinfo:
             at.misc.check_time_selection(parser, parser.parse_args(argsraw), argsraw)
@@ -2755,6 +2837,239 @@ def test_read_rank_outputfiles_drops_the_repeated_timestep_of_a_restart(tmp_path
 
     # the earlier folder holds no row for cell 4, thus the row of the later folder stays
     assert dfout.filter(timestep=1, modelgridindex=4)["nnlevel"].item() == 8
+
+
+def write_restart_rank_files(
+    modelpath: Path,
+    filename: str,
+    timestepsoffolder: dict[str, list[int]],
+    rowsoffolder: dict[str, list[tuple[int, int]]],
+) -> None:
+    """Write a model of two cells with a rank file and an estimator file in each job folder.
+
+    rowsoffolder gives the timestep and the cell of each row. The value of a row is the index of its folder.
+    """
+    write_rank_output_model(modelpath, {})
+    for folderindex, (foldername, rows) in enumerate(rowsoffolder.items()):
+        (modelpath / foldername).mkdir()
+        (modelpath / foldername / "estimators_0000.out").write_text(
+            "".join(f"timestep {timestep} modelgridindex 0\n\n" for timestep in timestepsoffolder[foldername]),
+            encoding="utf-8",
+        )
+        (modelpath / foldername / filename).write_text(
+            "timestep modelgridindex value\n"
+            + "".join(f"{timestep} {cell} {folderindex}\n" for timestep, cell in rows),
+            encoding="utf-8",
+        )
+
+
+@pytest.mark.parametrize("job0timesteps", [[0, 1, 2], [0, 1]])
+def test_read_rank_outputfiles_takes_the_last_timestep_of_a_stopped_job_from_the_restart(
+    tmp_path: Path, job0timesteps: list[int]
+) -> None:
+    """A job that stops in the update of the grid at timestep 2 restarts at 1. Thus the restart gives timestep 2.
+
+    The earliest folder of each cell and timestep kept its rows, thus a cell of the stopped job kept its partial rows.
+    The conversion of the estimators drops the incomplete timestep 2 of the stopped job.
+    """
+    from artistools.misc.modelinfo import read_rank_outputfiles
+
+    fullrows = [(timestep, cell) for timestep in (1, 2, 3) for cell in (0, 1) for _ in range(3)]
+    write_restart_rank_files(
+        tmp_path,
+        "nlte_0000.out",
+        {"job0": job0timesteps, "job1": [1, 2, 3]},
+        {
+            # the job stopped after it wrote two of the three rows of cell 1 at timestep 2
+            "job0": [(timestep, cell) for timestep in (0, 1) for cell in (0, 1) for _ in range(3)]
+            + [(2, 0)] * 3
+            + [(2, 1)] * 2,
+            "job1": fullrows,
+        },
+    )
+
+    dfout = read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out")
+
+    dfcounts = dfout.group_by("timestep", "modelgridindex").agg(pl.len(), pl.col("value").max()).sort(pl.all())
+    assert dfcounts.rows() == [
+        (0, 0, 3, 0),
+        (0, 1, 3, 0),
+        (1, 0, 3, 0),
+        (1, 1, 3, 0),
+        (2, 0, 3, 1),
+        (2, 1, 3, 1),
+        (3, 0, 3, 1),
+        (3, 1, 3, 1),
+    ]
+
+
+def test_read_rank_outputfiles_takes_the_complete_cell_of_two_jobs_that_stopped_at_one_timestep(tmp_path: Path) -> None:
+    """The last timestep of the stopped job and of its restart can both be partial, thus the count of the rows decides.
+
+    The reader took the rows of the restart, also when the restart still wrote the cell. The estimators of the stopped
+    job can lack the timestep, and a selection of the timestep then left out the complete cell.
+    """
+    from artistools.misc.modelinfo import read_rank_outputfiles
+
+    completecell = [(2, 0, 0.5), (2, 0, 1.5)]
+    partialcell = [(2, 0, 10.5)]
+    earlierrows = [(timestep, 0, 0.5) for timestep in (0, 1)]
+    for modelname, stoppedrows, restartrows in (
+        ("partialrestart", completecell, partialcell),
+        ("droppedtimestep", completecell, partialcell),
+        ("partialstoppedjob", partialcell, completecell),
+    ):
+        write_rank_output_model(
+            tmp_path / modelname, {"job0": [*earlierrows, *stoppedrows], "job1": [(1, 0, 10.5), *restartrows]}
+        )
+        if modelname == "droppedtimestep":
+            (tmp_path / modelname / "job0" / "estimators_0000.out").write_text(
+                "timestep 0 modelgridindex 0\n\ntimestep 1 modelgridindex 0\n\n", encoding="utf-8"
+            )
+        dfout = read_rank_outputfiles(tmp_path / modelname, "nlte_{mpirank:04d}.out", timestep=2)
+        assert dfout.rows() == completecell
+
+    # the stopped job possibly holds rows of timestep 2, thus a user can delete its files and still read the timestep
+    (tmp_path / "droppedtimestep" / "job0" / "nlte_0000.out").unlink()
+    dfout = read_rank_outputfiles(tmp_path / "droppedtimestep", "nlte_{mpirank:04d}.out", timestep=2)
+    assert dfout.rows() == partialcell
+
+
+def test_read_rank_outputfiles_takes_the_earlier_of_two_complete_folders(tmp_path: Path) -> None:
+    """The earlier folder gives a timestep that two folders hold completely, as in scan_estimators.
+
+    ARTIS writes no rows for an element with no NLTE solution. Thus the rows of two complete cells can differ in number,
+    and the count of the rows selected the later folder.
+    """
+    from artistools.misc.modelinfo import read_rank_outputfiles
+
+    rowsoffolder = {
+        "job0": [(0, 0, 0.5), (1, 0, 0.5)],
+        "job1": [(timestep, 0, value) for timestep in (0, 1, 2) for value in (10.5, 11.5)],
+    }
+    write_rank_output_model(tmp_path, rowsoffolder)
+    assert read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out", timestep=0).rows() == [(0, 0, 0.5)]
+
+
+def test_the_cache_of_the_rank_files_keeps_the_type_of_a_column_that_ends_with_nan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A batch of the last line alone can give a column the type String, which changed the type in the cache."""
+    from artistools.misc import modelinfo
+
+    monkeypatch.setattr(modelinfo, "MIN_TEXT_BYTES_FOR_RANK_CACHE", 1)
+    write_rank_output_model(tmp_path, {".": [(0, 0, 0.5), (1, 0, math.nan)]})
+    (tmp_path / "nlte_0000.out").rename(tmp_path / "nlte_allranks.out")
+    dfout = modelinfo.read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out", cachefilename="nltecache.parquet")
+    assert (tmp_path / "nltecache.parquet").is_file()
+    assert dfout["nnlevel"].dtype == pl.Float64
+
+
+@pytest.mark.parametrize("restarttimesteps", [[2, 3], [2]])
+def test_read_rank_outputfiles_takes_the_packet_events_of_a_repeated_timestep_from_the_restart(
+    tmp_path: Path, restarttimesteps: list[int]
+) -> None:
+    """A restart at timestep 2 does the propagation of timestep 2 again, thus it gives the macro atom rows of 2.
+
+    A job that stops during the propagation leaves part of the macro atom rows of that timestep. The restart gives all
+    the rows of timestep 2. Thus a cell with no row in the restart had no event, and the row of the stopped job is
+    incorrect, also when a selection of the cell removes the rows of the restart.
+    """
+    from artistools.misc.modelinfo import read_rank_outputfiles
+
+    write_restart_rank_files(
+        tmp_path,
+        "macroatom_0000.out",
+        {"job0": [0, 1, 2], "job1": restarttimesteps},
+        {
+            "job0": [(0, 0), (0, 0), (1, 0), (1, 0), (2, 0), (2, 1)],
+            "job1": [(timestep, 0) for timestep in restarttimesteps for _ in range(2)],
+        },
+    )
+
+    dfout = read_rank_outputfiles(tmp_path, "macroatom_{mpirank:04d}.out")
+
+    assert dfout.rows() == [
+        *[(0, 0, 0), (0, 0, 0), (1, 0, 0), (1, 0, 0)],
+        *((timestep, 0, 1) for timestep in restarttimesteps for _ in range(2)),
+    ]
+    assert read_rank_outputfiles(tmp_path, "macroatom_{mpirank:04d}.out", modelgridindex=1).is_empty()
+
+
+def test_read_rank_outputfiles_takes_the_packet_events_of_a_timestep_from_one_job_folder(tmp_path: Path) -> None:
+    """One job folder gives the packet events of a timestep, also after a restart at an earlier timestep.
+
+    The comparison of each folder with the next folder alone gave two complete folders for timesteps 1 and 2. Thus the
+    result held their rows two times. With no estimator files, the first folder gave the partial rows of cell 0.
+    """
+    from artistools.misc.modelinfo import read_rank_outputfiles
+
+    timestepsoffolder = {"job0": [0, 1, 2, 3], "job1": [3, 4], "job2": [1, 2, 3, 4, 5]}
+    write_restart_rank_files(
+        tmp_path,
+        "macroatom_0000.out",
+        timestepsoffolder,
+        {
+            foldername: [
+                (timestep, cell) for timestep in timesteps for cell in ((0,) if foldername == "job0" else (0, 1))
+            ]
+            for foldername, timesteps in timestepsoffolder.items()
+        },
+    )
+
+    def get_folders_of_timesteps() -> list[tuple[int, list[int]]]:
+        dfout = read_rank_outputfiles(tmp_path, "macroatom_{mpirank:04d}.out")
+        return dfout.group_by("timestep").agg(pl.col("value")).sort("timestep").rows()
+
+    assert get_folders_of_timesteps() == [(0, [0]), (1, [0]), (2, [0]), (3, [1, 1]), (4, [2, 2]), (5, [2, 2])]
+
+    for estimatorfile in tmp_path.glob("*/estimators_*.out"):
+        estimatorfile.unlink()
+    at.misc.get_runfolder_timesteps.cache_clear()
+    # a restart repeats the propagation, thus the last folder with a timestep gives all its packet events
+    assert get_folders_of_timesteps() == [(0, [0]), *((timestep, [2, 2]) for timestep in range(1, 6))]
+
+    # the last folder has no event in cell 0 at timestep 1, thus the event of the first folder is not in the result
+    (tmp_path / "job2" / "macroatom_0000.out").write_text("timestep modelgridindex value\n1 1 2\n", encoding="utf-8")
+    dfcell = read_rank_outputfiles(tmp_path, "macroatom_{mpirank:04d}.out", modelgridindex=0)
+    assert dfcell.rows() == [(0, 0, 0), (2, 0, 0), (3, 0, 1), (4, 0, 1)]
+
+
+def test_read_rank_outputfiles_reads_a_model_with_no_estimator_files(tmp_path: Path) -> None:
+    """A model with nlte files and no estimator files gives its rows. plotnltepops -exc-temperature needs this.
+
+    The estimator files give the timesteps of each job folder, thus the reader found no job folder and no file.
+    """
+    from artistools.misc.modelinfo import read_rank_outputfiles
+
+    write_rank_output_model(tmp_path, {"job0": [(0, 0, 1.0), (1, 0, 2.0)], "job1": [(1, 0, 9.0), (2, 0, 3.0)]})
+    for estimatorfile in tmp_path.glob("*/estimators_*.out"):
+        estimatorfile.unlink()
+
+    dfout = read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out")
+    assert dfout["timestep"].to_list() == [0, 1, 2]
+    assert dfout["nnlevel"].to_list() == pytest.approx([1.0, 2.0, 3.0])
+    assert read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out", timestep=2)["nnlevel"].to_list() == pytest.approx([
+        3.0
+    ])
+
+
+def test_read_rank_outputfiles_reads_the_cache_of_a_model_with_no_text_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An archived model with the nlte cache alone gives its rows. The search took only the names of the text files."""
+    from artistools.misc import modelinfo
+
+    monkeypatch.setattr(modelinfo, "MIN_TEXT_BYTES_FOR_RANK_CACHE", 1)
+    write_rank_output_model(tmp_path, {"job0": [(0, 0, 1.0), (1, 0, 2.0)]})
+    cachefilename = "nltecache.parquet"
+    dffromtext = modelinfo.read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out", cachefilename=cachefilename)
+    for textfile in (tmp_path / "job0").glob("*.out"):
+        textfile.unlink()
+    modelinfo.get_runfolder_timesteps.cache_clear()
+
+    dffromcache = modelinfo.read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out", cachefilename=cachefilename)
+    pltest.assert_frame_equal(dffromcache, dffromtext)
 
 
 def test_read_rank_outputfiles_of_a_timestep_list_equals_the_filter_of_a_full_read(tmp_path: Path) -> None:
@@ -3083,6 +3398,31 @@ def test_read_rank_outputfiles_takes_the_file_of_all_ranks_for_a_missing_rank_fi
     assert dfcell["nnlevel"].to_list() == pytest.approx([14.5])
 
 
+def test_read_rank_outputfiles_takes_the_macroatom_rows_of_each_rank(tmp_path: Path) -> None:
+    """Each rank writes macro atom rows for the cells that its packets reach, also a rank with no cell.
+
+    The reader took only the ranks that hold cells, and for a cell selection only the rank of the cell. It then left out
+    the rows of the other ranks.
+    """
+    from artistools.misc.modelinfo import read_rank_outputfiles
+
+    write_rank_output_model(tmp_path, {".": [(0, cell, cell + 0.5) for cell in range(5)]})
+    (tmp_path / "input.txt").write_text("\n".join(["0"] * 21 + ["4"]) + "\n", encoding="utf-8")
+    (tmp_path / "modelgridrankassignments.out").write_text(
+        "#rank nstart ndo ndo_nonempty\n0 0 3 3\n1 3 2 2\n2 5 0 0\n3 5 0 0\n", encoding="utf-8"
+    )
+    for rank in range(4):
+        (tmp_path / f"macroatom_{rank:04d}.out").write_text(
+            "timestep modelgridindex Z activline\n" + "".join(f"0 {cell} 26 {100 * rank + cell}\n" for cell in (0, 4)),
+            encoding="utf-8",
+        )
+
+    dfall = read_rank_outputfiles(tmp_path, "macroatom_{mpirank:04d}.out")
+    assert sorted(dfall["activline"].to_list()) == [0, 4, 100, 104, 200, 204, 300, 304]
+    dfcell = read_rank_outputfiles(tmp_path, "macroatom_{mpirank:04d}.out", modelgridindex=4)
+    assert sorted(dfcell["activline"].to_list()) == [4, 104, 204, 304]
+
+
 def test_read_rank_outputfiles_names_a_cell_outside_the_model_with_a_file_of_all_ranks(tmp_path: Path) -> None:
     """A cell that is not in the model stops the read, also when a file of all ranks holds the rows.
 
@@ -3331,9 +3671,25 @@ def test_resolve_frameset_paths(tmp_path: Path) -> None:
     assert (tmp_path / "results.v1").is_dir()
 
     # a merge names its own product, thus a folder gives no name to it
-    frameset = at.misc.resolve_frameset_paths(tmp_path / "m", framecount=2, framename=framename, combines=True)
+    frameset = at.misc.resolve_frameset_paths(
+        tmp_path / "m", framecount=2, framename="plot_{timestep:03d}.pdf", combines=True
+    )
     assert frameset.productpath is None
-    assert frameset.frametemplate == tmp_path / "m" / framename
+    assert frameset.frametemplate == tmp_path / "m" / "plot_{timestep:03d}.pdf"
+    assert frameset.combines
+
+    # a merge reads pdf files, thus png frames stay separate files. pypdf gave a traceback when it read them
+    frameset = at.misc.resolve_frameset_paths(
+        tmp_path / "r_{timestep}.png", framecount=2, framename="plot_{timestep:03d}.pdf", combines=True
+    )
+    assert frameset.frametemplate == tmp_path / "r_{timestep}.png"
+    assert not frameset.combines
+
+    # the command gives the format of a suffix with a field, and it merges only pdf frames
+    frameset = at.misc.resolve_frameset_paths(
+        tmp_path / "m", framecount=2, framename="plot_{timestep}.{format}", combines=True
+    )
+    assert frameset.combines
 
     # a -o path that has a file extension names the merged product, and the frames go beside it
     frameset = at.misc.resolve_frameset_paths(tmp_path / "merged.pdf", framecount=2, framename=framename, combines=True)
@@ -3849,6 +4205,9 @@ def test_keywords_and_argsraw_combine() -> None:
         (ImportError("This command needs plotly, which is installed but did not import: libGL"), 1, "needs plotly"),
         (OSError("unexpected end of file"), 1, "A compressed file can be incomplete"),
         (pl.exceptions.PanicException("PyErr { type: <class 'EOFError'> }"), 1, "ends before the end of its data"),
+        # a damaged .xz file that Python reads, and one that polars reads through a Python reader
+        (lzma.LZMAError("Corrupt input data"), 1, "A compressed file has damaged data"),
+        (pl.exceptions.PanicException("PyErr { type: <class '_lzma.LZMAError'> }"), 1, "has damaged data"),
         # polars gives NoDataError for an empty input file
         (pl.exceptions.NoDataError("empty CSV"), 1, "empty CSV"),
     ],
@@ -4077,6 +4436,36 @@ def test_get_runfolders_gives_a_repeated_timestep_to_the_earlier_folder(tmp_path
     assert at.misc.get_runfolders(tmp_path, timesteps=[2]) == (job1,)
 
 
+def test_get_runfolders_finds_a_job_folder_after_its_first_timestep_appears(
+    tmp_path: Path, write_zstd_frames: Callable[[Path, Sequence[str]], None]
+) -> None:
+    """A new job folder holds no timestep at first, and the cache kept its empty list of timesteps.
+
+    The folder then stayed out of the list until a reload, also after ARTIS wrote its first timestep. ARTIS makes the
+    estimator file at the start of the job. A later write into that file does not change the modification time of the
+    folder.
+    """
+    jobfolder = tmp_path / "job0"
+    jobfolder.mkdir()
+    assert at.misc.get_runfolders(tmp_path) == []
+
+    # a leftover file with a name in front of the estimator file shows no new timestep
+    (jobfolder / "estimators_0000.out.bak").touch()
+    estimatorfile = jobfolder / "estimators_0000.out.zst"
+    estimatorfile.touch()
+    # a file system with a time resolution of one second can give the folder the same time after the write
+    foldermtime_ns = jobfolder.stat().st_mtime_ns + 2_000_000_000
+    os.utime(jobfolder, ns=(foldermtime_ns, foldermtime_ns))
+    assert at.misc.get_runfolders(tmp_path) == []
+
+    framepath = tmp_path / "frame.zst"
+    write_zstd_frames(framepath, ["timestep 0 modelgridindex 0\n\n"])
+    estimatorfile.write_bytes(framepath.read_bytes())
+    assert jobfolder.stat().st_mtime_ns == foldermtime_ns
+    assert at.misc.get_runfolders(tmp_path) == [jobfolder]
+    assert at.misc.get_runfolder_timesteps(jobfolder) == (0,)
+
+
 def test_replace_outdated_file_locks_a_descriptor_that_can_write(tmp_path: Path) -> None:
     """The lock takes a descriptor that can write, because NFS refuses an exclusive flock on a read-only descriptor.
 
@@ -4144,6 +4533,150 @@ def test_read_rank_outputfiles_skips_an_empty_rank_file(tmp_path: Path, capsys: 
 
     assert dfout["modelgridindex"].to_list() == [0, 1, 2]
     assert "nlte_0001.out is empty" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "filename", ["nlte_0000.out", "nlte_0000.out.zst", "nlte_allranks.out", "nlte_allranks.out.zst"]
+)
+def test_read_rank_outputfiles_drops_the_cut_last_line_of_a_stopped_job(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], filename: str
+) -> None:
+    """A rank file that a stopped job cut gives its complete lines, also in the conversion to the cache.
+
+    The cut value 41 of 417.9 is a valid number, thus the read gave an incorrect value. A cut zstd frame stopped the
+    read of all the timesteps. The conversion of a file of all ranks kept the cut line.
+    """
+    from artistools.misc import modelinfo
+    from artistools.misc.fileio import write_zstd_lines
+
+    monkeypatch.setattr(modelinfo, "MIN_TEXT_BYTES_FOR_RANK_CACHE", 1)
+    # a batch of two lines also tests the last line of each batch
+    monkeypatch.setattr(modelinfo, "TEXT_BATCH_ROWS", 2)
+    write_rank_output_model(tmp_path, {".": [(0, 0, 0.5), (1, 0, 10.5)]})
+    (tmp_path / "nlte_0000.out").unlink()
+    # ARTIS ends a zstd frame at the flush of each timestep
+    timesteplines = [["timestep modelgridindex nnlevel"], ["0 0 0.5", "0 1 1.5", "0 2 2.5"], ["1 0 10.5", "1 1 417.9"]]
+    textfile = tmp_path / filename
+    if filename.endswith(".zst"):
+        with textfile.open("wb") as fout:
+            for lines in timesteplines:
+                write_zstd_lines(fout, lines)
+        # the cut goes into the data of the last frame, and not only into its checksum
+        textfile.write_bytes(textfile.read_bytes()[:-8])
+    else:
+        textfile.write_text("\n".join(line for lines in timesteplines for line in lines)[:-3], encoding="utf-8")
+    completerows = [(0, 0, 0.5), (0, 1, 1.5), (0, 2, 2.5), (1, 0, 10.5)]
+
+    for cachefilename in (None, "nltecache.parquet"):
+        rows = modelinfo.read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out", cachefilename=cachefilename).rows()
+        assert rows[:3] == completerows[:3], "the timesteps before the cut give each row"
+        assert rows == completerows[: len(rows)], "no row comes from the cut line"
+        assert f"{filename} ends with a cut line" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("filename", "content"),
+    # the second file is the cut start of the zstd frame of the header
+    [("nlte_allranks.out", b""), ("nlte_allranks.out.zst", b"\x28\xb5\x2f\xfd\x04")],
+)
+def test_read_rank_outputfiles_skips_a_file_of_all_ranks_with_no_complete_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], filename: str, content: bytes
+) -> None:
+    """A job that stops before its first write leaves no complete line. The other job folders must give their rows.
+
+    The conversion to the cache gave the error "empty CSV". A read of the text gives a warning for the same file.
+    """
+    from artistools.misc import modelinfo
+
+    monkeypatch.setattr(modelinfo, "MIN_TEXT_BYTES_FOR_RANK_CACHE", 0)
+    write_rank_output_model(tmp_path, {"job0": [(0, 0, 1.0), (1, 0, 2.0)], "job1": [(1, 0, 9.0)]})
+    (tmp_path / "job1" / "nlte_0000.out").unlink()
+    (tmp_path / "job1" / filename).write_bytes(content)
+
+    dfout = modelinfo.read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out", cachefilename="nltecache.parquet")
+    assert dfout["nnlevel"].to_list() == pytest.approx([1.0, 2.0])
+    assert f"{filename} is empty" in capsys.readouterr().err
+
+
+def test_read_rank_outputfiles_keeps_the_row_before_a_last_line_of_spaces(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A last line of spaces holds no data. The conversion to the cache took the row before it as the cut line."""
+    from artistools.misc import modelinfo
+
+    write_rank_output_model(tmp_path, {".": [(0, 0, 0.5), (1, 0, 10.5)]})
+    (tmp_path / "nlte_0000.out").rename(tmp_path / "nlte_allranks.out")
+    with (tmp_path / "nlte_allranks.out").open("a", encoding="utf-8") as fout:
+        fout.write("  ")
+
+    monkeypatch.setattr(modelinfo, "MIN_TEXT_BYTES_FOR_RANK_CACHE", 1)
+    for cachefilename in (None, "nltecache.parquet"):
+        dfout = modelinfo.read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out", cachefilename=cachefilename)
+        assert dfout["nnlevel"].to_list() == pytest.approx([0.5, 10.5])
+
+
+@pytest.mark.parametrize("filename", ["nlte_0000.out.xz", "nlte_allranks.out.xz"])
+def test_read_rank_outputfiles_gives_an_error_for_damaged_compressed_data(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, filename: str
+) -> None:
+    """Damaged data in a compressed rank file gives an error, also in the conversion to the cache.
+
+    The reader took each error of the decompression as a cut. It then gave the rows before the damage, and the cache
+    kept them. polars reads an .xz file through the lzma module, thus the reader gets its error.
+    """
+    import lzma
+
+    from artistools.misc import modelinfo
+    from artistools.misc.fileio import get_decompress_errors
+
+    monkeypatch.setattr(modelinfo, "MIN_TEXT_BYTES_FOR_RANK_CACHE", 1)
+    write_rank_output_model(tmp_path, {".": [(0, 0, 0.5), (1, 0, 10.5)]})
+    (tmp_path / "nlte_0000.out").unlink()
+    rng = np.random.default_rng(seed=1)
+    text = "timestep modelgridindex nnlevel\n" + "".join(
+        f"{timestep} {cell} {value}\n" for timestep in range(20) for cell in (0, 1, 2) for value in rng.random(1000)
+    )
+    # the damage goes into the compressed data, before the check and the index at the end of the stream
+    damageddata = bytearray(lzma.compress(text.encode()))
+    damageddata[len(damageddata) * 3 // 4] ^= 0xFF
+    (tmp_path / filename).write_bytes(damageddata)
+
+    for cachefilename in (None, "nltecache.parquet"):
+        with pytest.raises((OSError, pl.exceptions.PolarsError, *get_decompress_errors())):
+            modelinfo.read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out", cachefilename=cachefilename)
+        assert not list(tmp_path.glob("**/*.parquet")), "no cache keeps the rows before the damage"
+
+
+def test_damaged_data_that_is_not_text_gives_the_error_of_the_decompression(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The conversion to the cache gave "invalid utf-8 sequence", because polars read the damaged data as text.
+
+    The checksum is at the end of the file, thus polars finds the damage in a large file before the checksum test.
+    """
+    import gzip
+
+    from artistools.__main__ import is_damaged_file_oserror
+    from artistools.misc import modelinfo
+
+    monkeypatch.setattr(modelinfo, "MIN_TEXT_BYTES_FOR_RANK_CACHE", 1)
+    write_rank_output_model(tmp_path, {".": [(0, 0, 0.5)]})
+    (tmp_path / "nlte_0000.out").unlink()
+    header = b"timestep modelgridindex nnlevel\n"
+    damageddata = bytearray(gzip.compress(header + b"0 0 \xff\xfe\n" + b"0 0 0.5\n" * 100_000))
+    damageddata[-5] ^= 0xFF
+    (tmp_path / "nlte_allranks.out.gz").write_bytes(damageddata)
+    for cachefilename in (None, "nltecache.parquet"):
+        with pytest.raises(gzip.BadGzipFile):
+            modelinfo.read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out", cachefilename=cachefilename)
+
+    # polars gives an OSError for a damaged file that it reads itself
+    damageddata = bytearray(gzip.compress(header + b"0 0 0.5\n"))
+    damageddata[-5] ^= 0xFF
+    (tmp_path / "small.out.gz").write_bytes(damageddata)
+    with pytest.raises(OSError, match="checksum") as excinfo:
+        at.misc.read_wsv(tmp_path / "small.out.gz")
+    assert is_damaged_file_oserror(excinfo.value)
 
 
 def test_one_timestep_grid_from_timesteps_out_and_from_input_txt_gives_one_range(tmp_path: Path) -> None:
