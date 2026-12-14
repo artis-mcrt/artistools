@@ -38,6 +38,7 @@ from artistools.lightcurve.core import get_valid_range_days
 from artistools.lightcurve.core import is_in_valid_range
 from artistools.lightcurve.core import lum_lsun_to_mag
 from artistools.lightcurve.core import path_is_reference_lightcurve
+from artistools.lightcurve.core import print_band_integration_method
 from artistools.lightcurve.core import read_artis_lightcurve
 from artistools.lightcurve.core import read_bol_reflightcurve_data
 from artistools.lightcurve.core import read_hesma_lightcurve
@@ -1438,6 +1439,7 @@ def make_band_lightcurves_plot(modelpaths: Sequence[str | Path], args: argparse.
     # every model is asked for the same bands, so one list serves the loader, the reference curves, the
     # y axis label and the output file name. main() dispatches here only when -filter has a value
     bandnames: list[str] = list(args.filter)
+    print_band_integration_method(bandnames)
     filterfunc = get_filterfunc(args)
     dfbands: list[pl.DataFrame] = []
     # the reference files give markers with no line, thus their points need a different test of the axes
@@ -1660,6 +1662,7 @@ def colour_evolution_plot(modelpaths: Sequence[str | Path], args: argparse.Names
 
     # the filter pairs share bands, so integrate the bands of every pair once per direction bin
     bandnames = sorted({name for filters in args.colour_evolution for name in filters.split("-")})
+    print_band_integration_method(bandnames)
     filterfunc = get_filterfunc(args)
     dfcolours: list[pl.DataFrame] = []
     dfrefcolours: list[pl.DataFrame] = []

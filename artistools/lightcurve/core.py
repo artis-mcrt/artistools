@@ -533,17 +533,6 @@ def generate_band_lightcurve_data(
                 f" transmits from {transmittedwavelengths.min():.0f} to {transmittedwavelengths.max():.0f} Å. The"
                 " magnitude has no flux from the part of the filter outside the spectrum"
             )
-        integrationrange = (
-            (max(wavefilter_min, spectrumrange[0]), min(wavefilter_max, spectrumrange[1]))
-            if spectrumrange is not None
-            else (wavefilter_min, wavefilter_max)
-        )
-        print_detail(
-            f"{filter_name} band: the trapezoid rule integrates f_lambda times the transmission from"
-            f" {integrationrange[0]:.0f} to {integrationrange[1]:.0f} Å. The integration grid holds each spectrum bin"
-            f" and each filter sample. The zero point comes from data/filters/{filter_name}.txt. The absolute"
-            " magnitude is M = m(1 Mpc) - 25"
-        )
 
         for time, spectrum in times_spectra:
             wavelength_from_spectrum, flux = bracket_spectrum_to_band(spectrum, wavefilter_min, wavefilter_max)
@@ -572,6 +561,24 @@ def generate_band_lightcurve_data(
             bandpoints.append((time, phot_filtobs_mag))
 
     return filters_dict
+
+
+def print_band_integration_method(filternames: Iterable[str]) -> None:
+    """Print the method of the magnitude of each band.
+
+    A command calls this function one time. generate_band_lightcurve_data runs one time for each direction bin.
+    """
+    filterdir = Path(get_path("artistools_dir"), "data/filters/")
+    for filter_name in filternames:
+        if filter_name == "bol":
+            continue
+        _, _, _, _, wavefilter_min, wavefilter_max = get_filter_data(filterdir, filter_name)
+        print_detail(
+            f"{filter_name} band: the trapezoid rule integrates f_lambda times the transmission from"
+            f" {wavefilter_min:.0f} to {wavefilter_max:.0f} Å, inside the range of the spectrum. The integration grid"
+            " holds each spectrum bin and each filter sample. The zero point comes from"
+            f" data/filters/{filter_name}.txt. The absolute magnitude is M = m(1 Mpc) - 25"
+        )
 
 
 def spectrum_to_bolometric_lum(dfspectrum: pl.DataFrame) -> float:

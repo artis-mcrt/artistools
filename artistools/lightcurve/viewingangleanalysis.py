@@ -21,6 +21,7 @@ from artistools.lightcurve.core import get_band_lightcurve
 from artistools.lightcurve.core import get_filename_part
 from artistools.lightcurve.core import get_phillips_relation_data
 from artistools.lightcurve.core import get_valid_range_days
+from artistools.lightcurve.core import print_band_integration_method
 from artistools.lightcurve.core import scan_lightcurve
 from artistools.misc import add_help_note
 from artistools.misc import exit_with_error
@@ -680,6 +681,7 @@ def make_peak_colour_viewing_angle_plot(args: argparse.Namespace) -> None:
             "Give two bands, e.g. --filter B V",
         )
     bands = [args.filter[0], args.filter[1]]
+    print_band_integration_method(bands)
     # the observed data give B-V at B maximum and the peak B magnitude, thus only the axes of these values show them.
     # The package holds no copy of the observed data, thus look for the file before the slow fits
     observations = get_phillips_relation_data() if bands == ["B", "V"] else None
@@ -846,6 +848,8 @@ def peakmag_risetime_declinerate_init(
 
     # a band light curve comes from the spectra, and the bolometric light curve from light_curve.out
     plottinglist: list[str] = list(args.filter) if args.filter else ["lightcurve"]
+    if args.filter:
+        print_band_integration_method(args.filter)
 
     # the fit of the angle-averaged light curve of each model
     angleaveragedfits: list[dict[str, float]] = []
