@@ -59,6 +59,7 @@ from artistools.misc import normalize_path_list
 from artistools.misc import output_data
 from artistools.misc import parse_cli_args
 from artistools.misc import print_warning
+from artistools.misc import raise_if_frame_paths_repeat
 from artistools.misc import read_wsv
 from artistools.misc import resolve_frameset_paths
 from artistools.misc import resolve_positional_modelpath
@@ -1114,18 +1115,18 @@ def make_singletimestep_plot(
 
 
 def get_atomic_numbers(elements: Sequence[str | int]) -> list[int]:
-    """Return the atomic number of each element that the command names, e.g. Fe or 26.
+    """Return the atomic number of each element that the command names, e.g. Fe or 26, one time for each element.
 
     A name of no element gives a warning, and the command then plots the other elements. A command that names no other
     element stops.
     """
-    atomic_numbers = []
+    atomic_numbers: list[int] = []
     for element in elements:
         atomic_number = int(element) if str(element).isdigit() else get_atomic_number(str(element))
         if not 1 <= atomic_number < len(get_elsymbolslist()):
             print_warning(f"Could not find the element '{element}'")
-            continue
-        atomic_numbers.append(atomic_number)
+        elif atomic_number not in atomic_numbers:
+            atomic_numbers.append(atomic_number)
 
     if not atomic_numbers:
         exit_with_error("The command names no known element", "Give a symbol or an atomic number, e.g. Fe or 26")
@@ -1226,7 +1227,8 @@ def resolve_plot_args(args: argparse.Namespace) -> list[int]:
     # the parser gives text such as "1-3", and a keyword argument of main() can also give a number or a list
     args.ion_stages = get_cell_list(args.ion_stages) if args.ion_stages else None
     # the ARTIS folder is the last positional argument, thus "plotnltepops Fe mymodel" reads mymodel
-    args.elements = resolve_positional_modelpath(args, "elements") or ["Fe"]
+    # the names become atomic numbers here, thus a name of no element gives one warning
+    args.elements = get_atomic_numbers(resolve_positional_modelpath(args, "elements") or ["Fe"])
 
     modelpath = args.modelpath
     if args.x == "time" and args.timedayslist:
@@ -1286,7 +1288,7 @@ def resolve_plot_args(args: argparse.Namespace) -> list[int]:
     timestepcount = len(timesteps_selected or range(args.timestepmin, args.timestepmax + 1))
     args.outputfile = resolve_frameset_paths(
         args.outputfile,
-        framecount=len(get_atomic_numbers(args.elements)) * (1 if plotstimeorvelocity else timestepcount),
+        framecount=len(args.elements) * (1 if plotstimeorvelocity else timestepcount),
         framename=defaultoutputfile_timeorvelocity if plotstimeorvelocity else defaultoutputfile,
     ).frametemplate
 
@@ -1308,7 +1310,30 @@ def resolve_plot_args(args: argparse.Namespace) -> list[int]:
     if outofrange := [mgi for mgi in mgilist if not 0 <= mgi < npts_model]:
         exit_with_error(f"Model grid cell {outofrange[0]} is outside the range 0 to {npts_model - 1}")
 
-    return timesteps_selected if timesteps_selected is not None else list(range(args.timestepmin, args.timestepmax + 1))
+    timesteps = (
+        timesteps_selected if timesteps_selected is not None else list(range(args.timestepmin, args.timestepmax + 1))
+    )
+    # a later figure replaces an earlier figure of the same path, thus the check comes before the first figure
+    raise_if_frame_paths_repeat(get_frame_paths(args, timesteps))
+    return timesteps
+
+
+def get_frame_paths(args: argparse.Namespace, timesteps: Sequence[int]) -> list[str]:
+    """Return the path of each figure of make_plots, with the fields that each figure gives to args.outputfile."""
+    elsymbols = [get_elsymbol(atomic_number) for atomic_number in args.elements]
+    if args.x in {"time", "velocity"}:
+        return [format_frame_path(args.outputfile, elsymbol=elsymbol) for elsymbol in elsymbols]
+    return [
+        format_frame_path(
+            args.outputfile,
+            elsymbol=elsymbol,
+            cell=args.modelgridindex[0],
+            timestep=timestep,
+            timedays=get_timestep_time(args.modelpath, timestep),
+        )
+        for elsymbol in elsymbols
+        for timestep in timesteps
+    ]
 
 
 def make_plots(args: argparse.Namespace, timesteps: Sequence[int]) -> None:
@@ -1316,7 +1341,7 @@ def make_plots(args: argparse.Namespace, timesteps: Sequence[int]) -> None:
 
     A plot against the level index makes one figure for each element and each timestep.
     """
-    atomic_numbers = get_atomic_numbers(args.elements)
+    atomic_numbers: list[int] = args.elements
     if args.x in {"time", "velocity"}:
         # each element takes a figure of its own, as in a plot against the level index
         hasfigure = [
@@ -1334,8 +1359,8 @@ def make_plots(args: argparse.Namespace, timesteps: Sequence[int]) -> None:
 
     if not any(hasfigure):
         exit_with_error(
-            f"The model holds no NLTE population to plot for {', '.join(map(str, args.elements))} at the timesteps"
-            f" {format_range_list(timesteps)}",
+            f"The model holds no NLTE population to plot for {', '.join(map(get_elsymbol, args.elements))} at the"
+            f" timesteps {format_range_list(timesteps)}",
             "Give a different time, cell, element, ion stage, or level",
         )
 

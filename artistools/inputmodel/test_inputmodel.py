@@ -678,6 +678,27 @@ def test_makeartismodelfrom_fortrangriddat(tmp_path: Path) -> None:
     assert (outpath_kn / "Ye.txt").is_file()
 
 
+def test_makeartismodel_from_a_map_with_no_contributions_deletes_an_old_gridcontributions(tmp_path: Path) -> None:
+    """A map with no gridcontributions.txt gives a model that has no such file.
+
+    The old file gave the particles of the cells of an earlier model, thus it stayed beside a new model.txt.
+    """
+    gridfolder = tmp_path / "map"
+    gridfolder.mkdir()
+    for filename in ("grid.dat", "sfho_info.dat494", "tmerger.txt"):
+        shutil.copy(testdatapath / "kilonova" / filename, gridfolder / filename)
+    outputfolder = tmp_path / "model"
+    outputfolder.mkdir()
+    (outputfolder / "gridcontributions.txt").write_text("particleid cellindex frac_of_cellmass\n1 1 1.0\n")
+
+    at.inputmodel.modelfromhydro.main(
+        argsraw=[], gridfolderpath=gridfolder, outputpath=outputfolder, dimensions=3, timedays=0.1, force=True
+    )
+
+    assert (outputfolder / "model.txt.zst").is_file()
+    assert not list(outputfolder.glob("gridcontributions.txt*"))
+
+
 def test_make1dmodelfromcone(tmp_path: Path) -> None:
     at.inputmodel.slice1dfromconein3dmodel.main(
         argsraw=[],
@@ -1769,6 +1790,27 @@ def test_scan_initelemabundances_gives_zero_after_the_end_of_a_short_row(tmp_pat
 
     assert dfelabundances["X_Li"].to_list() == [0.0, 0.25, 0.5]
     assert dfelabundances["X_H"].to_list() == [0.75, 0.25, None]
+
+
+def test_scan_initelemabundances_keeps_a_null_before_the_last_value_of_a_short_row(tmp_path: Path) -> None:
+    """A null before the last value of a short row stays null, also when the row has fewer values than that place.
+
+    The reader compared the count of the values with the place of each column. The row 2 below has one value, thus
+    the null of X_He got 0. A file of the cell ids alone then gave a ComputeError, because it has no element column.
+    """
+    (tmp_path / "abundances.txt").write_text("1 .1 .2 .3 .4\n2 nan nan .5\n", encoding="utf-8")
+
+    dfelabundances = at.inputmodel.scan_initelemabundances(tmp_path).collect()
+
+    row = dfelabundances.row(1, named=True)
+    assert (row["inputcellid"], row["X_H"], row["X_He"]) == (2, None, None)
+    assert np.allclose([row["X_Li"], row["X_Be"]], [0.5, 0.0], rtol=1e-6, atol=0.0)
+
+    # the space before each id sends the file to read_wsv
+    (tmp_path / "idsonly").mkdir()
+    (tmp_path / "idsonly" / "abundances.txt").write_text(" 1\n 2\n", encoding="utf-8")
+    dfidsonly = at.inputmodel.scan_initelemabundances(tmp_path / "idsonly").collect()
+    assert dfidsonly["inputcellid"].to_list() == [1, 2]
 
 
 def test_slice_abundance_file_renumbers_the_cells(tmp_path: Path) -> None:
@@ -5236,6 +5278,75 @@ def test_cone_shell_with_mass_and_no_elements_keeps_zero_mass_fractions(capsys: 
     assert (shellrows[1]["X_Fe"], shellrows[1]["X_Ni"]) == (0.0, 0.0)
     assert shellrows[1]["rho"] == pytest.approx(2.0)
     assert "Shell 2 has mass but no element mass fractions" in capsys.readouterr().err
+
+
+def test_each_cone_of_an_odd_grid_holds_the_centre_cell(tmp_path: Path) -> None:
+    """The centre cell of an odd grid is in the cone of each half-axis.
+
+    A model.txt gives rounded positions. The centre cell then had a small negative pos_*_mid on each axis, thus it was
+    in no cone. The cone now takes the centre of each cell from the index of its layer.
+    """
+    from artistools.inputmodel.slice1dfromconein3dmodel import make_cone
+
+    ncoordgrid = 5
+    xmax = 7.77e8 * day_to_s
+    cellwidth = 2 * xmax / ncoordgrid
+    lines = [f"{ncoordgrid**3}", "1.0", "7.77e8"]
+    for cellindex in range(ncoordgrid**3):
+        indices = (cellindex % ncoordgrid, (cellindex // ncoordgrid) % ncoordgrid, cellindex // ncoordgrid**2)
+        positions = " ".join(f"{-xmax + index * cellwidth:.5g}" for index in indices)
+        lines.extend([f"{cellindex + 1} {positions} 1e-10", "1.0 0.0 0.0 0.0 0.0"])
+    (tmp_path / "model.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (tmp_path / "abundances.txt").write_text("".join(f"{i + 1} 1.0\n" for i in range(ncoordgrid**3)))
+    lzmodel, modelmeta = at.inputmodel.scan_modeldata(tmp_path, printwarningsonly=True)
+    centrecell = (ncoordgrid**3 - 1) // 2
+    # the rounded positions give the centre a negative pos_x_mid, or the test shows nothing
+    centrelowedge = lzmodel.filter(pl.col("modelgridindex") == centrecell).select("pos_x_min").collect().item()
+    assert centrelowedge + 0.5 * modelmeta["wid_init_x"] < 0.0
+
+    for sliceaxis, other_axis1, other_axis2 in ("xyz", "yzx", "zxy"):
+        for positive_axis in (True, False):
+            args = argparse.Namespace(
+                coneangle=30.0,
+                sliceaxis=sliceaxis,
+                other_axis1=other_axis1,
+                other_axis2=other_axis2,
+                positive_axis=positive_axis,
+            )
+            cone = make_cone(args, lzmodel, modelmeta, logprint=print)
+            assert centrecell in cone["modelgridindex"].to_list(), (sliceaxis, positive_axis)
+            # a 30 degree cone of a 5^3 grid holds the centre cell and the two cells on the half-axis
+            assert cone.height == 3
+
+    # a cone of 90 degrees holds the 8 cells on its surface. Above 180 degrees, the tangent of the half angle is
+    # negative. A cone of 270 degrees leaves out the 10 cells below 45 degrees from the other half-axis
+    for coneangle, cellcount in ((90.0, 19), (270.0, ncoordgrid**3 - 10), (360.0, ncoordgrid**3)):
+        args = argparse.Namespace(
+            coneangle=coneangle, sliceaxis="z", other_axis1="x", other_axis2="y", positive_axis=False
+        )
+        assert make_cone(args, lzmodel, modelmeta, logprint=print).height == cellcount, coneangle
+
+
+def test_dimension_reduce_model_to_2d_of_an_odd_grid_keeps_the_mass() -> None:
+    """A 3D grid with an odd number of cells on each axis gives a 2D model, as it gives a 1D model.
+
+    The reduction to 2D stopped with an AssertionError, which the command gave as a fault in artistools.
+    """
+    dfmodel, modelmeta = get_empty_3d_model(ncoordgrid=5, vmax=1e9, t_model_init_days=1.0)
+    rng = np.random.default_rng(seed=5)
+    dfmodel = dfmodel.with_columns(
+        rho=pl.Series(rng.uniform(1.0, 2.0, 5**3), dtype=pl.Float32), X_Fegroup=pl.lit(1.0, dtype=pl.Float32)
+    )
+    dfcells = at.inputmodel.add_derived_cols_to_modeldata(dfmodel, modelmeta=modelmeta).collect()
+    # the 2D grid holds each cell whose mid-point has a cylindrical radius below vmax
+    massinsidevmax = float(
+        dfcells.filter((pl.col("vel_x_mid") ** 2 + pl.col("vel_y_mid") ** 2).sqrt() < 1e9)["mass_g"].sum()
+    )
+
+    dfmodel2d, _, _, modelmeta2d = at.inputmodel.dimension_reduce_model(dfmodel, 2, modelmeta=modelmeta)
+
+    assert (modelmeta2d["ncoordgridrcyl"], modelmeta2d["ncoordgridz"]) == (2, 5)
+    assert math.isclose(float(dfmodel2d["mass_g"].sum()), massinsidevmax, rel_tol=1e-6)
 
 
 def test_cone_shells_of_a_hollow_core_start_with_an_empty_shell() -> None:

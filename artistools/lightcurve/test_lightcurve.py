@@ -553,8 +553,9 @@ def test_viewing_angle_fit_takes_the_valid_range(tmp_path: Path, bands: list[str
     fittedtimes: list[list[float]] = []
 
     def fit_that_keeps_the_magnitudes(
-        time: Sequence[float], magnitude: npt.NDArray[np.floating]
+        time: Sequence[float], magnitude: npt.NDArray[np.floating], *, fitwhitenoise: bool
     ) -> tuple[npt.NDArray[np.floating], npt.NDArray[np.float64]]:
+        assert not fitwhitenoise
         fittedtimes.append(list(time))
         return magnitude, np.asarray(time, dtype=np.float64)
 
@@ -3872,8 +3873,9 @@ def run_colour_at_peak_plot(folder: Path, bands: list[str], dirbins: Sequence[in
         }
 
     def fit_that_keeps_the_magnitudes(
-        time: Sequence[float], magnitude: npt.NDArray[np.floating]
+        time: Sequence[float], magnitude: npt.NDArray[np.floating], *, fitwhitenoise: bool
     ) -> tuple[npt.NDArray[np.floating], npt.NDArray[np.float64]]:
+        assert not fitwhitenoise
         return magnitude, np.asarray(time, dtype=np.float64)
 
     savedfigures: list[mplfig.Figure] = []
@@ -4115,3 +4117,26 @@ def test_bolometric_export_stops_when_two_models_have_the_same_name(
     assert "second" in errortext
     assert "third" not in errortext
     assert not list(outputfolder.iterdir())
+
+
+def test_fit_white_noise_gives_the_peak_of_a_noisy_light_curve() -> None:
+    """--fit-white-noise gives the peak of a light curve with a noise of 1 mag, and the default fit does not.
+
+    The default error of each point is 1 % of its magnitude, i.e. 0.19 mag here. The fit then follows the noise, and
+    its minimum is a false peak below the true peak.
+    """
+    pytest.importorskip("george")
+    times_days = np.linspace(5.0, 60.0, 50)
+    truemagnitudes = -19.0 + 0.004 * (times_days - 20.0) ** 2
+    rng = np.random.default_rng(seed=1)
+    peakerrors: dict[bool, list[float]] = {False: [], True: []}
+    for _ in range(10):
+        noisymagnitudes = truemagnitudes + rng.normal(0.0, 1.0, times_days.size)
+        for fitwhitenoise, errors in peakerrors.items():
+            fittedmagnitudes, _ = viewingangleanalysis.lightcurve_polyfit(
+                list(times_days), noisymagnitudes, fitwhitenoise=fitwhitenoise
+            )
+            errors.append(float(np.min(fittedmagnitudes)) + 19.0)
+
+    assert np.mean(peakerrors[False]) < -1.0
+    assert abs(np.mean(peakerrors[True])) < 0.2

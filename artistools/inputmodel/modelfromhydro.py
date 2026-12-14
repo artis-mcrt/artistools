@@ -30,6 +30,7 @@ from artistools.inputmodel.core import scale_model_to_time
 from artistools.inputmodel.opacityinputfile import opacity_by_ye
 from artistools.inputmodel.opacityinputfile import write_ye_file
 from artistools.inputmodel.rprocess_from_trajectory import add_abundancecontributions
+from artistools.inputmodel.rprocess_from_trajectory import delete_gridparticlecontributions
 from artistools.inputmodel.rprocess_from_trajectory import get_gridparticlecontributions_or_none
 from artistools.inputmodel.rprocess_from_trajectory import save_gridparticlecontributions
 from artistools.misc import addarg_force
@@ -611,6 +612,10 @@ def makemodelfromgriddata(
         deletecellidfiles=True,
     )
 
+    if dfgridcontributions is None:
+        # the overwrite prompt names this file. It gives the particles of the cells of an earlier model
+        delete_gridparticlecontributions(Path(outputpath))
+
 
 def addargs(parser: argparse.ArgumentParser) -> None:
     """Add arguments to an argparse parser object."""
@@ -634,7 +639,7 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         choices=[0, 1, 2, 3],
         help=(
             "The number of dimensions: 0 for one-zone spherical, 1 for spherically symmetric 1D, 2 for 2D, and 3 for"
-            " 3D. The grid.dat of a cartesian3d map of N^3 cells gives a cylindrical2d model of N/2 x N cells"
+            " 3D. The grid.dat of a cartesian3d map of N^3 cells gives a cylindrical2d model of N // 2 x N cells"
             " (n_rcyl n_z) or a cartesian3d model. The grid_spherical.dat of maptogrid --coordinates spherical3d gives"
             " a spherical2d model with the same edges in r and cos(theta), or a spherical3d model"
         ),

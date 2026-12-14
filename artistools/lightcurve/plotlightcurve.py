@@ -2163,6 +2163,17 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     )
 
     arggroup(parser, "Viewing-angle analysis").add_argument(
+        "--fit-white-noise",
+        action="store_true",
+        help=(
+            "Fit the variance of a white noise together with the Matern-3/2 kernel of the Gaussian process (george)."
+            " This fit gives the peak magnitude, the rise time, and delta m15. Without this option, the error of each"
+            " point is 1 %% of its magnitude. For a noise of 0.5 mag or more, the fitted noise gives a much better"
+            " peak magnitude and rise time. For a noise of 0.02 to 0.1 mag, it gives a worse rise time"
+        ),
+    )
+
+    arggroup(parser, "Viewing-angle analysis").add_argument(
         "--make_viewing_angle_peakmag_risetime_scatter_plot",
         action="store_true",
         help=(

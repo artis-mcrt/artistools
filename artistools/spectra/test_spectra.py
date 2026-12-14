@@ -4061,6 +4061,18 @@ def test_reference_spectrum_takes_a_redshift_with_an_exponent(tmp_path: Path) ->
     assert np.allclose(specdata["f_lambda"].to_numpy(), [1.001, 2.002], rtol=1e-12, atol=0.0)
 
 
+def test_extinction_correction_of_a_reference_spectrum_of_whole_numbers(tmp_path: Path) -> None:
+    """A file of whole numbers gave integer columns, and the function extinction.ccm89 raised a ValueError for them."""
+    pytest.importorskip("extinction")
+    specfile = tmp_path / "spec.txt"
+    specfile.write_text("5000 1\n6000 2\n", encoding="utf-8")
+    specfile.with_suffix(".txt.meta.yml").write_text("---\nz: 0\na_v: 0.3\nr_v: 3.1\n", encoding="utf-8")
+    specdata = atspectra.get_reference_spectrum(specfile, at.misc.get_file_metadata(specfile))
+    assert np.allclose(specdata["lambda_angstroms"].to_numpy(), [5000.0, 6000.0], rtol=1e-12, atol=0.0)
+    # the correction of a reddening makes the flux larger
+    assert (specdata["f_lambda"].to_numpy() > [1.0, 2.0]).all()
+
+
 def test_codecomparison_spectrum_refuses_the_options_that_it_cannot_draw(capsys: pytest.CaptureFixture[str]) -> None:
     """A code comparison spectrum is F_lambda per angstrom at 1 Mpc, and it needs a time.
 

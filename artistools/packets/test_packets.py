@@ -2091,3 +2091,38 @@ def test_packet_search_does_not_read_a_nested_model(tmp_path: Path) -> None:
     found = find_packets_textsources(textfolder, ["packets00_0000.out"])
     assert Path(found["packets00_0000.out"].path) == jobfolder / "packets00_0000.out"
     assert has_packet_files(modelfolder, virtual=False)
+
+
+def test_absorption_wavelength_range_includes_the_bound_free_and_the_free_free_absorptions(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """--absorption with a wavelength range takes each r-packet absorption, with one warning about old packets.
+
+    The range took only the line absorptions. A bound-free absorption can hold most of the energy at short
+    wavelengths, thus the plot left out most of the packets there.
+    """
+    from artistools.packets import plotlastpacketinteraction
+
+    _, lzpackets, _ = plotlastpacketinteraction.get_reduced_packet_set(
+        modelpath, -1, None, lambdarange=(1000.0, 4000.0), absorption=True
+    )
+    absorptiontypes = lzpackets.select("absorption_type").collect()["absorption_type"]
+    # the test model has one escaped packet with a last bound-free absorption in this range
+    assert (absorptiontypes == -2).sum() == 1
+    assert capsys.readouterr().err.count("artis-mcrt/artis#656") == 1
+
+    # the type alone gives the null, because ARTIS writes no frequency for a gamma-ray absorption, e.g. a Compton
+    # scattering (-3)
+    dfcodes = pl.DataFrame(
+        {"absorption_type": [7, -11, -1, -2, -3, -6], "absorption_freq": [1.0e15] * 6},
+        schema={"absorption_type": pl.Int32, "absorption_freq": pl.Float64},
+    )
+    frequencies = dfcodes.select(plotlastpacketinteraction.get_rpacket_absorption_freq_expr()).to_series()
+    assert frequencies.is_null().to_list() == [False, False, False, False, True, True]
+
+    dflines = pl.DataFrame({"atomic_number": [26]}, schema={"atomic_number": pl.Int32})
+    dflabels = plotlastpacketinteraction.get_rpacket_absorption_type_labels(
+        pl.Series("absorption_type", [0, -1, -2], dtype=pl.Int32), dflines, "element"
+    )
+    labelofcode = dict(zip(dflabels["absorption_type"], dflabels["absorptiontype_str"], strict=True))
+    assert (labelofcode[0], labelofcode[-1], labelofcode[-2]) == ("Fe", "free-free", "bound-free")

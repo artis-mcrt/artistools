@@ -1280,12 +1280,16 @@ def test_interactive_geometry_modes_draw(make_viewer: Callable[[str, list[str]],
     assert describe("cone") == (
         "The cells whose centre lies within 15° of the -y half-axis: -y_c ≥ √(x_c² + z_c²) / tan 15°."
     )
-    # 1 / tan 90° is not 0 in floating point, thus the cone of 180° leaves out the central plane
-    values180 = interactive.set_geometry_mode(viewer, viewer.values, "cone")
-    values180 = dc.replace(values180, otheroptions=(*values180.otheroptions, ("--coneangle", ("180",))))
-    assert interactive.get_geometry_description(viewer.get_plot_tokens(values180), viewer.modelmeta) == (
-        "The cells on the side of the +z half-axis: z_c > 0, and the cell at the centre."
-    )
+    # the tangent of a half angle of 90° or 180° gives no condition, thus these cones have a text of their own
+    for coneangle, expectedtext in (
+        ("180", "The cells on the side of the +z half-axis and in the central plane: z_c ≥ 0."),
+        ("360", "All the cells, because a cone of 360° holds each cell."),
+    ):
+        valuescone = interactive.set_geometry_mode(viewer, viewer.values, "cone")
+        valuescone = dc.replace(valuescone, otheroptions=(*valuescone.otheroptions, ("--coneangle", (coneangle,))))
+        assert interactive.get_geometry_description(viewer.get_plot_tokens(valuescone), viewer.modelmeta) == (
+            expectedtext
+        )
     assert describe("plane") == "The 2D plane slice of cells with 0 ≤ z < 0.01929c, as an image in x and y."
     # a position between two edges selects the layer that holds it, in the unit of the position
     assert describe("plane", "z=0.02c").startswith("The 2D plane slice of cells with 0.01929c ≤ z < 0.03859c")

@@ -2324,9 +2324,7 @@ def get_cells_along_axis(modelpath: Path, args: argparse.Namespace) -> list[int]
         dfselectedcells = get_profile_along_axis(dfmodel, args)
     elif args.readonlymgi == "cone":
         print(f"Getting mgi lying within a cone around the {args.axis} half-axis")
-        # the cone selection reads the mid-point positions, which are derived columns
-        lzmodel = add_derived_cols_to_modeldata(lzmodel, modelmeta=modelmeta)
-        dfselectedcells = make_cone(args, lzmodel, logprint=print)
+        dfselectedcells = make_cone(args, lzmodel, modelmeta, logprint=print)
     else:
         msg = f"Invalid args.readonlymgi: {args.readonlymgi}"
         raise ValueError(msg)
@@ -2462,9 +2460,12 @@ def get_cell_selection_description(args: argparse.Namespace, modelmeta: Mapping[
     if args.readonlymgi == "cone":
         halfangle = args.coneangle / 2.0
         signedname = f"{axisname}_c" if ispositive else f"-{axisname}_c"
+        # make_cone compares the angle of each cell from the half-axis, thus the central plane of an odd grid is at
+        # 90° and in the cone of 180°. The tangent of a half angle of 90° or 180° gives no condition in the text
+        if halfangle >= 180.0 or math.isclose(halfangle, 180.0):
+            return f"All the cells, because a cone of {args.coneangle:g}° holds each cell."
         if math.isclose(halfangle, 90.0):
-            # 1 / tan 90° is not 0 in floating point, thus make_cone leaves out the other cells of the central plane
-            return f"The cells on the side of the {args.axis} half-axis: {signedname} > 0, and the cell at the centre."
+            return f"The cells on the side of the {args.axis} half-axis and in the central plane: {signedname} ≥ 0."
         return (
             f"The cells whose centre lies within {halfangle:g}° of the {args.axis} half-axis:"
             f" {signedname} ≥ √({first}_c² + {second}_c²) / tan {halfangle:g}°."

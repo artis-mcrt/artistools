@@ -3113,13 +3113,20 @@ def scan_abundance_file(textfilepath: Path, printwarningsonly: bool = False) -> 
             abundancedata = abundancedata.rename({
                 col: colnames[idx] for idx, col in enumerate(abundancedata.columns)
             }).with_columns(cs.starts_with("X_").cast(pl.Float32), (~cs.starts_with("X_")).cast(pl.Int32))
-            # sn3d gives 0 to each element after the end of a short row. A "nan" token also gives a null, but sn3d
-            # stops for it, thus a null before the last value of a row stays
-            nvalues = pl.sum_horizontal(cs.starts_with("X_").is_not_null())
-            abundancedata = abundancedata.with_columns(
-                pl.when(nvalues <= index).then(pl.col(col).fill_null(0.0)).otherwise(pl.col(col)).alias(col)
-                for index, col in enumerate(colnames[1:])
-            )
+            # sn3d gives 0 after the end of a short row, and it stops for a "nan" token, which read_wsv reads as null.
+            # Thus a null before the last value stays. A "nan" at the end of a row looks like a short row, and gets 0
+            if len(colnames) > 1:
+                lastvalueindex = pl.max_horizontal(
+                    pl.when(pl.col(col).is_not_null()).then(pl.lit(index)) for index, col in enumerate(colnames[1:])
+                )
+                abundancedata = abundancedata.with_columns(
+                    pl
+                    .when(lastvalueindex.is_null() | (lastvalueindex < index))
+                    .then(pl.col(col).fill_null(0.0))
+                    .otherwise(pl.col(col))
+                    .alias(col)
+                    for index, col in enumerate(colnames[1:])
+                )
 
         return abundancedata.lazy(), {}
 
@@ -3417,15 +3424,21 @@ def dimension_reduce_model(
             (pl.col("vel_x_mid") ** 2 + pl.col("vel_y_mid") ** 2).sqrt().alias("vel_rcyl_mid")
         ])
         ncoordgridz = int(modelmeta.get("ncoordgridx", round(math.cbrt(in_ngridpoints))))
-        assert ncoordgridz % 2 == 0
+        # an odd grid has a central column of cells, and its rings end at vmax, as the shells of a 1D model do
         ncoordgridr = ncoordgridz // 2
         modelmeta_out["ncoordgridz"] = ncoordgridz
         modelmeta_out["ncoordgridrcyl"] = ncoordgridr
-        modelmeta_out["wid_init_z"] = 2 * xmax / ncoordgridz
-        modelmeta_out["wid_init_rcyl"] = xmax / ncoordgridr
     else:
         msg = f"Invalid outputdimensions: {outputdimensions}"
         raise ValueError(msg)
+    if ncoordgridr < 1:
+        msg = (
+            f"The model has fewer than 2 cells on the x axis, thus a reduction to {outputdimensions}D has no radial bin"
+        )
+        raise add_help_note(ValueError(msg), "Give a model with 2 or more cells on each axis")
+    if outputdimensions == 2 and not hassphericaledges:
+        modelmeta_out["wid_init_z"] = 2 * xmax / ncoordgridz
+        modelmeta_out["wid_init_rcyl"] = xmax / ncoordgridr
 
     # velocities in cm/s
     vel_z_bins = [-vmax + 2 * vmax * n / ncoordgridz for n in range(ncoordgridz + 1)]
