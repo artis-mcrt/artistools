@@ -4,7 +4,6 @@ import argparse
 import contextlib
 import dataclasses as dc
 import math
-import shlex
 import typing as t
 from functools import partial
 from pathlib import Path
@@ -101,6 +100,7 @@ from artistools.viewertools.core import get_resized_range
 from artistools.viewertools.core import get_row_values
 from artistools.viewertools.core import get_short_limits
 from artistools.viewertools.core import get_stepped_range
+from artistools.viewertools.core import join_command
 from artistools.viewertools.core import keep_figwidthscale
 from artistools.viewertools.core import make_parser
 from artistools.viewertools.core import OptionRows
@@ -889,7 +889,7 @@ class EstimatorViewer:
 
     def get_command(self) -> str:
         """Return the command that draws the plot of the values."""
-        return shlex.join(["artistools", "plotestimators", *self.get_plot_tokens()])
+        return join_command(["artistools", "plotestimators", *self.get_plot_tokens()])
 
     def get_time_range_text(self) -> str:
         """Return the timesteps and the days that the plot reads."""
