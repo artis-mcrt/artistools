@@ -104,6 +104,13 @@ def get_log_timestep_range(loglines: Sequence[str]) -> tuple[int, int] | None:
     return (ts_first, ts_last)
 
 
+def get_wallclock_hours(last_line: str) -> float | None:
+    """Return the wallclock hours of the run from the last line of its sn3d log, or None."""
+    # ARTIS before v2025.02 wrote "wallclock hours 45.90", and a later version writes "45.90 wallclock hours"
+    wallclockmatch = re.search(r"(\d+(?:\.\d*)?) wallclock hours|wallclock hours (\d+(?:\.\d*)?)", last_line)
+    return None if wallclockmatch is None else float(wallclockmatch.group(1) or wallclockmatch.group(2))
+
+
 def get_run_core_hours(loglines: Sequence[str]) -> RunCoreHours:
     """Return the core hours of a run from the lines of its sn3d log, or an estimate for a run that stopped early."""
     last_line = loglines[-1].strip()
@@ -114,17 +121,19 @@ def get_run_core_hours(loglines: Sequence[str]) -> RunCoreHours:
     estimate_text: str | None = None
     log_timestep_range: tuple[int, int] | None = None
     if "CPU hours" in last_line:
+        # ARTIS before v2024.04.26 wrote "(this job wallclock hours 45.90 * 960 CPUs = 44064.0 CPU hours)", and the CPUs
+        # are the MPI processes. The log body also gives the threads, thus the code reads the tasks from the log body
+        # first
         core_hours = float(last_line.split("CPU hours")[0].split()[-1])
-        # the old last line gives no wallclock hours and no number of tasks, thus the log body gives the tasks
+        wallclock_hours = get_wallclock_hours(last_line)
         procs_threads = get_job_procs_threads(loglines)
         if procs_threads is not None:
             ntasks = procs_threads[0] * procs_threads[1]
+        elif (cpusmatch := re.search(r"(\d+) CPUs", last_line)) is not None:
+            ntasks = int(cpusmatch.group(1))
     elif "core hours" in last_line:
         core_hours = float(last_line.split("core hours")[0].split()[-1])
-        # ARTIS v2024.04 to v2025.02 wrote "wallclock hours 45.90", and a later version writes "45.90 wallclock hours"
-        wallclockmatch = re.search(r"(\d+(?:\.\d*)?) wallclock hours|wallclock hours (\d+(?:\.\d*)?)", last_line)
-        if wallclockmatch is not None:
-            wallclock_hours = float(wallclockmatch.group(1) or wallclockmatch.group(2))
+        wallclock_hours = get_wallclock_hours(last_line)
         if " processes " in last_line and " threads " in last_line:
             ntasks = int(last_line.split(" processes")[0].split()[-1]) * int(last_line.split(" threads")[0].split()[-1])
     else:

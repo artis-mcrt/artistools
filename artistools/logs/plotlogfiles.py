@@ -8,7 +8,10 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import polars as pl
 
-from artistools.logs.core import get_logfiles
+from artistools.logs.core import get_archived_log_folder
+from artistools.logs.core import get_logs_with_archive
+from artistools.logs.core import LOG_ARCHIVE_NAME
+from artistools.logs.core import read_archived_logs
 from artistools.logs.core import read_time_taken
 from artistools.misc import addarg_darkmode
 from artistools.misc import addarg_data_output
@@ -18,14 +21,17 @@ from artistools.misc import addarg_output
 from artistools.misc import addarg_show
 from artistools.misc import exit_with_error
 from artistools.misc import format_frame_path
+from artistools.misc import format_range_list
 from artistools.misc import get_model_folder
 from artistools.misc import get_model_logname
 from artistools.misc import get_model_name
+from artistools.misc import natural_sort_key
 from artistools.misc import normalize_path_list
 from artistools.misc import open_file
 from artistools.misc import output_data
 from artistools.misc import parse_cli_args
 from artistools.misc import print_saved
+from artistools.misc import raise_if_frame_paths_repeat
 from artistools.plottools import apply_darkmode
 from artistools.plottools import make_frame_figure
 from artistools.plottools import set_legend
@@ -47,6 +53,55 @@ def get_time_taken_table(dfdrawnlines: Sequence[pl.DataFrame]) -> pl.DataFrame:
         .pivot(on="stage", index=["timestep", "mpirank"], values="time_s")
         .sort(["timestep", "mpirank"])
     )
+
+
+def select_job_of_each_timestep(
+    timesofjobs: Sequence[dict[str, dict[int, dict[int, float]]]],
+) -> dict[str, dict[int, dict[int, float]]]:
+    """Return the times of one job for each timestep, from the result of read_time_taken for each job.
+
+    A restart repeats a timestep of the job before it, and it can have a different number of ranks. The times of two
+    jobs in one figure would show a difference between the ranks that no job had. A job that stopped early gives the
+    timestep only for a part of its ranks. Thus the function selects the job with the most times, or the first of them.
+    """
+    timecounts: dict[int, dict[int, int]] = {}
+    for jobindex, timesofstage in enumerate(timesofjobs):
+        for timesofrank_of_timestep in timesofstage.values():
+            for timestep, timesofrank in timesofrank_of_timestep.items():
+                countofjob = timecounts.setdefault(timestep, {})
+                countofjob[jobindex] = countofjob.get(jobindex, 0) + len(timesofrank)
+    if repeatedtimesteps := sorted(timestep for timestep, countofjob in timecounts.items() if len(countofjob) > 1):
+        print(
+            f"More than one job has the timesteps {format_range_list(repeatedtimesteps)}. Each plot shows the job with"
+            " the most times, or the first of them"
+        )
+
+    timetaken: dict[str, dict[int, dict[int, float]]] = {}
+    for timestep, countofjob in timecounts.items():
+        # max gives the first job of those with the same count
+        selectedjob = max(countofjob, key=countofjob.__getitem__)
+        for stage, timesofrank_of_timestep in timesofjobs[selectedjob].items():
+            if timestep in timesofrank_of_timestep:
+                timetaken.setdefault(stage, {})[timestep] = timesofrank_of_timestep[timestep]
+    return timetaken
+
+
+def read_model_time_taken(modelfolder: Path) -> dict[str, dict[int, dict[int, float]]]:
+    """Return the times of the stages of each rank, as read_time_taken does, from the logs and the log archive.
+
+    After the last timestep, tar_rm_logs.sh of ARTIS puts the logs into logfiles.tar.zst and keeps only the log of
+    rank 0 in each job folder.
+    """
+    logfiles, archivedlogs = get_logs_with_archive(modelfolder, None)
+    logsoffolder: dict[Path, list[Path | tuple[str, bytes]]] = {}
+    for logfile in logfiles:
+        logsoffolder.setdefault(logfile.parent, []).append(logfile)
+    if archivedlogs:
+        for logname, logbytes in read_archived_logs(modelfolder / LOG_ARCHIVE_NAME, archivedlogs):
+            logsoffolder.setdefault(get_archived_log_folder(modelfolder, logname), []).append((logname, logbytes))
+    # the model folder comes last, as in find_logs
+    folders = sorted(logsoffolder, key=lambda folder: (folder == modelfolder, natural_sort_key(folder)))
+    return select_job_of_each_timestep([read_time_taken(logsoffolder[folder]) for folder in folders])
 
 
 def make_plot(
@@ -81,7 +136,8 @@ def make_plot(
                 if timestep not in bytimestep:
                     continue
                 mpirank, timetaken = zip(*sorted(bytimestep[timestep].items()), strict=True)
-                axis.plot(mpirank, timetaken, label=stage)
+                # matplotlib draws nothing for a line of one point, e.g. for a run of one rank
+                axis.plot(mpirank, timetaken, label=stage, marker="o" if len(mpirank) == 1 else None)
                 if makestable:
                     dfdrawnlines.append(
                         pl.DataFrame(
@@ -109,6 +165,23 @@ def make_plot(
     output_data(args, {"": get_time_taken_table(dfdrawnlines)}, outputfile)
 
 
+def get_model_output_files(outputfile: Path | str, modelnames: Sequence[str]) -> list[str]:
+    """Return the path of the file of each model, or stop if two models get the same path."""
+    if len(modelnames) > 1 and "{" not in str(outputfile):
+        exit_with_error(
+            f"The output file {outputfile} has no field, thus each model would replace the file of the model before it",
+            "Give a name with the field {modelname}, e.g. -o plotlogfiles_{modelname}.pdf",
+        )
+    # {0} is the field of the earlier default name
+    modeloutputfiles = [format_frame_path(outputfile, modelname, modelname=modelname) for modelname in modelnames]
+    raise_if_frame_paths_repeat(
+        modeloutputfiles,
+        "Two models have the same name. Plot each model with its own command, or give each model a different name in"
+        " the plotlabel.txt of its model folder",
+    )
+    return modeloutputfiles
+
+
 def addargs(parser: argparse.ArgumentParser) -> None:
     """Add arguments to an argparse parser object."""
     addarg_legend(parser)
@@ -131,20 +204,12 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
     args = parse_cli_args(addargs, __doc__, args, argsraw, kwargs)
 
     modelpaths = normalize_path_list(args.modelpath)
-    outputfile = args.outputfile
-    if len(modelpaths) > 1 and "{" not in str(outputfile):
-        exit_with_error(
-            f"The output file {outputfile} has no field, thus each model would replace the file of the model before it",
-            "Give a name with the field {modelname}, e.g. -o plotlogfiles_{modelname}.pdf",
-        )
-
-    for modelpath in modelpaths:
-        modelname = get_model_name(modelpath)
-        logfiledict = read_time_taken(get_logfiles(get_model_folder(modelpath), None))
+    modelnames = [get_model_name(modelpath) for modelpath in modelpaths]
+    modeloutputfiles = get_model_output_files(args.outputfile, modelnames)
+    for modelpath, modelname, modeloutputfile in zip(modelpaths, modelnames, modeloutputfiles, strict=True):
         make_plot(
-            logfiledict,
-            # {0} is the field of the earlier default name
-            outputfile=format_frame_path(outputfile, modelname, modelname=modelname),
+            read_model_time_taken(get_model_folder(modelpath)),
+            outputfile=modeloutputfile,
             modelname=modelname,
             modellogname=get_model_logname(modelpath),
             args=args,

@@ -75,6 +75,7 @@ from artistools.misc.commandoutput import print_collected_data as print_collecte
 from artistools.misc.commandoutput import print_or_write_table as print_or_write_table
 from artistools.misc.commandoutput import print_product as print_product
 from artistools.misc.commandoutput import print_saved as print_saved
+from artistools.misc.commandoutput import raise_if_frame_paths_repeat as raise_if_frame_paths_repeat
 from artistools.misc.commandoutput import resolve_frameset_paths as resolve_frameset_paths
 from artistools.misc.commandoutput import resolve_outputfile as resolve_outputfile
 from artistools.misc.commandoutput import resolve_table_outputfile as resolve_table_outputfile

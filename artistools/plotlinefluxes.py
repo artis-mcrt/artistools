@@ -1244,8 +1244,18 @@ def resolve_plot_args(args: argparse.Namespace) -> None:
     args.emtypecolumn = "emissiontype" if args.use_lastemissiontype else "trueemissiontype"
 
     args.emfeaturesearch = [parse_emfeaturesearch(f) if isinstance(f, str) else tuple(f) for f in args.emfeaturesearch]
-    if len(args.emfeaturesearch) < 2:
+    # the emitting regions plot shows each feature by itself, thus it needs only one feature
+    if args.plotemittingregions and not args.emfeaturesearch:
+        msg = "The emitting regions plot needs at least one emission feature, but got none"
+        raise ValueError(msg)
+    if not args.plotemittingregions and len(args.emfeaturesearch) < 2:
         msg = f"At least two emission features are needed for a flux ratio, but got {len(args.emfeaturesearch)}"
+        raise ValueError(msg)
+    if args.plotemittingregions and args.frompops:
+        msg = (
+            "--plotemittingregions takes the cells of the packets that each feature emits, and --frompops reads no"
+            " packets. Remove one of the two options"
+        )
         raise ValueError(msg)
 
     if (args.timebins_tstart is None) != (args.timebins_tend is None):
