@@ -7178,6 +7178,69 @@ def test_downscale_2d_flag_and_multiple_paths(tmp_path: Path, capsys: pytest.Cap
     assert not list(output.glob("*"))
 
 
+def write_downscale_source_models(tmp_path: Path) -> dict[str, list[Path]]:
+    """Write two 3D models and two 2D models, and return the folders of each downscale flag."""
+    folders: dict[str, list[Path]] = {"--downscale3dgrid": [], "--downscale-2d-grid": []}
+    for name in ("first", "second"):
+        lzmodel, modelmeta = get_empty_3d_model(ncoordgrid=4, vmax=1.0e9, t_model_init_days=1.0)
+        dfmodel = lzmodel.collect().with_columns(rho=pl.lit(1.0e-10))
+        folder3d = tmp_path / f"{name}3d"
+        at.inputmodel.save_modeldata(
+            dfmodel,
+            outpath=folder3d,
+            modelmeta=modelmeta,
+            dfelabundances=dfmodel.select("inputcellid", X_H=pl.lit(1.0)),
+        )
+        folders["--downscale3dgrid"].append(folder3d)
+        folder2d = tmp_path / f"{name}2d"
+        folder2d.mkdir()
+        write_2d_model(folder2d, ncoordgridrcyl=2, ncoordgridz=4, vmax_cmps=1.0e9, t_model_days=1.0)
+        (folder2d / "abundances.txt").write_text("".join(f"{cellid} 1\n" for cellid in range(1, 9)), encoding="utf-8")
+        folders["--downscale-2d-grid"].append(folder2d)
+    return folders
+
+
+@pytest.mark.parametrize("flag", ["--downscale3dgrid", "--downscale-2d-grid", "--makeenergyinputfiles"])
+def test_makeartismodel_stops_for_more_model_paths_than_the_action_reads(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], flag: str
+) -> None:
+    """A downscale and the energy files read one model path, thus a second model path gives an error (R7 of #862)."""
+    modelfolders = write_downscale_source_models(tmp_path)[
+        "--downscale-2d-grid" if flag == "--downscale-2d-grid" else "--downscale3dgrid"
+    ]
+    output = tmp_path / "output"
+    with pytest.raises(SystemExit) as error_exit:
+        at.inputmodel.makeartismodel.main(
+            argsraw=[flag, "-outputgridsize", "2", "-o", str(output), *(str(folder) for folder in modelfolders)]
+        )
+    assert error_exit.value.code == 1
+    assert f"Give one model path with {flag}" in capsys.readouterr().err
+    assert not list(output.glob("*"))
+
+
+@pytest.mark.parametrize("downscaleflag", ["--downscale3dgrid", "--downscale-2d-grid"])
+@pytest.mark.parametrize(
+    ("otheraction", "otherflag"),
+    [
+        (["-dimensionreduce", "1"], "--dimensionreduce"),
+        (["--makeenergyinputfiles"], "--makeenergyinputfiles"),
+        (["--makemodelfromgriddata"], "--makemodelfromgriddata"),
+    ],
+)
+def test_downscale_stops_for_a_second_action(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], downscaleflag: str, otheraction: list[str], otherflag: str
+) -> None:
+    """A downscale was the only action that ran, thus the command ignored each other action (R7 of #862)."""
+    modelfolder = write_downscale_source_models(tmp_path)[downscaleflag][0]
+    with pytest.raises(SystemExit) as error_exit:
+        at.inputmodel.makeartismodel.main(
+            argsraw=[downscaleflag, *otheraction, "-outputgridsize", "2", "--modelpath", str(modelfolder)]
+        )
+    assert error_exit.value.code == 1
+    assert f"Give {downscaleflag} without {otherflag}" in capsys.readouterr().err
+    assert not [path for path in modelfolder.iterdir() if path.is_dir()]
+
+
 def test_downscale_2d_matches_element_abundances_by_cell_id(tmp_path: Path) -> None:
     source = tmp_path / "source"
     source.mkdir()

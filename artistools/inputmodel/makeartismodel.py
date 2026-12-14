@@ -290,9 +290,15 @@ def convert_model_format(modelpath: Path, outputfolder: Path, formatversion: int
 
 def get_model_output_folders(args: argparse.Namespace, modelpath_given: bool) -> dict[str, list[Path]]:
     """Return the folders that get the output files, for each action of args."""
+    onepathflags = {
+        "--downscale-2d-grid": args.downscale2dgrid,
+        "--downscale3dgrid": args.downscale3dgrid,
+        "--makeenergyinputfiles": args.makeenergyinputfiles,
+    }
+    for flag, given in onepathflags.items():
+        if given and len(args.modelpath) > 1:
+            exit_with_error(f"Give one model path with {flag}", "Run the command once for each model path")
     if args.downscale2dgrid:
-        if len(args.modelpath) != 1:
-            exit_with_error("Give one model path with --downscale-2d-grid")
         return {
             "downscale2dgrid": [get_downscale_2d_outputfolder(args.modelpath[0], args.outputgridsize, args.outputfile)]
         }
@@ -328,7 +334,7 @@ def get_model_output_folders(args: argparse.Namespace, modelpath_given: bool) ->
         outputfolders["makeenergyinputfiles"] = [Path(args.outputfile or Path())]
     if args.format_version is not None and (args.makemodelfromgriddata or args.makeenergyinputfiles):
         exit_with_error(
-            "--format-version applies to a conversion, to --dimensionreduce, and to --downscale3dgrid, but not to"
+            "--format-version applies to a conversion, to --dimensionreduce, and to a downscale, but not to"
             " --makemodelfromgriddata or --makeenergyinputfiles",
             "Run the conversion with --format-version as a separate command",
         )
@@ -554,12 +560,33 @@ def reduce_model_dimensions(
         delete_gridparticlecontributions(outdir)
 
 
+def require_downscale_as_the_only_action(args: argparse.Namespace) -> None:
+    """Stop the command if a downscale option comes with a different action.
+
+    The command runs a downscale and then stops, thus it does not run a different action.
+    """
+    downscaleflags = [
+        flag
+        for flag, given in (("--downscale-2d-grid", args.downscale2dgrid), ("--downscale3dgrid", args.downscale3dgrid))
+        if given
+    ]
+    otheractions = {
+        "--dimensionreduce": args.dimensionreduce is not None,
+        "--makemodelfromgriddata": args.makemodelfromgriddata,
+        "--makeenergyinputfiles": args.makeenergyinputfiles,
+    }
+    otherflags = [*downscaleflags[1:], *(flag for flag, given in otheractions.items() if given)]
+    if downscaleflags and otherflags:
+        exit_with_error(
+            f"Give {downscaleflags[0]} without {', '.join(otherflags)}", "Run each action as a separate command"
+        )
+
+
 def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None = None, **kwargs: t.Any) -> None:
     """Tools to create an ARTIS input model."""
     args = parse_cli_args(addargs, __doc__, args, argsraw, kwargs)
 
-    if args.downscale2dgrid and args.downscale3dgrid:
-        exit_with_error("Give only one of --downscale-2d-grid and --downscale3dgrid")
+    require_downscale_as_the_only_action(args)
 
     if args.subcells_per_axis > 1 and (
         args.dimensionreduce != 2
