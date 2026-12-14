@@ -133,8 +133,9 @@ def get_required_packets(
 def get_rpacket_absorption_freq_expr() -> pl.Expr:
     """Return the frequency of the last absorption of an r-packet, or null for a different absorption type.
 
-    The r-packet absorptions are by a line, a bound-free, or a free-free process. A different type, e.g. a Compton
-    scattering of a gamma-ray, has the frequency of a gamma-ray, thus it gets null, which fails each filter.
+    The r-packet absorptions are by a line, a bound-free, or a free-free process. ARTIS writes no frequency (the
+    value 0) for a different type, e.g. a Compton scattering of a gamma-ray. Thus that type gets null, which fails each
+    filter.
     """
     from artistools.spectra.core import ABSTYPE_BOUNDBOUND_EXPANSIONOPACITY
     from artistools.spectra.core import ABSTYPE_BOUNDFREE
@@ -166,8 +167,8 @@ def get_reduced_packet_set(
     (4 pi / solidangle) of the direction bin. `get_required_packets()` selects the packets for the
     ions. A lambdarange keeps only the packets in that range of wavelength [Å], with
     both ends. The range applies to the rest-frame wavelength at the escape, or with absorption, at the last
-    absorption of the r-packet: by a line, a bound-free, or a free-free process. The function then keeps only the
-    packets of the direction bin.
+    absorption. That absorption of the r-packet is by a line, a bound-free, or a free-free process. The function then
+    keeps only the packets of the direction bin.
     """
     nprocs_read, dfpackets_selected = get_required_packets(
         modelpath, ions, srII_triplet=srII_triplet, maxpacketfiles=maxpacketfiles

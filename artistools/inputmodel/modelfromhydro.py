@@ -23,7 +23,6 @@ from artistools.inputmodel.core import dimension_reduce_model
 from artistools.inputmodel.core import get_written_format_version
 from artistools.inputmodel.core import IS_VALID_YE
 from artistools.inputmodel.core import MODEL_FILE_NAMES
-from artistools.inputmodel.core import remove_parquet_cache
 from artistools.inputmodel.core import save_empty_abundance_file
 from artistools.inputmodel.core import save_initelemabundances
 from artistools.inputmodel.core import save_modeldata
@@ -31,6 +30,7 @@ from artistools.inputmodel.core import scale_model_to_time
 from artistools.inputmodel.opacityinputfile import opacity_by_ye
 from artistools.inputmodel.opacityinputfile import write_ye_file
 from artistools.inputmodel.rprocess_from_trajectory import add_abundancecontributions
+from artistools.inputmodel.rprocess_from_trajectory import delete_gridparticlecontributions
 from artistools.inputmodel.rprocess_from_trajectory import get_gridparticlecontributions_or_none
 from artistools.inputmodel.rprocess_from_trajectory import save_gridparticlecontributions
 from artistools.misc import addarg_force
@@ -614,11 +614,7 @@ def makemodelfromgriddata(
 
     if dfgridcontributions is None:
         # the overwrite prompt names this file. It gives the particles of the cells of an earlier model
-        for oldpath in get_file_copies(Path(outputpath, "gridcontributions.txt")):
-            if oldpath.is_file():
-                oldpath.unlink()
-                remove_parquet_cache(oldpath)
-                print(f"Deleted {oldpath}, because the map has no gridcontributions.txt for the new model")
+        delete_gridparticlecontributions(Path(outputpath))
 
 
 def addargs(parser: argparse.ArgumentParser) -> None:

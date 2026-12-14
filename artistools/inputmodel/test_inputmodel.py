@@ -1796,7 +1796,7 @@ def test_scan_initelemabundances_keeps_a_null_before_the_last_value_of_a_short_r
     """A null before the last value of a short row stays null, also when the row has fewer values than that place.
 
     The reader compared the count of the values with the place of each column. The row 2 below has one value, thus
-    the null of X_He got 0.
+    the null of X_He got 0. A file of the cell ids alone then gave a ComputeError, because it has no element column.
     """
     (tmp_path / "abundances.txt").write_text("1 .1 .2 .3 .4\n2 nan nan .5\n", encoding="utf-8")
 
@@ -1805,6 +1805,12 @@ def test_scan_initelemabundances_keeps_a_null_before_the_last_value_of_a_short_r
     row = dfelabundances.row(1, named=True)
     assert (row["inputcellid"], row["X_H"], row["X_He"]) == (2, None, None)
     assert np.allclose([row["X_Li"], row["X_Be"]], [0.5, 0.0], rtol=1e-6, atol=0.0)
+
+    # the space before each id sends the file to read_wsv
+    (tmp_path / "idsonly").mkdir()
+    (tmp_path / "idsonly" / "abundances.txt").write_text(" 1\n 2\n", encoding="utf-8")
+    dfidsonly = at.inputmodel.scan_initelemabundances(tmp_path / "idsonly").collect()
+    assert dfidsonly["inputcellid"].to_list() == [1, 2]
 
 
 def test_slice_abundance_file_renumbers_the_cells(tmp_path: Path) -> None:

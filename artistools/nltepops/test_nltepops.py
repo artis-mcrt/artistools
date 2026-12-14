@@ -870,7 +870,8 @@ def test_nltepops_timestep_range_with_a_timestep_of_no_rows(tmp_path: Path, caps
 def test_nltepops_stops_before_the_first_figure_if_two_figures_get_one_path(tmp_path: Path) -> None:
     """Two timesteps of one name of the output stop the command before it draws, as in the other plot commands.
 
-    The figure of the later timestep replaced the figure of the earlier timestep.
+    The figure of the later timestep replaced the figure of the earlier timestep. Two names of one element must not
+    stop the command, because they give one figure.
     """
     # the times of the timesteps 39 and 40 have the same first digit and the same exponent
     with (
@@ -881,3 +882,6 @@ def test_nltepops_stops_before_the_first_figure_if_two_figures_get_one_path(tmp_
             argsraw=[], modelpath=modelpath, outputfile=tmp_path / "pops_{timedays:.0e}d.pdf", timestep="39-40"
         )
     mocksavefigure.assert_not_called()
+
+    at.nltepops.plot(argsraw=[], modelpath=modelpath, outputfile=tmp_path, timestep="40", elements=["Fe", "26"])
+    assert len(list(tmp_path.glob("*.pdf"))) == 1

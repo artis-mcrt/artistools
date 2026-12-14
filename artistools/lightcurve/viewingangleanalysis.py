@@ -366,15 +366,27 @@ def calculate_peak_time_mag_deltam15(
 
 
 def print_lightcurve_fit_method(fitwhitenoise: bool) -> None:
-    """Print the method of the fit that gives the peak, the rise time, and delta m15 of each light curve."""
-    noisetext = (
+    """Print the method of the fit that gives the peak, the rise time, and delta m15 of each light curve.
+
+    With fitwhitenoise, stop if george is not available. The callers call this function before they read the light
+    curves, thus the error comes before the slow reads.
+    """
+    import importlib.util
+
+    if fitwhitenoise and importlib.util.find_spec("george") is None:
+        exit_with_error(
+            "--fit-white-noise fits the white noise of a Gaussian process, and the polynomial fit has no noise",
+            "Install george or remove --fit-white-noise. Some versions of Python have no package of george",
+        )
+    methodtext = (
         "The variance of a white noise is a free parameter of the fit (--fit-white-noise)"
         if fitwhitenoise
-        else "The error of each point is 1 % of its magnitude. --fit-white-noise fits the noise in its place"
+        else "The error of each point is 1 % of its magnitude. --fit-white-noise fits the noise in its place."
+        " Without george, a polynomial of degree 10 is the fit"
     )
     print_detail(
         "The fit of each light curve is a Gaussian process (george) with a Matern-3/2 kernel, with the maximum"
-        f" likelihood. {noisetext}. Without george, a polynomial of degree 10 is the fit"
+        f" likelihood. {methodtext}"
     )
 
 
@@ -612,6 +624,10 @@ def make_viewing_angle_risetime_peakmag_delta_m15_scatter_plot(
     ax = axesgrid[0][0]
 
     datafolder = get_viewing_angle_data_folder(args)
+    print_detail(
+        "The points of the direction bins come from the data files of an earlier fit. That fit can have a different"
+        " method. The method above gives the angle-averaged point"
+    )
     dfplotted: list[pl.DataFrame] = []
     # each model gives a tuple of its direction bin points and its angle-averaged point for the legend
     legendhandles: list[tuple[t.Any, t.Any]] = []
@@ -886,6 +902,7 @@ def peakmag_risetime_declinerate_init(
     plottinglist: list[str] = list(args.filter) if args.filter else ["lightcurve"]
     if args.filter:
         print_band_integration_method(args.filter)
+    print_lightcurve_fit_method(args.fit_white_noise)
 
     # the fit of the angle-averaged light curve of each model
     angleaveragedfits: list[dict[str, float]] = []
@@ -939,7 +956,6 @@ def peakmag_risetime_declinerate_init(
             else {}
         )
 
-        print_lightcurve_fit_method(args.fit_white_noise)
         for band_name in plottinglist:
             fits: list[dict[str, float]] = []
             for dirbin in dirbins:

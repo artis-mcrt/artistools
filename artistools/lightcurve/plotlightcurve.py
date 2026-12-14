@@ -2167,9 +2167,9 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help=(
             "Fit the variance of a white noise together with the Matern-3/2 kernel of the Gaussian process (george)."
-            " This fit gives the peak, the rise time, and delta m15. Without this option, the error of each point is"
-            " 1 %% of its magnitude. The fitted noise gives a better peak for a noisy light curve, but a worse peak"
-            " time for a smooth light curve"
+            " This fit gives the peak magnitude, the rise time, and delta m15. Without this option, the error of each"
+            " point is 1 %% of its magnitude. For a noise of 0.5 mag or more, the fitted noise gives a much better"
+            " peak magnitude and rise time. For a noise of 0.02 to 0.1 mag, it gives a worse rise time"
         ),
     )
 

@@ -2111,7 +2111,8 @@ def test_absorption_wavelength_range_includes_the_bound_free_and_the_free_free_a
     assert (absorptiontypes == -2).sum() == 1
     assert capsys.readouterr().err.count("artis-mcrt/artis#656") == 1
 
-    # a gamma-ray absorption, e.g. a Compton scattering (-3), has the frequency of a gamma-ray
+    # the type alone gives the null, because ARTIS writes no frequency for a gamma-ray absorption, e.g. a Compton
+    # scattering (-3)
     dfcodes = pl.DataFrame(
         {"absorption_type": [7, -11, -1, -2, -3, -6], "absorption_freq": [1.0e15] * 6},
         schema={"absorption_type": pl.Int32, "absorption_freq": pl.Float64},

@@ -35,7 +35,7 @@ from artistools.misc import require_cartesian3d_model
 from artistools.misc import resolve_slice_axis
 
 
-def get_centre_of_layer_index_expr(axis: str, cellwidth: float) -> pl.Expr:
+def get_cell_centre_from_layer_index_expr(axis: str, cellwidth: float) -> pl.Expr:
     """Return the position of the centre of each cell on axis, from the index of its layer of cells.
 
     The index comes from the order of the values of pos_<axis>_min, as in get_profile_along_axis. The centre layer of
@@ -56,17 +56,12 @@ def make_cone(
     """
     print("Making cone")
 
-    angle_of_cone = args.coneangle  # in deg
-    logprint(f"Using cone angle of {angle_of_cone} degrees")
+    logprint(f"Using cone angle of {args.coneangle} degrees")
+    halfangle_radians = math.radians(args.coneangle / 2)
 
-    theta = math.radians(
-        angle_of_cone / 2
-    )  # the angle between the line of sight and the edge is half of the angle of the cone
-
-    print(f"Using {'positive' if args.positive_axis else 'negative'} axis")
     # a model of equal cell widths can give only wid_init, as add_derived_cols_to_modeldata reads it
     centre1, centre2, axiscentre = (
-        get_centre_of_layer_index_expr(axis, modelmeta.get(f"wid_init_{axis}", modelmeta["wid_init"]))
+        get_cell_centre_from_layer_index_expr(axis, modelmeta.get(f"wid_init_{axis}", modelmeta["wid_init"]))
         for axis in (args.other_axis1, args.other_axis2, args.sliceaxis)
     )
     # the angle from the half-axis is correct also for a cone of more than 180 degrees, where the tangent is negative.
@@ -80,9 +75,14 @@ def make_cone(
         .then(pl.lit(0.0))
         .otherwise(pl.arctan2(radius, signedaxiscentre))
     )
-    cone = dfmodel.filter(angle_from_axis <= theta + 1e-12)
+    cone = dfmodel.filter(angle_from_axis <= halfangle_radians + 1e-12).collect()
+    logprint(
+        f"The cone holds {cone.height} cells: each cell whose centre lies within {args.coneangle / 2:g} degrees of the"
+        f" {'+' if args.positive_axis else '-'}{args.sliceaxis} half-axis. The centre of a cell comes from the index"
+        " of its layer, thus the centre cell of an odd grid is in each cone"
+    )
 
-    return cone.collect()
+    return cone
 
 
 def get_profile_along_axis(dfmodel: pl.DataFrame, args: argparse.Namespace) -> pl.DataFrame:
