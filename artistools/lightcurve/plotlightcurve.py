@@ -1336,10 +1336,11 @@ def create_axes(args: argparse.Namespace) -> tuple[mplfig.Figure, npt.NDArray[np
     panelcount = len(args.filter) if args.filter else len(args.colour_evolution or [])
     args.subplots = panelcount > 1
     if args.subplots:
-        if not args.nolegend and not 0 <= args.legendsubplotnumber < panelcount:
+        if not args.nolegend and not -panelcount <= args.legendsubplotnumber < panelcount:
             exit_with_error(
                 f"--legendsubplotnumber {args.legendsubplotnumber} names no subplot of the figure",
-                f"Give a number from 0 to {panelcount - 1}. The first subplot has the number 0",
+                f"Give a number from {-panelcount} to {panelcount - 1}. The first subplot has the number 0, and the"
+                " last subplot has the number -1",
             )
         # the grid holds one panel for each band or for each pair of bands. A fixed grid of six panels
         # gave an IndexError for a seventh band, and left an empty panel for fewer than six
@@ -2217,7 +2218,10 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         "-legendsubplotnumber",
         type=int,
         default=1,
-        help="The number of the subplot that holds the legend. The first subplot has the number 0",
+        help=(
+            "The number of the subplot that holds the legend. The first subplot has the number 0, and the last"
+            " subplot has the number -1"
+        ),
     )
 
     arggroup(parser, "Appearance").add_argument(
