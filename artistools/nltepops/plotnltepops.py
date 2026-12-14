@@ -585,7 +585,7 @@ def make_ionsubplot(
     )
 
     # a comparison with reference data needs the estimator values of the cell, thus skip it if they are absent
-    if args.plotrefdata and (timestep, modelgridindex) in estimators:
+    if args.plotrefdata and {"Te", "TR", "W", "nne"} <= estimators.get((timestep, modelgridindex), {}).keys():
         referenceseries += plot_reference_data(
             ax, atomic_number, ion_stage, estimators[timestep, modelgridindex], dfpopthision, annotatelines=True
         )
@@ -982,11 +982,13 @@ def make_singletimestep_plot(
         )
         print(f"Z={atomic_number} {elsymbol}")
 
-        if (timestep, modelgridindex) in estimators:
-            T_e = estimators[timestep, modelgridindex]["Te"]
-            T_R = estimators[timestep, modelgridindex]["TR"]
-            W = estimators[timestep, modelgridindex]["W"]
-            nne = estimators[timestep, modelgridindex]["nne"]
+        # with no estimator file, read_estimators gives the times of the timestep and no temperature
+        cellestimators = estimators.get((timestep, modelgridindex), {})
+        if {"Te", "TR", "W", "nne"} <= cellestimators.keys():
+            T_e = cellestimators["Te"]
+            T_R = cellestimators["TR"]
+            W = cellestimators["W"]
+            nne = cellestimators["nne"]
             print(f"nne = {nne} cm^-3, T_e = {T_e} K, T_R = {T_R} K, W = {W}")
         else:
             print_warning(f"No estimator data. Setting T_e = T_R = {args.exc_temperature} K, nne and W unknown")
