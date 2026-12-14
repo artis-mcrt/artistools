@@ -71,8 +71,9 @@ def viewing_angles_visualisation(args: argparse.Namespace) -> None:
     not give. --print-data and --write-data give the plotted data as text.
     """
     outfile = str(args.outputfile)
+    ishtml = outfile.lower().endswith("html")
     # plotly makes an image with kaleido. Test for it before the command reads the model
-    if not outfile.endswith("html") and importlib.util.find_spec("kaleido") is None:
+    if not ishtml and importlib.util.find_spec("kaleido") is None:
         exit_with_error(
             f"The image {outfile} needs the package kaleido, which is not installed",
             "Install it with: uv pip install kaleido. A name that ends in html needs no such package",
@@ -136,7 +137,7 @@ def viewing_angles_visualisation(args: argparse.Namespace) -> None:
         istransparent = Path(outfile).suffix.removeprefix(".") in TRANSPARENT_DARKMODE_FORMATS
         fig.update_layout(template="plotly_dark", paper_bgcolor="rgba(0,0,0,0)" if istransparent else "black")
 
-    if outfile.endswith("html"):
+    if ishtml:
         fig.write_html(outfile, auto_play=False)
     else:
         fig.write_image(outfile)

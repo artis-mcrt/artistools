@@ -254,6 +254,24 @@ def write_viewing_angle_data(
         )
 
 
+def has_fit(magnitudes: npt.NDArray[np.floating]) -> bool:
+    """Return True if the Gaussian process can fit the light curve.
+
+    The variance of the magnitudes sets the amplitude of the kernel. A variance of zero gives the mean of the
+    Gaussian process, which is 0 mag, at each time.
+    """
+    return len(magnitudes) > 0 and bool(np.ptp(magnitudes) > 0.0)
+
+
+def get_std_of_fits(values: npt.NDArray[np.floating]) -> float:
+    """Return the standard deviation of the fits of the direction bins, or NaN if no direction bin has a fit.
+
+    A direction bin with no flux in the band has a NaN fit, which the standard deviation leaves out.
+    """
+    finitevalues = values[np.isfinite(values)]
+    return float(np.std(finitevalues)) if finitevalues.size else math.nan
+
+
 def calculate_peak_time_mag_deltam15(
     time: Sequence[float],
     magnitude: npt.NDArray[np.floating],
@@ -264,14 +282,18 @@ def calculate_peak_time_mag_deltam15(
 ) -> dict[str, float]:
     """Return the fitted peak magnitude, rise time, and delta m15 of a band, and delta m40 with --include-delta-m40.
 
-    A light curve with no point, e.g. of a direction bin with no flux in the band, has no fit. Each value is then NaN.
+    A light curve with no point, e.g. of a direction bin with no flux in the band, has no fit. A light curve with no
+    change of magnitude, e.g. with one point, also has no fit. Each value is then NaN.
     """
     if args.timemin is None or args.timemax is None:
         exit_with_error(
             "The peak time, the rise time and delta m15 need a time range for the fit", "Give --timemin and --timemax"
         )
-    if len(time) == 0:
-        print_warning(f"The {key} light curve of {modelname} (direction bin {angle}) has no point, thus it has no fit")
+    if not has_fit(magnitude):
+        pointstext = {0: "no point", 1: "one point"}.get(len(time), f"{len(time)} points with the same magnitude")
+        print_warning(
+            f"The {key} light curve of {modelname} (direction bin {angle}) has {pointstext}, thus it has no fit"
+        )
         fitkeys = ["peak_mag_polyfit", "risetime_polyfit", "deltam15_polyfit"]
         return dict.fromkeys([*fitkeys, "deltam40_polyfit"] if args.include_delta_m40 else fitkeys, math.nan)
 
@@ -580,9 +602,8 @@ def make_viewing_angle_risetime_peakmag_delta_m15_scatter_plot(
         # the angle average has the direction bin -1, as in the readers of the light curves. The error bars have the
         # angle average as their centre, thus the table keeps that row while the plot draws its point or its error bars
         # the error bars give the standard deviation over the direction bins, thus the row of the average holds them
-        # a direction bin with no flux in the band has a NaN fit, which the standard deviation leaves out
-        xerr = None if args.noerrorbars else float(np.nanstd(xvalues_viewingangles))
-        yerr = None if args.noerrorbars else float(np.nanstd(band_peak_mag_viewing_angles))
+        xerr = None if args.noerrorbars else get_std_of_fits(xvalues_viewingangles)
+        yerr = None if args.noerrorbars else get_std_of_fits(band_peak_mag_viewing_angles)
         averagepoint = (
             []
             if args.noangleaveraged and args.noerrorbars
@@ -765,11 +786,15 @@ def second_band_brightness_at_peak_first_band(
     dirbins_with_peak_outside_fit: list[int] = []
     timerange_days = get_fit_time_range_days(modelpath, args)
     for dirbin, first_band_peak_time_days in zip(dirbins, first_band_peak_times_days, strict=True):
+        if math.isnan(first_band_peak_time_days):
+            second_band_brightness.append(math.nan)
+            continue
+
         lightcurve_data = generate_band_lightcurve_data_for_args(modelpath, args.filter, dirbin, args, timerange_days)
         time, brightness_in_mag = get_band_lightcurve(
             lightcurve_data, bands[1], timemin=args.timemin, timemax=args.timemax
         )
-        if len(time) == 0 or math.isnan(first_band_peak_time_days):
+        if not has_fit(brightness_in_mag):
             second_band_brightness.append(math.nan)
             continue
 

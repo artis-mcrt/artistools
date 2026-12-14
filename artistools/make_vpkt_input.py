@@ -344,7 +344,8 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         "--override-tminmax",
         action="store_true",
         default=None,
-        help="Restrict the virtual packets to the time of --vspec-tmin and --vspec-tmax, which also set this flag",
+        help="Restrict the virtual packets to the time window of --vspec-tmin and --vspec-tmax. Each of the two options"
+        " also sets this flag",
     )
     parser.add_argument("-vspec-tmin", type=float, default=None, help="Start of the virtual packet time window [days]")
     parser.add_argument("-vspec-tmax", type=float, default=None, help="End of the virtual packet time window [days]")
@@ -426,12 +427,13 @@ def apply_args_to_config(config: VpktConfig, args: argparse.Namespace) -> VpktCo
         "vgrid_on": ("vgrid_tmin", "vgrid_tmax", "vgrid_lambdaranges"),
     }
     for flagattr, valueargs in valueargs_of_flag.items():
-        givenflags = [get_standard_flag(f"--{name}") for name in valueargs if getattr(args, name) is not None]
+        # an empty list clears the ranges, thus it asks for no velocity grid map
+        givenflags = [get_standard_flag(f"--{name}") for name in valueargs if getattr(args, name) not in (None, [])]
         if not givenflags or getattr(config, flagattr):
             continue
-        if getattr(args, argname_of_attr[flagattr]) is False:
+        if getattr(args, flagargname := argname_of_attr[flagattr]) is False:
             exit_with_error(
-                f"{givenflags[0]} has no effect together with --no-override-thickcell-tau",
+                f"{givenflags[0]} has no effect together with --no-{flagargname.replace('_', '-')}",
                 "Remove one of the two options",
             )
         setattr(config, flagattr, True)

@@ -2052,7 +2052,9 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         action="store",
         type=Path,
         default=False,
-        help="Plot hesma model on top of lightcurve plot. Enter model name saved in data/hesma directory",
+        help=(
+            "Draw the bands of a HESMA model on the plot of --filter. Give a path, or the name of a file in data/hesma"
+        ),
     )
 
     addarg_viewingangle(parser, allow_select_all=True)
@@ -2212,11 +2214,28 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         "-legendsubplotnumber",
         type=int,
         default=2,
-        help="The number of the subplot that holds the legend. The first subplot has the number 1 (default: 2)",
+        help="The number of the subplot that holds the legend. The first subplot has the number 1",
     )
 
     arggroup(parser, "Appearance").add_argument(
-        "-legendposition", type=str, default="best", help="Position of legend in plot"
+        "-legendposition",
+        default="best",
+        # the locations of an axes legend in matplotlib. A literal list does not import matplotlib.legend, thus the
+        # command starts quickly
+        choices=(
+            "best",
+            "upper right",
+            "upper left",
+            "lower left",
+            "lower right",
+            "right",
+            "center left",
+            "center right",
+            "lower center",
+            "upper center",
+            "center",
+        ),
+        help="The position of the legend in the plot",
     )
 
     # the old spelling of -legendcols, which addarg_legend adds
@@ -2362,38 +2381,40 @@ def get_refused_options(args: argparse.Namespace) -> list[RefusedOption]:
     # resolve_plot_args sets args.gamma for the old spelling, and the message names the option that the user gave
     gammaoption = "--escape-type TYPE_GAMMA" if args.escape_type == "TYPE_GAMMA" else "--gamma"
     # the comoving frame energy of the packets gives a luminosity, which has no magnitude. The virtual packets hold
-    # the energy of their observer in the rest frame only
-    if args.plotcmf and args.magnitude:
-        refused.append(
-            RefusedOption(
-                "--plotcmf",
-                "--plotcmf gives a comoving frame luminosity, which has no magnitude",
-                "Remove --plotcmf or --magnitude",
+    # the energy of their observer in the rest frame only. A different plot always refuses --plotcmf. The block of
+    # otherplotflag below gives that reason
+    if args.plotcmf and otherplotflag is None:
+        if args.magnitude:
+            refused.append(
+                RefusedOption(
+                    "--plotcmf",
+                    "--plotcmf gives a comoving frame luminosity, which has no magnitude",
+                    "Remove --plotcmf or --magnitude",
+                )
             )
-        )
-    elif args.plotcmf and isobserver:
-        refused.append(
-            RefusedOption(
-                "--plotcmf",
-                "the virtual packets hold no comoving frame energy, thus --plotcmf draws no curve of an observer",
-                None,
+        elif isobserver:
+            refused.append(
+                RefusedOption(
+                    "--plotcmf",
+                    "the virtual packets hold no comoving frame energy, thus --plotcmf draws no curve of an observer",
+                    None,
+                )
             )
-        )
-    elif args.plotcmf and args.use_pellet_decay_time:
-        refused.append(
-            RefusedOption(
-                "--plotcmf",
-                "--plotcmf bins the comoving frame light curve by the arrival time, and --use-pellet-decay-time bins by"
-                " the decay time. Thus the two curves have different time axes",
-                None,
+        elif args.use_pellet_decay_time:
+            refused.append(
+                RefusedOption(
+                    "--plotcmf",
+                    "--plotcmf bins the comoving frame light curve by the arrival time, and --use-pellet-decay-time"
+                    " bins by the decay time. Thus the two curves have different time axes",
+                    None,
+                )
             )
-        )
     pelletremedy = "Remove --plotvspecpol, or remove --topnucs and --use-pellet-decay-time"
     for flag, isgiven in (("--topnucs", args.topnucs), ("--use-pellet-decay-time", args.use_pellet_decay_time)):
         if isgiven and isobserver:
             reason = f"the virtual packets hold no pellet, thus {flag} gives no light curve of an observer"
             refused.append(RefusedOption(flag, reason, pelletremedy))
-    if args.gamma and isobserver:
+    if args.gamma and isobserver and otherplotflag is None:
         refused.append(
             RefusedOption(
                 "--gamma",
@@ -2412,14 +2433,14 @@ def get_refused_options(args: argparse.Namespace) -> list[RefusedOption]:
             if isgiven
         )
         refused.extend(
-            RefusedOption(flag, f"{option} has no effect on the plot of {otherplotflag}", f"Remove {option}")
+            RefusedOption(flag, f"{otherplotflag} does not read {option}", f"Remove {option}")
             for flag, option, isgiven in (
                 # these plots read the light curves and the spectra of the R-packets in the rest frame
                 ("--gamma", gammaoption, args.gamma),
                 ("--plotcmf", "--plotcmf", args.plotcmf),
                 ("--title", "--title", args.title),
             )
-            if isgiven and all(other.flag != flag for other in refused)
+            if isgiven
         )
     elif args.use_pellet_decay_time and not isobserver and not (args.frompackets or args.topnucs):
         refused.append(
@@ -2435,15 +2456,16 @@ def get_refused_options(args: argparse.Namespace) -> list[RefusedOption]:
                 "--plot-hesma-model",
                 "the HESMA model of --plot-hesma-model gives the magnitudes of bands, and only the plot of the band"
                 " light curves shows them",
-                "Give --filter with the bands of the HESMA model, or remove --plot-hesma-model",
+                # --filter with a different plot flag draws the different plot. get_other_plot_flag gives this rule
+                f"Remove {otherplotflag} or --plot-hesma-model"
+                if args.filter
+                else "Give --filter with the bands of the HESMA model, or remove --plot-hesma-model",
             )
         )
     if otherplotflag not in {None, "--filter", "--colour-evolution"} and args.legendposition != "best":
         refused.append(
             RefusedOption(
-                "--legendposition",
-                f"the plot of {otherplotflag} has a fixed place for its legend, thus --legendposition has no effect",
-                "Remove --legendposition",
+                "--legendposition", f"{otherplotflag} does not read --legendposition", "Remove --legendposition"
             )
         )
     refused.extend(get_refused_average_options(args))

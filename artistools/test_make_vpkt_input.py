@@ -165,6 +165,21 @@ def test_make_vpkt_input_value_of_the_command_line_sets_its_flag(
     assert {attr for attr in flagattrs if getattr(newconfig, attr)} == {flagattr}
 
 
+def test_make_vpkt_input_empty_vgrid_ranges_keep_the_map_off(tmp_path: Path) -> None:
+    """An empty list clears the ranges of the velocity grid map.
+
+    Before the correction, the empty list set the flag and stopped the command.
+    """
+    outfile = tmp_path / "vpkt.txt"
+    config = at.misc.modelinfo.VpktConfig(vgrid_on=False, vgrid_lambda_ranges=[(4000.0, 5000.0)])
+    outfile.write_text(at.make_vpkt_input.format_vpkt_input(config), encoding="utf-8")
+
+    at.make_vpkt_input.main(argsraw=["-vgrid-lambdaranges", "", "-o", str(outfile), "--non-interactive"])
+    newconfig = at.misc.parse_vpkt_input(outfile.read_text(encoding="utf-8"))
+    assert not newconfig.vgrid_on
+    assert not newconfig.vgrid_lambda_ranges
+
+
 @pytest.mark.parametrize("option", ["vspec-tmin", "vgrid-tmin"])
 def test_make_vpkt_input_value_after_the_end_of_its_range_gives_a_message(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], option: str

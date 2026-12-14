@@ -533,13 +533,24 @@ def generate_band_lightcurve_data(
                 f" transmits from {transmittedwavelengths.min():.0f} to {transmittedwavelengths.max():.0f} Å. The"
                 " magnitude has no flux from the part of the filter outside the spectrum"
             )
+        integrationrange = (
+            (max(wavefilter_min, spectrumrange[0]), min(wavefilter_max, spectrumrange[1]))
+            if spectrumrange is not None
+            else (wavefilter_min, wavefilter_max)
+        )
+        print_detail(
+            f"{filter_name} band: the trapezoid rule integrates f_lambda times the transmission from"
+            f" {integrationrange[0]:.0f} to {integrationrange[1]:.0f} Å. The integration grid holds each spectrum bin"
+            f" and each filter sample. The zero point comes from data/filters/{filter_name}.txt. The absolute"
+            " magnitude is M = m(1 Mpc) - 25"
+        )
 
         for time, spectrum in times_spectra:
             wavelength_from_spectrum, flux = bracket_spectrum_to_band(spectrum, wavefilter_min, wavefilter_max)
 
             # the samples of a filter can have uneven steps, thus no one grid is the finer one at each wavelength. The
             # union of the two grids holds each spectrum bin and each filter sample. The grid ends where the spectrum or
-            # the filter ends, because a zero at the next filter sample would add the flux of a triangle to the band
+            # the filter ends. After that end, the zero at the next filter sample adds a false triangle of flux
             integration_grid = np.union1d(wavefilter, wavelength_from_spectrum)
             integration_grid = integration_grid[
                 (integration_grid >= max(wavefilter_min, wavelength_from_spectrum.min()))

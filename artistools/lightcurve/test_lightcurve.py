@@ -318,25 +318,28 @@ def test_band_magnitude_of_a_filter_with_uneven_steps_takes_each_spectrum_bin(ba
     bandpoints = at.lightcurve.generate_band_lightcurve_data(
         modelpath, [bandname], timemin=times[40] - 0.01, timemax=times[49] + 0.01
     )[bandname]
-    # the trapezoidal rule on the two grids of the product of two linear functions has an error of up to 0.011 mag
-    # at these times, and of up to 0.018 mag at all the times of the model
+    # the trapezoid rule on the union grid has an error of up to 0.011 mag at these times. At all the times of the
+    # model, the error is up to 0.018 mag
     assert np.allclose([magnitude for _, magnitude in bandpoints], expected, rtol=0.0, atol=0.02)
 
 
-def test_band_magnitude_of_a_spectrum_that_ends_inside_the_filter_takes_no_flux_outside_it() -> None:
+@pytest.mark.parametrize("spectrumpoints", [31, 301])
+def test_band_magnitude_of_a_spectrum_that_ends_inside_the_filter_takes_no_flux_outside_it(spectrumpoints: int) -> None:
     """The band integral must end where the spectrum ends, and not at the next sample of the filter.
 
-    The samples of the 520 filter are far apart. A zero at the next sample gave 1.94 times the flux of this
-    spectrum.
+    The 520 filter has 41 samples, which are far apart. The integral of a spectrum with fewer points than the filter
+    used the grid of the filter. The zero at the next sample of the filter then gave 1.44 times the flux of the
+    spectrum with 31 points.
     """
     from artistools.lightcurve.core import get_filter_data
 
     zeropointenergyflux, _, wavefilter, transmission, _, _ = get_filter_data(
         at.get_path("artistools_dir") / "data" / "filters", "520"
     )
-    wavelengths = np.linspace(5050.0, 5350.0, 301)
+    wavelengths = np.linspace(5050.0, 5350.0, spectrumpoints)
     dfspectrum = pl.DataFrame({"lambda_angstroms": wavelengths, "f_lambda": np.full_like(wavelengths, 1e-10)})
-    bandflux = np.trapezoid(1e-10 * np.interp(wavelengths, wavefilter, transmission), wavelengths)
+    finegrid = np.linspace(5050.0, 5350.0, 100_001)
+    bandflux = np.trapezoid(1e-10 * np.interp(finegrid, wavefilter, transmission), finegrid)
     expected = float(-2.5 * np.log10(bandflux / zeropointenergyflux) - 25)
 
     with mock.patch.object(at.lightcurve.core, "scan_spectrum_at_time", return_value=dfspectrum.lazy()):
@@ -497,6 +500,25 @@ def test_band_with_no_flux_keeps_the_other_bands(
     }
     assert np.isnan(peakmags["FUV"]).all()
     assert np.isfinite(peakmags["B"]).all()
+
+
+def test_viewing_angle_fit_of_one_point_gives_no_fit(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], read_data_file: Callable[[Path], pl.DataFrame]
+) -> None:
+    """One point has a variance of zero, thus the Gaussian process gave its mean: a peak of 0 mag with no warning."""
+    at.lightcurve.plot(
+        argsraw=[],
+        modelpath=[modelpath],
+        filter=["B"],
+        timemin=290.0,
+        timemax=290.6,
+        save_viewing_angle_peakmag_risetime_delta_m15_to_file=True,
+        outputfile=tmp_path,
+    )
+    assert "has one point, thus it has no fit" in capsys.readouterr().err
+    datafile = viewingangleanalysis.get_viewing_angle_data_filename("B", at.get_model_name(modelpath))
+    peakmags = read_data_file(tmp_path / datafile)["peak_mag_polyfit"].cast(pl.Float64).to_list()
+    assert np.isnan(peakmags).all()
 
 
 @pytest.mark.parametrize("bands", [["bol"], []])
@@ -3128,6 +3150,16 @@ def test_viewer_drops_the_options_that_the_command_refuses_together(
     assert "--plot-hesma-model" not in viewer.get_command()
 
 
+def test_viewer_stops_for_a_different_action_before_it_drops_options(capsys: pytest.CaptureFixture[str]) -> None:
+    """The window set --legendposition to False when it dropped the option. The error then named the option."""
+    tokens = [str(modelpath), "--brightnessattime", "--timedays", "300", "--legendposition", "upper left"]
+    with pytest.raises(SystemExit):
+        interactive.LightCurveViewer([*tokens, "--interactive"], mplfig.Figure())
+    stderr = capsys.readouterr().err
+    assert "A different action comes from: --brightnessattime" in stderr
+    assert "--legendposition" not in stderr
+
+
 def test_viewer_controls_read_the_refused_options_of_the_command() -> None:
     """A change of a control drops the options that plotlightcurves refuses, and the control shows the reason.
 
@@ -3672,6 +3704,11 @@ def test_options_that_change_nothing_give_a_warning(capsys: pytest.CaptureFixtur
         (["--plot-hesma-model", "model.dat"], "--plot-hesma-model"),
         (["--colour-evolution", "B-V", "--plot-hesma-model", "model.dat"], "--plot-hesma-model"),
         (["--brightnessattime", "--timedays", "300", "--legendposition", "upper left"], "--legendposition"),
+        # the rules of the bolometric plot came first. They named --magnitude, or they only dropped --plotcmf
+        (["--filter", "B", "--plotcmf", "--magnitude"], "--filter does not read --plotcmf"),
+        (["--filter", "B", "--plotcmf", "--plotvspecpol", "0"], "--filter does not read --plotcmf"),
+        (["--filter", "B", "--gamma", "--plotvspecpol", "0"], "--filter does not read --gamma"),
+        (["--filter", "B", "V", "--colouratpeak", "--plot-hesma-model", "x.dat"], "Remove --colouratpeak or"),
     ],
 )
 def test_option_with_no_effect_on_the_selected_plot_stops_the_command(
