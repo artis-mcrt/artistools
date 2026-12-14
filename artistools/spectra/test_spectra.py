@@ -1454,7 +1454,8 @@ def test_emission_files_of_an_earlier_run_need_flux_of_spec_out_in_the_selected_
     """The emission files of an earlier run give an error only if spec.out has flux in a selected later timestep.
 
     The check compared only the end of the time range with the last flux of the files. Thus a range with no flux of
-    spec.out after timestep 21 gave the error, although the series miss no flux in it.
+    spec.out after the last flux of the files gave the error, although the series miss no flux in it. A range that
+    starts after the flux of spec.out at timestep 22 also gave the error.
     """
     for filename in ("input.txt", "timesteps.out", "compositiondata.txt"):
         (tmp_path / filename).symlink_to(modelpath_classic_3d / filename)
@@ -1464,12 +1465,14 @@ def test_emission_files_of_an_earlier_run_need_flux_of_spec_out_in_the_selected_
     dfspec = pl.read_csv(modelpath_classic_3d / "spec.out", separator=" ", has_header=False, infer_schema=False)
     dfspec = dfspec.with_columns(
         pl.when(pl.int_range(pl.len()) > 0).then(pl.lit("0")).otherwise(pl.col(column)).alias(column)
-        for column in dfspec.columns[23:28]
+        for column in dfspec.columns[24:28]
     )
     dfspec.write_csv(tmp_path / "spec.out", separator=" ", include_header=False)
 
-    at.spectra.get_flux_contributions(tmp_path, 20, 24)
+    at.spectra.get_flux_contributions(tmp_path, 23, 26)
     assert "earlier run" in capsys.readouterr().err
+    with pytest.raises(ValueError, match="end at timestep 22"):
+        at.spectra.get_flux_contributions(tmp_path, 20, 22)
     with pytest.raises(ValueError, match="end at timestep 27"):
         at.spectra.get_flux_contributions(tmp_path, 20, 27)
 

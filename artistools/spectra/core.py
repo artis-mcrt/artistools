@@ -1673,7 +1673,12 @@ def get_last_timestep_with_flux(dfemabs: pl.DataFrame, n_nu: int, n_timesteps: i
 
 
 def check_emission_files_have_the_flux_of_the_spectrum(
-    modelpath: Path, dfemabs_of_file: Mapping[Path, pl.DataFrame], n_nu: int, n_timesteps: int, timestepmax: int
+    modelpath: Path,
+    dfemabs_of_file: Mapping[Path, pl.DataFrame],
+    n_nu: int,
+    n_timesteps: int,
+    timestepmin: int,
+    timestepmax: int,
 ) -> str | None:
     """Return None if the emission files reach the last timestep with flux in spec.out, or else a warning.
 
@@ -1723,7 +1728,7 @@ def check_emission_files_have_the_flux_of_the_spectrum(
         " timestep_finish of input.txt writes the emission and absorption files. Thus these files can come from an"
         " earlier run of the model. In a complete model, no packet of the later timesteps has a column in these files"
     )
-    if timestephasflux[lasttimestep_files + 1 : timestepmax + 1].any():
+    if timestephasflux[max(timestepmin, lasttimestep_files + 1) : timestepmax + 1].any():
         errormsg = f"{msg}. The selected timesteps end at timestep {timestepmax}, thus the series miss flux"
         helptext = (
             "Continue the model until sn3d reaches timestep_finish"
@@ -1843,6 +1848,7 @@ def get_flux_contributions_cached(
             dict([*emissionfiles.values(), *absorptionfiles.values()]),
             len(arraynu),
             len(arr_tmid),
+            timestepmin,
             timestepmax,
         )
 
