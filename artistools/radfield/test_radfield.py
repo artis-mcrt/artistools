@@ -161,6 +161,15 @@ def test_radfield_opens_the_merged_pdf_alone(tmp_path: Path) -> None:
     assert Path(opened[0]).is_file(), "the file that opens must be the merged pdf, which still exists"
 
 
+def test_radfield_refuses_one_file_for_two_timesteps(tmp_path: Path) -> None:
+    """A -o name with only the field of the cell gave two timesteps one file, and the merged pdf lost a plot."""
+    with pytest.raises(ValueError, match="Two figures of this command get the path"):
+        at.radfield.plotradfield.main(
+            argsraw=[], modelpath=modelpath, modelgridindex=0, timestep="40-41", outputfile=tmp_path / "rf_{cell}.pdf"
+        )
+    assert not list(tmp_path.iterdir())
+
+
 def test_radfield_opens_the_one_plot_that_holds_data(tmp_path: Path) -> None:
     """A range that holds data for one timestep alone makes one plot, and that plot is the product.
 

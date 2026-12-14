@@ -3107,6 +3107,20 @@ def test_show_makes_room_for_the_title_above_the_offset_text(tmp_path: Path) -> 
     assert titlefits == [True]
 
 
+def test_plotestimators_refuses_one_file_for_two_timesteps(tmp_path: Path) -> None:
+    """A -o name with only the field of the format gave two timesteps one file, and one plot replaced the other."""
+    with pytest.raises(ValueError, match="Two figures of this command get the path"):
+        at.estimators.plotestimators.main(
+            argsraw=[],
+            modelpath=modelpath,
+            plotlist=[["Te"]],
+            timestep="40-41",
+            multiplot=True,
+            outputfile=tmp_path / "est_{format}.pdf",
+        )
+    assert not list(tmp_path.iterdir())
+
+
 def test_makegif_takes_the_gif_name_from_o(tmp_path: Path) -> None:
     """-o names the gif that the command makes, and the frames go in the folder that holds it.
 

@@ -128,6 +128,7 @@ from artistools.misc import print_detail
 from artistools.misc import print_modelpath
 from artistools.misc import print_product
 from artistools.misc import print_warning
+from artistools.misc import raise_if_frame_paths_repeat
 from artistools.misc import require_cartesian3d_model
 from artistools.misc import resolve_frameset_paths
 from artistools.misc import resolve_positional_modelpath
@@ -2339,6 +2340,16 @@ def draw_line_figure(
     return fig
 
 
+def get_figure_path(
+    figuredata: "LineFigureData | ImageFigureData", args: argparse.Namespace, frameset: "FrameSet"
+) -> str:
+    """Return the path of the file of a figure, from the template of the frames."""
+    # a line of -slice has the plot of a snapshot, thus its file name must hold the line. The fields of an image
+    # already name its plane
+    slicefields = {"kind": "slice", "plane": get_slice_filetag(args)} if args.slice is not None else {}
+    return format_frame_path(frameset.frametemplate, **(slicefields | figuredata.framefields), format=args.format)
+
+
 def make_figure(
     figuredata: "LineFigureData | ImageFigureData", args: argparse.Namespace, frameset: "FrameSet"
 ) -> tuple[str, pl.DataFrame | None]:
@@ -2350,12 +2361,7 @@ def make_figure(
     """
     fig = draw_figure_data(figuredata, args)
     dftable = get_figure_table(figuredata, args) if args.print_data or args.write_data else None
-    # a line of -slice has the plot of a snapshot, thus its file name must hold the line. The fields of an image
-    # already name its plane
-    slicefields = {"kind": "slice", "plane": get_slice_filetag(args)} if args.slice is not None else {}
-    outfilename = format_frame_path(
-        frameset.frametemplate, **(slicefields | figuredata.framefields), format=args.format
-    )
+    outfilename = get_figure_path(figuredata, args, frameset)
 
     if isinstance(figuredata, LineFigureData):
         print_line_figure_summary(figuredata, args)
@@ -3801,6 +3807,7 @@ def write_figures(args: argparse.Namespace, figures: "Sequence[LineFigureData | 
         combines=args.makegif or (len(figures) > 1 and args.format == "pdf"),
         gifduration=1000.0 if args.makegif else None,
     )
+    raise_if_frame_paths_repeat([get_figure_path(figuredata, args, frameset) for figuredata in figures])
     outputfiles, dftables = zip(*(make_figure(figuredata, args, frameset) for figuredata in figures), strict=True)
     productpath = frameset.finish(list(outputfiles), args)
     if args.print_data or args.write_data:
