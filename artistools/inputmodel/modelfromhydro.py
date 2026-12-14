@@ -3,6 +3,7 @@
 import argparse
 import math
 import typing as t
+from collections.abc import Callable
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -50,9 +51,16 @@ from artistools.misc import zopen
 
 
 def read_ejectasnapshot(
-    pathtosnapshot: str | Path, usecols: list[str] | None, downsamplefactor: int | None
+    pathtosnapshot: str | Path,
+    usecols: list[str] | None,
+    downsamplefactor: int | None,
+    logprint: Callable[..., None] = print,
 ) -> pl.DataFrame:
-    """Read an SPH ejecta snapshot, optionally keeping only every downsamplefactor-th particle."""
+    """Read an SPH ejecta snapshot.
+
+    A downsamplefactor N keeps a random sample of 1/N of the particles. The command scales the masses of the particles
+    of the sample to the total mass of the snapshot.
+    """
     column_names = [
         "id",
         "h",
@@ -95,7 +103,23 @@ def read_ejectasnapshot(
     )
 
     if downsamplefactor is not None and downsamplefactor > 1:
-        dfsnapshot = dfsnapshot.sample(len(dfsnapshot) // downsamplefactor)
+        if downsamplefactor > dfsnapshot.height:
+            exit_with_error(
+                f"--downsamplefactor {downsamplefactor} keeps no particle of the {dfsnapshot.height} particles of the"
+                " snapshot",
+                f"Give a factor from 1 to {dfsnapshot.height}",
+            )
+        dfsample = dfsnapshot.sample(len(dfsnapshot) // downsamplefactor)
+        if "pmass" in dfsnapshot.columns:
+            # the particles have different masses, thus a factor of N does not give the total mass exactly
+            massfactor = float(dfsnapshot["pmass"].sum()) / float(dfsample["pmass"].sum())
+            logprint(
+                f"The random sample keeps {dfsample.height} of {dfsnapshot.height} particles. The command multiplies"
+                f" the mass of each kept particle by {massfactor:.4g}, thus the sample has the total mass of the"
+                " snapshot"
+            )
+            dfsample = dfsample.with_columns(pl.col("pmass") * massfactor)
+        dfsnapshot = dfsample
 
     return dfsnapshot
 
@@ -131,6 +155,10 @@ def get_snapshot_time_geomunits(pathtogriddata: Path | str) -> tuple[float, floa
     # the glob above accepts a compressed info file, thus the read has to accept one too
     with zopen(snapshotinfofiles[0], encoding="utf-8") as fsnapshotinfo:
         simulation_end_time_geomunits = float(fsnapshotinfo.readline().split()[2])
+    print(
+        "The snapshot has geometric units (G = c = Msun = 1). The length unit is G Msun / c^2 ="
+        f" {geometric_length_to_km:.6g} km, with the nominal solar mass parameter G Msun of IAU 2015 Resolution B3"
+    )
     print(
         f"Found simulation snapshot time to be {simulation_end_time_geomunits} "
         f"({simulation_end_time_geomunits * geometric_time_to_s} s)"

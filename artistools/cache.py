@@ -10,6 +10,7 @@ keeps it unless the user gives --include-only-copies.
 """
 
 import argparse
+import contextlib
 import os
 import re
 import shutil
@@ -35,6 +36,7 @@ from artistools.misc import exit_with_error
 from artistools.misc import firstexisting_or_none
 from artistools.misc import folder_is_artis_model
 from artistools.misc import format_range_list
+from artistools.misc import get_decompress_errors
 from artistools.misc import get_model_folder
 from artistools.misc import get_run_subfolders
 from artistools.misc import get_runfolders
@@ -46,6 +48,7 @@ from artistools.misc import print_warning
 from artistools.misc import require_action
 from artistools.misc import resolve_table_outputfile
 from artistools.misc import SN3D_INPUT_FOLDERS
+from artistools.misc import write_is_in_progress
 from artistools.nltepops import get_nltepops_cache_only_copy_state
 from artistools.nltepops import NLTE_CACHE_FILENAME
 from artistools.packets import get_packets_batch_parquet_paths
@@ -67,8 +70,11 @@ CACHE_BASENAME: t.Final = (
 CACHE_NAME_PATTERN: t.Final = re.compile(rf"{CACHE_BASENAME}(?:\.tmp)?")
 
 # write_parquet_atomic writes a cache to a temporary file of the name of mkstemp, and a conversion of estimators
-# writes its parts into a temporary folder. A conversion that stops, e.g. at the time limit of a job, can leave them
-LEFTOVER_NAME_PATTERN: t.Final = re.compile(rf"\.{CACHE_BASENAME}\.(?:partial\w+\.partial|parts\w+)")
+# writes its parts into a temporary folder. A conversion that stops, e.g. at the time limit of a job, can leave them.
+# The reader of a cut rank file, e.g. nlte_0000.out.zst, writes the complete lines into such a folder
+LEFTOVER_NAME_PATTERN: t.Final = re.compile(
+    rf"\.{CACHE_BASENAME}\.(?:partial\w+\.partial|parts\w+)|\.\w+_(?:\d+|allranks)\.out\.(?:gz|xz|zst)\.parts\w+"
+)
 
 
 def get_cache_folders(modelfolder: Path) -> list[Path]:
@@ -84,14 +90,15 @@ def get_cache_folders(modelfolder: Path) -> list[Path]:
     return [modelfolder, *sorted(dict.fromkeys([*subfolders, *sn3dfolders]))]
 
 
-def find_cache_files(modelfolder: Path) -> tuple[list[Path], list[Path]]:
-    """Return the parquet caches of a model, and the leftover files of the conversions that stopped.
+def find_cache_files(modelfolder: Path) -> tuple[list[Path], list[Path], list[Path]]:
+    """Return the caches, the leftover files of the stopped conversions, and the files of the conversions that run.
 
-    The lock files of the caches stay out of both lists. A process that waits for a lock keeps the lock file open,
+    The lock files of the caches stay out of all lists. A process that waits for a lock keeps the lock file open,
     thus a deletion can give the lock to two writers at one time.
     """
     caches: list[Path] = []
     leftovers: list[Path] = []
+    inprogress: list[Path] = []
     for folder in get_cache_folders(modelfolder):
         try:
             paths = sorted(folder.iterdir())
@@ -103,23 +110,40 @@ def find_cache_files(modelfolder: Path) -> tuple[list[Path], list[Path]]:
             if CACHE_NAME_PATTERN.fullmatch(path.name) and path.is_file():
                 caches.append(path)
             elif LEFTOVER_NAME_PATTERN.fullmatch(path.name):
-                leftovers.append(path)
-    return caches, leftovers
+                (inprogress if write_is_in_progress(path) else leftovers).append(path)
+    return caches, leftovers, inprogress
+
+
+def get_inprogress_text(inprogress: Sequence[Path]) -> str:
+    """Return the text for the temporary files that artistools does not delete.
+
+    artistools cannot test the lock of a temporary file of a different user. Such a file can thus be a leftover.
+    """
+    return (
+        f"{len(inprogress)} temporary files belong to a conversion that runs now or to a different user, e.g."
+        f" {inprogress[0]}. artistools does not delete them. Only their owner can delete a file that a stopped"
+        " conversion left"
+    )
 
 
 def get_size_bytes(path: Path) -> int:
-    """Return the size of a file, or the total size of the files in a folder."""
-    if path.is_dir():
-        return sum(child.stat().st_size for child in path.rglob("*") if child.is_file())
-    return path.stat().st_size
+    """Return the size of a file, or the total size of the files in a folder.
+
+    A conversion that runs deletes its temporary files, thus a file that is gone counts as zero bytes.
+    """
+    sizebytes = 0
+    for filepath in path.rglob("*") if path.is_dir() else [path]:
+        with contextlib.suppress(FileNotFoundError):
+            sizebytes += filepath.stat().st_size if filepath.is_file() else 0
+    return sizebytes
 
 
 def get_cache_table(modelfolder: Path) -> pl.DataFrame:
-    """Return one row for each cache and each leftover file, with the columns path, kind, and size_mb."""
-    caches, leftovers = find_cache_files(modelfolder)
+    """Return one row for each cache and each temporary file, with the columns path, kind, and size_mb."""
+    caches, leftovers, inprogress = find_cache_files(modelfolder)
     rows = [
         (str(path.relative_to(modelfolder)), kind, get_size_bytes(path) / 1e6)
-        for paths, kind in ((caches, "cache"), (leftovers, "leftover"))
+        for paths, kind in ((caches, "cache"), (leftovers, "leftover"), (inprogress, "in progress"))
         for path in paths
     ]
     return pl.DataFrame(rows, schema={"path": pl.String, "kind": pl.String, "size_mb": pl.Float64}, orient="row")
@@ -216,6 +240,8 @@ def make_caches(modelfolder: Path) -> pl.DataFrame:
             AssertionError,
             pl.exceptions.PolarsError,
             pl.exceptions.PanicException,
+            # a damaged .gz, .xz, or .zst file
+            *get_decompress_errors(),
         ) as exc:
             rows.append((kind, "error", f"{type(exc).__name__}: {exc}"))
             continue
@@ -317,7 +343,9 @@ def delete_caches(modelfolder: Path, force: bool, include_only_copies: bool) -> 
     A cache that is the only copy of its data stays, unless include_only_copies is True, as git clean keeps an ignored
     file without -x. force skips only the question, as rm -f does.
     """
-    caches, leftovers = find_cache_files(modelfolder)
+    caches, leftovers, inprogress = find_cache_files(modelfolder)
+    if inprogress:
+        print_warning(get_inprogress_text(inprogress))
     onlycopies = get_only_copies(modelfolder, caches)
     for cachepath, reason in onlycopies.items():
         print_warning(f"{cachepath} is the only copy of its data, because {reason}")
@@ -385,5 +413,7 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
             print_detail(f"Total: {dftable['size_mb'].sum():.1f} MB in {dftable.height} files")
             if (dftable["kind"] == "leftover").any():
                 print_warning("A conversion stopped and left files. Run `artistools cache delete` to delete them")
+            if inprogress := dftable.filter(pl.col("kind") == "in progress")["path"].to_list():
+                print_detail(get_inprogress_text([modelfolder / path for path in inprogress]))
         case "delete":
             delete_caches(modelfolder, args.force, args.include_only_copies)
