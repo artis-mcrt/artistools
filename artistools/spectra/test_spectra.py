@@ -1402,10 +1402,10 @@ def test_last_emission_contributions_sum_to_the_spectrum(tmp_path: Path) -> None
 
 
 def write_emabs_file_with_no_late_flux(modelfolder: Path, filename: str) -> None:
-    """Write a copy of an emission or absorption file of the 3D model, as a job that stops after timestep 21 gives it.
+    """Write a copy of an emission or absorption file of the 3D model, as a run that stops after timestep 21 gives it.
 
     The file has zeros after timestep 21. It has less flux in the timesteps 18 to 21, because some packets arrive in
-    these timesteps and escape after the end of the job.
+    these timesteps and escape after the end of the run.
     """
     ntimesteps = len(at.get_timestep_times(modelpath_classic_3d))
     dfemabs = atspectra.read_emission_absorption_file(
@@ -1424,12 +1424,13 @@ def test_emission_files_of_an_earlier_job_stop_the_contributions(
 ) -> None:
     """A selected timestep after the last flux of emission.out gives an error, if spec.out has flux in that timestep.
 
-    sn3d writes spec.out at each timestep, and only a job that reaches timestep_finish writes the emission files. After
-    an increase of timestep_finish, the emission files thus come from an earlier job, with rows of zeros after its
+    sn3d writes spec.out at each timestep, and only a run that reaches timestep_finish writes the emission files. After
+    an increase of timestep_finish, the emission files thus come from an earlier run, with rows of zeros after its
     last timestep. The series then held 39 percent of the flux of spec.out, with no message.
 
     An earlier time range gives a warning and no series NOT SET. The spectrum minus the series holds the packets that
-    the old file does not have, and the log said that these packets have no last emission type.
+    the old file does not have. The log said that these packets have no last emission type. The cache of the reader
+    keeps the result, and the warning must come again at each plot.
     """
     for filename in ("input.txt", "timesteps.out", "compositiondata.txt", "spec.out"):
         (tmp_path / filename).symlink_to(modelpath_classic_3d / filename)
@@ -1437,19 +1438,89 @@ def test_emission_files_of_an_earlier_job_stop_the_contributions(
         write_emabs_file_with_no_late_flux(tmp_path, filename)
 
     with pytest.raises(
-        ValueError, match=r"absorption\.out after timestep 21, and spec\.out has flux up to timestep 27"
+        ValueError, match=r"absorption\.out have no flux after timestep 21, and spec\.out has flux up to timestep 27"
     ):
         at.spectra.get_flux_contributions(tmp_path, 20, 24)
 
-    contributions, _, _ = at.spectra.get_flux_contributions(tmp_path, 15, 20)
-    assert "earlier job" in capsys.readouterr().err
+    for _ in range(2):
+        contributions, _, _ = at.spectra.get_flux_contributions(tmp_path, 15, 20)
+        assert "earlier run" in capsys.readouterr().err
+        assert "NOT SET" not in {contribution.linelabel for contribution in contributions}
+
+
+def test_emission_files_of_an_earlier_run_need_flux_of_spec_out_in_the_selected_timesteps(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The emission files of an earlier run give an error only if spec.out has flux in a selected later timestep.
+
+    The check compared only the end of the time range with the last flux of the files. Thus a range with no flux of
+    spec.out after timestep 21 gave the error, although the series miss no flux in it.
+    """
+    for filename in ("input.txt", "timesteps.out", "compositiondata.txt"):
+        (tmp_path / filename).symlink_to(modelpath_classic_3d / filename)
+    for filename in ("emission.out", "absorption.out"):
+        write_emabs_file_with_no_late_flux(tmp_path, filename)
+    # the first column holds nu, thus timestep n is in column n + 1
+    dfspec = pl.read_csv(modelpath_classic_3d / "spec.out", separator=" ", has_header=False, infer_schema=False)
+    dfspec = dfspec.with_columns(
+        pl.when(pl.int_range(pl.len()) > 0).then(pl.lit("0")).otherwise(pl.col(column)).alias(column)
+        for column in dfspec.columns[23:28]
+    )
+    dfspec.write_csv(tmp_path / "spec.out", separator=" ", include_header=False)
+
+    at.spectra.get_flux_contributions(tmp_path, 20, 24)
+    assert "earlier run" in capsys.readouterr().err
+    with pytest.raises(ValueError, match="end at timestep 27"):
+        at.spectra.get_flux_contributions(tmp_path, 20, 27)
+
+
+def test_stale_spec_res_gives_no_series_not_set_of_a_direction_bin(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A spec_res.out of an earlier run gives a warning, and the plot of the direction bin has no series NOT SET.
+
+    mergeangleres.py makes spec_res.out, thus that file can have fewer timesteps than the emission files. The default
+    plot of a direction bin then stopped with an error, because the series NOT SET read spec_res.out.
+    """
+    for filename in ("input.txt", "timesteps.out", "compositiondata.txt", "spec.out"):
+        (tmp_path / filename).symlink_to(modelpath_classic_3d / filename)
+    for filename in ("emission_res_05.out.zst", "absorption_res_05.out.zst"):
+        (tmp_path / filename).symlink_to(modelpath_classic_3d / filename)
+    with at.zopen(modelpath_classic_3d / "spec_res.out.zst") as fspecres:
+        # the frequency column and the first 20 timesteps of each table
+        lines = [" ".join(line.split()[:21]) for line in fspecres if line.strip()]
+    (tmp_path / "spec_res.out").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    contributions, _, _ = at.spectra.get_flux_contributions(tmp_path, 24, 26, directionbin=5)
+    assert "no series NOT SET for direction bin 5" in capsys.readouterr().err
+    assert contributions
     assert "NOT SET" not in {contribution.linelabel for contribution in contributions}
+
+
+@pytest.mark.parametrize("nu_ascending", [True, False])
+def test_negative_flux_of_not_set_is_not_a_series(nu_ascending: bool) -> None:
+    """A series NOT SET with a negative flux in the x range is not a contribution.
+
+    Files of different runs can sum to more than the spectrum. The flux of a contribution is an absolute value, thus
+    such a series NOT SET stayed in the plot.
+    """
+    arraynu = np.array([1e14, 2e14, 3e14])
+    if not nu_ascending:
+        arraynu = arraynu[::-1]
+    arraylambda = at.constants.c_ang_per_s / arraynu
+    for notsetsign, iskept in ((-1.0, False), (1.0, True)):
+        series: list[atspectra.FluxSeries] = [
+            ("Fe II", np.full(3, 1e-25), np.zeros(3)),
+            ("NOT SET", np.full(3, notsetsign * 1e-26), None),
+        ]
+        contributions, _ = atspectra.get_flux_contribution_tuples(series, arraynu, arraylambda)
+        assert ("NOT SET" in {contribution.linelabel for contribution in contributions}) is iskept
 
 
 def test_absorption_file_with_no_late_flux_is_complete_if_emission_file_has_flux(tmp_path: Path) -> None:
     """A plot of the absorption alone needs no line absorption in the late timesteps of a complete model.
 
-    sn3d writes emission.out and absorption.out together, thus the flux of emission.out shows that the job reached the
+    sn3d writes emission.out and absorption.out together, thus the flux of emission.out shows that the run reached the
     late timesteps. The check of the last timestep with flux read only the files of the plot, and it gave an error.
     """
     for filename in ("input.txt", "timesteps.out", "compositiondata.txt", "spec.out", "emission.out.zst"):
@@ -1597,7 +1668,7 @@ def test_flux_contributions_filter_the_bins_beyond_the_wavelength_window() -> No
         modelpath_classic_3d, 20, 24, filterfunc=filterfunc
     )
 
-    nu_select = np.isin(arraylambda_full, arraylambda_window)
+    nu_select = np.isclose(arraylambda_full[:, None], arraylambda_window, rtol=1e-12, atol=0.0).any(axis=1)
     assert np.count_nonzero(nu_select) == len(arraylambda_window) < len(arraylambda_full)
     assert np.allclose(flambda_total_window, flambda_total_full[nu_select], rtol=1e-12, atol=0.0)
 
@@ -4023,6 +4094,12 @@ def test_fixedionlist_warning_names_only_the_items_that_the_plot_shows(capsys: p
         )
         assert ("Did not find" in capsys.readouterr().err) is haswarning
 
+    # the plot keeps the first place of a repeated item, thus Ni II is the second series that it shows
+    plotspectra.sort_and_reduce_flux_contribution_list(
+        contributions, 2, arraylambda, fixedionlist=["Fe II", "Fe II", "Ni II", "Co II"]
+    )
+    assert "Ni II" in capsys.readouterr().err
+
 
 def test_fixedionlist_draws_a_repeated_item_once() -> None:
     """A name that --fixedionlist repeats keeps its first place, and the plot draws its series once.
@@ -4595,7 +4672,7 @@ def test_virtual_average_sums_the_rank_files_if_one_total_is_absent(tmp_path: Pa
     """An absent total gives a new sum, also if the model folder holds the totals of the other observers.
 
     The average took the observers from the files of the first model. Thus an absent total of the first model gave one
-    average too few with no message, and an absent total of a later model gave a FileNotFoundError.
+    average too few with no message. An absent total of a later model gave a FileNotFoundError.
     """
     header = "0 1.5 2.5 1.5 2.5 1.5 2.5\n"
     folders = [tmp_path / "first", tmp_path / "second"]
@@ -4614,25 +4691,74 @@ def test_virtual_average_sums_the_rank_files_if_one_total_is_absent(tmp_path: Pa
         np.testing.assert_allclose(averaged[1:, 1:3], 2.0, rtol=1e-12, atol=0.0)
 
 
+def write_vpkt_models_with_totals(folders: list[Path], vpkttexts: list[str], observer_indices: range) -> None:
+    """Write vpkt.txt and the same vspecpol_total file of each observer into each folder, with no rank files."""
+    for folder, vpkttext in zip(folders, vpkttexts, strict=True):
+        folder.mkdir()
+        (folder / "vpkt.txt").write_text(vpkttext, encoding="utf-8")
+        for observer_index in observer_indices:
+            (folder / f"vspecpol_total-{observer_index}.out").write_text("0 1 2\n10 1 2\n20 3 4\n", encoding="utf-8")
+
+
 @pytest.mark.parametrize(
-    ("secondconfig", "difference"),
-    [("2\n0 0\n180 0\n1 2 0 -2\n", "different phi"), ("2\n0 0\n0 180\n1 2 -2 0\n", "different opacity choices")],
+    ("secondobservers", "secondtimewindow", "difference"),
+    [
+        ("2\n0 0\n180 0\n1 2 0 -2\n", "0 0 0", "different observer directions"),
+        ("2\n0 0\n0 180\n1 2 -2 0\n", "0 0 0", "different opacity choices"),
+        ("2\n0 0\n0 180\n1 2 0 -2\n", "1 10 20", "different time window"),
+    ],
 )
-def test_virtual_average_refuses_different_observers(tmp_path: Path, secondconfig: str, difference: str) -> None:
-    """Two models with a different order of the observers give no average.
+def test_virtual_average_refuses_different_observers(
+    tmp_path: Path, secondobservers: str, secondtimewindow: str, difference: str
+) -> None:
+    """Two models with a different order of the observers, or a different time window, give no average.
 
     The files with the same index then hold different directions. The average of the fluxes 1 and 9 was 5 for each one.
+    ARTIS writes no virtual packet outside the time window, thus a different window gives too low an average.
     """
     folders = [tmp_path / "first", tmp_path / "second"]
-    for folder, observers in zip(folders, ("2\n0 0\n0 180\n1 2 0 -2\n", secondconfig), strict=True):
-        folder.mkdir()
-        (folder / "vpkt.txt").write_text(f"{observers}0 0 0\n0\n0 1e6 5.0\n0\n", encoding="utf-8")
-        for observer_index in range(4):
-            (folder / f"vspecpol_total-{observer_index}.out").write_text("0 1 2\n10 1 2\n20 3 4\n", encoding="utf-8")
+    vpkttexts = [
+        f"{observers}{timewindow}\n0\n0 1e6 5.0\n0\n"
+        for observers, timewindow in (("2\n0 0\n0 180\n1 2 0 -2\n", "0 0 0"), (secondobservers, secondtimewindow))
+    ]
+    write_vpkt_models_with_totals(folders, vpkttexts, range(4))
 
     with pytest.raises(ValueError, match=difference):
         atspectra.make_averaged_vspecfiles(folders)
     assert not list(folders[0].glob("vspecpol_averaged-*"))
+
+
+def test_virtual_average_takes_the_same_direction_with_a_different_phi(tmp_path: Path) -> None:
+    """Phi 0 and phi 360 give one direction, and so does each phi at a pole.
+
+    The check compared the values of phi, thus it refused to average such models.
+    """
+    folders = [tmp_path / "first", tmp_path / "second"]
+    vpkttexts = [f"2\n1 0\n{phis}\n0\n0 0 0\n0\n0 1e6 5.0\n0\n" for phis in ("0 0", "90 360")]
+    write_vpkt_models_with_totals(folders, vpkttexts, range(2))
+
+    atspectra.make_averaged_vspecfiles(folders)
+    assert len(list(folders[0].glob("vspecpol_averaged-*"))) == 2
+
+
+def test_virtual_average_of_copies_with_totals_alone(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """A copy with no rank files keeps its totals, and the average leaves out an observer with an absent total.
+
+    The observers came from vpkt.txt alone. Thus an absent total of a copy started a sum of the rank files, which
+    stopped the command. A total after the observers of vpkt.txt got no average and no message.
+    """
+    folders = [tmp_path / "first", tmp_path / "second"]
+    vpkttext = "2\n1.0 -1.0\n0.0 0.0\n0\n0 0 0\n0\n0 1e6 5.0\n0\n"
+    write_vpkt_models_with_totals(folders, [vpkttext, vpkttext], range(3))
+    (folders[0] / "vspecpol_total-1.out").unlink()
+
+    atspectra.make_averaged_vspecfiles(folders)
+
+    assert sorted(path.name for path in folders[0].glob("vspecpol_averaged-*")) == [
+        "vspecpol_averaged-0.out",
+        "vspecpol_averaged-2.out",
+    ]
+    assert "leaves out observer 1" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("firstranktimes", ["1 2", "1.5 2"])
