@@ -2120,7 +2120,7 @@ def test_absorption_wavelength_range_includes_the_bound_free_and_the_free_free_a
     assert frequencies.is_null().to_list() == [False, False, False, False, True, True]
 
     dflines = pl.DataFrame({"atomic_number": [26]}, schema={"atomic_number": pl.Int32})
-    dflabels = plotlastpacketinteraction.get_continuum_absorption_labels(
+    dflabels = plotlastpacketinteraction.get_rpacket_absorption_type_labels(
         pl.Series("absorption_type", [0, -1, -2], dtype=pl.Int32), dflines, "element"
     )
     labelofcode = dict(zip(dflabels["absorption_type"], dflabels["absorptiontype_str"], strict=True))

@@ -64,11 +64,13 @@ def make_cone(
     )  # the angle between the line of sight and the edge is half of the angle of the cone
 
     print(f"Using {'positive' if args.positive_axis else 'negative'} axis")
+    # a model of equal cell widths can give only wid_init, as add_derived_cols_to_modeldata reads it
     centre1, centre2, axiscentre = (
-        get_centre_of_layer_index_expr(axis, modelmeta[f"wid_init_{axis}"])
+        get_centre_of_layer_index_expr(axis, modelmeta.get(f"wid_init_{axis}", modelmeta["wid_init"]))
         for axis in (args.other_axis1, args.other_axis2, args.sliceaxis)
     )
-    radial = (centre1**2 + centre2**2).sqrt() / math.tan(theta)
+    # math.tan(pi / 4) is below 1, thus the tolerance keeps a cell on the surface of the cone, e.g. at 45 degrees
+    radial = (centre1**2 + centre2**2).sqrt() / math.tan(theta) * (1.0 - 1e-12)
     cone = dfmodel.filter(axiscentre >= radial if args.positive_axis else axiscentre <= -radial)
 
     return cone.collect()

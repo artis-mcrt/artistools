@@ -3427,11 +3427,17 @@ def dimension_reduce_model(
         ncoordgridr = ncoordgridz // 2
         modelmeta_out["ncoordgridz"] = ncoordgridz
         modelmeta_out["ncoordgridrcyl"] = ncoordgridr
-        modelmeta_out["wid_init_z"] = 2 * xmax / ncoordgridz
-        modelmeta_out["wid_init_rcyl"] = xmax / ncoordgridr
     else:
         msg = f"Invalid outputdimensions: {outputdimensions}"
         raise ValueError(msg)
+    if ncoordgridr < 1:
+        msg = (
+            f"The model has fewer than 2 cells on the x axis, thus a reduction to {outputdimensions}D has no radial bin"
+        )
+        raise add_help_note(ValueError(msg), "Give a model with 2 or more cells on each axis")
+    if outputdimensions == 2 and not hassphericaledges:
+        modelmeta_out["wid_init_z"] = 2 * xmax / ncoordgridz
+        modelmeta_out["wid_init_rcyl"] = xmax / ncoordgridr
 
     # velocities in cm/s
     vel_z_bins = [-vmax + 2 * vmax * n / ncoordgridz for n in range(ncoordgridz + 1)]

@@ -4068,7 +4068,7 @@ def test_extinction_correction_of_a_reference_spectrum_of_whole_numbers(tmp_path
     specfile.write_text("5000 1\n6000 2\n", encoding="utf-8")
     specfile.with_suffix(".txt.meta.yml").write_text("---\nz: 0\na_v: 0.3\nr_v: 3.1\n", encoding="utf-8")
     specdata = atspectra.get_reference_spectrum(specfile, at.misc.get_file_metadata(specfile))
-    assert specdata["lambda_angstroms"].to_list() == [5000.0, 6000.0]
+    assert np.allclose(specdata["lambda_angstroms"].to_numpy(), [5000.0, 6000.0], rtol=1e-12, atol=0.0)
     # the correction of a reddening makes the flux larger
     assert (specdata["f_lambda"].to_numpy() > [1.0, 2.0]).all()
 

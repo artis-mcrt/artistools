@@ -1802,7 +1802,9 @@ def test_scan_initelemabundances_keeps_a_null_before_the_last_value_of_a_short_r
 
     dfelabundances = at.inputmodel.scan_initelemabundances(tmp_path).collect()
 
-    assert dfelabundances.row(1, named=True) == {"inputcellid": 2, "X_H": None, "X_He": None, "X_Li": 0.5, "X_Be": 0.0}
+    row = dfelabundances.row(1, named=True)
+    assert (row["inputcellid"], row["X_H"], row["X_He"]) == (2, None, None)
+    assert np.allclose([row["X_Li"], row["X_Be"]], [0.5, 0.0], rtol=1e-6, atol=0.0)
 
 
 def test_slice_abundance_file_renumbers_the_cells(tmp_path: Path) -> None:

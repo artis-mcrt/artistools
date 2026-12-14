@@ -177,7 +177,8 @@ def get_reduced_packet_set(
 
     if lambdarange is not None:
         dfpackets_selected = dfpackets_selected.filter(pl.col("lambda_rf").is_between(*lambdarange))
-        if absorption:
+        # -ions and the Sr II triplet select the line absorptions alone
+        if absorption and ions is None and not srII_triplet:
             # a packets file does not give the version of ARTIS, thus the command cannot leave out the old packets
             print_warning(
                 "The wavelength range includes the bound-free and the free-free absorptions. Their wavelength is"
@@ -537,9 +538,10 @@ def plot_velocity_profiles_by_group(
 ) -> None:
     """Plot the luminosity per unit velocity against the velocity of the last interaction, for each group.
 
-    A group is an element, an ion, or a line of the last emission, or with absorption, of the last absorption. The
-    last absorption of a packet happens at the position of its last emission. unit is the unit of the velocity axis.
-    An outputfile of None or of a folder gives the file a name from the selection of the packets.
+    A group is an element, an ion, or a line of the last emission, or with absorption, of the last absorption. A
+    bound-free or a free-free absorption has a group of its own. The last absorption of a packet happens at the
+    position of its last emission. unit is the unit of the velocity axis. An outputfile of None or of a folder gives
+    the file a name from the selection of the packets.
     """
     from artistools.spectra.core import get_emission_type_labels
     from artistools.spectra.core import get_linelist_label_columns
@@ -577,7 +579,7 @@ def plot_velocity_profiles_by_group(
     dflines = get_linelist_label_columns(modelpath, groupby)
     typecodes = dfpackets[typecolumn].unique()
     dflabels = (
-        get_continuum_absorption_labels(typecodes, dflines, groupby)
+        get_rpacket_absorption_type_labels(typecodes, dflines, groupby)
         if absorption
         else get_emission_type_labels(modelpath, typecodes, dflines, groupby, typecolumn)
     ).select(typecolumn, label=pl.col("absorptiontype_str" if absorption else "emissiontype_str"))
@@ -629,7 +631,7 @@ def plot_velocity_profiles_by_group(
     save_figure(fig, outfilename, args=args)
 
 
-def get_continuum_absorption_labels(typecodes: pl.Series, dflines: pl.DataFrame, groupby: str) -> pl.DataFrame:
+def get_rpacket_absorption_type_labels(typecodes: pl.Series, dflines: pl.DataFrame, groupby: str) -> pl.DataFrame:
     """Return the label of each absorption type code, with a label for the bound-free and the free-free absorption.
 
     get_absorption_type_labels gives the labels of the lines. A wavelength range with --absorption also takes the
@@ -662,9 +664,10 @@ def print_group_selection(lambdarange: tuple[float, float] | None, groupby: str,
         )
     if absorption:
         print_detail(
-            f"The group of a packet is the {groupby} of its last absorption. That absorption happens at the position"
-            " of the last emission, thus em_pos gives its velocity. An electron scattering after the last emission also"
-            " sets em_pos, thus the axis gives the velocity of the last interaction"
+            f"The group of a packet is the {groupby} of its last absorption, or the bound-free or the free-free"
+            " process of that absorption. That absorption happens at the position of the last emission, thus em_pos"
+            " gives its velocity. An electron scattering after the last emission also sets em_pos, thus the axis"
+            " gives the velocity of the last interaction"
         )
     if groupby == "line":
         print_line_label_convention()

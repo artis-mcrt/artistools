@@ -980,7 +980,7 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         " cos(theta) of the polar angle theta from the +z axis, and in the azimuthal angle phi. The spherical grid is"
         " uniform in r, in cos(theta), and in phi. cartesian3d writes grid.dat, and spherical3d writes"
         " grid_spherical.dat. For a 2D model, give --dimensions 2 to makeartismodelfromparticlegridmap after the map."
-        " A cartesian3d map of N^3 cells then gives N/2 x N cylindrical2d cells (n_rcyl n_z), and a spherical3d map"
+        " A cartesian3d map of N^3 cells then gives N // 2 x N cylindrical2d cells (n_rcyl n_z), and a spherical3d map"
         " gives spherical2d cells with the same edges in r and cos(theta)",
     )
     parser.add_argument(
