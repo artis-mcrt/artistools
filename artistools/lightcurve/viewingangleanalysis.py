@@ -37,6 +37,7 @@ from artistools.misc import is_in_range
 from artistools.misc import match_closest_time
 from artistools.misc import output_data
 from artistools.misc import path_is_file
+from artistools.misc import print_detail
 from artistools.misc import print_warning
 from artistools.misc import read_wsv
 from artistools.misc import resolve_modelpath
@@ -307,7 +308,7 @@ def calculate_peak_time_mag_deltam15(
         "behaving as expected. In general fitting over a smaller region of the    "
         "light curve tends to produce better fits."
     )
-    fxfit, xfit = lightcurve_polyfit(time, magnitude)
+    fxfit, xfit = lightcurve_polyfit(time, magnitude, fitwhitenoise=args.fit_white_noise)
 
     arr_xfit = np.asarray(xfit, dtype=float)
     tmax_polyfit = float(arr_xfit[np.argmin(fxfit)])
@@ -364,11 +365,28 @@ def calculate_peak_time_mag_deltam15(
     return fit
 
 
-def lightcurve_polyfit(time: Sequence[float], magnitude: npt.NDArray[np.floating]) -> tuple[t.Any, t.Any]:
+def print_lightcurve_fit_method(fitwhitenoise: bool) -> None:
+    """Print the method of the fit that gives the peak, the rise time, and delta m15 of each light curve."""
+    noisetext = (
+        "The variance of a white noise is a free parameter of the fit (--fit-white-noise)"
+        if fitwhitenoise
+        else "The error of each point is 1 % of its magnitude. --fit-white-noise fits the noise in its place"
+    )
+    print_detail(
+        "The fit of each light curve is a Gaussian process (george) with a Matern-3/2 kernel, with the maximum"
+        f" likelihood. {noisetext}. Without george, a polynomial of degree 10 is the fit"
+    )
+
+
+def lightcurve_polyfit(
+    time: Sequence[float], magnitude: npt.NDArray[np.floating], *, fitwhitenoise: bool
+) -> tuple[t.Any, t.Any]:
     """Return a smooth fit to a band light curve, as (fitted magnitudes, times) in that order.
 
-    Note the fitted values come first, not the times. The fit uses a george Gaussian process, falling back to a
-    polynomial when george is unavailable.
+    Note the fitted values come first, not the times. The fit uses a george Gaussian process with a Matern-3/2
+    kernel. Without george, the fit is a polynomial. The error of each point is 1 % of its
+    magnitude. With fitwhitenoise, the fit takes no such error. It fits the variance of a white noise together with
+    the parameters of the kernel.
     """
     try:
         import george
@@ -378,6 +396,11 @@ def lightcurve_polyfit(time: Sequence[float], magnitude: npt.NDArray[np.floating
         import scipy.optimize as op
 
     except ModuleNotFoundError:
+        if fitwhitenoise:
+            exit_with_error(
+                "--fit-white-noise fits the white noise of a Gaussian process, and the polynomial fit has no noise",
+                "Install george or remove --fit-white-noise. Some versions of Python have no package of george",
+            )
         print_warning(
             "Could not find 'george' module, falling back to polynomial fit."
             " WARNING: polynomial fit method is sensitive to the degrees of freedom used in the polynomial fit. "
@@ -396,7 +419,12 @@ def lightcurve_polyfit(time: Sequence[float], magnitude: npt.NDArray[np.floating
         from george import kernels
 
         kernel = np.var(magnitude) * kernels.Matern32Kernel(10)
-        gp = george.GP(kernel)
+        pointerrors = np.abs(magnitude) * 0.01
+        if fitwhitenoise:
+            # george takes the logarithm of the variance. The start is the variance of the error without the option
+            gp = george.GP(kernel, white_noise=float(np.log(np.mean(pointerrors**2))), fit_white_noise=True)
+        else:
+            gp = george.GP(kernel)
 
         # Define the objective function (negative log-likelihood in this case).
         def nll(p: npt.NDArray[np.floating]) -> float:
@@ -410,7 +438,10 @@ def lightcurve_polyfit(time: Sequence[float], magnitude: npt.NDArray[np.floating
             return -gp.grad_log_likelihood(magnitude, quiet=True)
 
         # You need to compute the GP once before starting the optimization.
-        gp.compute(time, yerr=np.abs(magnitude) * 0.01)  # pyright: ignore[reportArgumentType]
+        if fitwhitenoise:
+            gp.compute(time)
+        else:
+            gp.compute(time, yerr=pointerrors)  # pyright: ignore[reportArgumentType]
 
         # Run the optimization routine.
         p0 = gp.get_parameter_vector()
@@ -682,6 +713,7 @@ def make_peak_colour_viewing_angle_plot(args: argparse.Namespace) -> None:
         )
     bands = [args.filter[0], args.filter[1]]
     print_band_integration_method(bands)
+    print_lightcurve_fit_method(args.fit_white_noise)
     # the observed data give B-V at B maximum and the peak B magnitude, thus only the axes of these values show them.
     # The package holds no copy of the observed data, thus look for the file before the slow fits
     observations = get_phillips_relation_data() if bands == ["B", "V"] else None
@@ -800,7 +832,7 @@ def second_band_brightness_at_peak_first_band(
             second_band_brightness.append(math.nan)
             continue
 
-        fxfit, xfit = lightcurve_polyfit(time, brightness_in_mag)
+        fxfit, xfit = lightcurve_polyfit(time, brightness_in_mag, fitwhitenoise=args.fit_white_noise)
         fittimes_days = np.asarray(xfit, dtype=float)
         if not fittimes_days[0] <= first_band_peak_time_days <= fittimes_days[-1]:
             dirbins_with_peak_outside_fit.append(dirbin)
@@ -903,6 +935,7 @@ def peakmag_risetime_declinerate_init(
             else {}
         )
 
+        print_lightcurve_fit_method(args.fit_white_noise)
         for band_name in plottinglist:
             fits: list[dict[str, float]] = []
             for dirbin in dirbins:

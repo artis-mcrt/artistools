@@ -1,6 +1,7 @@
 """Extract a 1D ARTIS model from a cone around one axis of a 3D model."""
 
 import argparse
+import math
 import sys
 import typing as t
 from collections.abc import Callable
@@ -34,23 +35,41 @@ from artistools.misc import require_cartesian3d_model
 from artistools.misc import resolve_slice_axis
 
 
-def make_cone(args: argparse.Namespace, dfmodel: pl.LazyFrame, logprint: Callable[..., None]) -> pl.DataFrame:
-    """Return the cells of the 3D model lying within args.coneangle of the chosen axis."""
+def get_centre_of_layer_index_expr(axis: str, cellwidth: float) -> pl.Expr:
+    """Return the position of the centre of each cell on axis, from the index of its layer of cells.
+
+    The index comes from the order of the values of pos_<axis>_min, as in get_profile_along_axis. The centre layer of
+    an odd grid then has the position 0 exactly. A rounded pos_<axis>_mid can have either sign there.
+    """
+    layerindex = pl.col(f"pos_{axis}_min").rank("dense").cast(pl.Int64) - 1
+    layercount = layerindex.max() + 1
+    return (2 * layerindex + 1 - layercount) * (cellwidth / 2.0)
+
+
+def make_cone(
+    args: argparse.Namespace, dfmodel: pl.LazyFrame, modelmeta: dict[str, t.Any], logprint: Callable[..., None]
+) -> pl.DataFrame:
+    """Return the cells of the 3D model whose centre lies within args.coneangle / 2 of the chosen half-axis.
+
+    The centre of a cell comes from the index of its layer on each axis and the cell width of modelmeta. Thus the
+    centre cell of an odd grid has the position 0, and it is in each cone.
+    """
     print("Making cone")
 
     angle_of_cone = args.coneangle  # in deg
     logprint(f"Using cone angle of {angle_of_cone} degrees")
 
-    theta = np.radians([angle_of_cone / 2])  # angle between line of sight and edge is half angle of cone
+    theta = math.radians(
+        angle_of_cone / 2
+    )  # the angle between the line of sight and the edge is half of the angle of the cone
 
     print(f"Using {'positive' if args.positive_axis else 'negative'} axis")
-    radial = (
-        1.0
-        / (np.tan(theta))
-        * (pl.col(f"pos_{args.other_axis2}_mid") ** 2 + pl.col(f"pos_{args.other_axis1}_mid") ** 2).sqrt()
+    centre1, centre2, axiscentre = (
+        get_centre_of_layer_index_expr(axis, modelmeta[f"wid_init_{axis}"])
+        for axis in (args.other_axis1, args.other_axis2, args.sliceaxis)
     )
-    axiscol = pl.col(f"pos_{args.sliceaxis}_mid")
-    cone = dfmodel.filter(axiscol >= radial if args.positive_axis else axiscol <= -radial)
+    radial = (centre1**2 + centre2**2).sqrt() / math.tan(theta)
+    cone = dfmodel.filter(axiscentre >= radial if args.positive_axis else axiscentre <= -radial)
 
     return cone.collect()
 
@@ -216,8 +235,8 @@ def make_1d_profile(args: argparse.Namespace, logprint: Callable[..., None]) -> 
     args.t_model = modelmeta["t_model_init_days"]
     if args.makefromcone:
         logprint("From a cone")
-        # the cone selection reads the mid-point positions and the mass of each cell
-        cone = make_cone(args, add_derived_cols_to_modeldata(pldfmodel, modelmeta=modelmeta), logprint)
+        # the shells of the cone read the radius of the mid-point and the mass of each cell
+        cone = make_cone(args, add_derived_cols_to_modeldata(pldfmodel, modelmeta=modelmeta), modelmeta, logprint)
         N_shells = args.nshells
         # Max radius that still ensures a full shell as the cartesian grid means some
         # radius values will be greater than the max radius of the axis the cone is centred on

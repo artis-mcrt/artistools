@@ -59,6 +59,7 @@ from artistools.misc import normalize_path_list
 from artistools.misc import output_data
 from artistools.misc import parse_cli_args
 from artistools.misc import print_warning
+from artistools.misc import raise_if_frame_paths_repeat
 from artistools.misc import read_wsv
 from artistools.misc import resolve_frameset_paths
 from artistools.misc import resolve_positional_modelpath
@@ -1308,7 +1309,30 @@ def resolve_plot_args(args: argparse.Namespace) -> list[int]:
     if outofrange := [mgi for mgi in mgilist if not 0 <= mgi < npts_model]:
         exit_with_error(f"Model grid cell {outofrange[0]} is outside the range 0 to {npts_model - 1}")
 
-    return timesteps_selected if timesteps_selected is not None else list(range(args.timestepmin, args.timestepmax + 1))
+    timesteps = (
+        timesteps_selected if timesteps_selected is not None else list(range(args.timestepmin, args.timestepmax + 1))
+    )
+    # a later figure replaces an earlier figure of the same path, thus the check comes before the first figure
+    raise_if_frame_paths_repeat(get_frame_paths(args, timesteps))
+    return timesteps
+
+
+def get_frame_paths(args: argparse.Namespace, timesteps: Sequence[int]) -> list[str]:
+    """Return the path of each figure of make_plots, with the fields that each figure gives to args.outputfile."""
+    elsymbols = [get_elsymbol(atomic_number) for atomic_number in get_atomic_numbers(args.elements)]
+    if args.x in {"time", "velocity"}:
+        return [format_frame_path(args.outputfile, elsymbol=elsymbol) for elsymbol in elsymbols]
+    return [
+        format_frame_path(
+            args.outputfile,
+            elsymbol=elsymbol,
+            cell=args.modelgridindex[0],
+            timestep=timestep,
+            timedays=get_timestep_time(args.modelpath, timestep),
+        )
+        for elsymbol in elsymbols
+        for timestep in timesteps
+    ]
 
 
 def make_plots(args: argparse.Namespace, timesteps: Sequence[int]) -> None:

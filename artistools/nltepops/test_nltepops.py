@@ -865,3 +865,19 @@ def test_nltepops_timestep_range_with_a_timestep_of_no_rows(tmp_path: Path, caps
     at.nltepops.plot(argsraw=[], modelpath=modelpath, outputfile=tmp_path, timestep="40-41")
     assert "No NLTE population data for Z=26 at timestep 41" in capsys.readouterr().out
     assert [path.name.split("_")[3] for path in tmp_path.glob("*.pdf")] == ["ts040"]
+
+
+def test_nltepops_stops_before_the_first_figure_if_two_figures_get_one_path(tmp_path: Path) -> None:
+    """Two timesteps of one name of the output stop the command before it draws, as in the other plot commands.
+
+    The figure of the later timestep replaced the figure of the earlier timestep.
+    """
+    # the times of the timesteps 39 and 40 have the same first digit and the same exponent
+    with (
+        mock.patch("artistools.nltepops.plotnltepops.save_figure") as mocksavefigure,
+        pytest.raises(ValueError, match=r"Two figures of this command get the path .*pops_3e\+02d\.pdf"),
+    ):
+        at.nltepops.plot(
+            argsraw=[], modelpath=modelpath, outputfile=tmp_path / "pops_{timedays:.0e}d.pdf", timestep="39-40"
+        )
+    mocksavefigure.assert_not_called()

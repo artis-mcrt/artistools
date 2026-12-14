@@ -2320,6 +2320,9 @@ SHELL_NOT_SET: t.Final = -1
 # the absorption type of ARTIS (packet.h) for a bound-bound absorption in a binned expansion opacity. ARTIS sets
 # absorption_freq for it, but it records no line index
 ABSTYPE_BOUNDBOUND_EXPANSIONOPACITY: t.Final = -11
+# the absorption types of ARTIS (packet.h) for the free-free and the bound-free absorption of an r-packet
+ABSTYPE_FREEFREE: t.Final = -1
+ABSTYPE_BOUNDFREE: t.Final = -2
 
 # the emission that gives the emission type of a packet. "last" is the last interaction, and "thermal" is the last
 # thermal emission. "sampled" is one emission that ARTIS samples with equal probability from the emissions that set
@@ -3080,8 +3083,10 @@ def get_reference_spectrum(filepath: Path | str, metadata: dict[str, t.Any]) -> 
     """
     flambdaindex = metadata.get("f_lambda_columnindex", 1)
 
+    # a file of whole numbers gives integer columns, and the extinction law accepts only floats
     specdata = read_wsv(filepath, has_header=False, comment_prefix="#").select(
-        cs.by_index(0).alias("lambda_angstroms"), cs.by_index(flambdaindex).alias("f_lambda")
+        cs.by_index(0).cast(pl.Float64).alias("lambda_angstroms"),
+        cs.by_index(flambdaindex).cast(pl.Float64).alias("f_lambda"),
     )
 
     if "a_v" in metadata and "r_v" in metadata:

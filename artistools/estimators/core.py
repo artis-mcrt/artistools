@@ -2324,9 +2324,7 @@ def get_cells_along_axis(modelpath: Path, args: argparse.Namespace) -> list[int]
         dfselectedcells = get_profile_along_axis(dfmodel, args)
     elif args.readonlymgi == "cone":
         print(f"Getting mgi lying within a cone around the {args.axis} half-axis")
-        # the cone selection reads the mid-point positions, which are derived columns
-        lzmodel = add_derived_cols_to_modeldata(lzmodel, modelmeta=modelmeta)
-        dfselectedcells = make_cone(args, lzmodel, logprint=print)
+        dfselectedcells = make_cone(args, lzmodel, modelmeta, logprint=print)
     else:
         msg = f"Invalid args.readonlymgi: {args.readonlymgi}"
         raise ValueError(msg)

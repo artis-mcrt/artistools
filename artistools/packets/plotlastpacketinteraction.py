@@ -130,6 +130,25 @@ def get_required_packets(
     return nprocs_read, dfpackets.filter(pl.col("absorption_type").is_in(lineindices.implode()))
 
 
+def get_rpacket_absorption_freq_expr() -> pl.Expr:
+    """Return the frequency of the last absorption of an r-packet, or null for a different absorption type.
+
+    The r-packet absorptions are by a line, a bound-free, or a free-free process. A different type, e.g. a Compton
+    scattering of a gamma-ray, has the frequency of a gamma-ray, thus it gets null, which fails each filter.
+    """
+    from artistools.spectra.core import ABSTYPE_BOUNDBOUND_EXPANSIONOPACITY
+    from artistools.spectra.core import ABSTYPE_BOUNDFREE
+    from artistools.spectra.core import ABSTYPE_FREEFREE
+
+    absorptiontype = pl.col("absorption_type")
+    isrpacketabsorption = (absorptiontype >= 0) | absorptiontype.is_in([
+        ABSTYPE_BOUNDBOUND_EXPANSIONOPACITY,
+        ABSTYPE_BOUNDFREE,
+        ABSTYPE_FREEFREE,
+    ])
+    return pl.when(isrpacketabsorption).then(pl.col("absorption_freq"))
+
+
 def get_reduced_packet_set(
     modelpath: Path,
     dirbin: int,
@@ -147,26 +166,23 @@ def get_reduced_packet_set(
     (4 pi / solidangle) of the direction bin. `get_required_packets()` selects the packets for the
     ions. A lambdarange keeps only the packets in that range of wavelength [Å], with
     both ends. The range applies to the rest-frame wavelength at the escape, or with absorption, at the last
-    absorption. Before artis-mcrt/artis#656 (2026-10-03), a free-free or a bound-free absorption kept the wavelength
-    of an earlier absorption by a line. A packets file does not give the version of ARTIS, thus the slice leaves out
-    such a packet, as plotspectra does. The function then keeps only the packets of the direction bin.
+    absorption of the r-packet: by a line, a bound-free, or a free-free process. The function then keeps only the
+    packets of the direction bin.
     """
-    from artistools.spectra.core import get_boundbound_absorption_freq_expr
-
     nprocs_read, dfpackets_selected = get_required_packets(
         modelpath, ions, srII_triplet=srII_triplet, maxpacketfiles=maxpacketfiles
     )
-    frequency = get_boundbound_absorption_freq_expr() if absorption else pl.col("nu_rf")
+    frequency = get_rpacket_absorption_freq_expr() if absorption else pl.col("nu_rf")
     dfpackets_selected = dfpackets_selected.with_columns((c_ang_per_s / frequency).alias("lambda_rf"))
 
     if lambdarange is not None:
         dfpackets_selected = dfpackets_selected.filter(pl.col("lambda_rf").is_between(*lambdarange))
         if absorption:
-            print_detail(
-                "The wavelength range takes only the packets with a last absorption by a line. Before"
-                " artis-mcrt/artis#656 (2026-10-03), a free-free or a bound-free absorption kept the wavelength of"
-                " an earlier absorption by a line. A packets file does not give the version of ARTIS, thus the range"
-                " leaves out such a packet"
+            # a packets file does not give the version of ARTIS, thus the command cannot leave out the old packets
+            print_warning(
+                "The wavelength range includes the bound-free and the free-free absorptions. Their wavelength is"
+                " correct only for packets of ARTIS after artis-mcrt/artis#656 (2026-10-03). Before that change,"
+                " ARTIS wrote the wavelength of an earlier line absorption for them"
             )
     dfpackets_selected, solidangle_factor = filter_packets_dirbin(
         dfpackets_selected, dirbin, average_over_phi=averageoverphi
@@ -525,7 +541,6 @@ def plot_velocity_profiles_by_group(
     last absorption of a packet happens at the position of its last emission. unit is the unit of the velocity axis.
     An outputfile of None or of a folder gives the file a name from the selection of the packets.
     """
-    from artistools.spectra.core import get_absorption_type_labels
     from artistools.spectra.core import get_emission_type_labels
     from artistools.spectra.core import get_linelist_label_columns
 
@@ -562,7 +577,7 @@ def plot_velocity_profiles_by_group(
     dflines = get_linelist_label_columns(modelpath, groupby)
     typecodes = dfpackets[typecolumn].unique()
     dflabels = (
-        get_absorption_type_labels(typecodes, dflines, groupby)
+        get_continuum_absorption_labels(typecodes, dflines, groupby)
         if absorption
         else get_emission_type_labels(modelpath, typecodes, dflines, groupby, typecolumn)
     ).select(typecolumn, label=pl.col("absorptiontype_str" if absorption else "emissiontype_str"))
@@ -614,6 +629,28 @@ def plot_velocity_profiles_by_group(
     save_figure(fig, outfilename, args=args)
 
 
+def get_continuum_absorption_labels(typecodes: pl.Series, dflines: pl.DataFrame, groupby: str) -> pl.DataFrame:
+    """Return the label of each absorption type code, with a label for the bound-free and the free-free absorption.
+
+    get_absorption_type_labels gives the labels of the lines. A wavelength range with --absorption also takes the
+    bound-free and the free-free absorptions, thus each of them needs a label.
+    """
+    from artistools.spectra.core import ABSTYPE_BOUNDFREE
+    from artistools.spectra.core import ABSTYPE_FREEFREE
+    from artistools.spectra.core import get_absorption_type_labels
+
+    return pl.concat([
+        get_absorption_type_labels(typecodes, dflines, groupby),
+        pl.DataFrame(
+            {
+                "absorption_type": [ABSTYPE_BOUNDFREE, ABSTYPE_FREEFREE],
+                "absorptiontype_str": ["bound-free", "free-free"],
+            },
+            schema={"absorption_type": pl.Int32, "absorptiontype_str": pl.String},
+        ),
+    ])
+
+
 def print_group_selection(lambdarange: tuple[float, float] | None, groupby: str, *, absorption: bool) -> None:
     """Print the wavelength selection of the packets of --groupby, the position of an absorption, and the labels."""
     from artistools.spectra.core import print_line_label_convention
@@ -647,7 +684,7 @@ def print_group_profile_method(
     grouptext = {
         "emissiontype": "the line or the continuum process of its last emission",
         "trueemissiontype": "the line or the continuum process of its last thermal emission",
-        "absorption_type": "the line of its last absorption",
+        "absorption_type": "the line or the continuum process of its last absorption",
     }[typecolumn]
     print_detail(
         f"{packetcount} escaped r-packets of the direction bin arrive in the timestep. The group of a packet is"
@@ -875,8 +912,9 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         "--absorption",
         action="store_true",
         help=(
-            "Select the packets by the wavelength of their last absorption. With --groupby, group them by the element,"
-            " the ion, or the line of that absorption. The last absorption happens at the position of the last"
+            "Select the packets by the wavelength of their last absorption. This absorption is by a line, a"
+            " bound-free, or a free-free process. With --groupby, group them by the element, the ion, or the line of"
+            " that absorption, or by its continuum process. The last absorption happens at the position of the last"
             " emission"
         ),
     )

@@ -3115,9 +3115,15 @@ def scan_abundance_file(textfilepath: Path, printwarningsonly: bool = False) -> 
             }).with_columns(cs.starts_with("X_").cast(pl.Float32), (~cs.starts_with("X_")).cast(pl.Int32))
             # sn3d gives 0 to each element after the end of a short row. A "nan" token also gives a null, but sn3d
             # stops for it, thus a null before the last value of a row stays
-            nvalues = pl.sum_horizontal(cs.starts_with("X_").is_not_null())
+            lastvalueindex = pl.max_horizontal(
+                pl.when(pl.col(col).is_not_null()).then(pl.lit(index)) for index, col in enumerate(colnames[1:])
+            )
             abundancedata = abundancedata.with_columns(
-                pl.when(nvalues <= index).then(pl.col(col).fill_null(0.0)).otherwise(pl.col(col)).alias(col)
+                pl
+                .when(lastvalueindex.is_null() | (lastvalueindex < index))
+                .then(pl.col(col).fill_null(0.0))
+                .otherwise(pl.col(col))
+                .alias(col)
                 for index, col in enumerate(colnames[1:])
             )
 
@@ -3417,7 +3423,7 @@ def dimension_reduce_model(
             (pl.col("vel_x_mid") ** 2 + pl.col("vel_y_mid") ** 2).sqrt().alias("vel_rcyl_mid")
         ])
         ncoordgridz = int(modelmeta.get("ncoordgridx", round(math.cbrt(in_ngridpoints))))
-        assert ncoordgridz % 2 == 0
+        # an odd grid has a central column of cells, and its rings end at vmax, as the shells of a 1D model do
         ncoordgridr = ncoordgridz // 2
         modelmeta_out["ncoordgridz"] = ncoordgridz
         modelmeta_out["ncoordgridrcyl"] = ncoordgridr

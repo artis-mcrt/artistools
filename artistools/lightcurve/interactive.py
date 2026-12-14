@@ -175,6 +175,7 @@ TABLE_EXCLUDED_DESTS: t.Final = frozenset({
     "make_viewing_angle_peakmag_risetime_scatter_plot",
     "make_viewing_angle_peakmag_delta_m15_scatter_plot",
     "test_viewing_angle_fit",
+    "fit_white_noise",
     "include_delta_m40",
     "noerrorbars",
     "noangleaveraged",
