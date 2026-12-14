@@ -1540,7 +1540,6 @@ def test_scan_skips_a_restart_that_lacks_a_rank_and_only_repeats_timesteps(
     The scan stopped with an error for the absent file of rank 1. It must still stop for a timestep that only the
     restart holds.
     """
-    import artistools.estimators.core
     from artistools.misc import get_runfolder_timesteps
 
     copy_model_inputs(modelpath, tmp_path, [])
@@ -1552,7 +1551,7 @@ def test_scan_skips_a_restart_that_lacks_a_rank_and_only_repeats_timesteps(
                 "".join(relabel_cell(celltexts[timestep], rank) for timestep in timesteps), encoding="utf-8"
             )
 
-    with mock.patch.object(artistools.estimators.core, "get_mpiranklist", return_value=(0, 1)):
+    with mock.patch("artistools.estimators.core.get_mpiranklist", return_value=(0, 1)):
         dfestim = at.estimators.scan_estimators(tmp_path).collect()
         assert dfestim.height == 6
         assert "200.slurm: the files of some ranks are absent" in capsys.readouterr().err
@@ -1577,7 +1576,6 @@ def test_each_scan_takes_the_same_text_of_a_job_folder_with_an_older_file_of_all
     batch cache until a scan of all the cells converted the older file. A scan of a timestep that only the batch cache
     and a restart hold gave no rows.
     """
-    import artistools.estimators.core
     from artistools.estimators.core import CACHEVERSION
     from artistools.misc import get_runfolder_timesteps
     from artistools.misc import write_parquet_atomic
@@ -1608,8 +1606,8 @@ def test_each_scan_takes_the_same_text_of_a_job_folder_with_an_older_file_of_all
     def scan_cells(modelgridindex: int | None, timestep: int | None = None) -> pl.DataFrame:
         get_runfolder_timesteps.cache_clear()
         with (
-            mock.patch.object(artistools.estimators.core, "get_mpiranklist", side_effect=get_ranks),
-            mock.patch.object(artistools.estimators.core, "batched", side_effect=batched_by_one),
+            mock.patch("artistools.estimators.core.get_mpiranklist", side_effect=get_ranks),
+            mock.patch("artistools.estimators.core.batched", side_effect=batched_by_one),
         ):
             lzestim = at.estimators.scan_estimators(tmp_path, modelgridindex=modelgridindex, timestep=timestep)
             return lzestim.select("timestep", "modelgridindex", "Te").sort("timestep", "modelgridindex").collect()
