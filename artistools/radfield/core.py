@@ -117,8 +117,10 @@ def get_fullspecfittedfield(
 ) -> tuple[npt.NDArray[np.floating], npt.NDArray[np.floating]]:
     """Return the wavelengths and J_lambda of the full-spectrum dilute blackbody fit for one cell and timestep."""
     W, T_R = get_fullspec_fit(radfielddata, modelgridindex, timestep)
-    arr_nu_hz = np.linspace(c_ang_per_s / xmin, c_ang_per_s / xmax, num=500, dtype=np.float64)
-    return get_dbb_j_lambda(arr_nu_hz, W, T_R)
+    # equal steps of the frequency leave almost no points at long wavelengths when xmin is small
+    arr_lambda = np.linspace(xmin, xmax, num=500, dtype=np.float64)
+    # no photon has a wavelength of zero, thus --xmin 0 starts at the next point
+    return get_dbb_j_lambda(c_ang_per_s / arr_lambda[arr_lambda > 0.0], W, T_R)
 
 
 def get_fitted_field(
