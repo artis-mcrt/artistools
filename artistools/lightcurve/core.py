@@ -538,21 +538,17 @@ def generate_band_lightcurve_data(
         for time, spectrum in times_spectra:
             wavelength_from_spectrum, flux = bracket_spectrum_to_band(spectrum, wavefilter_min, wavefilter_max)
 
-            # interpolate the series with the coarser samples onto the finer wavelength grid before the
-            # product. Outside the sampled range, the contribution is zero
-            spectrum_in_filter = np.logical_and(
-                wavelength_from_spectrum >= wavefilter_min, wavelength_from_spectrum <= wavefilter_max
+            # the samples of a filter can have uneven steps, thus no one grid is the finer one at each wavelength. The
+            # union of the two grids holds each spectrum bin and each filter sample. The grid ends where the spectrum or
+            # the filter ends. After that end, the zero at the next filter sample adds a false triangle of flux
+            integration_grid = np.union1d(wavefilter, wavelength_from_spectrum)
+            integration_grid = integration_grid[
+                (integration_grid >= max(wavefilter_min, wavelength_from_spectrum.min()))
+                & (integration_grid <= min(wavefilter_max, wavelength_from_spectrum.max()))
+            ]
+            integrand = np.interp(integration_grid, wavelength_from_spectrum, flux) * np.interp(
+                integration_grid, wavefilter, transmission
             )
-            wavelength_in_filter = wavelength_from_spectrum[spectrum_in_filter]
-            flux_in_filter = flux[spectrum_in_filter]
-            if len(wavelength_in_filter) > len(wavefilter):
-                integrand = flux_in_filter * np.interp(
-                    wavelength_in_filter, wavefilter, transmission, left=0.0, right=0.0
-                )
-                integration_grid = wavelength_in_filter
-            else:
-                integrand = np.interp(wavefilter, wavelength_from_spectrum, flux, left=0.0, right=0.0) * transmission
-                integration_grid = wavefilter
 
             weighted_flux_obs = float(abs(np.trapezoid(integrand, integration_grid)))
             if weighted_flux_obs <= 0.0:
@@ -566,6 +562,24 @@ def generate_band_lightcurve_data(
             bandpoints.append((time, phot_filtobs_mag))
 
     return filters_dict
+
+
+def print_band_integration_method(filternames: Iterable[str]) -> None:
+    """Print the method of the magnitude of each band.
+
+    A command calls this function one time. generate_band_lightcurve_data runs one time for each direction bin.
+    """
+    filterdir = Path(get_path("artistools_dir"), "data/filters/")
+    for filter_name in filternames:
+        if filter_name == "bol":
+            continue
+        _, _, _, _, wavefilter_min, wavefilter_max = get_filter_data(filterdir, filter_name)
+        print_detail(
+            f"{filter_name} band: the trapezoid rule integrates f_lambda times the transmission from"
+            f" {wavefilter_min:.0f} to {wavefilter_max:.0f} Å, inside the range of the spectrum. The integration grid"
+            " holds each spectrum bin and each filter sample. The zero point comes from"
+            f" data/filters/{filter_name}.txt. The absolute magnitude is M = m(1 Mpc) - 25"
+        )
 
 
 def spectrum_to_bolometric_lum(dfspectrum: pl.DataFrame) -> float:
@@ -656,16 +670,22 @@ def get_band_lightcurve(
 ) -> tuple[Sequence[float], npt.NDArray[np.floating]]:
     """Return the times and magnitudes of one band's light curve, restricted to the range timemin to timemax.
 
-    A time with no flux in the band has no magnitude, thus it gives no point. get_band_gap_times gives these times.
+    A time with no flux in the band has no magnitude, thus it gives no point. get_band_gap_times gives these times. A
+    band with no flux at each time of the range gives no point and a warning.
     """
-    selected = [
+    inrange = [
         (time, brightness)
         for time, brightness in band_lightcurve_data[band_name]
-        if math.isfinite(brightness) and (timemin is None or timemin <= time) and (timemax is None or timemax >= time)
+        if (timemin is None or timemin <= time) and (timemax is None or timemax >= time)
     ]
-    if not selected:
+    if not inrange:
         msg = f"The {band_name} band has no light curve points between timemin {timemin} and timemax {timemax}"
         raise ValueError(msg)
+
+    selected = [(time, brightness) for time, brightness in inrange if math.isfinite(brightness)]
+    if not selected:
+        print_warning(f"The {band_name} band has no flux at each selected time, thus it has no light curve")
+        return [], np.array([])
 
     times, brightness_in_mag = zip(*selected, strict=True)
 

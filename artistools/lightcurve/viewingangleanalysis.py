@@ -2,6 +2,7 @@
 
 import argparse
 import itertools
+import math
 import typing as t
 from collections.abc import Mapping
 from collections.abc import Sequence
@@ -20,6 +21,7 @@ from artistools.lightcurve.core import get_band_lightcurve
 from artistools.lightcurve.core import get_filename_part
 from artistools.lightcurve.core import get_phillips_relation_data
 from artistools.lightcurve.core import get_valid_range_days
+from artistools.lightcurve.core import print_band_integration_method
 from artistools.lightcurve.core import scan_lightcurve
 from artistools.misc import add_help_note
 from artistools.misc import exit_with_error
@@ -253,6 +255,24 @@ def write_viewing_angle_data(
         )
 
 
+def has_fit(magnitudes: npt.NDArray[np.floating]) -> bool:
+    """Return True if the Gaussian process can fit the light curve.
+
+    The variance of the magnitudes sets the amplitude of the kernel. A variance of zero gives the mean of the
+    Gaussian process, which is 0 mag, at each time.
+    """
+    return len(magnitudes) > 0 and bool(np.ptp(magnitudes) > 0.0)
+
+
+def get_std_of_fits(values: npt.NDArray[np.floating]) -> float:
+    """Return the standard deviation of the fits of the direction bins, or NaN if no direction bin has a fit.
+
+    A direction bin with no flux in the band has a NaN fit, which the standard deviation leaves out.
+    """
+    finitevalues = values[np.isfinite(values)]
+    return float(np.std(finitevalues)) if finitevalues.size else math.nan
+
+
 def calculate_peak_time_mag_deltam15(
     time: Sequence[float],
     magnitude: npt.NDArray[np.floating],
@@ -261,11 +281,23 @@ def calculate_peak_time_mag_deltam15(
     key: str,
     args: argparse.Namespace,
 ) -> dict[str, float]:
-    """Return the fitted peak magnitude, rise time, and delta m15 of a band, and delta m40 with --include-delta-m40."""
+    """Return the fitted peak magnitude, rise time, and delta m15 of a band, and delta m40 with --include-delta-m40.
+
+    A light curve with no point, e.g. of a direction bin with no flux in the band, has no fit. A light curve with no
+    change of magnitude, e.g. with one point, also has no fit. Each value is then NaN.
+    """
     if args.timemin is None or args.timemax is None:
         exit_with_error(
             "The peak time, the rise time and delta m15 need a time range for the fit", "Give --timemin and --timemax"
         )
+    if not has_fit(magnitude):
+        pointstext = {0: "no point", 1: "one point"}.get(len(time), f"{len(time)} points with the same magnitude")
+        print_warning(
+            f"The {key} light curve of {modelname} (direction bin {angle}) has {pointstext}, thus it has no fit"
+        )
+        fitkeys = ["peak_mag_polyfit", "risetime_polyfit", "deltam15_polyfit"]
+        return dict.fromkeys([*fitkeys, "deltam40_polyfit"] if args.include_delta_m40 else fitkeys, math.nan)
+
     print_warning(
         "Both methods that can be used to fit model light curves to get "
         "light curve parameters (rise, decline, peak) can be impacted by how much "
@@ -505,7 +537,7 @@ def get_datafile_dirbins(dfdata: pl.DataFrame, datafilename: Path, args: argpars
 def update_plotkwargs_for_viewingangle_colorbar(
     plotkwargsviewingangles: dict[str, t.Any], dirbins: Sequence[int], args: argparse.Namespace
 ) -> dict[str, t.Any]:
-    """Set the colour of each direction bin in the plot kwargs, matching the viewing angle colorbar."""
+    """Set the colour of each direction bin in the plot kwargs, matching the colour bar of the viewing angles."""
     scaledmap = make_colorbar_viewingangles_colormap()
 
     colors = []
@@ -571,8 +603,8 @@ def make_viewing_angle_risetime_peakmag_delta_m15_scatter_plot(
         # the angle average has the direction bin -1, as in the readers of the light curves. The error bars have the
         # angle average as their centre, thus the table keeps that row while the plot draws its point or its error bars
         # the error bars give the standard deviation over the direction bins, thus the row of the average holds them
-        xerr = None if args.noerrorbars else float(np.std(xvalues_viewingangles))
-        yerr = None if args.noerrorbars else float(np.std(band_peak_mag_viewing_angles))
+        xerr = None if args.noerrorbars else get_std_of_fits(xvalues_viewingangles)
+        yerr = None if args.noerrorbars else get_std_of_fits(band_peak_mag_viewing_angles)
         averagepoint = (
             []
             if args.noangleaveraged and args.noerrorbars
@@ -649,6 +681,7 @@ def make_peak_colour_viewing_angle_plot(args: argparse.Namespace) -> None:
             "Give two bands, e.g. --filter B V",
         )
     bands = [args.filter[0], args.filter[1]]
+    print_band_integration_method(bands)
     # the observed data give B-V at B maximum and the peak B magnitude, thus only the axes of these values show them.
     # The package holds no copy of the observed data, thus look for the file before the slow fits
     observations = get_phillips_relation_data() if bands == ["B", "V"] else None
@@ -748,16 +781,24 @@ def second_band_brightness_at_peak_first_band(
     """Return the second band's magnitude at the time the first band peaks, for each direction bin.
 
     The peak times come from the data file of an earlier command, which can have a different time range. A peak time
-    outside the fit of the second band gives the magnitude at the nearest end of the fit, and a warning.
+    outside the fit of the second band gives the magnitude at the nearest end of the fit, and a warning. A direction
+    bin with no flux in one of the two bands gives NaN.
     """
     second_band_brightness: list[float] = []
     dirbins_with_peak_outside_fit: list[int] = []
     timerange_days = get_fit_time_range_days(modelpath, args)
     for dirbin, first_band_peak_time_days in zip(dirbins, first_band_peak_times_days, strict=True):
+        if math.isnan(first_band_peak_time_days):
+            second_band_brightness.append(math.nan)
+            continue
+
         lightcurve_data = generate_band_lightcurve_data_for_args(modelpath, args.filter, dirbin, args, timerange_days)
         time, brightness_in_mag = get_band_lightcurve(
             lightcurve_data, bands[1], timemin=args.timemin, timemax=args.timemax
         )
+        if not has_fit(brightness_in_mag):
+            second_band_brightness.append(math.nan)
+            continue
 
         fxfit, xfit = lightcurve_polyfit(time, brightness_in_mag)
         fittimes_days = np.asarray(xfit, dtype=float)
@@ -807,6 +848,8 @@ def peakmag_risetime_declinerate_init(
 
     # a band light curve comes from the spectra, and the bolometric light curve from light_curve.out
     plottinglist: list[str] = list(args.filter) if args.filter else ["lightcurve"]
+    if args.filter:
+        print_band_integration_method(args.filter)
 
     # the fit of the angle-averaged light curve of each model
     angleaveragedfits: list[dict[str, float]] = []
@@ -843,9 +886,6 @@ def peakmag_risetime_declinerate_init(
                 lcdataframes[dirbin]
                 .filter(is_in_range("time_days", *timerange_days))
                 .fill_nan(0.0)
-                # a time with no luminosity has no magnitude, thus drop the zero and the
-                # non-finite values before the fit
-                .filter(pl.col("mag").is_finite() & (pl.col("mag") != 0.0))
                 .select("time_days", "mag")
                 for dirbin in dirbins
             ]
@@ -871,7 +911,13 @@ def peakmag_risetime_declinerate_init(
                         lightcurve_data_filters_of_dirbin[dirbin], band_name, timemin=args.timemin, timemax=args.timemax
                     )
                 else:
-                    lightcurve_data = dfbolo_of_dirbin[dirbin]
+                    if dfbolo_of_dirbin[dirbin].is_empty():
+                        msg = f"The light curve has no points between timemin {args.timemin} and timemax {args.timemax}"
+                        raise ValueError(msg)
+                    # a time with no luminosity has no magnitude, thus drop the zero and the non-finite values
+                    lightcurve_data = dfbolo_of_dirbin[dirbin].filter(
+                        pl.col("mag").is_finite() & (pl.col("mag") != 0.0)
+                    )
                     brightness = lightcurve_data["mag"].to_numpy()
                     time = lightcurve_data["time_days"].to_list()
 
@@ -910,7 +956,7 @@ def plot_viewanglebrightness_at_fixed_time(modelpath: Path, args: argparse.Names
     timetoplot = match_closest_time(reftime=args.timedays, searchtimes=lcdataframes[0]["time_days"].to_list())
     print(timetoplot)
 
-    # the colorbar shows one angle, thus the x axis shows the other one
+    # the colour bar shows one angle, thus the x axis shows the other one
     xlabels = phi_viewing_angle_bins if args.colorbarcostheta else costheta_viewing_angle_bins
     plottedrows: list[tuple[int, int, int, float]] = []
     for angleindex, lcdata in lcdataframes.items():
