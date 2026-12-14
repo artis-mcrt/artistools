@@ -330,7 +330,11 @@ COLUMN_FAMILIES: t.Final[tuple[tuple[str, str, str | None], ...]] = (
         "the energy that leaves the cell in the line each second, or the sum over all the cells",
         "erg/s",
     ),
-    ("emission_fraction", "the emission of the line divided by the emission of all the lines in the range", ""),
+    (
+        "emission_fraction",
+        "the emission of the line divided by the emission of all the lines in the range that --ions and --taumin keep",
+        "",
+    ),
     ("velocity_kmps_emission_mean", "the mean radial velocity of the cells, with the emission as the weight", "km/s"),
     ("Te_emission_mean", "the mean electron temperature of the cells, with the emission as the weight", "K"),
     (

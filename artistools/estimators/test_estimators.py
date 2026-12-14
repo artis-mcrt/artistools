@@ -4005,6 +4005,8 @@ def test_deposition_timeselection_takes_a_list_and_a_range() -> None:
 
     # a range that holds no timestep gives an error, and not a selection that quietly loses it
     with pytest.raises(ValueError, match="does not include any full timesteps"):
+        at.estimators.deposition.get_selected_timesteps(modelpath, "300.1-300.2,260", None)
+    with pytest.raises(ValueError, match="starts after its end"):
         at.estimators.deposition.get_selected_timesteps(modelpath, "303-300,260", None)
 
 
