@@ -122,6 +122,7 @@ from artistools.misc.fileio import drop_trailing_null_column as drop_trailing_nu
 from artistools.misc.fileio import find_sn3d_input_file as find_sn3d_input_file
 from artistools.misc.fileio import firstexisting as firstexisting
 from artistools.misc.fileio import firstexisting_or_none as firstexisting_or_none
+from artistools.misc.fileio import get_comment_column_names as get_comment_column_names
 from artistools.misc.fileio import get_decompress_errors as get_decompress_errors
 from artistools.misc.fileio import get_decompress_open as get_decompress_open
 from artistools.misc.fileio import get_file_copies as get_file_copies

@@ -828,6 +828,11 @@ def test_validation_errors_give_the_standard_flag_spelling(capsys: pytest.Captur
         artistools.__main__.main(argsraw=["plotlightcurves", str(modelpath), "-timemin", "300", "-timemax", "250"])
     assert "error: --timemin 300 is above --timemax 250" in capsys.readouterr().err
 
+    # a reversed range of -timedays gave an empty plot and the exit code 0
+    with pytest.raises(SystemExit):
+        artistools.__main__.main(argsraw=["plotlightcurves", str(modelpath), "-timedays", "300-250"])
+    assert "error: --timedays 300-250 starts after its end" in capsys.readouterr().err
+
 
 def test_help_gives_the_standard_flag_spellings(capsys: pytest.CaptureFixture[str]) -> None:
     """The help gives each long flag two dashes and hyphens, as ruff does. The parser still accepts the older spellings.

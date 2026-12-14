@@ -151,6 +151,21 @@ def test_interactive_continuous_range_keeps_its_bounds(
     assert viewer.values.widthmode == "dlogt"
     assert viewer.values.width > 0.0
 
+    # the command reads the whole timestep that holds a single time, and the time can be near the end of the timestep
+    viewer = make_viewer("spectra", [str(modelpath_classic_3d), "-t", "5.06", "--notimeclamp", "--interactive"])
+    halfwidth = viewer.values.width / 2.0
+    assert np.isclose(viewer.values.centre - halfwidth, viewer.grid.tstarts[15], rtol=1e-3)
+    assert np.isclose(viewer.values.centre + halfwidth, viewer.grid.tends[15], rtol=1e-3)
+    # with two models, the command takes the interval that holds the timestep of each model
+    classic1d = str(at.get_path("testdata") / "test-classicmode_1d")
+    viewer = make_viewer("spectra", [str(modelpath_classic_3d), classic1d, "-t", "5.2", "--notimeclamp"])
+    assert interactive.get_timedays_token(viewer, viewer.values) == "5.029381-5.230027"
+    # one limit alone keeps its value
+    viewer = make_viewer(
+        "spectra", [str(modelpath_classic_3d), "--timemax", "3.16", "--notimeclamp", "--plotinvalidpart"]
+    )
+    assert np.isclose(viewer.values.centre + viewer.values.width / 2.0, 3.16)
+
 
 def test_interactive_continuous_width_is_never_zero(
     make_viewer: Callable[[str, list[str]], interactive.SpectrumViewer],
@@ -282,6 +297,11 @@ def test_interactive_xunit_and_references(make_viewer: Callable[[str, list[str]]
     assert np.isclose(float(back.xmin), 2500.0, rtol=1e-3, atol=0.0)
     assert np.isclose(float(back.xmax), 19000.0, rtol=1e-3, atol=0.0)
 
+    # a range of 1 Å keeps its width, and 4 digits gave the same limit at each end
+    inelectronvolts = interactive.convert_xunit(dc.replace(viewer.values, xmin="6562", xmax="6563"), "ev", gamma=False)
+    back = interactive.convert_xunit(inelectronvolts, "angstrom", gamma=False)
+    assert np.allclose([float(back.xmin), float(back.xmax)], [6562.0, 6563.0], rtol=0.0, atol=0.05)
+
     reference = "sn2011fe_PTF11kly_20120822_norm.txt"
     assert apply_values(viewer, dc.replace(inhertz, spectra=(*inhertz.spectra, reference))) is None
     tokens = shlex.split(viewer.get_command())[2:]
@@ -403,7 +423,7 @@ def test_interactive_series_styles_stay_on_their_spectrum(
     assert apply_values(viewer, labelled) is None
     legendlabels = [line.get_label() for line in viewer.axes[0].get_lines()]
     assert legendlabels[1] == "Observed"
-    assert legendlabels[0].startswith("TEST MODEL +300")
+    assert str(legendlabels[0]).startswith("TEST MODEL +300")
     unlabelledrows = viewercore.set_series_rows(labelledrows, oldspectra[:2], reference, {"--label": None})
     assert viewercore.get_row_values(unlabelledrows, "--label") is None
 
@@ -451,7 +471,7 @@ def test_interactive_paths_keep_their_place(
     assert shlex.split(viewer.get_command())[2:4] == [reference, str(modelpath)]
 
     viewer = make_viewer("spectra", ["-t", "300", "--notitle", str(modelpath), "--interactive"])
-    assert viewer.modelpathtokens == [str(modelpath)]
+    assert viewer.values.spectra == (str(modelpath),)
     # the command without the option starts with the path, and the viewer still reads the time of the command
     assert apply_values(viewer, dc.replace(viewer.values, otheroptions=())) is None
     assert "Timestep 54" in viewer.get_time_range_text()
@@ -460,7 +480,7 @@ def test_interactive_paths_keep_their_place(
     viewer = make_viewer(
         "spectra", ["--showemission", "-fixedionlist", "Fe II", "Co II", str(modelpath_classic_3d), "--interactive"]
     )
-    assert viewer.modelpathtokens == [str(modelpath_classic_3d)]
+    assert viewer.values.spectra == (str(modelpath_classic_3d),)
     assert str(modelpath_classic_3d) in shlex.split(viewer.get_command())
 
 
@@ -1041,6 +1061,144 @@ def test_viewer_command_keeps_the_time_grid_of_a_later_model() -> None:
     assert reopened.values.timegrid == models[1]
 
 
+@pytest.mark.parametrize(
+    "timetokens",
+    [
+        ["-t", "4.50"],
+        ["-t", "6.3"],
+        ["-t", "4.5-5"],
+        ["--timemin", "4", "--timemax", "6"],
+        # a shorter text of the timesteps of the first model selects a different timestep of the second model
+        ["-t", "5.8"],
+        ["-t", "3.6-4.9"],
+    ],
+)
+def test_interactive_window_opens_at_the_time_of_the_command(timetokens: list[str]) -> None:
+    """A window of two models with different timesteps must select the timesteps that the command selects.
+
+    The window took the middle of the range of both models, thus it opened with one more timestep of the first model.
+    """
+    models = [modelpath_classic_3d, at.get_path("testdata") / "test-classicmode_1d"]
+    viewer = interactive.SpectrumViewer([*(str(model) for model in models), *timetokens], mplfig.Figure())
+    timedays = interactive.get_timedays_token(viewer, viewer.values)
+    giventime = (
+        {"timedays_range_str": timetokens[1]}
+        if timetokens[0] == "-t"
+        else {"timemin": timetokens[1], "timemax": timetokens[3]}
+    )
+    for model in models:
+        drawntimesteps = interactive.get_drawn_timesteps(model, {"timedays_range_str": timedays})
+        assert drawntimesteps is not None
+        assert drawntimesteps == interactive.get_drawn_timesteps(model, giventime)
+
+
+@pytest.mark.parametrize(
+    ("paths", "options", "newpaths", "baseline"),
+    [
+        # the plot at 5 d skips the model of 250 d to 350 d, and the new time of the window draws it
+        (("classic3d", "late", "ref"), ["--residualbaselineseries", "1"], ("late", "ref"), "1"),
+        (
+            ("classic3d", "late", "ref"),
+            ["--plotviewingangle", "0", "1", "--residualbaselineseries", "2"],
+            ("late", "ref"),
+            "1",
+        ),
+        # the model has the time of the plot, but it has no spectrum
+        (
+            ("classic3d", "nospectrum", "ref"),
+            ["--residualbaselineseries", "1"],
+            ("nospectrum", "classic3d", "ref"),
+            "1",
+        ),
+        # the plot skips the new model, thus the series after the paths keeps its index
+        (("classic3d",), ["--obsspec", "ref", "--residualbaselineseries", "1"], ("classic3d", "late"), "1"),
+    ],
+)
+def test_interactive_residual_baseline_skips_a_model_with_no_spectrum(
+    paths: tuple[str, ...],
+    options: list[str],
+    newpaths: tuple[str, ...],
+    baseline: str,
+    make_viewer: Callable[[str, list[str]], interactive.SpectrumViewer],
+) -> None:
+    """The residual baseline must stay the reference spectrum if the plot skips a model before or after the change.
+
+    The counts of the series came from the time of the old plot, thus a model silently became the baseline.
+    """
+    tokens = {
+        "classic3d": str(modelpath_classic_3d),
+        "nospectrum": str(at.get_path("testdata") / "test-classicmode_1d"),
+        "late": str(modelpath),
+        "ref": "sn2011fe_PTF11kly_20120822_norm.txt",
+    }
+    viewer = make_viewer(
+        "spectra", [*(tokens[path] for path in paths), "-t", "5", *(tokens.get(word, word) for word in options)]
+    )
+    values = interactive.set_models(viewer, [tokens[path] for path in newpaths], "")
+    assert viewercore.get_row_values(values.otheroptions, "--residualbaselineseries") == (baseline,)
+    assert apply_values(viewer, values) is None
+
+
+def test_interactive_new_reference_spectrum_keeps_the_timesteps_of_the_models() -> None:
+    """A reference spectrum has no timesteps, thus it must not change the timestep of a model.
+
+    The viewer dropped the --timedays of the command, and the shorter text selected a different timestep of the second
+    model.
+    """
+    models = [str(at.get_path("testdata") / "test-classicmode_1d"), str(modelpath_classic_3d)]
+    viewer = interactive.SpectrumViewer([*models, "-t", "5.06"], mplfig.Figure())
+    assert interactive.get_timedays_token(viewer, viewer.values) == "5.06"
+    viewer.values = interactive.set_models(viewer, [*models, "sn2011fe_PTF11kly_20120822_norm.txt"], "")
+    assert interactive.get_timedays_token(viewer, viewer.values) == "5.06"
+    # a different time grid selects other timesteps, thus the viewer does not keep the time of the command
+    viewer.values = interactive.set_models(viewer, models[1:], "")
+    assert interactive.get_timedays_token(viewer, viewer.values) == "5.1"
+
+
+def test_interactive_timemin_alone_goes_to_the_end_of_each_model(capsys: pytest.CaptureFixture[str]) -> None:
+    """A command with --timemin alone runs to the end of each model, and not to the end of the first model."""
+    models = [modelpath_classic_3d, at.get_path("testdata") / "test-classicmode_1d"]
+    viewer = interactive.SpectrumViewer(
+        [*(str(model) for model in models), "--timemin", "5", "--plotinvalidpart"], mplfig.Figure()
+    )
+    timedays = interactive.get_timedays_token(viewer, viewer.values)
+    for model in models:
+        assert interactive.get_drawn_timesteps(model, {"timedays_range_str": timedays}) == (
+            interactive.get_drawn_timesteps(model, {"timemin": 5.0})
+        )
+    assert "The window shows" not in capsys.readouterr().err
+
+
+def test_interactive_models_with_no_common_time_take_valid_timesteps(
+    make_viewer: Callable[[str, list[str]], interactive.SpectrumViewer],
+) -> None:
+    """With no timestep that fits each model, the controls must take the valid timesteps of the model of the grid.
+
+    The viewer selected the first timestep, which plotspectra rejects, thus the user could not get to the second model.
+    """
+    models = [str(modelpath_classic_3d), str(modelpath)]
+    viewer = make_viewer("spectra", [*models, "-t", "5"])
+    assert apply_values(viewer, interactive.set_models(viewer, models[::-1], "")) is None
+    grid = viewer.grid
+    assert grid.timebounds[0] <= grid.tstarts[grid.validtimesteps[0]]
+    assert grid.tends[grid.validtimesteps[-1]] <= grid.timebounds[1]
+
+
+def test_interactive_window_names_the_valid_times_of_a_cut_range(capsys: pytest.CaptureFixture[str]) -> None:
+    """A range beyond the valid times must give a warning with these times, and --plotinvalidpart must keep it."""
+    tokens = [str(modelpath_classic_3d), "-t", "5-8"]
+    viewer = interactive.SpectrumViewer(tokens, mplfig.Figure())
+    assert interactive.get_timedays_token(viewer, viewer.values) == "5-6.5"
+    assert "valid for all the models, 3.501 to 6.663 days. --plotinvalidpart accepts" in capsys.readouterr().err
+    # the fields of the window take only a centre inside the valid times
+    viewer = interactive.SpectrumViewer([str(modelpath_classic_3d), "-t", "7.5"], mplfig.Figure())
+    assert viewer.grid.timebounds[0] < viewer.values.centre < viewer.grid.timebounds[1]
+    capsys.readouterr()
+    viewer = interactive.SpectrumViewer([*tokens, "--plotinvalidpart"], mplfig.Figure())
+    assert interactive.get_timedays_token(viewer, viewer.values) == "5-8"
+    assert "The window shows" not in capsys.readouterr().err
+
+
 def test_interactive_command_reads_one_grid_of_the_models(
     make_viewer: Callable[[str, list[str]], interactive.SpectrumViewer],
 ) -> None:
@@ -1063,10 +1221,25 @@ def test_interactive_command_reads_one_grid_of_the_models(
     assert len(viewer.grid.tmids) == 1
 
 
-def test_interactive_packet_type_drops_a_bin_width_of_a_different_unit() -> None:
-    """A new packet type with a new x unit drops -deltax, as a new x unit does, and keeps a -deltax of the same unit.
+@pytest.mark.parametrize("region", ["en_GB", "de_DE", "es_ES"])
+def test_interactive_bin_width_box_reads_its_own_text(region: str) -> None:
+    """The box of the bin width must read its own text as the same number in each region.
 
-    The window gave the gamma-ray spectrum bins of 20 keV from a -deltax of 20 Å.
+    A German region read "12.5" as 125, thus Return in the box changed the bin width.
+    """
+    qtcore = pytest.importorskip("PySide6.QtCore", exc_type=ImportError)
+    locale = qtcore.QLocale(region)
+    for width in (12.5, 1234.5, 0.0001, 1e-05, 20.0, 123456.75):
+        value, isvalid = locale.toDouble(interactive.get_bin_width_text(width, locale))
+        assert isvalid
+        assert np.isclose(value, width, rtol=1e-9, atol=0.0)
+
+
+def test_interactive_packet_type_drops_the_bin_width() -> None:
+    """A new packet type drops --deltax, as a new x unit does.
+
+    The window gave the gamma-ray spectrum bins of 20 keV from a --deltax of 20 Å. In the same unit, a --deltax for
+    the narrow range of one spectrum gave 1e8 bins in the range of the other.
     """
     viewer = interactive.SpectrumViewer(
         [str(modelpath), "-t", "300", "-deltax", "20", "--interactive"], mplfig.Figure()
@@ -1075,7 +1248,7 @@ def test_interactive_packet_type_drops_a_bin_width_of_a_different_unit() -> None
     assert (gammavalues.xunit, gammavalues.deltax) == ("kev", "")
     assert not interactive.set_packet_type(gammavalues, gamma=False).deltax
     kevvalues = dc.replace(viewer.values, xunit="kev")
-    assert interactive.set_packet_type(kevvalues, gamma=True).deltax == "20"
+    assert not interactive.set_packet_type(kevvalues, gamma=True).deltax
 
 
 def test_interactive_gamma_packets_drop_a_virtual_packet_observer() -> None:

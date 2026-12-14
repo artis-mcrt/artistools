@@ -35,6 +35,7 @@ from artistools.misc import df_filter_minmax_bracketed
 from artistools.misc import find_reference_data_file
 from artistools.misc import firstexisting
 from artistools.misc import firstexisting_or_none
+from artistools.misc import get_comment_column_names
 from artistools.misc import get_escaped_arrivalrange
 from artistools.misc import get_file_metadata
 from artistools.misc import get_metadata_label
@@ -723,13 +724,14 @@ def luminosity_distance(H0: float, Om0: float, z: float) -> float:
 def read_reflightcurve_band_table(data_path: Path, lines: list[str], *, header_from_comment: bool) -> pl.DataFrame:
     """Return the table of a band reference light curve file, which separates its columns with commas or with spaces.
 
-    With header_from_comment, a first line that starts with "#" gives the names of the columns.
+    With header_from_comment, a comment line at the start gives the names of the columns, see get_comment_column_names.
     """
-    if header_from_comment and lines and lines[0].lstrip().startswith("#"):
-        lines = [lines[0].lstrip().removeprefix("#"), *lines[1:]]
-    # a reference light curve file can put a comment after a value, thus cut each line at the first "#"
-    csvtext = "\n".join(line.split("#", 1)[0].rstrip() for line in lines)
-    lightcurve_data = pl.read_csv(csvtext.encode())
+    # a reference light curve file can put a comment after a value, thus cut each line at the first "#". An empty line
+    # after the header gives a row of nulls, thus leave it out
+    csvlines = [text for line in lines if (text := line.split("#", 1)[0].rstrip())]
+    if header_from_comment and (names := get_comment_column_names(data_path, "#", separator=",")) is not None:
+        csvlines.insert(0, ",".join(names))
+    lightcurve_data = pl.read_csv("\n".join(csvlines).encode())
     if lightcurve_data.width == 1:
         lightcurve_data = read_wsv(data_path, comment_prefix="#", header_from_comment=header_from_comment)
     return lightcurve_data
