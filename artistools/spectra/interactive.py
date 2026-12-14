@@ -3,9 +3,10 @@
 import argparse
 import contextlib
 import dataclasses as dc
+import io
 import math
-import shlex
 import typing as t
+from functools import cache
 from functools import partial
 from pathlib import Path
 from types import MappingProxyType
@@ -17,6 +18,7 @@ import polars as pl
 from artistools.misc import exit_with_error
 from artistools.misc import get_artis_model_folders
 from artistools.misc import get_escaped_arrivalrange
+from artistools.misc import get_model_folder
 from artistools.misc import get_model_name
 from artistools.misc import get_standard_flag
 from artistools.misc import get_time_range
@@ -24,7 +26,8 @@ from artistools.misc import get_time_range_text
 from artistools.misc import get_timestep_times
 from artistools.misc import get_xunit
 from artistools.misc import parse_cli_args
-from artistools.misc import resolve_modelpath
+from artistools.misc import path_is_codecomparison
+from artistools.misc import print_warning
 from artistools.misc import XUNITS
 from artistools.packets.core import has_packets_files
 from artistools.paths import get_path
@@ -33,6 +36,7 @@ from artistools.spectra.core import convert_unit_to_angstroms
 from artistools.spectra.core import EmissionEvent
 from artistools.spectra.core import get_x_quantity_label
 from artistools.spectra.core import has_gamma_spec_file
+from artistools.spectra.core import model_covers_timedays
 from artistools.spectra.core import REFERENCE_SPECTRA_FOLDER
 from artistools.spectra.plotspectra import addargs
 from artistools.spectra.plotspectra import DEFAULT_MAXSERIESCOUNT
@@ -51,6 +55,7 @@ from artistools.viewertools.core import exit_for_other_actions
 from artistools.viewertools.core import get_actions_by_flag
 from artistools.viewertools.core import get_centred_range
 from artistools.viewertools.core import get_clamped_range
+from artistools.viewertools.core import get_counts_of_last_plot
 from artistools.viewertools.core import get_direction_kind
 from artistools.viewertools.core import get_direction_kinds
 from artistools.viewertools.core import get_end_range
@@ -61,23 +66,30 @@ from artistools.viewertools.core import get_nearest_range
 from artistools.viewertools.core import get_nearest_range_start
 from artistools.viewertools.core import get_option_row_tokens
 from artistools.viewertools.core import get_option_tokens
+from artistools.viewertools.core import get_residual_counts
 from artistools.viewertools.core import get_resized_range
 from artistools.viewertools.core import get_row_values
+from artistools.viewertools.core import get_series_model_folders
+from artistools.viewertools.core import get_short_limits
 from artistools.viewertools.core import get_stepped_range
+from artistools.viewertools.core import join_command
 from artistools.viewertools.core import keep_figwidthscale
 from artistools.viewertools.core import make_command_tokens
 from artistools.viewertools.core import make_parser
 from artistools.viewertools.core import model_has_direction_data
 from artistools.viewertools.core import move_series_styles
+from artistools.viewertools.core import names_residual_series
 from artistools.viewertools.core import OptionRows
 from artistools.viewertools.core import parse_viewer_tokens
 from artistools.viewertools.core import read_finite_number
 from artistools.viewertools.core import run_command_step
+from artistools.viewertools.core import send_output
 from artistools.viewertools.core import SERIES_STYLE_FLAGS
 from artistools.viewertools.core import SLIDER_STEPS
 from artistools.viewertools.menus import add_default_options
 from artistools.viewertools.menus import add_window_actions
 from artistools.viewertools.menus import export_animation
+from artistools.viewertools.menus import set_window_document
 from artistools.viewertools.menus import show_plot_menu
 from artistools.viewertools.menus import ViewerCommand
 from artistools.viewertools.sections import add_direction_section
@@ -116,6 +128,7 @@ from artistools.viewertools.window import connect_plot_mouse
 from artistools.viewertools.window import DrawQueue
 from artistools.viewertools.window import finish_viewer_window
 from artistools.viewertools.window import get_line_readouts
+from artistools.viewertools.window import get_model_document
 from artistools.viewertools.window import get_plot_mouse_help_rows
 from artistools.viewertools.window import make_readout_tag
 from artistools.viewertools.window import make_reload_handler
@@ -131,6 +144,7 @@ if t.TYPE_CHECKING:
 
     import matplotlib.axes as mplax
     import numpy.typing as npt
+    from PySide6 import QtCore
     from PySide6 import QtWidgets
 
 # the controls of the window give these arguments, thus the command drops the values that the user typed
@@ -322,9 +336,11 @@ def set_packet_type(values: ControlValues, *, gamma: bool) -> ControlValues:
 
     The two spectra have different units, x ranges, and series, thus the x unit, the x range, the y range, the
     grouping, and the locked series return to the defaults of the new spectrum. The data source stays. For a model
-    folder with no gamma_spec.out, plotspectra reads the packets of a gamma-ray spectrum. A --deltax of a different
-    unit does not apply, as for convert_xunit, and --deltalogx has no unit. ARTIS makes the virtual packets from the
-    r-packets, thus a change to the gamma packets removes an observer of the virtual packets.
+    folder with no gamma_spec.out, plotspectra reads the packets of a gamma-ray spectrum.
+
+    The new x range can be many times wider, also in the same unit. A --deltax then gave 1e8 bins, thus it does not
+    apply. --deltalogx has no unit. ARTIS makes the virtual packets from the r-packets, thus a change to the gamma
+    packets removes an observer of the virtual packets.
     """
     xunit = get_default_xunit(gamma=gamma)
     xmin, xmax = get_default_xlimits(xunit, gamma=gamma)
@@ -336,7 +352,7 @@ def set_packet_type(values: ControlValues, *, gamma: bool) -> ControlValues:
         directionbins=() if dropsobserver else values.directionbins,
         emissionevent="last" if gamma else values.emissionevent,
         xunit=xunit,
-        deltax=values.deltax if xunit == values.xunit else "",
+        deltax="",
         xmin=format(xmin, ".10g"),
         xmax=format(xmax, ".10g"),
         ymin="",
@@ -414,6 +430,18 @@ def get_grid_selection(grid: TimestepGrid, values: ControlValues) -> tuple[int, 
         return inside[0], inside[-1]
     nearest = min(grid.validtimesteps, key=lambda timestep: abs(grid.tmids[timestep] - values.centre))
     return nearest, nearest
+
+
+# the folders of the models, the model of the time grid, and the first and the last timestep of a selection
+type SelectionKey = tuple[frozenset[Path], Path, int, int]
+
+
+def get_selection_key(grid: TimestepGrid, values: ControlValues) -> SelectionKey:
+    """Return the models of the grid and the timesteps that the values select.
+
+    A reference spectrum has no timesteps, thus the key does not change with the references or with the order.
+    """
+    return (frozenset(grid.modelfolders), grid.gridfolder, *get_grid_selection(grid, values))
 
 
 def get_model_times(modelfolder: Path, *, plotinvalidpart: bool) -> ModelTimes:
@@ -537,8 +565,13 @@ def get_snapped_timedays_argument(
 class RenderedSpectrum(t.NamedTuple):
     """The frames and the data of a plot that the worker thread drew, which the window reads."""
 
-    axes: "npt.NDArray[t.Any]"
+    # the garbage collector cannot see the items of a NumPy array of objects, and the mouse functions of a figure refer
+    # to its viewer. Thus an array here kept the figure of each closed window
+    axes: "tuple[mplax.Axes, ...]"
     residualaxis: "mplax.Axes | None"
+    # the count of the residual series of each path, which is empty without a residual panel. A model with no timestep
+    # at the time of the plot has no count, because the plot of a different time can draw it
+    residualcounts: dict[str, int]
     dfalldata: pl.DataFrame
     # the bin width factor of -deltalogx in the drawn plot, and the note of a keyword of -deltalogx, e.g. largestscale
     deltalogx: float | None
@@ -567,7 +600,7 @@ def convert_xunit(values: ControlValues, xunit: str, *, gamma: bool) -> ControlV
         limits = [otherlimit, max(get_default_xlimits(xunit, gamma=gamma)[1], 2.0 * otherlimit)]
     else:
         limits = [0.0, convert(xmaxold)]
-    xmin, xmax = (format(float(f"{limit:.4g}"), ".10g") for limit in limits)
+    xmin, xmax = get_short_limits(*limits, mindigits=4) or (format(limit, ".10g") for limit in limits)
     return dc.replace(values, xunit=xunit, xmin=xmin, xmax=xmax, deltax="")
 
 
@@ -623,7 +656,7 @@ def read_timestep_grid(spectra: "Sequence[str | Path]", timegrid: str, *, plotin
     escaped packets of a model. Thus the controls stay inside the times that are valid for all the models. With
     --plotinvalidpart, plotspectra accepts all the arrival times. A reference spectrum has no timesteps.
     """
-    modelfolders = get_artis_model_folders([Path(path) for path in spectra])
+    modelfolders = get_series_model_folders([Path(path) for path in spectra])
     gridfolder = next(iter(get_artis_model_folders([Path(timegrid)] if timegrid else [])), modelfolders[0])
     tmids = get_timestep_times(gridfolder, loc="mid")
     tstarts = get_timestep_times(gridfolder, loc="start")
@@ -650,7 +683,15 @@ def read_timestep_grid(spectra: "Sequence[str | Path]", timegrid: str, *, plotin
         if tstarts[timestep] >= timebounds[0]
         and tends[timestep] <= timebounds[1]
         and fits_each_model(modelfoldertimes, get_snapped_timedays_argument(tmids, tstarts, tends, timestep, timestep))
-    ] or list(range(len(tmids)))
+    ]
+    if not validtimesteps:
+        # no timestep fits each model, and plotspectra skips a model with no timestep at the time of the plot
+        gridtimes = next(times for folder, times in modelfoldertimes if folder == gridfolder)
+        validtimesteps = [
+            timestep
+            for timestep in range(len(tmids))
+            if tstarts[timestep] >= gridtimes.validstart and tends[timestep] <= gridtimes.validend
+        ] or list(range(len(tmids)))
     return TimestepGrid(
         modeltimes=MappingProxyType(modeltimes_of_path),
         modelfolders=tuple(modelfolders),
@@ -692,7 +733,13 @@ class SpectrumViewer:
         givesfrompackets = bool(args.frompackets)
         # with --notimeclamp, a range of days keeps its bounds, and a single time or a timestep reads a whole timestep
         givesdaysrange = args.timemin is not None or (args.timedays is not None and "-" in args.timedays)
-        giventimedays: str | None = args.timedays
+        # resolve_plot_args gives --timemin and --timemax the range of all the models
+        giventime: dict[str, t.Any] = {
+            "timestep_range_str": args.timestep,
+            "timemin": args.timemin,
+            "timemax": args.timemax,
+            "timedays_range_str": args.timedays,
+        }
         # resolve_plot_args gives a missing count the length of -fixedionlist
         countfromlist = bool(args.fixedionlist) and args.maxseriescount is None
         resolve_plot_args(args)
@@ -714,7 +761,6 @@ class SpectrumViewer:
             tuple(startpaths) or DEFAULT_SERIES_PATHS, "", plotinvalidpart=bool(args.plotinvalidpart)
         )
 
-        self.modelpathtokens = [path for path in startpaths if not path_is_reference_spectrum(path)]
         self.parser = parser
 
         # a range of one timestep is a single time. A plot with no time starts at the middle of the time range of the
@@ -723,7 +769,13 @@ class SpectrumViewer:
         if args.timemin is not None and args.timemax is not None:
             centre = (args.timemin + args.timemax) / 2.0
             coversseveral = sum(args.timemin <= tmid <= args.timemax for tmid in grid.tmids) > 1
-            width = args.timemax - args.timemin if coversseveral or (args.notimeclamp and givesdaysrange) else 0.0
+            # the interval of a single time holds the timesteps of all the models, which can differ
+            isonetimestep = any(
+                math.isclose(args.timemin, tstart) and math.isclose(args.timemax, tend)
+                for tstart, tend in zip(grid.tstarts, grid.tends, strict=True)
+            )
+            keepsinterval = args.notimeclamp and (givesdaysrange or not isonetimestep)
+            width = args.timemax - args.timemin if coversseveral or keepsinterval else 0.0
         else:
             # 4 significant digits of the middle timestep give a short command
             centre, width = float(f"{grid.tmids[grid.validtimesteps[len(grid.validtimesteps) // 2]]:.4g}"), 0.0
@@ -787,12 +839,18 @@ class SpectrumViewer:
         self.values = (
             self.clamp_time(values) if values.notimeclamp else self.snap(values, *get_grid_selection(self.grid, values))
         )
-        if giventimedays is not None and not values.notimeclamp:
-            self.values = find_time_grid(self, self.values, giventimedays)
+        # the --timedays of the command that opened the window, and the selection for which the command keeps it
+        self.giventimedays = ""
+        self.givenselection: SelectionKey | None = None
+        if not values.notimeclamp and any(value is not None for value in giventime.values()):
+            self.values = find_time_grid(self, self.values, giventime)
 
         self.fig = fig
-        self.axes: npt.NDArray[t.Any] = np.empty(0, dtype=object)
+        self.axes: tuple[mplax.Axes, ...] = ()
         self.residualaxis: mplax.Axes | None = None
+        self.residualcounts: dict[str, int] = {}
+        # the values of the plot on the screen
+        self.drawnvalues: ControlValues | None = None
         # the colours of the window in Dark Mode, which the window sets and the worker thread reads
         self.darkcolours: tuple[str, str] | None = None
         # the last warning of the last plot, which the status bar shows
@@ -842,8 +900,12 @@ class SpectrumViewer:
         if values.notimeclamp:
             timedays = get_timedays_argument(values.centre, values.width, grid.timebounds)
         else:
-            timedays = get_snapped_timedays_argument(
-                grid.tmids, grid.tstarts, grid.tends, *get_grid_selection(grid, values)
+            timedays = (
+                self.giventimedays
+                if get_selection_key(grid, values) == self.givenselection
+                else get_snapped_timedays_argument(
+                    grid.tmids, grid.tstarts, grid.tends, *get_grid_selection(grid, values)
+                )
             )
         options = ["-t", timedays, *get_option_tokens("--xmin", values.xmin), *get_option_tokens("--xmax", values.xmax)]
         if values.notimeclamp:
@@ -911,7 +973,7 @@ class SpectrumViewer:
 
     def get_command(self) -> str:
         """Return the command that draws the plot of the values."""
-        return shlex.join(["artistools", "plotspectra", *self.get_plot_tokens()])
+        return join_command(["artistools", "plotspectra", *self.get_plot_tokens()])
 
     def get_time_range_text(self) -> str:
         """Return the time range that the plot reads.
@@ -1011,17 +1073,26 @@ class SpectrumViewer:
             if rejection is not None:
                 return rejection
             _, axes, residualaxis = make_plot_figure(plotargs, fig=fig)
-            dfalldata = draw_plot(plotargs, axes, residualaxis)[""]
+            residualstarts: list[int] = []
+            dfalldata = draw_plot(plotargs, axes, residualaxis, residualstarts)[""]
+            residualcounts = get_residual_counts(values.spectra, residualstarts) if residualaxis else {}
             return RenderedSpectrum(
-                axes=axes,
+                axes=tuple(axes),
                 residualaxis=residualaxis,
+                residualcounts={
+                    path: count
+                    for path, count in residualcounts.items()
+                    if covers_timedays(path, plotargs.timedays, notimeclamp=values.notimeclamp)
+                },
                 dfalldata=dfalldata,
                 deltalogx=plotargs.deltalogx,
                 deltalogxnote=plotargs.deltalogxnote,
             )
 
         def keep(plot: RenderedSpectrum) -> None:
-            self.axes, self.residualaxis, self.dfalldata, self.drawndeltalogx, self.deltalogxnote = plot
+            self.axes, self.residualaxis, self.residualcounts = plot.axes, plot.residualaxis, plot.residualcounts
+            self.dfalldata, self.drawndeltalogx, self.deltalogxnote = plot.dfalldata, plot.deltalogx, plot.deltalogxnote
+            self.drawnvalues = values
 
         return render_command(self, values, draw, keep, quiet=quiet)
 
@@ -1046,6 +1117,22 @@ class SpectrumViewer:
             return values
         return dc.replace(values, centre=centre, width=width, widthmode=widthmode)
 
+    def has_direction_data(self, modelfolder: Path | str, kind: str) -> bool:
+        """Return True if a model gives the plot of a direction bin of a kind with the current data source.
+
+        The data source Auto also reads the packets files for some options, e.g. --deltax. plotspectra reads the
+        packets for each direction bin of a gamma-ray spectrum, thus the files of the r-packets do not count for it.
+        """
+        isgammabin = self.values.gamma and kind != "vpkt"
+        return model_has_direction_data(
+            Path(modelfolder),
+            kind,
+            () if isgammabin else ("spec_res.out", "specpol_res.out"),
+            "vspecpol*",
+            frompackets=self.values.datasource == "packets"
+            or (self.values.datasource == "auto" and (isgammabin or get_auto_reason(self, self.values) is not None)),
+        )
+
     def get_drawn_series(self) -> tuple[str, ...]:
         """Return the contribution series of the emission plot in the order of the plot, without "Other"."""
         names: list[str] = []
@@ -1059,8 +1146,10 @@ class SpectrumViewer:
     def get_readout(self, x: float) -> str:
         """Return the value of each drawn spectrum at x, and the strongest emission at x for an emission plot."""
         xunit = get_xunit(self.values.xunit)
-        parts = [f"{x:.5g} {xunit.label}", *(get_line_readouts(self.axes[0], x) if len(self.axes) else [])]
         emissioncolumns = [column for column in self.dfalldata.columns if column.startswith("emission_flambda.")]
+        # the net spectrum is the first line of an emission plot, and only the legend holds its name
+        netlabel = ("" if self.values.hidenetspectrum else "Spectrum") if emissioncolumns else None
+        parts = [f"{x:.5g} {xunit.label}", *(get_line_readouts(self.axes[0], x, netlabel) if len(self.axes) else [])]
         if emissioncolumns and "lambda_angstroms" in self.dfalldata.columns:
             lambda_angstroms = convert_unit_to_angstroms(x, self.values.xunit)
             row = self.dfalldata.row(
@@ -1201,39 +1290,158 @@ def get_binmode(values: ControlValues) -> str:
 
 def get_timedays_token(viewer: SpectrumViewer, values: ControlValues) -> str:
     """Return the --timedays value of the command of the values."""
-    # a path does not start with "-", and the -t of the controls comes before each other option
+    # no option row gives a separate "-t", because get_option_row_tokens joins a single value to its flag
     tokens = viewer.get_plot_tokens(values)
     return tokens[tokens.index("-t") + 1]
 
 
-def find_time_grid(viewer: SpectrumViewer, values: ControlValues, giventimedays: str) -> ControlValues:
-    """Return the values on the time grid of the first model whose timesteps give the --timedays of the command.
+def get_drawn_timesteps(modelfolder: Path, giventime: "Mapping[str, t.Any]") -> tuple[int, int] | None:
+    """Return the first and the last timestep that plotspectra draws of a model, or None for a model that it skips.
+
+    giventime holds the arguments of get_time_range that give the time, e.g. timedays_range_str.
+    """
+    try:
+        first, last, _, _ = get_time_range(modelfolder, **giventime, clamp_to_timesteps=True)
+    except ValueError:
+        return None
+    return None if first < 0 else (first, last)
+
+
+def get_given_timedays(grid: TimestepGrid, giventime: "Mapping[str, t.Any]") -> str | None:
+    """Return the time of the command as a --timedays value, or None for a command with --timestep.
+
+    A command with no --timemax runs to the end of each model, thus the model with the latest end gives the limit.
+    """
+    if giventime["timedays_range_str"] is not None:
+        return str(giventime["timedays_range_str"])
+    if giventime["timestep_range_str"] is not None:
+        return None
+    timemin = 0.0 if giventime["timemin"] is None else float(giventime["timemin"])
+    latestend = max(modeltimes.tend for modeltimes in grid.modeltimes.values())
+    timemax = latestend if giventime["timemax"] is None else float(giventime["timemax"])
+    return f"{timemin:.10g}-{timemax:.10g}"
+
+
+def find_time_grid(viewer: SpectrumViewer, values: ControlValues, giventime: "Mapping[str, t.Any]") -> ControlValues:
+    """Return the values on the time grid of the first model whose timesteps give the time of the command.
 
     The command holds no choice of "Timesteps of", and plotspectra clamps the time to the timesteps of each model.
-    Thus a command from the grid of a later model gave a different time on the grid of the first model.
+    Thus a command from the grid of a later model gave a different time on the grid of the first model. A grid that
+    gives the --timedays of the command again comes first. The next choice is a grid whose --timedays selects the same
+    timesteps of each model. A short --timedays can select a different timestep of another model, and the viewer then
+    keeps the time of the command in giventimedays.
+
+    If the time is not valid for each model, the window takes the valid part of the first model that has the time. A
+    warning then gives the reason.
     """
-    if get_timedays_token(viewer, values) == giventimedays:
-        return values
-    for path in values.spectra[1:]:
-        if path not in viewer.grid.modeltimes:
-            continue
-        viewer.load_models(values.spectra, path)
-        grid = viewer.grid
-        try:
-            _, _, daysmin, daysmax = get_time_range(
-                grid.gridfolder, timedays_range_str=giventimedays, clamp_to_timesteps=True
-            )
-        except ValueError:
-            continue
-        coversseveral = sum(daysmin <= tmid <= daysmax for tmid in grid.tmids) > 1
-        candidate = dc.replace(
-            values, timegrid=path, centre=(daysmin + daysmax) / 2.0, width=daysmax - daysmin if coversseveral else 0.0
+    giventimedays = get_given_timedays(viewer.grid, giventime)
+    # resolve_plot_args printed the warning of a model with no timestep at this time
+    with send_output(None, io.StringIO()):
+        drawntimesteps = {
+            modelfolder: get_drawn_timesteps(modelfolder, giventime) for modelfolder in viewer.grid.modelfolders
+        }
+
+    def selects_drawn_timesteps(timedays: str) -> bool:
+        return all(
+            get_drawn_timesteps(modelfolder, {"timedays_range_str": timedays}) == timesteps
+            for modelfolder, timesteps in drawntimesteps.items()
         )
-        candidate = viewer.snap(candidate, *get_grid_selection(viewer.grid, candidate))
-        if get_timedays_token(viewer, candidate) == giventimedays:
+
+    exactvalues: ControlValues | None = None
+    # the values of the first grid that can show all the timesteps of the command, and of the first grid with the time
+    completevalues: ControlValues | None = None
+    firstvalues: ControlValues | None = None
+    for timegrid in dict.fromkeys(("", *list(viewer.grid.modeltimes)[1:])):
+        if timegrid:
+            viewer.load_models(values.spectra, timegrid)
+        if (timesteps := drawntimesteps[viewer.grid.gridfolder]) is None:
+            continue
+        candidate = viewer.snap(dc.replace(values, timegrid=timegrid), *timesteps)
+        timedays = get_timedays_token(viewer, candidate)
+        if timedays == giventimedays:
             return candidate
-    viewer.load_models(values.spectra)
-    return values
+        if exactvalues is None and selects_drawn_timesteps(timedays):
+            exactvalues = candidate
+        if completevalues is None and get_grid_selection(viewer.grid, candidate) == timesteps:
+            completevalues = candidate
+        firstvalues = firstvalues or candidate
+    newvalues = exactvalues or completevalues or firstvalues or values
+    viewer.load_models(values.spectra, newvalues.timegrid)
+    if exactvalues is not None:
+        return newvalues
+    # plotspectra skips a model with no timestep in the range, thus only the other models need a valid time
+    isvalid = giventimedays is not None and fits_each_model(
+        [
+            (modelfolder, viewer.grid.modeltimes[path])
+            for path in viewer.grid.modeltimes
+            for modelfolder in get_artis_model_folders([Path(path)])
+            if drawntimesteps[modelfolder] is not None
+        ],
+        giventimedays,
+    )
+    if giventimedays is not None and completevalues is not None and isvalid and selects_drawn_timesteps(giventimedays):
+        viewer.giventimedays, viewer.givenselection = giventimedays, get_selection_key(viewer.grid, newvalues)
+        return newvalues
+    if not any(drawntimesteps.values()):
+        reason = "The time of the command selects no timestep of the models"
+    else:
+        low, high = viewer.grid.timebounds
+        reason = (
+            f"The time of the command is not inside the times that are valid for all the models, {low:.4g} to"
+            f" {high:.4g} days"
+        )
+        if all(drawntimesteps.values()) and not values_give_plotinvalidpart(values):
+            reason += ". --plotinvalidpart accepts each time of the models"
+    # the fields of the window take only a time inside the valid times
+    newvalues = viewer.snap(newvalues, *get_grid_selection(viewer.grid, newvalues))
+    print_warning(f"{reason}. The window shows --timedays {get_timedays_token(viewer, newvalues)}")
+    return newvalues
+
+
+def covers_timedays(path: str, timedays: str, *, notimeclamp: bool) -> bool:
+    """Return False for a model that plotspectra skips, because it has no timestep at the time.
+
+    A reference spectrum gives True. A model whose folder does not exist also gives True, because nothing gives its
+    times.
+    """
+    if path_is_reference_spectrum(path) or path_is_codecomparison(path):
+        return True
+    try:
+        return model_covers_timedays(get_model_folder(path), timedays, clamp_to_timesteps=not notimeclamp, quiet=True)
+    except FileNotFoundError:
+        return True
+
+
+def get_drawn_series_counts(viewer: SpectrumViewer, values: ControlValues) -> list[int]:
+    """Return the count of the series that plotspectra draws for each spectrum, in the order of the command.
+
+    The last plot gives the counts, because it can skip a model or a direction bin. A model with no timestep at the
+    time of the values gives 0. For a path or for values that the last plot does not hold, the options give the count.
+    Each direction bin of a model is then one series, and a reference spectrum is one series. plotspectra draws the
+    angle average of a model that has no data for the direction bins.
+    """
+
+    def get_count(path: str) -> int:
+        """Return the count that the options give for a path."""
+        isonespectrum = (
+            not values.directionbins
+            or path_is_reference_spectrum(path)
+            or path_is_codecomparison(path)
+            or not viewer.has_direction_data(get_model_folder(path), values.directionkind)
+        )
+        return 1 if isonespectrum else len(values.directionbins)
+
+    # the time only selects the models that plotspectra skips, and covers_timedays finds these
+    drawncounts = get_counts_of_last_plot(
+        viewer, values, spectra=(), otheroptions=(), timegrid="", centre=1.0, width=0.0, widthmode="days", dlogt=1.0
+    )
+    timedays = get_timedays_token(viewer, values)
+    return [
+        (drawncounts[path] if path in drawncounts else get_count(path))
+        if covers_timedays(path, timedays, notimeclamp=values.notimeclamp)
+        else 0
+        for path in values.spectra
+    ]
 
 
 def set_models(
@@ -1245,23 +1453,27 @@ def set_models(
     grid, e.g. after a change of the order, keeps the middle and the count of timesteps of a snapped range. A
     continuous range keeps its days. Each series style option, e.g. --label, stays on its spectrum.
     """
-    first, last = get_grid_selection(viewer.grid, viewer.values)
+    oldvalues = viewer.values
+    first, last = get_grid_selection(viewer.grid, oldvalues)
+    movesresiduals = names_residual_series(oldvalues.otheroptions)
+    # the old time belongs to the old grid, thus get the old counts before load_models reads the models
+    oldcounts = get_drawn_series_counts(viewer, oldvalues) if movesresiduals else []
     if timegrid not in spectra:
         timegrid = ""
     viewer.load_models(spectra, timegrid)
     grid = viewer.grid
-    values = dc.replace(
-        viewer.values,
-        spectra=tuple(spectra),
-        timegrid=timegrid,
-        otheroptions=move_series_styles(viewer.values.otheroptions, viewer.values.spectra, spectra, sourceindices),
-    )
+    values = dc.replace(oldvalues, spectra=tuple(spectra), timegrid=timegrid)
     # a new first model can have no observers of the virtual packets, thus the kind of viewing direction can go
     if values.directionkind not in grid.directionkinds:
         values = dc.replace(values, directionkind="", directionbins=())
     if values.notimeclamp:
-        return viewer.clamp_time(values)
-    return viewer.select_positions(values, get_nearest_range(grid.validtmids, values.centre, last - first + 1))
+        values = viewer.clamp_time(values)
+    else:
+        values = viewer.select_positions(values, get_nearest_range(grid.validtmids, values.centre, last - first + 1))
+    # the new time sets the models that the plot skips, thus the new counts come after it
+    drawncounts = (oldcounts, get_drawn_series_counts(viewer, values)) if movesresiduals else None
+    otheroptions = move_series_styles(oldvalues.otheroptions, oldvalues.spectra, spectra, sourceindices, drawncounts)
+    return dc.replace(values, otheroptions=otheroptions)
 
 
 def get_time_slider_ranges(grid: TimestepGrid, values: ControlValues) -> tuple[tuple[float, float], float, float, int]:
@@ -1294,6 +1506,36 @@ KEYBOARD_HELP_ROWS: t.Final = (
 )
 
 
+def get_bin_width_text(width: float, locale: "QtCore.QLocale") -> str:
+    """Return the shortest text of a bin width in the form that a number box of the locale reads.
+
+    A German or a Spanish region reads the "." of "12.5" as a group separator, thus the box took 125 for it.
+    """
+    from PySide6 import QtCore
+
+    plainlocale = QtCore.QLocale(locale)
+    plainlocale.setNumberOptions(QtCore.QLocale.NumberOption.OmitGroupSeparator)
+    return plainlocale.toString(width, "g", 10)
+
+
+@cache
+def get_bin_width_box_class() -> "type[QtWidgets.QDoubleSpinBox]":
+    """Return the class of the box of the bin width. PySide keeps each class, thus all the windows share one class."""
+    from PySide6 import QtWidgets
+
+    class BinWidthSpinBox(QtWidgets.QDoubleSpinBox):
+        """A box for the bin width that shows the shortest text of its value.
+
+        The box accepts more decimals than a bin width usually has. A fixed count of decimals then shows "20.000".
+        """
+
+        @t.override
+        def textFromValue(self, v: float) -> str:
+            return get_bin_width_text(v, self.locale())
+
+    return BinWidthSpinBox
+
+
 def open_window(
     tokens: "Sequence[str]", windows: "list[QtWidgets.QMainWindow]", *, newwindow: bool = True
 ) -> str | None:
@@ -1308,13 +1550,11 @@ def open_window(
 
     # the Settings window can give a new window options, e.g. -figscale, that the command does not give
     viewer = SpectrumViewer(add_default_options(make_parser(addargs), tokens) if newwindow else tokens, mplfig.Figure())
-    # a command with no path reads the model of the working folder
-    modelnames = [resolve_modelpath(path).name for path in viewer.modelpathtokens] or [
-        resolve_modelpath(viewer.grid.modelfolders[0]).name
-    ]
-    viewerwindow = start_viewer_window(
-        APPLICATION_NAME, viewer, windows, (viewer.grid.modelfolders[0], ", ".join(modelnames))
-    )
+
+    def get_document() -> tuple[Path, str]:
+        return get_model_document(viewer.values.spectra, viewer.grid.modelfolders, path_is_reference_spectrum)
+
+    viewerwindow = start_viewer_window(APPLICATION_NAME, viewer, windows, get_document())
     if isinstance(viewerwindow, str):
         return viewerwindow
     window, canvas, plotarea, panellayout, fittimer = viewerwindow
@@ -1440,17 +1680,7 @@ def open_window(
         binmodebox.setItemData(binmodebox.count() - 1, binmodetooltip, QtCore.Qt.ItemDataRole.ToolTipRole)
     binmodebox.setToolTip("The bins of a spectrum from the packets files. The text files of exspec have their own bins")
 
-    class BinWidthSpinBox(QtWidgets.QDoubleSpinBox):
-        """A box for the bin width that shows the shortest text of its value.
-
-        The box accepts more decimals than a bin width usually has. A fixed count of decimals then shows "20.000".
-        """
-
-        @t.override
-        def textFromValue(self, v: float) -> str:
-            return format(v, ".10g")
-
-    binwidthbox = BinWidthSpinBox()
+    binwidthbox = get_bin_width_box_class()()
     # each arrow step is one power of ten below the value, thus the arrows reach each bin width
     binwidthbox.setStepType(QtWidgets.QAbstractSpinBox.StepType.AdaptiveDecimalStepType)
     add_row(xgrid, 2, [QtWidgets.QLabel("Bins:"), binmodebox, binwidthbox])
@@ -1531,8 +1761,8 @@ def open_window(
     # the box writes one of two flags, thus its label names no flag
     emissioneventbox.setToolTip(
         "For each packet, the selected emission sets the emission series of the packet (--use-thermalemissiontype or"
-        " --use-sampledemissiontype). A shell grouping needs the position of this emission, and the packets hold no"
-        " position of the sampled emission"
+        " --use-sampledemissiontype). A shell grouping needs the position of this emission, and plotspectra does not"
+        " read the position of the sampled emission (sampled_em_posx)"
     )
     emissioneventmodel = emissioneventbox.model()
     assert isinstance(emissioneventmodel, QtGui.QStandardItemModel)
@@ -1557,15 +1787,7 @@ def open_window(
         lambda: get_direction_choice(viewer.values),
         lambda choice: on_direction(choice),  # ruff:ignore[unnecessary-lambda]
         lambda message: show_error(message),  # ruff:ignore[unnecessary-lambda]
-        lambda modelfolder, kind: model_has_direction_data(
-            Path(modelfolder),
-            kind,
-            ("spec_res.out", "specpol_res.out"),
-            "vspecpol*",
-            # the data source Auto also reads the packets files for some options, e.g. --deltax
-            frompackets=viewer.values.datasource == "packets"
-            or (viewer.values.datasource == "auto" and get_auto_reason(viewer, viewer.values) is not None),
-        ),
+        viewer.has_direction_data,
     )
     for box in (countbox, binwidthbox):
         # a typed number applies when the user presses Return or leaves the box, and not after each digit
@@ -1696,6 +1918,7 @@ def open_window(
         # show_values sets the ranges of the sliders again, and the direction bins come from the new first model
         slidermode = None
         set_direction_model(grid.modelfolders[0])
+        set_window_document(window, *get_document())
         shownmodels = grid.loadkey
         # Reload Data calls this function outside show_values, and a clear of the box without the blocker selected a
         # time grid with no model

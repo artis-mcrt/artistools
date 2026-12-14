@@ -1,3 +1,5 @@
+import json
+
 import numpy as np
 import pytest
 
@@ -37,6 +39,17 @@ def test_timesteps_command_answers_a_reverse_lookup(capsys: pytest.CaptureFixtur
 
     at.listtimesteps.main(argsraw=["-modelpath", str(modelpath), "-ts", "last"])
     assert capsys.readouterr().out.strip() == "Timestep 99 covers 348.824 to 350.000 days"
+
+
+def test_timesteps_command_gives_json_for_a_selected_timestep(capsys: pytest.CaptureFixture[str]) -> None:
+    """--output-format json gives the rows of the selected timesteps. With -t or --ts, the command gave text."""
+    at.listtimesteps.main(argsraw=["-modelpath", str(modelpath), "-t", "300", "--output-format", "json"])
+    rows = json.loads(capsys.readouterr().out)["rows"]
+    assert [row["timestep"] for row in rows] == [54]
+    assert np.isclose(rows[0]["start_days"], 299.812, rtol=1e-5)
+
+    at.listtimesteps.main(argsraw=["-modelpath", str(modelpath), "-ts", "5-6", "--output-format", "json"])
+    assert [row["timestep"] for row in json.loads(capsys.readouterr().out)["rows"]] == [5, 6]
 
 
 def test_timesteps_command_refuses_a_timestep_outside_the_model() -> None:

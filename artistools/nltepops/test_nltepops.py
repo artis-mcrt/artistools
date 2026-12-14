@@ -97,6 +97,7 @@ def test_nltepops_config_labels_skip_a_last_cell_without_data(mockticklabels: mo
     assert figureaxes.index(labelledaxes[0]) == len(figureaxes) // 2 - 1
 
 
+@pytest.mark.parametrize("has_estimator_file", [True, False])
 @mock.patch.object(mplax.Axes, "set_title", side_effect=mplax.Axes.set_title, autospec=True)
 @mock.patch.object(mplax.Axes, "plot", side_effect=mplax.Axes.plot, autospec=True)
 def test_nltepops_no_estimator_data(
@@ -105,9 +106,16 @@ def test_nltepops_no_estimator_data(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     get_plot_xy: Callable[[t.Any], tuple[np.ndarray, np.ndarray]],
+    has_estimator_file: bool,
 ) -> None:
-    """A cell with NLTE populations but no estimator data must still plot, using the LTE fallback temperature."""
+    """The plot of a cell with NLTE populations and no estimator data uses the LTE fallback temperature.
+
+    A model with no estimator file gives the times of each cell and no temperature. The reference data then stopped the
+    command with a KeyError.
+    """
     make_model_without_plotted_cell_estimators(tmp_path)
+    if not has_estimator_file:
+        (tmp_path / "estimators_0000.out").unlink()
 
     # the model has two cells, thus the command must name the plotted cell
     at.nltepops.plot(

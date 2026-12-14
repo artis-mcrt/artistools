@@ -1072,7 +1072,11 @@ def make_plot_figure(
 
 
 def draw_plot(
-    args: argparse.Namespace, axis: mplax.Axes, thermaxis: mplax.Axes | None, residualaxis: mplax.Axes | None
+    args: argparse.Namespace,
+    axis: mplax.Axes,
+    thermaxis: mplax.Axes | None,
+    residualaxis: mplax.Axes | None,
+    residualstarts: list[int] | None = None,
 ) -> dict[str, pl.DataFrame]:
     """Draw the light curves and the energy rates that args selects, and return the tables of the plotted data.
 
@@ -1084,6 +1088,8 @@ def draw_plot(
     or --filtermovingavg. The table of the energy rates holds the curves of deposition.out and of the thermalisation
     panel. The statistics of the residuals are empty without a residual panel. The table _summary gives the fields of
     the summary line of each drawn light curve, see get_peak_summary.
+
+    residualstarts takes the index of the first residual series of each path, then the count for all the paths.
     """
     modelpaths = args.modelpath
     showuvoir, showgamma = args.rpkt, args.gamma
@@ -1111,6 +1117,8 @@ def draw_plot(
     dfenergyrates: list[pl.DataFrame] = []
     summaryrows: list[dict[str, t.Any]] = []
     for lcindex, modelpath in enumerate(modelpaths):
+        if residualstarts is not None:
+            residualstarts.append(len(residualseries or []))
         if path_is_reference_lightcurve(modelpath):
             bolreflightcurve = Path(modelpath)
 
@@ -1218,6 +1226,9 @@ def draw_plot(
                 )
 
         print()
+
+    if residualstarts is not None:
+        residualstarts.append(len(residualseries or []))
 
     if args.reflightcurves:
         for refindex, bolreflightcurve in enumerate(args.reflightcurves):
