@@ -819,6 +819,28 @@ def test_spectra_velocity_shell_order_counts_not_set_against_the_limit() -> None
     assert [contribution.linelabel for contribution in ordered] == ["[0, 10000) km/s", "NOT SET", "Other"]
 
 
+def test_spectra_velocity_shell_keeps_its_colour_when_a_shell_has_no_packet() -> None:
+    """A locked list of shells keeps the colour of each shell in a frame where one shell holds no packet.
+
+    The colours came from the place of each shell among the shells with packets, thus the other shells changed colour.
+    """
+    lambdas = np.array([4000.0, 5000.0])
+    shells = [0.0, 10000.0, 20000.0, 30000.0]
+    labels = atspectra.get_shell_labels(shells)
+    args = argparse.Namespace(
+        fixedionlist=labels, maxseriescount=3, shelledges=shells, shellunit="kmps", hideother=False
+    )
+
+    def get_shell_colours(shelllabels: list[str]) -> dict[str, t.Any]:
+        contributions = [atspectra.FluxContributionTuple(1.0, label, np.ones(2), np.zeros(2)) for label in shelllabels]
+        ordered = at.spectra.plotspectra.order_and_color_shells(contributions, lambdas, args)
+        return {contribution.linelabel: contribution.color for contribution in ordered}
+
+    allcolours = get_shell_colours(labels)
+    colourswithoutlastshell = get_shell_colours(labels[:2])
+    assert all(colourswithoutlastshell[label] == allcolours[label] for label in labels[:2])
+
+
 def test_spectra_default_velocity_shells_take_units_of_c_for_a_fast_model() -> None:
     """The default shells take km/s below a vmax of 0.2 c, and units of c from 0.2 c."""
     edges, unit = atspectra.get_default_radialvelocity_shells(modelpath_classic_3d)
@@ -1037,6 +1059,36 @@ def test_spectraemissionplot_linewidth_arg(
 
 
 @mock.patch.object(mplax.Axes, "plot", side_effect=mplax.Axes.plot, autospec=True)
+def test_spectraemissionplot_of_shells_draws_the_spectrum_of_all_the_packets(
+    mockplot: mock.MagicMock, tmp_path: Path
+) -> None:
+    """The line Spectrum of a shell grouping holds the packets outside all the shells too.
+
+    The line was the sum of the shells, thus one shell from 0 to 0.04 c gave 1.5% of the flux of the packet spectrum.
+    """
+    plotargs: dict[str, t.Any] = {
+        "argsraw": [],
+        "specpath": [modelpath_classic_3d],
+        "timemin": 4,
+        "timemax": 6.5,
+        "frompackets": True,
+    }
+    at.spectra.plot(**plotargs, outputfile=tmp_path / "packets.pdf")
+    _, packetx, packety = mockplot.call_args.args
+    mockplot.reset_mock()
+    at.spectra.plot(
+        **plotargs,
+        outputfile=tmp_path / "shells.pdf",
+        showemission=True,
+        groupby="radialvelocity",
+        velocityshells=["0c", "0.04c"],
+    )
+    _, spectrumx, spectrumy = mockplot.call_args_list[0].args
+    assert np.allclose(np.asarray(spectrumx), np.asarray(packetx), rtol=1e-10, atol=0.0)
+    assert np.allclose(np.asarray(spectrumy), np.asarray(packety), rtol=1e-6, atol=0.0)
+
+
+@mock.patch.object(mplax.Axes, "plot", side_effect=mplax.Axes.plot, autospec=True)
 def test_emission_plot_data_gives_the_drawn_values(
     mockplot: mock.MagicMock, tmp_path: Path, read_data_file: Callable[[Path], pl.DataFrame]
 ) -> None:
@@ -1156,19 +1208,19 @@ def test_spectraemissionplot_velocity_shells_keep_the_series_limit(
             )
             for groupby in ("ion", "line")
         ),
-        # --normalised divides by the peak, and a shell selection that holds no packet has no peak
+        # --normalised divides by the peak, and a velocity range that holds no packet has no peak. The line Spectrum of
+        # a shell grouping holds the packets outside the shells, thus it has a peak
         pytest.param(
             {
                 "specpath": modelpath_classic_3d,
                 "timemin": 4,
                 "timemax": 6.5,
                 "showemission": True,
-                "groupby": "radialvelocity",
-                "velocityshells": ["0.5c", "0.6c"],
+                "emissionradialvelocityrange": ["0.5c", "0.6c"],
                 "normalised": True,
             },
             ["--normalised needs a peak"],
-            id="empty_shell_selection_normalised",
+            id="empty_velocity_range_normalised",
         ),
         # a virtual packet holds no emission position, and a gamma packet holds no thermal emission position
         *(
@@ -1324,6 +1376,164 @@ def test_spectra_thermal_emission_contributions_sum_to_the_spectrum() -> None:
     assert np.allclose(arraylambda[::-1], dfspectrum["lambda_angstroms"].to_numpy(), rtol=1e-6, atol=0.0)
 
 
+def test_last_emission_contributions_sum_to_the_spectrum(tmp_path: Path) -> None:
+    """A packet with no last emission type has no column in emission.out, and the series NOT SET holds it.
+
+    A thermal redistribution of RPKT_BOUNDBOUND_THERMALISATION_PROBABILITY gives a packet no last emission type. The
+    copy of the model has 1.25 times the flux in spec.out, thus a fifth of the flux has no column. The sum of the
+    series was 80 percent of spec.out, with no message.
+    """
+    timestepmin, timestepmax = 20, 24
+    for filename in ("input.txt", "timesteps.out", "compositiondata.txt", "emission.out.zst", "absorption.out"):
+        (tmp_path / filename).symlink_to(modelpath_classic_3d / filename)
+    timerow, *fluxrows = (modelpath_classic_3d / "spec.out").read_text(encoding="utf-8").splitlines()
+    scaledrows = [
+        " ".join([nu, *(f"{1.25 * float(value):g}" for value in fluxes)]) for nu, *fluxes in map(str.split, fluxrows)
+    ]
+    (tmp_path / "spec.out").write_text("\n".join([timerow, *scaledrows]) + "\n", encoding="utf-8")
+
+    contributions, flambda_total, arraylambda = at.spectra.get_flux_contributions(tmp_path, timestepmin, timestepmax)
+
+    dfspectrum = at.spectra.scan_spectra(tmp_path, timestepmin, timestepmax)[-1].collect()
+    assert np.allclose(flambda_total[::-1], dfspectrum["f_lambda"].to_numpy(), rtol=1e-5, atol=0.0)
+    (notset,) = [contribution for contribution in contributions if contribution.linelabel == "NOT SET"]
+    notsetfraction = np.trapezoid(notset.array_flambda_emission, arraylambda) / np.trapezoid(flambda_total, arraylambda)
+    assert np.isclose(notsetfraction, 0.2, rtol=1e-4, atol=0.0)
+
+
+def write_emabs_file_with_no_late_flux(modelfolder: Path, filename: str) -> None:
+    """Write a copy of an emission or absorption file of the 3D model, as a run that stops after timestep 21 gives it.
+
+    The file has zeros after timestep 21. It has less flux in the timesteps 18 to 21, because some packets arrive in
+    these timesteps and escape after the end of the run.
+    """
+    ntimesteps = len(at.get_timestep_times(modelpath_classic_3d))
+    dfemabs = atspectra.read_emission_absorption_file(
+        at.firstexisting(filename, folder=modelpath_classic_3d, tryzipped=True).absolute()
+    )
+    # the timestep varies fastest in the rows
+    rowtimestep = pl.Series(np.tile(np.arange(ntimesteps), dfemabs.height // ntimesteps))
+    fluxfraction = pl.when(rowtimestep > 21).then(0.0).when(rowtimestep >= 18).then(0.6).otherwise(1.0)
+    dfemabs.with_columns((pl.all() * fluxfraction).name.keep()).write_csv(
+        modelfolder / filename, separator=" ", include_header=False
+    )
+
+
+def test_emission_files_of_an_earlier_job_stop_the_contributions(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A selected timestep after the last flux of emission.out gives an error, if spec.out has flux in that timestep.
+
+    sn3d writes spec.out at each timestep, and only a run that reaches timestep_finish writes the emission files. After
+    an increase of timestep_finish, the emission files thus come from an earlier run, with rows of zeros after its
+    last timestep. The series then held 39 percent of the flux of spec.out, with no message.
+
+    An earlier time range gives a warning and no series NOT SET. The spectrum minus the series holds the packets that
+    the old file does not have. The log said that these packets have no last emission type. The cache of the reader
+    keeps the result, and the warning must come again at each plot.
+    """
+    for filename in ("input.txt", "timesteps.out", "compositiondata.txt", "spec.out"):
+        (tmp_path / filename).symlink_to(modelpath_classic_3d / filename)
+    for filename in ("emission.out", "absorption.out"):
+        write_emabs_file_with_no_late_flux(tmp_path, filename)
+
+    with pytest.raises(
+        ValueError, match=r"absorption\.out have no flux after timestep 21, and spec\.out has flux up to timestep 27"
+    ):
+        at.spectra.get_flux_contributions(tmp_path, 20, 24)
+
+    for _ in range(2):
+        contributions, _, _ = at.spectra.get_flux_contributions(tmp_path, 15, 20)
+        assert "earlier run" in capsys.readouterr().err
+        assert "NOT SET" not in {contribution.linelabel for contribution in contributions}
+
+
+def test_emission_files_of_an_earlier_run_need_flux_of_spec_out_in_the_selected_timesteps(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The emission files of an earlier run give an error only if spec.out has flux in a selected later timestep.
+
+    The check compared only the end of the time range with the last flux of the files. Thus a range with no flux of
+    spec.out after the last flux of the files gave the error, although the series miss no flux in it. A range that
+    starts after the flux of spec.out at timestep 22 also gave the error.
+    """
+    for filename in ("input.txt", "timesteps.out", "compositiondata.txt"):
+        (tmp_path / filename).symlink_to(modelpath_classic_3d / filename)
+    for filename in ("emission.out", "absorption.out"):
+        write_emabs_file_with_no_late_flux(tmp_path, filename)
+    # the first column holds nu, thus timestep n is in column n + 1
+    dfspec = pl.read_csv(modelpath_classic_3d / "spec.out", separator=" ", has_header=False, infer_schema=False)
+    dfspec = dfspec.with_columns(
+        pl.when(pl.int_range(pl.len()) > 0).then(pl.lit("0")).otherwise(pl.col(column)).alias(column)
+        for column in dfspec.columns[24:28]
+    )
+    dfspec.write_csv(tmp_path / "spec.out", separator=" ", include_header=False)
+
+    at.spectra.get_flux_contributions(tmp_path, 23, 26)
+    assert "earlier run" in capsys.readouterr().err
+    with pytest.raises(ValueError, match="end at timestep 22"):
+        at.spectra.get_flux_contributions(tmp_path, 20, 22)
+    with pytest.raises(ValueError, match="end at timestep 27"):
+        at.spectra.get_flux_contributions(tmp_path, 20, 27)
+
+
+def test_stale_spec_res_gives_no_series_not_set_of_a_direction_bin(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A spec_res.out of an earlier run gives a warning, and the plot of the direction bin has no series NOT SET.
+
+    mergeangleres.py makes spec_res.out, thus that file can have fewer timesteps than the emission files. The default
+    plot of a direction bin then stopped with an error, because the series NOT SET read spec_res.out.
+    """
+    for filename in ("input.txt", "timesteps.out", "compositiondata.txt", "spec.out"):
+        (tmp_path / filename).symlink_to(modelpath_classic_3d / filename)
+    for filename in ("emission_res_05.out.zst", "absorption_res_05.out.zst"):
+        (tmp_path / filename).symlink_to(modelpath_classic_3d / filename)
+    with at.zopen(modelpath_classic_3d / "spec_res.out.zst") as fspecres:
+        # the frequency column and the first 20 timesteps of each table
+        lines = [" ".join(line.split()[:21]) for line in fspecres if line.strip()]
+    (tmp_path / "spec_res.out").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    contributions, _, _ = at.spectra.get_flux_contributions(tmp_path, 24, 26, directionbin=5)
+    assert "no series NOT SET for direction bin 5" in capsys.readouterr().err
+    assert contributions
+    assert "NOT SET" not in {contribution.linelabel for contribution in contributions}
+
+
+@pytest.mark.parametrize("nu_ascending", [True, False])
+def test_negative_flux_of_not_set_is_not_a_series(nu_ascending: bool) -> None:
+    """A series NOT SET with a negative flux in the x range is not a contribution.
+
+    Files of different runs can sum to more than the spectrum. The flux of a contribution is an absolute value, thus
+    such a series NOT SET stayed in the plot.
+    """
+    arraynu = np.array([1e14, 2e14, 3e14])
+    if not nu_ascending:
+        arraynu = arraynu[::-1]
+    arraylambda = at.constants.c_ang_per_s / arraynu
+    for notsetsign, iskept in ((-1.0, False), (1.0, True)):
+        series: list[atspectra.FluxSeries] = [
+            ("Fe II", np.full(3, 1e-25), np.zeros(3)),
+            ("NOT SET", np.full(3, notsetsign * 1e-26), None),
+        ]
+        contributions, _ = atspectra.get_flux_contribution_tuples(series, arraynu, arraylambda)
+        assert ("NOT SET" in {contribution.linelabel for contribution in contributions}) is iskept
+
+
+def test_absorption_file_with_no_late_flux_is_complete_if_emission_file_has_flux(tmp_path: Path) -> None:
+    """A plot of the absorption alone needs no line absorption in the late timesteps of a complete model.
+
+    sn3d writes emission.out and absorption.out together, thus the flux of emission.out shows that the run reached the
+    late timesteps. The check of the last timestep with flux read only the files of the plot, and it gave an error.
+    """
+    for filename in ("input.txt", "timesteps.out", "compositiondata.txt", "spec.out", "emission.out.zst"):
+        (tmp_path / filename).symlink_to(modelpath_classic_3d / filename)
+    write_emabs_file_with_no_late_flux(tmp_path, "absorption.out")
+
+    contributions, _, _ = at.spectra.get_flux_contributions(tmp_path, 20, 24, getemission=False)
+    assert sum(contribution.fluxcontrib for contribution in contributions) > 0.0
+
+
 def test_emission_contributions_keep_free_free_when_the_first_element_has_no_ion(tmp_path: Path) -> None:
     """The free-free series must not depend on the ions of the first element of compositiondata.txt.
 
@@ -1443,6 +1653,78 @@ def test_spectra_get_flux_contributions_wavelength_window() -> None:
         assert np.allclose(
             contrib.array_flambda_absorption, full.array_flambda_absorption[nu_select], rtol=1e-12, atol=0.0
         )
+
+
+def test_flux_contributions_filter_the_bins_beyond_the_wavelength_window() -> None:
+    """The filter takes the full frequency grid before the cut to the window, as the filter of scan_spectra does.
+
+    The filter took the bins of the window alone. Thus the series differed from the spectrum near each end of the
+    window, by 47 percent for a moving average of 5 bins.
+    """
+    from artistools.misc import moving_average_filter
+
+    filterfunc = functools.partial(moving_average_filter, n=5)
+    _, flambda_total_window, arraylambda_window = at.spectra.get_flux_contributions(
+        modelpath_classic_3d, 20, 24, filterfunc=filterfunc, lambda_min=4000.0, lambda_max=6000.0
+    )
+    _, flambda_total_full, arraylambda_full = at.spectra.get_flux_contributions(
+        modelpath_classic_3d, 20, 24, filterfunc=filterfunc
+    )
+
+    nu_select = np.isclose(arraylambda_full[:, None], arraylambda_window, rtol=1e-12, atol=0.0).any(axis=1)
+    assert np.count_nonzero(nu_select) == len(arraylambda_window) < len(arraylambda_full)
+    assert np.allclose(flambda_total_window, flambda_total_full[nu_select], rtol=1e-12, atol=0.0)
+
+
+def test_filter_moves_the_flux_of_not_set_into_the_wavelength_window() -> None:
+    """The series NOT SET stays until the filter runs, because the filter moves flux from the bins beyond the window.
+
+    The bins of this window have no flux of NOT SET before the filter. The function removed the series first, thus the
+    total was 87 percent below the filtered spectrum near one end of the window.
+    """
+    from artistools.misc import moving_average_filter
+
+    filterfunc = functools.partial(moving_average_filter, n=5)
+    contributions, flambda_total, arraylambda = at.spectra.get_flux_contributions(
+        modelpath_classic_3d,
+        20,
+        20,
+        filterfunc=filterfunc,
+        use_lastemissiontype=False,
+        lambda_min=6700.0,
+        lambda_max=6800.0,
+    )
+
+    dfspectrum = at.spectra.scan_spectra(modelpath_classic_3d, 20, 20)[-1].collect().sort("nu")
+    fnu_filtered = filterfunc(dfspectrum["f_nu"].cast(pl.Float64).to_numpy())
+    arraylambda_spectrum = dfspectrum["lambda_angstroms"].to_numpy()
+    flambda_filtered = fnu_filtered * dfspectrum["nu"].to_numpy() / arraylambda_spectrum
+    expected = np.interp(arraylambda, arraylambda_spectrum[::-1], flambda_filtered[::-1])
+    assert np.allclose(flambda_total, expected, rtol=1e-4, atol=0.0)
+    assert "NOT SET" in {contribution.linelabel for contribution in contributions}
+
+
+def test_filter_changes_the_ranking_of_the_emission_series() -> None:
+    """The plot ranks the series by the filtered flux, because the filter moves flux into the x range.
+
+    Ni IV has no flux in the bins of this x range, and it has 67 percent of the filtered flux. The ranking before the
+    filter put it into "Other", and the plot named three other series as the largest of "Other".
+    """
+    from artistools.misc import moving_average_filter
+
+    contributions, _, arraylambda = at.spectra.get_flux_contributions(
+        modelpath_classic_3d,
+        7,
+        7,
+        filterfunc=functools.partial(moving_average_filter, n=5),
+        getabsorption=False,
+        lambda_min=3540.0,
+        lambda_max=3590.0,
+        maxseriescount=3,
+    )
+    reduced = plotspectra.sort_and_reduce_flux_contribution_list(contributions, 3, arraylambda)
+    assert reduced[0].linelabel == "Ni IV"
+    assert reduced[0].fluxcontrib > 0.5 * sum(row.fluxcontrib for row in reduced)
 
 
 def test_spectra_get_flux_contributions_from_packets(benchmark: BenchmarkFixture) -> None:
@@ -1858,6 +2140,25 @@ def test_writespectra_folder_names_stay_unique_when_a_model_has_a_name_with_an_i
         at.spectra.writespectra.write_flambda_spectra_of_models(list(names), tmp_path, force=False)
     folders = [call.args[1] for call in mockwrite.call_args_list]
     assert len(set(folders)) == 3
+
+
+def test_writespectra_makes_no_folder_for_a_bundled_reference_spectrum(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A folder with the name of a bundled reference spectrum hides the bundled file from each later plot.
+
+    writespectra made the folder before the first read, and plotspectra --output-spectra gave each reference spectrum
+    to writespectra.
+    """
+    refspec = "sn2011fe_PTF11kly_20120822_norm.txt"
+    outfolder = tmp_path / "out"
+    at.spectra.plot(argsraw=[], specpath=[modelpath, refspec], output_spectra=True, outputfile=outfolder)
+    assert list(outfolder.glob("spectrum_ts*.txt"))
+
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(FileNotFoundError):
+        at.spectra.writespectra.main(argsraw=[refspec])
+    assert not list(tmp_path.rglob(f"{refspec}*"))
 
 
 def test_hiding_the_x_tick_labels_holds_the_width_and_the_frame(tmp_path: Path) -> None:
@@ -2693,6 +2994,75 @@ def test_timedayslist_skips_a_model_that_does_not_cover_a_range(
     assert outputfile.is_file()
 
 
+def test_timedayslist_keeps_the_legend_and_the_colour_of_each_series(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each series of -timedayslist has a legend entry and one colour on each panel.
+
+    A model that skipped the first panel had no legend entry. Its second direction bin took the colour of a series of
+    a different model on a later panel. Each reference spectrum was black.
+    """
+    modelcopy = tmp_path / "modelcopy"
+    modelcopy.mkdir()
+    for filename in ("input.txt", "spec.out", "spec_res.out.zst", "syn_dir.txt", "timesteps.out", "model.txt"):
+        (modelcopy / filename).write_bytes((modelpath_classic_3d / filename).read_bytes())
+    model_covers_timedays = plotspectra.model_covers_timedays
+
+    def skip_the_copy_at_5_days(modelpath: Path | str, timedays: str | float | None, **kwargs: t.Any) -> bool:
+        isskipped = Path(modelpath) == modelcopy and str(timedays) == "5"
+        return not isskipped and model_covers_timedays(modelpath, timedays, **kwargs)
+
+    monkeypatch.setattr(plotspectra, "model_covers_timedays", skip_the_copy_at_5_days)
+    args = at.misc.parse_cli_args(
+        plotspectra.addargs,
+        None,
+        None,
+        [
+            str(modelcopy),
+            str(modelpath_classic_3d),
+            "sn2011fe_PTF11kly_20120822_norm.txt",
+            "2010lp_20110928_fors2.txt",
+            "-timedayslist",
+            "5",
+            "6",
+            "-plotviewingangle",
+            "0",
+            "1",
+        ],
+    )
+    plotspectra.resolve_plot_args(args)
+    fig, axes, residualaxis = plotspectra.make_plot_figure(args)
+    plotspectra.draw_plot(args, axes, residualaxis)
+
+    seriescolors: dict[str, set[str]] = {}
+    for axis in axes:
+        for line in axis.get_lines():
+            if gid := line.get_gid():
+                seriesname = gid.removesuffix("_5d").removesuffix("_6d")
+                seriescolors.setdefault(seriesname, set()).add(mplcolors.to_hex(line.get_color()))
+    assert len(seriescolors) == 6
+    assert all(len(colors) == 1 for colors in seriescolors.values())
+    assert len({next(iter(colors)) for colors in seriescolors.values()}) == 6
+
+    legend = axes[-1].get_legend()
+    assert legend is not None
+    assert len(legend.get_texts()) == 6
+    plt.close(fig)
+
+
+def test_legend_keeps_two_series_of_one_panel_with_the_same_label_and_colour() -> None:
+    """The legend removes an entry that an earlier panel gave, and it keeps each entry of one panel."""
+    fig, axes = plt.subplots(2)
+    for linestyle in ("solid", "dashed", "dashed"):
+        axes[0].plot([0, 1], [0, 1], label="model", color="red", linestyle=linestyle)
+    for linestyle in ("solid", "dotted"):
+        axes[1].plot([0, 1], [0, 1], label="model", color="red", linestyle=linestyle)
+    handles, labels = plotspectra.get_legend_entries_of_panels(list(axes))
+    assert labels == ["model"] * 4
+    assert handles == [*axes[0].get_lines(), axes[1].get_lines()[1]]
+    plt.close(fig)
+
+
 def get_saved_axes(**plotargs: t.Any) -> list[mplax.Axes]:
     """Return the axes of the figure that plotspectra saves, for a test that reads the axis properties."""
     savedaxes: list[mplax.Axes] = []
@@ -2961,6 +3331,49 @@ def test_plotspectra_normalised_log_axis_keeps_room_above_the_peak() -> None:
     plt.close(fig)
 
 
+@mock.patch.object(mplax.Axes, "plot", side_effect=mplax.Axes.plot, autospec=True)
+def test_plotspectra_normalised_binflux_gives_a_peak_of_one(mockplot: mock.MagicMock, tmp_path: Path) -> None:
+    """--normalised with --binflux gives the model and the reference spectrum a peak of 1.
+
+    The scale came before the mean of each group of bins, thus the model had a peak of 0.4 to 0.7.
+    """
+    at.spectra.plot(
+        argsraw=[],
+        specpath=[modelpath, "sn2011fe_PTF11kly_20120822_norm.txt"],
+        timedays=300,
+        normalised=True,
+        binflux=True,
+        outputfile=tmp_path / "normalised_binflux.pdf",
+    )
+    peaks = [float(np.nanmax(np.asarray(call.args[2]))) for call in mockplot.call_args_list]
+    assert len(peaks) == 2
+    assert np.allclose(peaks, 1.0, rtol=1e-6, atol=0.0)
+
+
+@mock.patch.object(mplax.Axes, "plot", side_effect=mplax.Axes.plot, autospec=True)
+def test_plotspectra_normalised_keeps_the_sign_of_a_stokes_flux(mockplot: mock.MagicMock, tmp_path: Path) -> None:
+    """--normalised divided Stokes Q by its largest value, thus a range of negative Q changed its sign.
+
+    On this range, the result had positive values up to 133.
+    """
+    at.spectra.plot(
+        argsraw=[],
+        specpath=[at.get_path("testdata") / "vspecpolmodel"],
+        plotvspecpol=[0],
+        stokesparam="Q",
+        timemin=15,
+        timemax=20,
+        xmin=6820,
+        xmax=7190,
+        normalised=True,
+        outputfile=tmp_path / "normalised_q.pdf",
+    )
+    assert len(mockplot.call_args_list) == 1
+    drawny = np.asarray(mockplot.call_args.args[2], dtype=float)
+    assert np.isclose(np.nanmin(drawny), -1.0, rtol=1e-12, atol=0.0)
+    assert np.nanmax(drawny) < 0.0
+
+
 def test_co56_flux_scale_uses_the_half_life_of_the_constants() -> None:
     """A shift by one half-life of Co56 changes the flux by a factor of two.
 
@@ -3060,6 +3473,14 @@ def test_scan_spec_of_a_cut_or_empty_file(tmp_path: Path, capsys: pytest.Capture
         (["-stokesparam", "Q", "-plotvspecpol", "0", "--frompackets"], "reads the virtual packet spectra"),
         (["--showemission", "-timedayslist", "290", "320"], "draws one time"),
         (["--showemission", "-yvariable", "packetcount"], "has no count of packets"),
+        (["--showemission", "--binflux"], "an emission plot does not apply it"),
+        (["--showabsorption", "--showfilterfunctions"], "an emission plot does not apply it"),
+        # --scaletoreftime stopped with KeyError 't' and with an AssertionError for these bundled spectra
+        (["2010lp_20110928_fors2.txt", "-scaletoreftime", "300"], "gives no t"),
+        (
+            ["AT2017gfo_ENGRAVE_v1.0_XSHOOTER_MJD-57983.969_Phase+1.43d.dat", "-scaletoreftime", "300"],
+            "which is valid after 150 d",
+        ),
         (["--multispecplot"], "no such list was given"),
         (["-stokesparam", "Q/I", "--average-over-phi-angle"], "does not accept --average-over-phi-angle"),
         (["-stokesparam", "U/I", "--average-over-theta-angle"], "does not accept --average-over-theta-angle"),
@@ -3077,8 +3498,10 @@ def test_plotspectra_refuses_a_quantity_that_the_series_lacks(
     """
     import artistools.__main__
 
+    # -timedayslist gives the time of each panel, and a -t beside it gives a different error
+    timeargs = [] if "-timedayslist" in extraargs else ["-t", "300"]
     with pytest.raises(SystemExit):
-        artistools.__main__.main(argsraw=["plotspectra", str(modelpath), "-t", "300", *extraargs])
+        artistools.__main__.main(argsraw=["plotspectra", str(modelpath), *timeargs, *extraargs])
     assert message in capsys.readouterr().err
 
 
@@ -3176,6 +3599,7 @@ def test_polarisation_ratio_of_a_time_range_takes_the_mean_fluxes(
         weights = np.asarray(at.get_timestep_times(vspecpolmodel, loc="delta"))[timesteps]
         stokestable = np.loadtxt(vspecpolmodel / "specpol.out")
         expectedtext = "14.86 to 19.77 days"
+        directiontext = ""
     else:
         # the logarithmic time bins 22 to 25 cover 13.56 to 21.79 d, which holds the timesteps of the range. The width
         # of a logarithmic time bin is proportional to its middle time
@@ -3183,6 +3607,8 @@ def test_polarisation_ratio_of_a_time_range_takes_the_mean_fluxes(
         stokestable = np.loadtxt(vspecpolmodel / "vspecpol_total-0.out")
         weights = stokestable[0, 1 + timesteps]
         expectedtext = "13.56 to 21.79 days"
+        # two observers of one time range wrote one file name
+        directiontext = "_vspecpol00"
 
     # a table has a row of the times, and then one row for each frequency: nu, then each time of I, Q, and U
     ntimes = (stokestable.shape[1] - 1) // 3
@@ -3200,7 +3626,7 @@ def test_polarisation_ratio_of_a_time_range_takes_the_mean_fluxes(
     assert np.allclose(drawny[drawnorder], expectedratio[expectedorder], rtol=1e-6, atol=0.0, equal_nan=True)
     assert mockplot.call_args.kwargs["label"].startswith(expectedtext)
     (tablepath,) = tmp_path.glob("plotpol_*.txt")
-    assert tablepath.name == f"plotpol_{expectedtext.replace(' to ', '-').replace(' ', '_')}_Q_I.txt"
+    assert tablepath.name == f"plotpol_{expectedtext.replace(' to ', '-').replace(' ', '_')}{directiontext}_Q_I.txt"
 
 
 def test_emission_plot_takes_a_list_of_one_time(tmp_path: Path) -> None:
@@ -3447,6 +3873,19 @@ def test_single_time_skips_a_model_that_does_not_hold_it(tmp_path: Path, capsys:
     assert "no timestep covers 300 days" in capsys.readouterr().err
 
 
+def test_model_covers_the_rounded_end_of_timesteps_out(tmp_path: Path) -> None:
+    """The time that the message gives as the end of the model is a time of the model, also with rounded times.
+
+    The 6 significant digits of timesteps.out give an end of 349.99967 days. plotspectra then refused -t 350, and its
+    message gave 350.00 days as the end.
+    """
+    (tmp_path / "timesteps.out").write_text(
+        "#timestep tstart_days tmid_days twidth_days\n0 347.653 348.238 1.17172\n1 348.824 349.412 1.17567\n"
+    )
+    assert at.spectra.core.model_covers_timedays(tmp_path, "350")
+    assert not at.spectra.core.model_covers_timedays(tmp_path, "351")
+
+
 def test_multispecplot_keeps_the_colour_of_the_first_bin_on_each_panel(tmp_path: Path) -> None:
     """Each panel gives the first direction bin the -color, as the legend of the first panel shows.
 
@@ -3622,6 +4061,18 @@ def test_reference_spectrum_takes_a_redshift_with_an_exponent(tmp_path: Path) ->
     assert np.allclose(specdata["f_lambda"].to_numpy(), [1.001, 2.002], rtol=1e-12, atol=0.0)
 
 
+def test_extinction_correction_of_a_reference_spectrum_of_whole_numbers(tmp_path: Path) -> None:
+    """A file of whole numbers gave integer columns, and the function extinction.ccm89 raised a ValueError for them."""
+    pytest.importorskip("extinction")
+    specfile = tmp_path / "spec.txt"
+    specfile.write_text("5000 1\n6000 2\n", encoding="utf-8")
+    specfile.with_suffix(".txt.meta.yml").write_text("---\nz: 0\na_v: 0.3\nr_v: 3.1\n", encoding="utf-8")
+    specdata = atspectra.get_reference_spectrum(specfile, at.misc.get_file_metadata(specfile))
+    assert np.allclose(specdata["lambda_angstroms"].to_numpy(), [5000.0, 6000.0], rtol=1e-12, atol=0.0)
+    # the correction of a reddening makes the flux larger
+    assert (specdata["f_lambda"].to_numpy() > [1.0, 2.0]).all()
+
+
 def test_codecomparison_spectrum_refuses_the_options_that_it_cannot_draw(capsys: pytest.CaptureFixture[str]) -> None:
     """A code comparison spectrum is F_lambda per angstrom at 1 Mpc, and it needs a time.
 
@@ -3672,6 +4123,32 @@ def test_fixedionlist_warning_names_only_the_items_that_the_plot_shows(capsys: p
             contributions, maxseriescount, arraylambda, fixedionlist=["Fe II", "Co II", "Ni II"]
         )
         assert ("Did not find" in capsys.readouterr().err) is haswarning
+
+    # the plot keeps the first place of a repeated item, thus Ni II is the second series that it shows
+    plotspectra.sort_and_reduce_flux_contribution_list(
+        contributions, 2, arraylambda, fixedionlist=["Fe II", "Fe II", "Ni II", "Co II"]
+    )
+    assert "Ni II" in capsys.readouterr().err
+
+
+def test_fixedionlist_draws_a_repeated_item_once() -> None:
+    """A name that --fixedionlist repeats keeps its first place, and the plot draws its series once.
+
+    The plot drew the series two times, thus the stack of the series was 1.6 times the total on the 3D test model.
+    """
+    arraylambda = np.array([4000.0, 5000.0])
+    contributions = [
+        atspectra.FluxContributionTuple(fluxcontrib, label, np.full(2, fluxcontrib), np.zeros(2))
+        for fluxcontrib, label in ((3.0, "Fe II"), (2.0, "Co II"), (1.0, "Ni II"))
+    ]
+    kept = plotspectra.sort_and_reduce_flux_contribution_list(
+        contributions, 3, arraylambda, fixedionlist=["Co II", "Fe II", "Co II"]
+    )
+
+    assert [row.linelabel for row in kept] == ["Co II", "Fe II", "Other"]
+    stackedflux = sum(np.trapezoid(row.array_flambda_emission, x=arraylambda) for row in kept)
+    totalflux = sum(np.trapezoid(row.array_flambda_emission, x=arraylambda) for row in contributions)
+    assert np.isclose(stackedflux, totalflux, rtol=1e-12, atol=0.0)
 
 
 def test_absorption_plot_keeps_a_linear_axis() -> None:
@@ -3966,6 +4443,40 @@ def test_spectrum_summary_integrates_around_a_masked_band(capsys: pytest.Capture
     assert "relative noise of the luminosity" not in out
 
 
+def test_spectrum_summary_keeps_the_sign_of_a_stokes_flux() -> None:
+    """A Stokes flux Q or U can be negative, and the luminosity and the integrated flux lost the sign with abs().
+
+    On a frequency axis, the wavelength decreases along x. Thus each width of the integral must be positive there.
+    """
+    from artistools.spectra.plotspectra import print_spectrum_summary
+
+    lambdas = np.array([1000.0, 2000.0, 3000.0])
+    flambdas = np.array([-1.0, -1.0, 2.0])
+    # the trapezoidal rule gives -1000 for the first segment and 500 for the second segment
+    expectedflux = -500.0
+    for xunit in ("angstrom", "hz"):
+        xvalues = atspectra.convert_angstroms_to_unit(lambdas, xunit)
+        dfspectrum = pl.DataFrame({"x": xvalues, "lambda_angstroms": lambdas, "f_lambda": flambdas, "y": flambdas})
+        summaryrows: list[dict[str, t.Any]] = []
+        print_spectrum_summary(
+            "stokesq", dfspectrum, (float(xvalues.min()), float(xvalues.max())), xunit, "flux", summaryrows=summaryrows
+        )
+        assert np.isclose(
+            summaryrows[0]["luminosity_erg_per_s"],
+            expectedflux * 4 * math.pi * at.constants.megaparsec_to_cm**2,
+            rtol=1e-12,
+            atol=0.0,
+        ), xunit
+
+    for order in (slice(None), slice(None, None, -1)):
+        integratedflux = atspectra.print_integrated_flux(flambdas[order], lambdas[order])
+        assert np.isclose(integratedflux, expectedflux, rtol=1e-12, atol=0.0)
+
+    # two parts of a reference spectrum can overlap, and the integral must count the overlap one time
+    overlappinglambdas = np.array([1000.0, 2000.0, 3000.0, 2000.0, 3000.0, 4000.0])
+    assert np.isclose(atspectra.print_integrated_flux(np.ones(6), overlappinglambdas), 3000.0, rtol=1e-12, atol=0.0)
+
+
 def test_summary_table_agrees_with_the_summary_lines(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], read_data_file: Callable[[Path], pl.DataFrame]
 ) -> None:
@@ -4146,6 +4657,157 @@ def test_virtual_average_keeps_observer_index_and_fractional_flux(tmp_path: Path
     actual = np.loadtxt(folders[0] / "vspecpol_averaged-2.out")
     expected = np.array([[0.0, 1.06291, 2.0], [10.0, 100.5, 200.0], [20.0, 300.0, 400.0]])
     np.testing.assert_allclose(actual, expected, rtol=1e-12, atol=0.0)
+
+
+def write_vspecpol_rank_files(modelfolder: Path, ranktexts: list[str]) -> None:
+    """Write input.txt with the count of MPI ranks, and the vspecpol file of each rank."""
+    modelfolder.mkdir()
+    # get_nprocs reads the rank count from line 22 of input.txt
+    (modelfolder / "input.txt").write_text("\n".join(["0"] * 21 + [str(len(ranktexts))]) + "\n", encoding="utf-8")
+    for mpirank, ranktext in enumerate(ranktexts):
+        (modelfolder / f"vspecpol_{mpirank:04d}.out").write_text(ranktext, encoding="utf-8")
+
+
+def test_virtual_average_sums_the_rank_files_of_each_model(tmp_path: Path) -> None:
+    """--averagevspecpolfiles sums the rank files of a model with no totals, or with totals that are older.
+
+    The average read the totals as they were. Thus a first model with rank files only gave no file and no message, and
+    an older total gave the flux before a continued run. --makevspecpol summed the rank files of the first model alone.
+    It skips a reference spectrum, which has no rank files.
+    """
+    # one observer: the I, Q, and U spectra of two times
+    header = "0 1.5 2.5 1.5 2.5 1.5 2.5\n"
+    folders = [tmp_path / name for name in ("first", "second", "third", "fourth")]
+    for folder, flux in zip(folders, (1.0, 3.0, 1.0, 1.0), strict=True):
+        write_vspecpol_rank_files(folder, [f"{header}1000 {flux} {flux} 0 0 0 0\n2000 {flux} {flux} 0 0 0 0\n"])
+    oldtotal = folders[1] / "vspecpol_total-0.out"
+    oldtotal.write_text(f"{header}1000 9 9 0 0 0 0\n2000 9 9 0 0 0 0\n", encoding="utf-8")
+    os.utime(oldtotal, (1e9, 1e9))
+    referencefile = tmp_path / "reference.txt"
+    referencefile.write_text("3000 1.0\n4000 2.0\n", encoding="utf-8")
+
+    with mock.patch.object(atspectra, "get_vpkt_config", return_value={"nobsdirections": 1, "nspectraperobs": 1}):
+        atspectra.make_averaged_vspecfiles(folders[:2])
+        at.spectra.plot(argsraw=[], specpath=[folders[2], referencefile, folders[3]], makevspecpol=True)
+
+    averaged = np.loadtxt(folders[0] / "vspecpol_averaged-0.out")
+    np.testing.assert_allclose(averaged[1:, 1:3], 2.0, rtol=1e-12, atol=0.0)
+    assert all((folder / "vspecpol_total-0.out").is_file() for folder in folders[2:])
+    with pytest.raises(ValueError, match="no remote model"):
+        atspectra.make_averaged_vspecfiles([Path("host:/models/first"), Path("host:/models/second")])
+
+
+@pytest.mark.parametrize("incompletemodel", [0, 1])
+def test_virtual_average_sums_the_rank_files_if_one_total_is_absent(tmp_path: Path, incompletemodel: int) -> None:
+    """An absent total gives a new sum, also if the model folder holds the totals of the other observers.
+
+    The average took the observers from the files of the first model. Thus an absent total of the first model gave one
+    average too few with no message. An absent total of a later model gave a FileNotFoundError.
+    """
+    header = "0 1.5 2.5 1.5 2.5 1.5 2.5\n"
+    folders = [tmp_path / "first", tmp_path / "second"]
+    for folder, flux in zip(folders, (1.0, 3.0), strict=True):
+        observertable = f"{header}1000 {flux} {flux} 0 0 0 0\n2000 {flux} {flux} 0 0 0 0\n"
+        write_vspecpol_rank_files(folder, [observertable * 2])
+        # two observer directions, each with one spectrum
+        (folder / "vpkt.txt").write_text("2\n1.0 -1.0\n0.0 0.0\n0\n0 0 0\n0\n0 1e6 5.0\n0\n", encoding="utf-8")
+        atspectra.make_virtual_spectra_summed_file(folder)
+    (folders[incompletemodel] / "vspecpol_total-1.out").unlink()
+
+    atspectra.make_averaged_vspecfiles(folders)
+
+    for observer_index in (0, 1):
+        averaged = np.loadtxt(folders[0] / f"vspecpol_averaged-{observer_index}.out")
+        np.testing.assert_allclose(averaged[1:, 1:3], 2.0, rtol=1e-12, atol=0.0)
+
+
+def write_vpkt_models_with_totals(folders: list[Path], vpkttexts: list[str], observer_indices: range) -> None:
+    """Write vpkt.txt and the same vspecpol_total file of each observer into each folder, with no rank files."""
+    for folder, vpkttext in zip(folders, vpkttexts, strict=True):
+        folder.mkdir()
+        (folder / "vpkt.txt").write_text(vpkttext, encoding="utf-8")
+        for observer_index in observer_indices:
+            (folder / f"vspecpol_total-{observer_index}.out").write_text("0 1 2\n10 1 2\n20 3 4\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("secondobservers", "secondtimewindow", "difference"),
+    [
+        ("2\n0 0\n180 0\n1 2 0 -2\n", "0 0 0", "different observer directions"),
+        ("2\n0 0\n0 180\n1 2 -2 0\n", "0 0 0", "different opacity choices"),
+        ("2\n0 0\n0 180\n1 2 0 -2\n", "1 10 20", "different time window"),
+    ],
+)
+def test_virtual_average_refuses_different_observers(
+    tmp_path: Path, secondobservers: str, secondtimewindow: str, difference: str
+) -> None:
+    """Two models with a different order of the observers, or a different time window, give no average.
+
+    The files with the same index then hold different directions. The average of the fluxes 1 and 9 was 5 for each one.
+    ARTIS writes no virtual packet outside the time window, thus a different window gives too low an average.
+    """
+    folders = [tmp_path / "first", tmp_path / "second"]
+    vpkttexts = [
+        f"{observers}{timewindow}\n0\n0 1e6 5.0\n0\n"
+        for observers, timewindow in (("2\n0 0\n0 180\n1 2 0 -2\n", "0 0 0"), (secondobservers, secondtimewindow))
+    ]
+    write_vpkt_models_with_totals(folders, vpkttexts, range(4))
+
+    with pytest.raises(ValueError, match=difference):
+        atspectra.make_averaged_vspecfiles(folders)
+    assert not list(folders[0].glob("vspecpol_averaged-*"))
+
+
+def test_virtual_average_takes_the_same_direction_with_a_different_phi(tmp_path: Path) -> None:
+    """Phi 0 and phi 360 give one direction, and so does each phi at a pole.
+
+    The check compared the values of phi, thus it refused to average such models.
+    """
+    folders = [tmp_path / "first", tmp_path / "second"]
+    vpkttexts = [f"2\n1 0\n{phis}\n0\n0 0 0\n0\n0 1e6 5.0\n0\n" for phis in ("0 0", "90 360")]
+    write_vpkt_models_with_totals(folders, vpkttexts, range(2))
+
+    atspectra.make_averaged_vspecfiles(folders)
+    assert len(list(folders[0].glob("vspecpol_averaged-*"))) == 2
+
+
+def test_virtual_average_of_copies_with_totals_alone(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """A copy with no rank files keeps its totals, and the average leaves out an observer with an absent total.
+
+    The observers came from vpkt.txt alone. Thus an absent total of a copy started a sum of the rank files, which
+    stopped the command. A total after the observers of vpkt.txt got no average and no message.
+    """
+    folders = [tmp_path / "first", tmp_path / "second"]
+    vpkttext = "2\n1.0 -1.0\n0.0 0.0\n0\n0 0 0\n0\n0 1e6 5.0\n0\n"
+    write_vpkt_models_with_totals(folders, [vpkttext, vpkttext], range(3))
+    (folders[0] / "vspecpol_total-1.out").unlink()
+
+    atspectra.make_averaged_vspecfiles(folders)
+
+    assert sorted(path.name for path in folders[0].glob("vspecpol_averaged-*")) == [
+        "vspecpol_averaged-0.out",
+        "vspecpol_averaged-2.out",
+    ]
+    assert "leaves out observer 1" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("firstranktimes", ["1 2", "1.5 2"])
+def test_virtual_sum_keeps_the_flux_of_a_column_with_integers_only(tmp_path: Path, firstranktimes: str) -> None:
+    """A column of the first rank file with integers only, e.g. the time 2 with no flux, gets the type Float64.
+
+    polars gave such a column an integer type. If each column had integers only, the sum stopped with a cast error.
+    Otherwise the sum cut the flux of the later ranks in that column to an integer.
+    """
+    header = f"0 {firstranktimes} {firstranktimes} {firstranktimes}\n"
+    fluxrows = "1000 0.5 0.75 0.1 0.1 0.2 0.3\n2000 0.25 0.5 0.1 0.1 0.2 0.3\n"
+    write_vspecpol_rank_files(tmp_path / "model", [f"{header}1000 0 0 0 0 0 0\n2000 0 0 0 0 0 0\n", header + fluxrows])
+
+    with mock.patch.object(atspectra, "get_vpkt_config", return_value={"nobsdirections": 1, "nspectraperobs": 1}):
+        atspectra.make_virtual_spectra_summed_file(tmp_path / "model")
+
+    total = np.loadtxt(tmp_path / "model" / "vspecpol_total-0.out")
+    expected = np.loadtxt([header, *fluxrows.splitlines()])
+    np.testing.assert_allclose(total, expected, rtol=1e-12, atol=0.0)
 
 
 @pytest.mark.parametrize(

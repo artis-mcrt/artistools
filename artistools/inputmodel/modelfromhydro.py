@@ -3,6 +3,7 @@
 import argparse
 import math
 import typing as t
+from collections.abc import Callable
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -17,6 +18,7 @@ from artistools.constants import geometric_time_to_s
 from artistools.constants import km_to_cm
 from artistools.constants import Msun_to_g as MSUN
 from artistools.inputmodel.core import add_derived_cols_to_modeldata
+from artistools.inputmodel.core import addarg_subcells_per_axis
 from artistools.inputmodel.core import dimension_reduce_model
 from artistools.inputmodel.core import get_written_format_version
 from artistools.inputmodel.core import IS_VALID_YE
@@ -28,6 +30,7 @@ from artistools.inputmodel.core import scale_model_to_time
 from artistools.inputmodel.opacityinputfile import opacity_by_ye
 from artistools.inputmodel.opacityinputfile import write_ye_file
 from artistools.inputmodel.rprocess_from_trajectory import add_abundancecontributions
+from artistools.inputmodel.rprocess_from_trajectory import delete_gridparticlecontributions
 from artistools.inputmodel.rprocess_from_trajectory import get_gridparticlecontributions_or_none
 from artistools.inputmodel.rprocess_from_trajectory import save_gridparticlecontributions
 from artistools.misc import addarg_force
@@ -49,9 +52,16 @@ from artistools.misc import zopen
 
 
 def read_ejectasnapshot(
-    pathtosnapshot: str | Path, usecols: list[str] | None, downsamplefactor: int | None
+    pathtosnapshot: str | Path,
+    usecols: list[str] | None,
+    downsamplefactor: int | None,
+    logprint: Callable[..., None] = print,
 ) -> pl.DataFrame:
-    """Read an SPH ejecta snapshot, optionally keeping only every downsamplefactor-th particle."""
+    """Read an SPH ejecta snapshot.
+
+    A downsamplefactor N keeps a random sample of 1/N of the particles. The command scales the masses of the particles
+    of the sample to the total mass of the snapshot.
+    """
     column_names = [
         "id",
         "h",
@@ -94,7 +104,23 @@ def read_ejectasnapshot(
     )
 
     if downsamplefactor is not None and downsamplefactor > 1:
-        dfsnapshot = dfsnapshot.sample(len(dfsnapshot) // downsamplefactor)
+        if downsamplefactor > dfsnapshot.height:
+            exit_with_error(
+                f"--downsamplefactor {downsamplefactor} keeps no particle of the {dfsnapshot.height} particles of the"
+                " snapshot",
+                f"Give a factor from 1 to {dfsnapshot.height}",
+            )
+        dfsample = dfsnapshot.sample(len(dfsnapshot) // downsamplefactor)
+        if "pmass" in dfsnapshot.columns:
+            # the particles have different masses, thus a factor of N does not give the total mass exactly
+            massfactor = float(dfsnapshot["pmass"].sum()) / float(dfsample["pmass"].sum())
+            logprint(
+                f"The random sample keeps {dfsample.height} of {dfsnapshot.height} particles. The command multiplies"
+                f" the mass of each kept particle by {massfactor:.4g}, thus the sample has the total mass of the"
+                " snapshot"
+            )
+            dfsample = dfsample.with_columns(pl.col("pmass") * massfactor)
+        dfsnapshot = dfsample
 
     return dfsnapshot
 
@@ -130,6 +156,10 @@ def get_snapshot_time_geomunits(pathtogriddata: Path | str) -> tuple[float, floa
     # the glob above accepts a compressed info file, thus the read has to accept one too
     with zopen(snapshotinfofiles[0], encoding="utf-8") as fsnapshotinfo:
         simulation_end_time_geomunits = float(fsnapshotinfo.readline().split()[2])
+    print(
+        "The snapshot has geometric units (G = c = Msun = 1). The length unit is G Msun / c^2 ="
+        f" {geometric_length_to_km:.6g} km, with the nominal solar mass parameter G Msun of IAU 2015 Resolution B3"
+    )
     print(
         f"Found simulation snapshot time to be {simulation_end_time_geomunits} "
         f"({simulation_end_time_geomunits * geometric_time_to_s} s)"
@@ -455,14 +485,22 @@ def makemodelfromgriddata(
     scalevelocity: float = 1.0,
     fillcentralhole: bool = False,
     getcellopacityfromYe: bool = False,
+    subcells_per_axis: int = 1,
 ) -> None:
     """Write an ARTIS model from the grid file of a map, with abundances from the trajectories under traj_root.
 
     The grid file is grid.dat (Cartesian) or grid_spherical.dat. Without traj_root, the model has no abundances.
+    subcells_per_axis is that of dimension_reduce_model, for a Cartesian map and dimensions = 2.
     """
     dfmodel, t_model_days, t_mergertime_s, _vmax, modelmeta = read_griddat_file(
         pathtogriddata=gridfolderpath, targetmodeltime_days=targetmodeltime_days
     )
+    if subcells_per_axis > 1 and (dimensions != 2 or get_model_coordinates(modelmeta) != "cartesian3d"):
+        # the test comes before the abundances, which can take minutes to read
+        exit_with_error(
+            "--subcells-per-axis applies only to --dimensions 2 and the grid.dat of a 3D Cartesian map, but the map"
+            f" has {get_model_coordinates(modelmeta)} coordinates and --dimensions is {dimensions}"
+        )
 
     if getcellopacityfromYe and dimensions >= 2 and get_model_coordinates(modelmeta) in SPHERICAL_EDGE_COORDINATES:
         exit_with_error(
@@ -533,6 +571,7 @@ def makemodelfromgriddata(
             dfelabundances=dfelabundances,
             dfgridcontributions=dfgridcontributions,
             modelmeta=modelmeta,
+            subcells_per_axis=subcells_per_axis,
         )
 
     if getcellopacityfromYe:
@@ -573,6 +612,10 @@ def makemodelfromgriddata(
         deletecellidfiles=True,
     )
 
+    if dfgridcontributions is None:
+        # the overwrite prompt names this file. It gives the particles of the cells of an earlier model
+        delete_gridparticlecontributions(Path(outputpath))
+
 
 def addargs(parser: argparse.ArgumentParser) -> None:
     """Add arguments to an argparse parser object."""
@@ -596,11 +639,12 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         choices=[0, 1, 2, 3],
         help=(
             "The number of dimensions: 0 for one-zone spherical, 1 for spherically symmetric 1D, 2 for 2D, and 3 for"
-            " 3D. The grid.dat of a cartesian3d map of N^3 cells gives a cylindrical2d model of N/2 x N cells"
+            " 3D. The grid.dat of a cartesian3d map of N^3 cells gives a cylindrical2d model of N // 2 x N cells"
             " (n_rcyl n_z) or a cartesian3d model. The grid_spherical.dat of maptogrid --coordinates spherical3d gives"
             " a spherical2d model with the same edges in r and cos(theta), or a spherical3d model"
         ),
     )
+    addarg_subcells_per_axis(parser, "--dimensions 2")
     # -t means -timedays on every command, thus the time of the snapshot takes that name
     addarg_timedays(parser, kind="float", helptext="Time in days for the output model snapshot")
     parser.set_defaults(timedays=0.1)
@@ -635,6 +679,9 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
         msg = f"The folder needs grid.dat or {SPHERICAL_GRID_FILE_NAME}. Run `artistools inputmodel maptogrid`"
         raise FileNotFoundError(msg)
 
+    if args.subcells_per_axis > 1 and args.dimensions != 2:
+        exit_with_error("--subcells-per-axis applies only to --dimensions 2")
+
     outputpath = Path(f"artismodel_{args.dimensions}d") if args.outputfile is None else Path(args.outputfile)
     confirm_overwrite(
         [outputpath],
@@ -654,4 +701,5 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
         dimensions=args.dimensions,
         scalemass=args.scalemass,
         scalevelocity=args.scalevelocity,
+        subcells_per_axis=args.subcells_per_axis,
     )

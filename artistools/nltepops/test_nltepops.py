@@ -97,6 +97,7 @@ def test_nltepops_config_labels_skip_a_last_cell_without_data(mockticklabels: mo
     assert figureaxes.index(labelledaxes[0]) == len(figureaxes) // 2 - 1
 
 
+@pytest.mark.parametrize("has_estimator_file", [True, False])
 @mock.patch.object(mplax.Axes, "set_title", side_effect=mplax.Axes.set_title, autospec=True)
 @mock.patch.object(mplax.Axes, "plot", side_effect=mplax.Axes.plot, autospec=True)
 def test_nltepops_no_estimator_data(
@@ -105,9 +106,16 @@ def test_nltepops_no_estimator_data(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     get_plot_xy: Callable[[t.Any], tuple[np.ndarray, np.ndarray]],
+    has_estimator_file: bool,
 ) -> None:
-    """A cell with NLTE populations but no estimator data must still plot, using the LTE fallback temperature."""
+    """The plot of a cell with NLTE populations and no estimator data uses the LTE fallback temperature.
+
+    A model with no estimator file gives the times of each cell and no temperature. The reference data then stopped the
+    command with a KeyError.
+    """
     make_model_without_plotted_cell_estimators(tmp_path)
+    if not has_estimator_file:
+        (tmp_path / "estimators_0000.out").unlink()
 
     # the model has two cells, thus the command must name the plotted cell
     at.nltepops.plot(
@@ -163,6 +171,66 @@ def test_nltepops_versus_velocity(
     assert [label.split()[:2] for label in labels] == [["Fe", "I"], ["Fe", "I"], ["Fe", "II"], ["Fe", "II"]]
 
     assert (tmp_path / "plotnltepops_Fe.pdf").is_file()
+
+
+def test_nltepops_versus_velocity_takes_the_selected_cells_and_levels(
+    tmp_path: Path, read_data_file: Callable[[Path], pl.DataFrame]
+) -> None:
+    """A plot against velocity drew each cell of the model and each level, and it ignored -cell and -maxlevel."""
+    make_model_without_plotted_cell_estimators(tmp_path)
+    nltelines = at.misc.zopen(modelpath / "nlte_0000.out.xz").read().splitlines()
+    (tmp_path / "nlte_0000.out.xz").unlink()
+    cellcolumn = nltelines[0].split().index("modelgridindex")
+    secondcell = [line.split() for line in nltelines[1:] if line.split()[0] == "40"]
+    for row in secondcell:
+        row[cellcolumn] = "1"
+    (tmp_path / "nlte_0000.out").write_text(
+        "\n".join([*nltelines, *(" ".join(row) for row in secondcell)]) + "\n", encoding="utf-8"
+    )
+
+    commonargs: dict[str, t.Any] = {
+        "modelpath": tmp_path,
+        "timestep": 40,
+        "x": "velocity",
+        "ion_stages": [2],
+        "levels": [0, 1, 2],
+        "write_data": True,
+    }
+    selections: list[tuple[dict[str, t.Any], set[int], set[int]]] = [
+        ({}, {0, 1}, {0, 1, 2}),
+        ({"cell": "1", "maxlevel": 1}, {1}, {0, 1}),
+    ]
+    for selection, expectedcells, expectedlevels in selections:
+        at.nltepops.plot(argsraw=[], outputfile=tmp_path / "plots", **commonargs, **selection)
+        dftable = read_data_file(tmp_path / "plots" / "plotnltepops_Fe.txt")
+        assert set(dftable["modelgridindex"]) == expectedcells
+        assert set(dftable["level"]) == expectedlevels
+
+
+@pytest.mark.parametrize("xmode", ["index", "velocity"])
+def test_nltepops_of_a_timestep_with_no_rows_stops(xmode: str, tmp_path: Path) -> None:
+    """The NLTE file holds no row at timestep 41. The command saved an empty figure or none, and it gave no error.
+
+    It also left the table of an earlier command, which then seemed to hold the data of timestep 41.
+    """
+    commonargs: dict[str, t.Any] = {
+        "modelpath": modelpath,
+        "outputfile": tmp_path / "pops.pdf",
+        "x": xmode,
+        "ion_stages": [2],
+        "levels": [0],
+        "write_data": True,
+    }
+    at.nltepops.plot(argsraw=[], timestep=40, **commonargs)
+    figurepath, tablepath = tmp_path / "pops.pdf", tmp_path / "pops.txt"
+    assert "the table has no rows" not in tablepath.read_text(encoding="utf-8")
+    figurepath.unlink()
+
+    with pytest.raises(SystemExit) as excinfo:
+        at.nltepops.plot(argsraw=[], timestep=41, **commonargs)
+    assert excinfo.value.code == 1
+    assert not figurepath.exists()
+    assert "the table has no rows" in tablepath.read_text(encoding="utf-8")
 
 
 @mock.patch.object(mplax.Axes, "plot", side_effect=mplax.Axes.plot, autospec=True)
@@ -485,15 +553,83 @@ def test_nltepops_superlevel_takes_the_nlevelsmax_of_compositiondata(tmp_path: P
 
 @pytest.mark.parametrize(
     ("configlist", "expected_marked"),
-    [(["", ""], [False, False]), (["a5D", "a5D"], [False, False]), (["3d6_5D", "3d6_3P"], [False, True])],
+    [
+        (["", ""], [False, False]),
+        (["a5D", "a5D"], [False, False]),
+        (["3d6_5D", "3d6_3P"], [False, True]),
+        # names with no underscore between the configuration and the term, e.g. of S IV and Ca II
+        (["3s2_13w2W", "3s2_14w2W"], [False, False]),
+        (["3p6_3d2De[3/2]", "3p6_3d2De[5/2]"], [False, True]),
+        # the index letter after the parenthesis is not a part of the configuration
+        (["3d5(6S)4s_4p(3P)z8Po[5/2]", "3d5(6S)4s_4p(3P)y6Po[5/2]"], [False, True]),
+        # an unknown format that holds an underscore
+        (["2s22p53d1_3Po_id=2", "2s22p53d1_3Po_id=3"], [False, False]),
+    ],
 )
-def test_config_labels_of_names_with_no_term(configlist: list[str], expected_marked: list[bool]) -> None:
-    """A blank level name or a name with no underscore has no term, thus it never takes the mark of a repeat.
+def test_config_labels_mark_a_repeated_configuration(configlist: list[str], expected_marked: list[bool]) -> None:
+    """A blank level name or a name in an unknown format has no configuration, thus it never takes the mark of a repeat.
 
-    The labels split each name at the underscore, thus two such names in sequence gave an IndexError.
+    The labels split each name at the underscore, thus two such names in sequence gave an IndexError. The part after
+    the underscore can also hold the last orbital. Its label then had a double superscript, and the save stopped.
     """
+    from matplotlib.mathtext import MathTextParser
+
     labels = at.nltepops.plotnltepops.get_config_labels(configlist)
     assert [label.startswith('" ') for label in labels] == expected_marked
+    for label in labels:
+        MathTextParser("agg").parse(label)
+
+
+@pytest.mark.parametrize(
+    ("levelname", "expected"),
+    [
+        ("3d6(5D)4s_a6De[9/2]", r"3d$^{6}$($^{5}$D)4s $^{6}$D$_{9/2}$"),
+        # names with no underscore in front of the term, e.g. of He I, C III, and Ca I
+        ("1s2s1Se[0]", r"1s2s $^{1}$S$_{0}$"),
+        ("4s21Se[0]", r"4s$^{2}$ $^{1}$S$_{0}$"),
+        ("3s2_19w2W", r"3s$^{2}$19w $^{2}$W"),
+        # the term of a level of Cr V has the letter b
+        ("3p5_3d3(2D)1Pbo[1]", r"3p$^{5}$3d$^{3}$($^{2}$D) $^{1}$P$^{\rm o}_{1}$"),
+        # the terms of jK coupling and of jj coupling. The braces gave a superscript of 27/2
+        ("2s2_2p5(2P<3/2>)5g_2{7/2}o[4]", r"2s$^{2}$2p$^{5}$(2P<3/2>)5g $^{2}$[7/2]$^{\rm o}_{4}$"),
+        ("3s2_3p(2P)10d_(1/2,3/2)o[1]", r"3s$^{2}$3p($^{2}$P)10d (1/2,3/2)$^{\rm o}_{1}$"),
+        ("3d5(6S)4s_4p(3P)z8Po[5/2]", r"3d$^{5}$($^{6}$S)4s4p($^{3}$P) $^{8}$P$^{\rm o}_{5/2}$"),
+        ("3d10_1Se[0]", r"3d$^{10}$ $^{1}$S$_{0}$"),
+        # a name of a term alone, which the test model holds for Fe I
+        ("v5Po[3]", r"$^{5}$P$^{\rm o}_{3}$"),
+        # names of other data sets than CMFGEN, e.g. of Sr II, La III, Yb III, and Nd IV
+        ("4p6.5s 2S,enpercm=0.0,j=0.5", "4p6.5s 2S,enpercm=0.0,j=0.5"),
+        ("1,even,{  5p- 2  5p+ 4  5d- 1 }", "1,even,{ 5p- 2 5p+ 4 5d- 1 }"),
+        ("1,odd,4f3       4f(3)4I1.5s(2).5p(6)_4I", "1,odd,4f3 4f(3)4I1.5s(2).5p(6)_4I"),
+        ("3s23p63d7(4F)_4Fe[9/2]_id=1", "3s23p63d7(4F)_4Fe[9/2]_id=1"),
+        ("4f13.6p", "4f13.6p"),
+        ("$(2P)3P109", r"\$(2P)3P109"),
+    ],
+)
+def test_texifyconfiguration_gives_text_that_matplotlib_can_draw(levelname: str, expected: str) -> None:
+    """A name with two numbers in front of the term gave a double superscript, thus the command saved no figure."""
+    from matplotlib.mathtext import MathTextParser
+
+    label = at.nltepops.texifyconfiguration(levelname)
+    assert label == expected
+    if "$" in label.replace(r"\$", ""):
+        MathTextParser("agg").parse(label)
+
+
+@pytest.mark.parametrize(
+    ("levelname", "isodd"),
+    [
+        ("3d6(5D)4p_z6Do[9/2]", True),
+        ("3d6(5D)4s_a6De[9/2]", False),
+        ("2s22p63s23p53d1_3Po_id=2", True),
+        ("1,odd,{  4s+ 2  4p- 2  4p+ 3 }", True),
+        ("1,even,{  4f- 6  4f+ 8 }", False),
+        ("", False),
+    ],
+)
+def test_odd_parity_of_each_name_format(levelname: str, isodd: bool) -> None:
+    """The ids and the parity words of other data sets than CMFGEN gave each odd level an even parity."""
+    assert at.nltepops.plotnltepops.is_odd_parity(levelname) == isodd
 
 
 def test_radiative_decays_take_no_population_from_the_superlevel() -> None:
@@ -729,3 +865,23 @@ def test_nltepops_timestep_range_with_a_timestep_of_no_rows(tmp_path: Path, caps
     at.nltepops.plot(argsraw=[], modelpath=modelpath, outputfile=tmp_path, timestep="40-41")
     assert "No NLTE population data for Z=26 at timestep 41" in capsys.readouterr().out
     assert [path.name.split("_")[3] for path in tmp_path.glob("*.pdf")] == ["ts040"]
+
+
+def test_nltepops_stops_before_the_first_figure_if_two_figures_get_one_path(tmp_path: Path) -> None:
+    """Two timesteps of one name of the output stop the command before it draws, as in the other plot commands.
+
+    The figure of the later timestep replaced the figure of the earlier timestep. Two names of one element must not
+    stop the command, because they give one figure.
+    """
+    # the times of the timesteps 39 and 40 have the same first digit and the same exponent
+    with (
+        mock.patch("artistools.nltepops.plotnltepops.save_figure") as mocksavefigure,
+        pytest.raises(ValueError, match=r"Two figures of this command get the path .*pops_3e\+02d\.pdf"),
+    ):
+        at.nltepops.plot(
+            argsraw=[], modelpath=modelpath, outputfile=tmp_path / "pops_{timedays:.0e}d.pdf", timestep="39-40"
+        )
+    mocksavefigure.assert_not_called()
+
+    at.nltepops.plot(argsraw=[], modelpath=modelpath, outputfile=tmp_path, timestep="40", elements=["Fe", "26"])
+    assert len(list(tmp_path.glob("*.pdf"))) == 1

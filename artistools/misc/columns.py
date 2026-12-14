@@ -330,7 +330,11 @@ COLUMN_FAMILIES: t.Final[tuple[tuple[str, str, str | None], ...]] = (
         "the energy that leaves the cell in the line each second, or the sum over all the cells",
         "erg/s",
     ),
-    ("emission_fraction", "the emission of the line divided by the emission of all the lines in the range", ""),
+    (
+        "emission_fraction",
+        "the emission of the line divided by the emission of all the lines in the range that --ions and --taumin keep",
+        "",
+    ),
     ("velocity_kmps_emission_mean", "the mean radial velocity of the cells, with the emission as the weight", "km/s"),
     ("Te_emission_mean", "the mean electron temperature of the cells, with the emission as the weight", "K"),
     (
@@ -502,6 +506,23 @@ COLUMN_FAMILIES: t.Final[tuple[tuple[str, str, str | None], ...]] = (
     ("npoints", "the number of points of the residual", ""),
     ("rms", "the root mean square of the series minus the reference series, in the unit of the plotted values", ""),
     ("rms_relative", "the root mean square of the residual divided by the mean absolute value of the reference", ""),
+    # the solution of the Spencer-Fano equation
+    ("y_per_cm2_per_s_per_ev", "the degradation spectrum y(E) of the non-thermal electrons", "1/cm^2/s/eV"),
+    (
+        "d_frac_ionization_per_ev",
+        "the fraction of the deposited energy that goes to ionisation per unit energy of the electrons",
+        "1/eV",
+    ),
+    (
+        "d_frac_excitation_per_ev",
+        "the fraction of the deposited energy that goes to excitation per unit energy of the electrons",
+        "1/eV",
+    ),
+    (
+        "d_frac_heating_per_ev",
+        "the fraction of the deposited energy that goes to heating per unit energy of the electrons above emin",
+        "1/eV",
+    ),
 )
 
 COMPILED_COLUMN_FAMILIES: t.Final = tuple(

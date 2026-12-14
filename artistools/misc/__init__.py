@@ -66,6 +66,7 @@ from artistools.misc.commandoutput import confirm_overwrite as confirm_overwrite
 from artistools.misc.commandoutput import confirm_overwrite_matches as confirm_overwrite_matches
 from artistools.misc.commandoutput import format_frame_path as format_frame_path
 from artistools.misc.commandoutput import FrameSet as FrameSet
+from artistools.misc.commandoutput import get_data_file_suffix as get_data_file_suffix
 from artistools.misc.commandoutput import get_provenance_lines as get_provenance_lines
 from artistools.misc.commandoutput import make_output_folder as make_output_folder
 from artistools.misc.commandoutput import merge_pdf_files as merge_pdf_files
@@ -75,6 +76,7 @@ from artistools.misc.commandoutput import print_collected_data as print_collecte
 from artistools.misc.commandoutput import print_or_write_table as print_or_write_table
 from artistools.misc.commandoutput import print_product as print_product
 from artistools.misc.commandoutput import print_saved as print_saved
+from artistools.misc.commandoutput import raise_if_frame_paths_repeat as raise_if_frame_paths_repeat
 from artistools.misc.commandoutput import resolve_frameset_paths as resolve_frameset_paths
 from artistools.misc.commandoutput import resolve_outputfile as resolve_outputfile
 from artistools.misc.commandoutput import resolve_table_outputfile as resolve_table_outputfile
@@ -122,6 +124,7 @@ from artistools.misc.fileio import drop_trailing_null_column as drop_trailing_nu
 from artistools.misc.fileio import find_sn3d_input_file as find_sn3d_input_file
 from artistools.misc.fileio import firstexisting as firstexisting
 from artistools.misc.fileio import firstexisting_or_none as firstexisting_or_none
+from artistools.misc.fileio import get_comment_column_names as get_comment_column_names
 from artistools.misc.fileio import get_decompress_errors as get_decompress_errors
 from artistools.misc.fileio import get_decompress_open as get_decompress_open
 from artistools.misc.fileio import get_file_copies as get_file_copies
@@ -234,6 +237,7 @@ from artistools.misc.parquetcache import parquet_is_readable as parquet_is_reada
 from artistools.misc.parquetcache import rankbatch_parquet_staleness as rankbatch_parquet_staleness
 from artistools.misc.parquetcache import read_parquet_cache_metadata as read_parquet_cache_metadata
 from artistools.misc.parquetcache import temporary_parts_folder as temporary_parts_folder
+from artistools.misc.parquetcache import write_is_in_progress as write_is_in_progress
 from artistools.misc.parquetcache import write_parquet_atomic as write_parquet_atomic
 from artistools.misc.remote import check_local_path as check_local_path
 from artistools.misc.remote import is_plain_value as is_plain_value

@@ -77,7 +77,7 @@ def run_captured[T](function: Callable[[], T]) -> tuple[T | None, str | None, li
             errortext = f"the command stopped with the exit status {exc.code}"
         # the page names the error of a part, and the next part runs. A truncated compressed file gives a panic of
         # polars, which is no subclass of Exception
-        except (Exception, pl.exceptions.PanicException) as exc:  # ruff:ignore[blind-except]
+        except (Exception, pl.exceptions.PanicException) as exc:  # ruff:ignore[catch-exception-or-base-exception]
             errortext = f"{type(exc).__name__}: {exc}"
     lines = captured.getvalue().splitlines()
     if errortext is not None and (errorlines := [line for line in lines if line.startswith(("error:", "help:"))]):

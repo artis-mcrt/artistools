@@ -178,9 +178,18 @@ def read_reference_estimators(modelpath: str | Path) -> dict[tuple[int, int], t.
 
                     tsmgi = (cur_timestep, cur_modelgridindex)
 
-                    assert len(row) == nstages + 1
+                    # the TARDIS files of toy06 give only the velocity of a shell with no ion fractions of the element.
+                    # An empty text is not a number, thus each ion of the shell gets NaN
+                    strionfracs = row[1:] if len(row) > 1 else [""] * nstages
+                    if len(strionfracs) != nstages:
+                        msg = (
+                            f"{ionfracfilepath}: a row of shell {cur_modelgridindex} has {len(row)} columns, but"
+                            f" NSTAGES gives {nstages} ion stages and the velocity"
+                        )
+                        raise ValueError(msg)
                     assert len(iontuples) == nstages
-                    for (atomic_number, ion_stage), strionfrac in zip(iontuples, row[1:], strict=False):
+                    rowholdsfraction = False
+                    for (atomic_number, ion_stage), strionfrac in zip(iontuples, strionfracs, strict=True):
                         elsym = get_elsymbol(atomic_number)
                         ionstr = get_ionstring(atomic_number, ion_stage, sep="_", style="spectral")
                         try:
@@ -188,6 +197,7 @@ def read_reference_estimators(modelpath: str | Path) -> dict[tuple[int, int], t.
                         except ValueError:
                             estimators[tsmgi][f"nnion_{ionstr}"] = math.nan
                         else:
+                            rowholdsfraction |= math.isfinite(ionfrac)
                             # the format gives n_ion / n_element and no element density. nntot takes its place, thus
                             # only a ratio of two populations of one element is a physical value
                             ionpop = ionfrac * estimators[tsmgi]["nntot"]
@@ -195,6 +205,11 @@ def read_reference_estimators(modelpath: str | Path) -> dict[tuple[int, int], t.
                                 estimators[tsmgi][f"nnion_{ionstr}"] = ionpop
                                 estimators[tsmgi].setdefault(f"nnelement_{elsym}", 0.0)
                                 estimators[tsmgi][f"nnelement_{elsym}"] += ionpop
+
+                    if not rowholdsfraction:
+                        # a plot of an ion can need the column of its element, e.g. for a ratio of the two
+                        for atomic_number, _ in iontuples:
+                            estimators[tsmgi][f"nnelement_{get_elsymbol(atomic_number)}"] = math.nan
 
                     assert np.isclose(float(row[0]), estimators[tsmgi]["vel_mid"], rtol=0.01)
                     assert estimators[tsmgi]["vel_mid"]

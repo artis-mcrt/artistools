@@ -2,6 +2,7 @@
 
 import argparse
 import math
+import os
 import typing as t
 from collections.abc import Mapping
 from collections.abc import Sequence
@@ -115,28 +116,32 @@ def make_ntstats_plot(ntstatfile: str | Path, args: argparse.Namespace) -> None:
     # the header line was written as a "#" comment
     dfstats = read_wsv(ntstatfile, comment_prefix="#", header_from_comment=True).fill_null(0)
 
-    # the table is the product of -plotstats, thus --quiet keeps it
-    with pl.Config(tbl_cols=-1, tbl_rows=50):
+    # the table is the product of -plotstats, thus --quiet keeps it. output_data prints the same table for --print-data
+    if not args.print_data:
         print_product(args, dfstats)
 
-    sweepcolumn = get_sweep_column(dfstats)
+    # a sweep that stops after its first step changes no column of the file
+    sweepcolumn = args.vary.split(",")[0] if args.vary and dfstats.height == 1 else get_sweep_column(dfstats)
     xarr = np.log10(dfstats[sweepcolumn])
-    ax.plot(xarr, dfstats["frac_ionization"], label="Ionisation")
+    # a line through one point is not visible
+    marker = "o" if dfstats.height == 1 else None
+    ax.plot(xarr, dfstats["frac_ionization"], label="Ionisation", marker=marker)
     max_frac_excitation = dfstats["frac_excitation"].max()
     assert isinstance(max_frac_excitation, int | float)
     if max_frac_excitation > 0.0:
-        ax.plot(xarr, dfstats["frac_excitation"], label="Excitation")
-    ax.plot(xarr, dfstats["frac_heating"], label="Heating")
+        ax.plot(xarr, dfstats["frac_excitation"], label="Excitation", marker=marker)
+    ax.plot(xarr, dfstats["frac_heating"], label="Heating", marker=marker)
     ioncols = [col for col in dfstats.columns if col.startswith("frac_ionization_")]
     for ioncol in ioncols:
         ion = ioncol.replace("frac_ionization_", "")
-        ax.plot(xarr, dfstats[ioncol], label=f"{ion} ionisation")
+        ax.plot(xarr, dfstats[ioncol], label=f"{ion} ionisation", marker=marker)
 
     xlabels = {"x_e": r"log x$_e$", "emax": r"log E$_{max}$ [eV]", "emin": r"log E$_{min}$ [eV]", "npts": "log npts"}
     ax.set_ylabel(r"Energy fraction")
     ax.set_xlabel(xlabels[sweepcolumn])
     set_legend(ax, args)
-    ax.autoscale(enable=True, axis="both", tight=True)
+    # tight limits put the lowest point of one step on the edge of the frame
+    ax.autoscale(enable=True, axis="both", tight=dfstats.height > 1)
     outputfilename = Path(ntstatfile).with_suffix(".pdf")
     save_figure(fig, outputfilename, format="pdf", args=args)
     # the usual name of the data file is the name of the statistics file that this plot reads
@@ -596,6 +601,12 @@ def add_ions_to_solver(
             sf.set_temperature(conditions.T_e)
             sf.set_atomic_data(adata_polars=adata)
 
+    # the top ion and a bare nucleus have no ionisation, but the solver must count them in the density of the nuclei.
+    # That density gives the x_e and the effective ionisation potentials that the solver prints
+    for Z in dict.fromkeys(Z for Z, _ in ions):
+        ion_densities = {ion_stage: conditions.ionpopdict[Z, ion_stage] for Z_ion, ion_stage in ions if Z_ion == Z}
+        sf.add_element(Z, ion_densities=ion_densities, builtin_channels=False)
+
     ionisedions: set[tuple[int, int]] = set()
     for Z, ion_stage in ions:
         nnion = conditions.ionpopdict[Z, ion_stage]
@@ -604,11 +615,11 @@ def add_ions_to_solver(
             continue
         if ion_stage > Z:
             # a bare nucleus has no bound electron to ionise or to excite, and ARTIS skips it (nonthermal.cc)
-            print(f"   Z={Z} ion_stage {ion_stage} is a bare nucleus with no bound electron, thus the solver skips it")
+            print(f"   Z={Z} ion_stage {ion_stage} is a bare nucleus, thus it has no ionisation and no excitation")
             continue
 
         if artiscell is None or artiscell.topionstages.get(Z) != ion_stage:
-            sf.add_ionisation(Z, ion_stage, nnion)
+            sf.add_ionisation(Z, ion_stage, None)
             ionisedions.add((Z, ion_stage))
 
         if adata is not None:
@@ -619,7 +630,7 @@ def add_ions_to_solver(
                 else None
             )
             if levelpops is None:
-                sf.add_ion_excitation(Z, ion_stage, nnion)
+                sf.add_ion_excitation(Z, ion_stage)
             else:
                 assert artiscell is not None
                 add_ion_excitation_with_level_pops(
@@ -739,7 +750,8 @@ def get_run_energy_grid(modelpath: Path, timestep: int, modelgridindex: int) -> 
         return None
     if dfspec.is_empty():
         return None
-    energies_ev = dfspec["energy_ev"].to_numpy()
+    # ARTIS versions before 2017-12-06 write the spectrum of each iteration, thus an energy can have many rows
+    energies_ev = dfspec["energy_ev"].unique().to_numpy()
     return float(energies_ev.min()), float(energies_ev.max()), len(energies_ev)
 
 
@@ -763,6 +775,48 @@ def resolve_energy_grid(args: argparse.Namespace, modelpath: Path) -> None:
         f"  The energy grid has {args.npts} points from {args.emin} to {args.emax} eV. A value that the command does"
         f" not give comes from {gridsource}"
     )
+
+
+def get_memory_shortage(npts: int) -> str | None:
+    """Return the reason why the matrix of the solver does not fit in the memory, or None if it fits.
+
+    The solver holds a matrix of npts x npts values of 8 bytes, and the limit is one half of the memory of the computer.
+    Windows has no os.sysconf, thus the function gives no limit there.
+    """
+    if not hasattr(os, "sysconf"):
+        return None
+    matrixbytes = npts**2 * 8
+    memorybytes = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+    if matrixbytes <= memorybytes / 2:
+        return None
+    return (
+        f"The matrix of {npts} energy points needs {matrixbytes / 1e9:.1f} GB, which is more than one half of the"
+        f" {memorybytes / 1e9:.1f} GB of memory"
+    )
+
+
+def plot_solution(sf: "pynt.SpencerFanoSolver", args: argparse.Namespace, outputfile: str) -> None:
+    """Plot the electron spectrum and the energy of each deposition channel, and give the data of the two frames."""
+    fig, axesgrid = make_frame_figure(args, rows=2, fullwidth=False)
+    sf.plot_spec_channels(axes=axesgrid[:, 0])
+    axesgrid[0, 0].set_xlabel("")
+    # set_legend draws the legend, thus the legend of the solver must go, also with --nolegend
+    if (solverlegend := axesgrid[1, 0].get_legend()) is not None:
+        solverlegend.remove()
+    handles, labels = axesgrid[1, 0].get_legend_handles_labels()
+    # a legend above the lower frame covers a part of the upper frame
+    set_legend(axesgrid[0 if args.legend_above else 1, 0], args, handles=handles, labels=labels)
+
+    # the figure shows each column times the energy: log10 for the spectrum, and a peak of one for the channels
+    dfsolution = pl.DataFrame({
+        "energy_ev": sf.engrid_mid,
+        "y_per_cm2_per_s_per_ev": sf.yvec,
+        "d_frac_ionization_per_ev": sf.get_d_etaion_by_d_en_vec(),
+        "d_frac_excitation_per_ev": sf.get_d_etaexcitation_by_d_en_vec(),
+        "d_frac_heating_per_ev": sf.get_d_etaheating_by_d_en_vec(),
+    })
+    output_data(args, {"": dfsolution}, outputfile)
+    save_figure(fig, outputfile, args=args)
 
 
 def solve_step(
@@ -805,16 +859,21 @@ def solve_step(
         x_e = conditions.nne / conditions.nntot
 
         if args.makeplot:
-            sf.plot_spec_channels(outputfilename=get_plot_filename(args, step))
+            plot_solution(sf, args, get_plot_filename(args, step))
 
-        # the energy fractions are the product of the command, thus --quiet keeps them. The solver prints its
-        # analysis as progress messages
-        print_product(
-            args,
+        energyfractions = (
             f"emin {emin} emax {emax} npts {npts} x_e {x_e:.4g}:"
             f" frac_heating {sf.get_frac_heating():.4f} frac_ionization {sf.get_frac_ionisation_tot():.4f}"
-            f" frac_excitation {sf.get_frac_excitation_tot():.4f} frac_sum {sf.get_frac_sum():.4f}",
+            f" frac_excitation {sf.get_frac_excitation_tot():.4f} frac_sum {sf.get_frac_sum():.4f}"
         )
+        printstable = args.ostat or (args.print_data and args.makeplot)
+        if printstable and (args.print_data or args.output_format in {"json", "csv"}):
+            # a parser reads the table on the standard output, thus the table must stand there alone
+            print(energyfractions)
+        else:
+            # the energy fractions are the product of the command, thus --quiet keeps them. The solver prints its
+            # analysis as progress messages
+            print_product(args, energyfractions)
 
         if not args.ostat:
             return None
@@ -836,6 +895,37 @@ def solve_step(
             )
             for atomic_number, ion_stage in ions
         }
+
+
+def solve_steps(
+    args: argparse.Namespace, modelpath: Path, artisconditions: PlasmaConditions | None
+) -> list[dict[str, float]]:
+    """Solve each step of a --vary sweep, or the one step without --vary, and return the rows for --ostat.
+
+    The sweep ends with a warning at the first step that the solver cannot solve.
+    """
+    stepcount = 9 if args.vary else 1
+    ostatrows: list[dict[str, float]] = []
+    for step in range(stepcount):
+        conditions = artisconditions if artisconditions is not None else get_element_conditions(args, step, stepcount)
+        # each step doubles emin or npts, thus a step that the solver cannot solve is the end of the sweep
+        variesnpts = "npts" in str(args.vary).split(",")
+        stopreason = get_memory_shortage(get_sweep_parameters(args, step)[2]) if variesnpts and step > 0 else None
+        ostatrow = None
+        if stopreason is None:
+            try:
+                ostatrow = solve_step(args, modelpath, conditions, step)
+            except ValueError as exc:
+                if step == 0 or args.vary != "emin":
+                    raise
+                stopreason = str(exc)
+        if stopreason is not None:
+            print_warning(f"The sweep of {args.vary} stops after {step} of {stepcount} steps. {stopreason}")
+            break
+        if ostatrow is not None:
+            ostatrows.append(ostatrow)
+
+    return ostatrows
 
 
 def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None = None, **kwargs: t.Any) -> None:
@@ -864,12 +954,7 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
     artisconditions = get_artis_conditions(args, modelpath) if args.composition == "artis" else None
     resolve_energy_grid(args, modelpath)
 
-    stepcount = 9 if args.vary else 1
-    ostatrows: list[dict[str, float]] = []
-    for step in range(stepcount):
-        conditions = artisconditions if artisconditions is not None else get_element_conditions(args, step, stepcount)
-        if (ostatrow := solve_step(args, modelpath, conditions, step)) is not None:
-            ostatrows.append(ostatrow)
+    ostatrows = solve_steps(args, modelpath, artisconditions)
 
     if args.ostat:
         write_ntstats_file(args.ostat, ostatrows)

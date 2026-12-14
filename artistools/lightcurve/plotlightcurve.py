@@ -38,6 +38,7 @@ from artistools.lightcurve.core import get_valid_range_days
 from artistools.lightcurve.core import is_in_valid_range
 from artistools.lightcurve.core import lum_lsun_to_mag
 from artistools.lightcurve.core import path_is_reference_lightcurve
+from artistools.lightcurve.core import print_band_integration_method
 from artistools.lightcurve.core import read_artis_lightcurve
 from artistools.lightcurve.core import read_bol_reflightcurve_data
 from artistools.lightcurve.core import read_hesma_lightcurve
@@ -85,6 +86,7 @@ from artistools.misc import get_model_name
 from artistools.misc import get_series_label
 from artistools.misc import get_series_plotkwargs
 from artistools.misc import get_standard_flag
+from artistools.misc import get_vpkt_config
 from artistools.misc import is_in_range
 from artistools.misc import makelist
 from artistools.misc import normalize_path_list
@@ -92,6 +94,7 @@ from artistools.misc import on_model_host
 from artistools.misc import output_data
 from artistools.misc import parse_cli_args
 from artistools.misc import path_is_dir
+from artistools.misc import path_is_file
 from artistools.misc import positive_int_arg
 from artistools.misc import print_detail
 from artistools.misc import print_heading
@@ -829,6 +832,14 @@ def plot_artis_lightcurve(
     # packet-derived data must hold the same bin keys that the plot loop reads.
     dirbins, angle_definition = parse_directionbin_args(modelpath, args)
 
+    if args.plotvspecpol is not None and path_is_file(modelpath / "vpkt.txt"):
+        lambdaranges = get_vpkt_config(modelpath)["custom_lambda_ranges"]
+        rangestext = (
+            " and ".join(f"{lambdamin:g} to {lambdamax:g} Å" for lambdamin, lambdamax in lambdaranges)
+            or "the wavelength range of the ARTIS build, because vpkt.txt gives no range"
+        )
+        print_detail(f"The virtual packets give no bolometric luminosity. They hold only {rangestext}")
+
     lcdataframes = read_artis_lightcurve(
         modelpath,
         dirbins,
@@ -1072,7 +1083,11 @@ def make_plot_figure(
 
 
 def draw_plot(
-    args: argparse.Namespace, axis: mplax.Axes, thermaxis: mplax.Axes | None, residualaxis: mplax.Axes | None
+    args: argparse.Namespace,
+    axis: mplax.Axes,
+    thermaxis: mplax.Axes | None,
+    residualaxis: mplax.Axes | None,
+    residualstarts: list[int] | None = None,
 ) -> dict[str, pl.DataFrame]:
     """Draw the light curves and the energy rates that args selects, and return the tables of the plotted data.
 
@@ -1084,6 +1099,8 @@ def draw_plot(
     or --filtermovingavg. The table of the energy rates holds the curves of deposition.out and of the thermalisation
     panel. The statistics of the residuals are empty without a residual panel. The table _summary gives the fields of
     the summary line of each drawn light curve, see get_peak_summary.
+
+    residualstarts takes the index of the first residual series of each path, then the count for all the paths.
     """
     modelpaths = args.modelpath
     showuvoir, showgamma = args.rpkt, args.gamma
@@ -1111,6 +1128,8 @@ def draw_plot(
     dfenergyrates: list[pl.DataFrame] = []
     summaryrows: list[dict[str, t.Any]] = []
     for lcindex, modelpath in enumerate(modelpaths):
+        if residualstarts is not None:
+            residualstarts.append(len(residualseries or []))
         if path_is_reference_lightcurve(modelpath):
             bolreflightcurve = Path(modelpath)
 
@@ -1219,6 +1238,9 @@ def draw_plot(
 
         print()
 
+    if residualstarts is not None:
+        residualstarts.append(len(residualseries or []))
+
     if args.reflightcurves:
         for refindex, bolreflightcurve in enumerate(args.reflightcurves):
             plot_bol_reflightcurve(
@@ -1242,7 +1264,7 @@ def draw_plot(
             "The warnings above give the reason for each path",
         )
 
-    set_legend(axis, args, loc="best", handlelength=2, frameon=False, numpoints=1)
+    set_legend(axis, args, loc=args.legendposition, handlelength=2, frameon=False, numpoints=1)
     if thermaxis is not None:
         # -ymin and -ymax give the range of the light curves, thus they do not fix the room of the panel legend
         thermargs = argparse.Namespace(**{**vars(args), "ymin": None, "ymax": None})
@@ -1258,7 +1280,12 @@ def draw_plot(
     if lumunit == "mag":
         # the gamma-ray light curve and the deposition rates are converted onto this same magnitude axis, so
         # the label must name what is drawn rather than always claiming a bolometric luminosity
-        ylabel = r"Absolute $\gamma$-ray Magnitude" if showgamma and not showuvoir else "Absolute Bolometric Magnitude"
+        if args.plotvspecpol is not None:
+            ylabel = "Absolute Virtual Packet Magnitude"
+        else:
+            ylabel = (
+                r"Absolute $\gamma$-ray Magnitude" if showgamma and not showuvoir else "Absolute Bolometric Magnitude"
+            )
         if plotteddeposition:
             ylabel += r" ($L$ or $\dot{E}$)"
         axis.set_ylabel(ylabel)
@@ -1268,6 +1295,9 @@ def draw_plot(
             str_units = str_units.replace("{}", "")
         if plotteddeposition:
             yvarname = r"$L$ or $\dot{{E}}$"
+        elif args.plotvspecpol is not None:
+            # the virtual packets hold only the wavelength ranges of vpkt.txt, thus their sum is not L_UVOIR
+            yvarname = r"$\mathrm{{L}}_{{\mathrm{{vpkt}}}}$"
         elif showgamma and not showuvoir:
             yvarname = r"$\mathrm{{L}}_\gamma$"
         elif showuvoir and not showgamma:
@@ -1317,6 +1347,12 @@ def create_axes(args: argparse.Namespace) -> tuple[mplfig.Figure, npt.NDArray[np
     panelcount = len(args.filter) if args.filter else len(args.colour_evolution or [])
     args.subplots = panelcount > 1
     if args.subplots:
+        if not args.nolegend and not -panelcount <= args.legendsubplotnumber < panelcount:
+            exit_with_error(
+                f"--legendsubplotnumber {args.legendsubplotnumber} names no subplot of the figure",
+                f"Give a number from {-panelcount} to {panelcount - 1}. The first subplot has the number 0, and the"
+                " last subplot has the number -1",
+            )
         # the grid holds one panel for each band or for each pair of bands. A fixed grid of six panels
         # gave an IndexError for a seventh band, and left an empty panel for fewer than six
         cols = min(3, panelcount)
@@ -1347,7 +1383,7 @@ def get_linelabel(
 
 
 def set_lightcurveplot_legend(ax: AxesTree, args: argparse.Namespace) -> None:
-    """Add the legend, and place it on args.legendsubplotnumber when the figure has subplots."""
+    """Add the legend, and place it on subplot args.legendsubplotnumber, counted from 0, if the figure has subplots."""
     if args.nolegend:
         # set_legend would draw nothing, and the subplot index below must not run for it
         return
@@ -1415,6 +1451,7 @@ def make_band_lightcurves_plot(modelpaths: Sequence[str | Path], args: argparse.
     # every model is asked for the same bands, so one list serves the loader, the reference curves, the
     # y axis label and the output file name. main() dispatches here only when -filter has a value
     bandnames: list[str] = list(args.filter)
+    print_band_integration_method(bandnames)
     filterfunc = get_filterfunc(args)
     dfbands: list[pl.DataFrame] = []
     # the reference files give markers with no line, thus their points need a different test of the axes
@@ -1637,6 +1674,7 @@ def colour_evolution_plot(modelpaths: Sequence[str | Path], args: argparse.Names
 
     # the filter pairs share bands, so integrate the bands of every pair once per direction bin
     bandnames = sorted({name for filters in args.colour_evolution for name in filters.split("-")})
+    print_band_integration_method(bandnames)
     filterfunc = get_filterfunc(args)
     dfcolours: list[pl.DataFrame] = []
     dfrefcolours: list[pl.DataFrame] = []
@@ -2029,7 +2067,9 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         action="store",
         type=Path,
         default=False,
-        help="Plot hesma model on top of lightcurve plot. Enter model name saved in data/hesma directory",
+        help=(
+            "Draw the bands of a HESMA model on the plot of --filter. Give a path, or the name of a file in data/hesma"
+        ),
     )
 
     addarg_viewingangle(parser, allow_select_all=True)
@@ -2070,7 +2110,7 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         type=color_arg,
         default=[],
         nargs="*",
-        help="Set a list of colors for the reference light curves",
+        help="Set a list of colours for the reference light curves",
     )
 
     arggroup(parser, "Bands and reference data").add_argument(
@@ -2123,6 +2163,17 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     )
 
     arggroup(parser, "Viewing-angle analysis").add_argument(
+        "--fit-white-noise",
+        action="store_true",
+        help=(
+            "Fit the variance of a white noise together with the Matern-3/2 kernel of the Gaussian process (george)."
+            " This fit gives the peak magnitude, the rise time, and delta m15. Without this option, the error of each"
+            " point is 1 %% of its magnitude. For a noise of 0.5 mag or more, the fitted noise gives a much better"
+            " peak magnitude and rise time. For a noise of 0.02 to 0.1 mag, it gives a worse rise time"
+        ),
+    )
+
+    arggroup(parser, "Viewing-angle analysis").add_argument(
         "--make_viewing_angle_peakmag_risetime_scatter_plot",
         action="store_true",
         help=(
@@ -2158,11 +2209,11 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     )
 
     arggroup(parser, "Viewing direction").add_argument(
-        "--colorbarcostheta", action="store_true", help="Colour viewing angles by cos theta and show color bar"
+        "--colorbarcostheta", action="store_true", help="Colour viewing angles by cos theta and show the colour bar"
     )
 
     arggroup(parser, "Viewing direction").add_argument(
-        "--colorbarphi", action="store_true", help="Colour viewing angles by phi and show color bar"
+        "--colorbarphi", action="store_true", help="Colour viewing angles by phi and show the colour bar"
     )
 
     arggroup(parser, "Viewing-angle analysis").add_argument(
@@ -2186,11 +2237,34 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     )
 
     arggroup(parser, "Appearance").add_argument(
-        "-legendsubplotnumber", type=int, default=1, help="Subplot number to place legend in"
+        "-legendsubplotnumber",
+        type=int,
+        default=1,
+        help=(
+            "The number of the subplot that holds the legend. The first subplot has the number 0, and the last"
+            " subplot has the number -1"
+        ),
     )
 
     arggroup(parser, "Appearance").add_argument(
-        "-legendposition", type=str, default="best", help="Position of legend in plot"
+        "-legendposition",
+        default="best",
+        # the locations of an axes legend in matplotlib. A literal list does not import matplotlib.legend, thus the
+        # command starts quickly
+        choices=(
+            "best",
+            "upper right",
+            "upper left",
+            "lower left",
+            "lower right",
+            "right",
+            "center left",
+            "center right",
+            "lower center",
+            "upper center",
+            "center",
+        ),
+        help="The position of the legend in the plot",
     )
 
     # the old spelling of -legendcols, which addarg_legend adds
@@ -2314,11 +2388,12 @@ def get_other_plot_flag(args: argparse.Namespace) -> str | None:
     Such a plot reads the spectra or the light curve files of ARTIS, and no packets files.
     """
     otherplotflags = (
-        ("--filter", args.filter),
-        ("--colour-evolution", args.colour_evolution),
+        # main selects the plot in this sequence, e.g. --filter with --colouratpeak gives the plot of --colouratpeak
+        *((get_standard_flag(f"--{dest}"), getattr(args, dest)) for dest in PEAKMAGDESTS),
         ("--colouratpeak", args.colouratpeak),
         ("--brightnessattime", args.brightnessattime),
-        *((get_standard_flag(f"--{dest}"), getattr(args, dest)) for dest in PEAKMAGDESTS),
+        ("--filter", args.filter),
+        ("--colour-evolution", args.colour_evolution),
     )
     return next((flag for flag, isgiven in otherplotflags if isgiven), None)
 
@@ -2332,44 +2407,48 @@ def get_refused_options(args: argparse.Namespace) -> list[RefusedOption]:
     refused: list[RefusedOption] = []
     isobserver = args.plotvspecpol is not None
     otherplotflag = get_other_plot_flag(args)
+    # resolve_plot_args sets args.gamma for the old spelling, and the message names the option that the user gave
+    gammaoption = "--escape-type TYPE_GAMMA" if args.escape_type == "TYPE_GAMMA" else "--gamma"
     # the comoving frame energy of the packets gives a luminosity, which has no magnitude. The virtual packets hold
-    # the energy of their observer in the rest frame only
-    if args.plotcmf and args.magnitude:
-        refused.append(
-            RefusedOption(
-                "--plotcmf",
-                "--plotcmf gives a comoving frame luminosity, which has no magnitude",
-                "Remove --plotcmf or --magnitude",
+    # the energy of their observer in the rest frame only. A different plot always refuses --plotcmf. The block of
+    # otherplotflag below gives that reason
+    if args.plotcmf and otherplotflag is None:
+        if args.magnitude:
+            refused.append(
+                RefusedOption(
+                    "--plotcmf",
+                    "--plotcmf gives a comoving frame luminosity, which has no magnitude",
+                    "Remove --plotcmf or --magnitude",
+                )
             )
-        )
-    elif args.plotcmf and isobserver:
-        refused.append(
-            RefusedOption(
-                "--plotcmf",
-                "the virtual packets hold no comoving frame energy, thus --plotcmf draws no curve of an observer",
-                None,
+        elif isobserver:
+            refused.append(
+                RefusedOption(
+                    "--plotcmf",
+                    "the virtual packets hold no comoving frame energy, thus --plotcmf draws no curve of an observer",
+                    None,
+                )
             )
-        )
-    elif args.plotcmf and args.use_pellet_decay_time:
-        refused.append(
-            RefusedOption(
-                "--plotcmf",
-                "--plotcmf bins the comoving frame light curve by the arrival time, and --use-pellet-decay-time bins by"
-                " the decay time. Thus the two curves have different time axes",
-                None,
+        elif args.use_pellet_decay_time:
+            refused.append(
+                RefusedOption(
+                    "--plotcmf",
+                    "--plotcmf bins the comoving frame light curve by the arrival time, and --use-pellet-decay-time"
+                    " bins by the decay time. Thus the two curves have different time axes",
+                    None,
+                )
             )
-        )
     pelletremedy = "Remove --plotvspecpol, or remove --topnucs and --use-pellet-decay-time"
     for flag, isgiven in (("--topnucs", args.topnucs), ("--use-pellet-decay-time", args.use_pellet_decay_time)):
         if isgiven and isobserver:
             reason = f"the virtual packets hold no pellet, thus {flag} gives no light curve of an observer"
             refused.append(RefusedOption(flag, reason, pelletremedy))
-    if args.gamma and isobserver:
+    if args.gamma and isobserver and otherplotflag is None:
         refused.append(
             RefusedOption(
                 "--gamma",
                 "ARTIS makes the virtual packets from the r-packets, thus an observer has no gamma-ray light curve",
-                "Remove --plotvspecpol or --gamma",
+                f"Remove --plotvspecpol or {gammaoption}",
             )
         )
     if otherplotflag is not None:
@@ -2382,12 +2461,40 @@ def get_refused_options(args: argparse.Namespace) -> list[RefusedOption]:
             )
             if isgiven
         )
+        refused.extend(
+            RefusedOption(flag, f"{otherplotflag} does not read {option}", f"Remove {option}")
+            for flag, option, isgiven in (
+                # these plots read the light curves and the spectra of the R-packets in the rest frame
+                ("--gamma", gammaoption, args.gamma),
+                ("--plotcmf", "--plotcmf", args.plotcmf),
+                ("--title", "--title", args.title),
+            )
+            if isgiven
+        )
     elif args.use_pellet_decay_time and not isobserver and not (args.frompackets or args.topnucs):
         refused.append(
             RefusedOption(
                 "--use-pellet-decay-time",
                 "only the packets give the decay time of a pellet, and the command reads no packets files",
                 "Give --frompackets, or remove --use-pellet-decay-time",
+            )
+        )
+    if args.plot_hesma_model and otherplotflag != "--filter":
+        refused.append(
+            RefusedOption(
+                "--plot-hesma-model",
+                "the HESMA model of --plot-hesma-model gives the magnitudes of bands, and only the plot of the band"
+                " light curves shows them",
+                # --filter with a different plot flag draws the different plot. get_other_plot_flag gives this rule
+                f"Remove {otherplotflag} or --plot-hesma-model"
+                if args.filter
+                else "Give --filter with the bands of the HESMA model, or remove --plot-hesma-model",
+            )
+        )
+    if otherplotflag not in {None, "--filter", "--colour-evolution"} and args.legendposition != "best":
+        refused.append(
+            RefusedOption(
+                "--legendposition", f"{otherplotflag} does not read --legendposition", "Remove --legendposition"
             )
         )
     refused.extend(get_refused_average_options(args))

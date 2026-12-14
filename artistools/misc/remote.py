@@ -123,7 +123,7 @@ MAX_MESSAGE_BYTES = 16 * 1024**3
 
 # increase the server protocol when a reader with the decorator on_model_host changes its arguments or its result.
 # Also increase it for a new format of a message. Then a clone with the protocol of the release needs no build on a host
-SERVER_PROTOCOL = 37
+SERVER_PROTOCOL = 46
 
 # the server writes this line before its first message. A startup file of the remote shell can write text to the
 # standard output first, thus the client ignores each line before this one
@@ -810,7 +810,7 @@ def start_server(host: str) -> "tuple[subprocess.Popen[bytes], threading.Lock]":
         print_detail("The first start of a commit builds the Rust extension of artistools on the host, thus it is slow")
     try:
         process, serverversion, serverpolarsversion = launch_server(argv)
-    except Exception as exc:  # ruff:ignore[blind-except]
+    except Exception as exc:  # ruff:ignore[catch-exception-or-base-exception]
         # a release with a known server protocol that differs cannot be the server
         if runscommit and gitsource.releaseprotocol is None:
             fallbackcommand = get_release_command()
@@ -833,7 +833,7 @@ def start_server(host: str) -> "tuple[subprocess.Popen[bytes], threading.Lock]":
         print_detail(f"artistools starts the server on {host} with: {shlex.join(argv)}")
         try:
             process, serverversion, serverpolarsversion = launch_server(argv)
-        except Exception as fallbackexc:  # ruff:ignore[blind-except]
+        except Exception as fallbackexc:  # ruff:ignore[catch-exception-or-base-exception]
             exit_with_start_error(fallbackcommand, fallbackexc)
 
     atexit.register(close_server_pipes, process)

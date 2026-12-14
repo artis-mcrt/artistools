@@ -102,19 +102,22 @@ def plothesmaresspec(ax: mplax.Axes, specfiles: Sequence[Path | str], timedays: 
 
 
 def make_hesma_vspecfiles(modelpath: Path, outpath: Path) -> None:
-    """Write the first five virtual packet spectra of a model in HESMA format.
+    """Write each virtual packet spectrum of a model in HESMA format.
 
     vpkt.txt names one observer direction for each group of nspectraperobs spectra. The spectra of one
-    observer differ in the opacity that ARTIS excluded, thus the label names both indexes.
+    observer differ in the opacity that ARTIS excluded, thus the label names the direction and the opacity choice.
     """
     modelname = get_model_name(modelpath)
     vpkt_config = get_vpkt_config(modelpath)
     nspectraperobs = vpkt_config["nspectraperobs"]
-    vspecindexes = list(range(min(5, vpkt_config["nobsdirections"] * nspectraperobs)))
+    vspecindexes = list(range(vpkt_config["nobsdirections"] * nspectraperobs))
     angle_names = []
     for vspecindex in vspecindexes:
         obsdirindex, opacchoiceindex = divmod(vspecindex, nspectraperobs)
-        angle_name = rf"cos(theta) = {vpkt_config['cos_theta'][obsdirindex]}"
+        # two observers can have the same cos(theta)
+        angle_name = (
+            f"cos(theta) = {vpkt_config['cos_theta'][obsdirindex]}, phi = {vpkt_config['phi'][obsdirindex]} deg"
+        )
         if nspectraperobs > 1:
             angle_name += f", opacity choice {opacchoiceindex}"
         angle_names.append(angle_name)
@@ -222,7 +225,7 @@ def make_hesma_peakmag_dm15_dm40(
         outdata["dm40"] = dfviewingangle["deltam40_polyfit"]
 
     outdataframe = pl.DataFrame(outdata).with_columns(cs.float().round(4))
-    outdataframe.write_csv(outpath / get_width_luminosity_filename(modelname), separator=" ")
+    outdataframe.write_csv(outpath / get_width_luminosity_filename(modelname), separator=" ", null_value="nan")
 
 
 def plot_hesma_peakmag_dm15_dm40(pathtofiles: Path | str, args: argparse.Namespace, outputfile: Path | str) -> None:
@@ -238,7 +241,7 @@ def plot_hesma_peakmag_dm15_dm40(pathtofiles: Path | str, args: argparse.Namespa
     plottedtables = []
     for filepath in filepaths:
         print(f"Reading {filepath}")
-        dfwidthlum = read_wsv(filepath)
+        dfwidthlum = read_wsv(filepath).cast(pl.Float64)
         axis.scatter(dfwidthlum["dm15"], dfwidthlum["peakmag"], label=filepath.stem)
         plottedtables.append(dfwidthlum.select("dm15", "peakmag").with_columns(label=pl.lit(filepath.stem)))
 

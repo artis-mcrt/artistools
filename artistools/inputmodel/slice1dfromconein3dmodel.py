@@ -1,6 +1,7 @@
 """Extract a 1D ARTIS model from a cone around one axis of a 3D model."""
 
 import argparse
+import math
 import sys
 import typing as t
 from collections.abc import Callable
@@ -34,25 +35,54 @@ from artistools.misc import require_cartesian3d_model
 from artistools.misc import resolve_slice_axis
 
 
-def make_cone(args: argparse.Namespace, dfmodel: pl.LazyFrame, logprint: Callable[..., None]) -> pl.DataFrame:
-    """Return the cells of the 3D model lying within args.coneangle of the chosen axis."""
+def get_cell_centre_from_layer_index_expr(axis: str, cellwidth: float) -> pl.Expr:
+    """Return the position of the centre of each cell on axis, from the index of its layer of cells.
+
+    The index comes from the order of the values of pos_<axis>_min, as in get_profile_along_axis. The centre layer of
+    an odd grid then has the position 0 exactly. A rounded pos_<axis>_mid can have either sign there.
+    """
+    layerindex = pl.col(f"pos_{axis}_min").rank("dense").cast(pl.Int64) - 1
+    layercount = layerindex.max() + 1
+    return (2 * layerindex + 1 - layercount) * (cellwidth / 2.0)
+
+
+def make_cone(
+    args: argparse.Namespace, dfmodel: pl.LazyFrame, modelmeta: dict[str, t.Any], logprint: Callable[..., None]
+) -> pl.DataFrame:
+    """Return the cells of the 3D model whose centre lies within args.coneangle / 2 of the chosen half-axis.
+
+    The centre of a cell comes from the index of its layer on each axis and the cell width of modelmeta. Thus the
+    centre cell of an odd grid has the position 0, and it is in each cone.
+    """
     print("Making cone")
 
-    angle_of_cone = args.coneangle  # in deg
-    logprint(f"Using cone angle of {angle_of_cone} degrees")
+    logprint(f"Using cone angle of {args.coneangle} degrees")
+    halfangle_radians = math.radians(args.coneangle / 2)
 
-    theta = np.radians([angle_of_cone / 2])  # angle between line of sight and edge is half angle of cone
-
-    print(f"Using {'positive' if args.positive_axis else 'negative'} axis")
-    radial = (
-        1.0
-        / (np.tan(theta))
-        * (pl.col(f"pos_{args.other_axis2}_mid") ** 2 + pl.col(f"pos_{args.other_axis1}_mid") ** 2).sqrt()
+    # a model of equal cell widths can give only wid_init, as add_derived_cols_to_modeldata reads it
+    centre1, centre2, axiscentre = (
+        get_cell_centre_from_layer_index_expr(axis, modelmeta.get(f"wid_init_{axis}", modelmeta["wid_init"]))
+        for axis in (args.other_axis1, args.other_axis2, args.sliceaxis)
     )
-    axiscol = pl.col(f"pos_{args.sliceaxis}_mid")
-    cone = dfmodel.filter(axiscol >= radial if args.positive_axis else axiscol <= -radial)
+    # the angle from the half-axis is correct also for a cone of more than 180 degrees, where the tangent is negative.
+    # The tolerance keeps a cell on the surface of the cone, e.g. at 45 degrees
+    radius = (centre1**2 + centre2**2).sqrt()
+    signedaxiscentre = axiscentre if args.positive_axis else -axiscentre
+    # the centre cell has no direction, and arctan2 gives it the angle pi for a position of -0.0
+    angle_from_axis = (
+        pl
+        .when((radius == 0.0) & (signedaxiscentre == 0.0))
+        .then(pl.lit(0.0))
+        .otherwise(pl.arctan2(radius, signedaxiscentre))
+    )
+    cone = dfmodel.filter(angle_from_axis <= halfangle_radians + 1e-12).collect()
+    logprint(
+        f"The cone holds {cone.height} cells: each cell whose centre lies within {args.coneangle / 2:g} degrees of the"
+        f" {'+' if args.positive_axis else '-'}{args.sliceaxis} half-axis. The centre of a cell comes from the index"
+        " of its layer, thus the centre cell of an odd grid is in each cone"
+    )
 
-    return cone.collect()
+    return cone
 
 
 def get_profile_along_axis(dfmodel: pl.DataFrame, args: argparse.Namespace) -> pl.DataFrame:
@@ -79,8 +109,9 @@ def get_cone_shells(
 ) -> list[dict[str, float]]:
     """Return the density and the normalised composition of each spherical shell of the cone.
 
-    The shells end at the first empty shell, because the outer shells have no mass. Ye and q are mass-weighted means
-    over the cells of a shell, as in dimension_reduce_model, and tracercount is the sum.
+    The shells end at the first empty shell after a shell with mass, because the outer shells have no mass. An empty
+    shell before the first shell with mass, e.g. in a hollow core, gets rho = 0 and zero mass fractions. Ye and q are
+    mass-weighted means over the cells of a shell, as in dimension_reduce_model, and tracercount is the sum.
     """
     nshells = len(cone1d_bins) - 1
     massweightedcols = [col for col in ("Ye", "q") if col in cone.columns]
@@ -109,6 +140,7 @@ def get_cone_shells(
     )
 
     shellrows: list[dict[str, float]] = []
+    hasmass = False
     for i, shell in enumerate(dfshells.iter_rows(named=True)):
         total_mass_g = float(shell["total_mass_g"])
         total_volume = float(shell["total_volume"])
@@ -123,6 +155,18 @@ def get_cone_shells(
                 "different grid spacing (using --coneshellspacingexponent or --nshells) or increase --coneangle\n"
                 "to ensure at least one cell midpoint is contained within the cone limits of the shell\n"
             )
+            if not hasmass:
+                # sn3d reads a shell with rho = 0 as empty, and the shells after it keep their mass
+                logprint(
+                    f"Shell {i + 1} is empty and inside the first shell with mass. The 1D model keeps it with rho = 0"
+                    " and zero mass fractions."
+                )
+                shellrows.append(
+                    {"inputcellid": i + 1, "r_bin_max_boundary": cone1d_bins[i + 1], "rho": 0.0}
+                    | dict.fromkeys([*speciescols, *massweightedcols], 0.0)
+                    | ({"tracercount": shell["tracercount"]} if "tracercount" in shell else {})
+                )
+                continue
             # Cells exist but all have density=0. The warning goes to the standard error, because
             # --quiet hides the standard output alone, and this warning names shells that go away.
             logprint(
@@ -144,7 +188,7 @@ def get_cone_shells(
         composition = {species: shell[species] / total_mass_g for species in speciescols}
 
         # Sum all composition values to ensure compositions are normalised to 1 in 3D model
-        if i == 0:
+        if not hasmass:
             logprint(
                 "\nSumming all mass weighted compositions in the shells. If these values significantly\n"
                 "deviate from 1 there could be an issue with the input model. The compositions for each\n"
@@ -182,7 +226,11 @@ def get_cone_shells(
             | {col: shell[col] / total_mass_g for col in massweightedcols}
             | ({"tracercount": shell["tracercount"]} if "tracercount" in shell else {})
         )
+        hasmass = True
 
+    if not hasmass:
+        msg = "The cone holds no cell with density, thus the 1D model has no mass. Give a larger --coneangle"
+        raise ValueError(msg)
     return shellrows
 
 
@@ -198,8 +246,8 @@ def make_1d_profile(args: argparse.Namespace, logprint: Callable[..., None]) -> 
     args.t_model = modelmeta["t_model_init_days"]
     if args.makefromcone:
         logprint("From a cone")
-        # the cone selection reads the mid-point positions and the mass of each cell
-        cone = make_cone(args, add_derived_cols_to_modeldata(pldfmodel, modelmeta=modelmeta), logprint)
+        # the shells of the cone read the radius of the mid-point and the mass of each cell
+        cone = make_cone(args, add_derived_cols_to_modeldata(pldfmodel, modelmeta=modelmeta), modelmeta, logprint)
         N_shells = args.nshells
         # Max radius that still ensures a full shell as the cartesian grid means some
         # radius values will be greater than the max radius of the axis the cone is centred on

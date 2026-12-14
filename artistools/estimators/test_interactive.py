@@ -310,6 +310,22 @@ results["yaxisfocus"] = all(
     button.focusPolicy() == QtCore.Qt.FocusPolicy.StrongFocus
     for button in window.findChildren(QtWidgets.QToolButton, "yaxis")
 )
+
+# a suggestion button adds a series, and the expression in the field of the card keeps its chip
+addedit = next(edit for edit in window.findChildren(QtWidgets.QLineEdit, "add") if edit.isVisible())
+addedit.setText("=Te / 2")
+QtTest.QTest.keyClick(addedit, QtCore.Qt.Key.Key_Return)
+settle()
+next(
+    button for button in window.findChildren(QtWidgets.QToolButton) if button.accessibleName() == "Edit =Te / 2"
+).click()
+next(
+    button
+    for button in window.findChildren(QtWidgets.QToolButton, "suggestion")
+    if button.isVisible() and button.text() == "+ TJ"
+).click()
+settle()
+results["suggestioncommand"] = get_command()
 print(json.dumps(results))
 window.close()
 settle(0.3)
@@ -330,7 +346,8 @@ def test_estimator_window_keeps_the_keyboard_and_the_popup_values(tmp_path: Path
     - the window wrote the state of each section when it opened, thus a new default of closed did not apply;
     - a grip showed the arrow pointer, because it was a disabled button;
     - Add Series on a collapsed card gave the focus back to the header;
-    - no menu item added a subplot, and Tab on macOS reaches no button that adds one.
+    - no menu item added a subplot, and Tab on macOS reaches no button that adds one;
+    - a suggestion button replaced the expression chip whose text was in the field of the card.
     """
     pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
     environment = os.environ | {"QT_QPA_PLATFORM": "offscreen", viewercore.MACOS_BUNDLE_VARIABLE: "1"}
@@ -360,6 +377,7 @@ def test_estimator_window_keeps_the_keyboard_and_the_popup_values(tmp_path: Path
     assert results["addsubplotcommand"].count("--plot") == 1
     assert results["addsubplotfocus"] == "add"
     assert results["yaxisfocus"]
+    assert " Te '=Te / 2' TJ " in results["suggestioncommand"]
 
 
 def test_colour_note_follows_the_colours_of_the_plot(
@@ -533,7 +551,7 @@ def test_interactive_python_code_reproduces_plot(
 
     outputfile = tmp_path / "estimators.pdf"
     with mock.patch.object(plotestimators, "save_figure", side_effect=keep_figure):
-        exec(code.replace("main(\n", f"main(\n    outputfile={str(outputfile)!r},\n", 1), {})  # ruff:ignore[exec-builtin]
+        exec(code.replace("main(\n", f"main(\n    outputfile={str(outputfile)!r},\n", 1), {})  # ruff:ignore[exec]
     [savedfigure] = savedfigures
     assert_same_lines(viewer.fig, savedfigure)
 
@@ -572,6 +590,23 @@ def test_interactive_session_keeps_an_empty_last_subplot(
     assert apply_values(viewer, dc.replace(viewer.values, subplots=subplots)) is None
     tokens = viewer.get_plot_tokens(modeltoken=str(modelpath_classic_3d.absolute()))
     assert make_viewer("estimators", [*tokens, "--interactive"]).values.subplots == subplots
+
+
+def test_interactive_session_keeps_a_plot_against_time_over_all_the_timesteps(
+    make_viewer: Callable[[str, list[str]], interactive.EstimatorViewer], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The next start opens a plot against time over all the timesteps again, also from the working folder.
+
+    The command of such a plot gives no time and no -x. A window for such a command starts with a snapshot, thus the
+    next start showed a snapshot against the velocity.
+    """
+    monkeypatch.chdir(modelpath_classic_3d)
+    viewer = make_viewer("estimators", ["Te", "-t", "5", "--interactive"])
+    assert apply_values(viewer, viewer.set_xvariable(viewer.values, "time")) is None
+    assert viewer.get_plot_tokens() == ["Te"]
+    again = make_viewer("estimators", [*interactive.get_session_tokens(viewer), "--interactive"])
+    assert again.values == viewer.values
+    assert again.get_plot_tokens() == ["Te", str(Path.cwd())]
 
 
 def test_interactive_leaves_out_an_expression_subplot(
@@ -1043,6 +1078,47 @@ def test_interactive_cells_apply_only_where_cell_selects_the_cells(
     assert viewer.step_cell(1) is not None
 
 
+def test_interactive_cells_stay_inside_the_direction_range(
+    make_viewer: Callable[[str, list[str]], interactive.EstimatorViewer], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The cell steps and the cell of a new geometry mode stay inside the direction range of the options.
+
+    The list of the cells held each cell with matter. A step then went to a cell outside the range of --costhetamin,
+    and plotestimators found no data for that cell. The menu of a plot also named such a cell. A new
+    range must not read the model, because a read of a remote model can block the window for seconds.
+    """
+    tokens = ["Te", str(modelpath_classic_3d), "-t", "5", "--costhetamin", "0.9", "--interactive"]
+    viewer = make_viewer("estimators", tokens)
+    lzmodel, modelmeta = at.inputmodel.scan_modeldata(modelpath_classic_3d)
+    incells = (
+        at.inputmodel
+        .add_derived_cols_to_modeldata(lzmodel, modelmeta=modelmeta)
+        .filter(pl.col("rho") > 0.0, pl.col("vel_z_mid_on_c") >= 0.9 * pl.col("vel_r_mid_on_c"))
+        .collect()["modelgridindex"]
+        .sort()
+        .to_list()
+    )
+    assert 0 < len(incells) < len(viewer.modeldata.cells)
+    monkeypatch.setattr(interactive, "scan_modeldata", mock.Mock(side_effect=AssertionError("a read of the model")))
+    nearestcells = {interactive.get_nearest_cell(viewer, velocity) for velocity in np.linspace(0.0, 30000.0, 50)}
+    assert nearestcells <= set(incells)
+
+    viewer.values = viewer.set_xvariable(viewer.values, "time")
+    steppedcells = []
+    while (values := viewer.step_cell(1)) is not None:
+        viewer.values = values
+        steppedcells.append(int(values.cells))
+    assert steppedcells == incells
+    assert apply_values(viewer, viewer.values) is None
+
+    viewer.values = interactive.set_geometry_mode(viewer, viewer.values, "alongaxis")
+    assert interactive.set_geometry_mode(viewer, viewer.values, "cells").cells == str(incells[0])
+
+    # with no direction range, the steps go through each cell with matter
+    viewer.values = dc.replace(viewer.values, otheroptions=())
+    assert viewer.step_cell(-1) == dc.replace(viewer.values, cells=str(viewer.modeldata.cells[-1]))
+
+
 def test_interactive_subplot_types_and_suggestions(
     make_viewer: Callable[[str, list[str]], interactive.EstimatorViewer],
 ) -> None:
@@ -1108,6 +1184,10 @@ def test_interactive_subplot_types_and_suggestions(
     assert subplotcards.remove_subplot_item((("Te",), ("gamma_NT", "Fe II")), 1, 1) == (("Te",), ("gamma_NT",))
     assert subplotcards.remove_subplot_item((("Te", "TR"),), 0, 0) == (("TR",),)
     assert subplotcards.get_command_items(("gamma_NT", "yscale=log"), columns) == ("yscale=log",)
+    # the card of such a subplot keeps its type, and it shows no chip
+    assert subplotcards.get_card_seriestype(("gamma_NT", "yscale=log"), columns) == "gamma_NT"
+    assert subplotcards.get_chip_items(("gamma_NT", "yscale=log"), columns) == []
+    assert subplotcards.change_subplot_type(("gamma_NT",), "gamma_NT", columns) == ("gamma_NT",)
 
     for subplot in (
         subplotcards.change_subplot_type(populations, "gamma_NT", columns),
@@ -1200,12 +1280,16 @@ def test_interactive_geometry_modes_draw(make_viewer: Callable[[str, list[str]],
     assert describe("cone") == (
         "The cells whose centre lies within 15° of the -y half-axis: -y_c ≥ √(x_c² + z_c²) / tan 15°."
     )
-    # 1 / tan 90° is not 0 in floating point, thus the cone of 180° leaves out the central plane
-    values180 = interactive.set_geometry_mode(viewer, viewer.values, "cone")
-    values180 = dc.replace(values180, otheroptions=(*values180.otheroptions, ("--coneangle", ("180",))))
-    assert interactive.get_geometry_description(viewer.get_plot_tokens(values180), viewer.modelmeta) == (
-        "The cells on the side of the +z half-axis: z_c > 0, and the cell at the centre."
-    )
+    # the tangent of a half angle of 90° or 180° gives no condition, thus these cones have a text of their own
+    for coneangle, expectedtext in (
+        ("180", "The cells on the side of the +z half-axis and in the central plane: z_c ≥ 0."),
+        ("360", "All the cells, because a cone of 360° holds each cell."),
+    ):
+        valuescone = interactive.set_geometry_mode(viewer, viewer.values, "cone")
+        valuescone = dc.replace(valuescone, otheroptions=(*valuescone.otheroptions, ("--coneangle", (coneangle,))))
+        assert interactive.get_geometry_description(viewer.get_plot_tokens(valuescone), viewer.modelmeta) == (
+            expectedtext
+        )
     assert describe("plane") == "The 2D plane slice of cells with 0 ≤ z < 0.01929c, as an image in x and y."
     # a position between two edges selects the layer that holds it, in the unit of the position
     assert describe("plane", "z=0.02c").startswith("The 2D plane slice of cells with 0.01929c ≤ z < 0.03859c")

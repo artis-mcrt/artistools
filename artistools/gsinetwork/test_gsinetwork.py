@@ -23,18 +23,18 @@ def test_decayproducts(mockplot: mock.MagicMock, tmp_path: Path, trajectory_copy
     )
 
     expected_y_arrays = [
-        [0.45123906],
-        [0.20325522],
-        [0.34550572],
+        [0.44842680],
+        [0.21267487],
+        [0.33889834],
         [6.40901247e39],
-        [5.58169828e39],
-        [5.76986032e39],
-        [0.43677441],
-        [0.21151689],
-        [0.35170869],
+        [5.75700673e39],
+        [5.76797722e39],
+        [0.43432057],
+        [0.22105161],
+        [0.34462782],
         [6.03183992e39],
-        [5.3560247e39],
-        [5.54429711e39],
+        [5.53151700e39],
+        [5.54248764e39],
         [0.79453598],
         [0.00717668],
         [0.19828734],
@@ -166,6 +166,21 @@ def test_decayproducts_process_trajectory_takes_no_plot_times(trajectory_copy: P
     assert all(len(values) == 0 for values in decay_powers.values())
 
 
+def test_alpha_emitters_have_no_neutrino_energy() -> None:
+    """A nuclide with only an alpha branch gives no neutrino, and a nuclide with a beta-minus branch keeps its value.
+
+    The table gives 0.079 MeV for Ra223, which is the remainder of the Q value.
+    """
+    nuc_data = at.gsinetwork.decayproducts.get_nuc_data("Hotokezaka")
+    neutrino_energy = {(A, Z): E_nu for A, Z, E_nu in nuc_data.select("A", "Z", "Eneutrino[MeV]").iter_rows()}
+
+    assert math.isclose(neutrino_energy[223, 88], 0.0, abs_tol=1e-12)
+    assert math.isclose(neutrino_energy[229, 90], 0.0, abs_tol=1e-12)
+    # Bi212 has both branches, and Cs137 has no alpha branch
+    assert neutrino_energy[212, 83] > 0.5
+    assert neutrino_energy[137, 55] > 0.1
+
+
 def test_electroncapture_betaplus_energies_sum_to_the_q_value() -> None:
     """Each electron capture and beta-plus row must split Q between the gamma, the electron, and the neutrino.
 
@@ -237,6 +252,21 @@ def test_comparetogsinetwork_write_data_gives_the_drawn_series(
     assert drawncount == dfabund.height > 0
     assert set(dfabund["series"]) <= {"Fe", "Ni56"}
     assert set(dfabund["source"]) == {"ARTIS"}
+
+
+def test_comparetogsinetwork_species_take_the_symbols_of_artis() -> None:
+    """A species in lower case, e.g. sr89, found no nniso_sr89 column, thus the plot showed no ARTIS data.
+
+    The neutron n1 keeps its lower case symbol, and a name that is not an element or a nuclide stops the command. Two
+    spellings of one species gave two columns with one name, and polars then raised a DuplicateError.
+    """
+    from artistools.gsinetwork.comparetogsinetwork import get_species_names
+
+    assert get_species_names(["sr89", "fe", "NI56", "n1", "Cf254"]) == ["Sr89", "Fe", "Ni56", "n1", "Cf254"]
+    assert get_species_names(["sr89", "Fe", "Sr89"]) == ["Sr89", "Fe"]
+    for name in ("Xx", "Sr-89"):
+        with pytest.raises(SystemExit):
+            get_species_names([name])
 
 
 def test_particledata_holds_the_last_abundance_after_the_network_ends(tmp_path: Path) -> None:
@@ -508,6 +538,43 @@ def test_comparetogsinetwork_takes_particles_with_no_network_data(tmp_path: Path
 
     assert dfpairs.is_empty()
     assert dfparticledata.is_empty()
+
+
+def test_comparetogsinetwork_cell_with_no_particle_shows_artis_alone(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A selected cell can have no pair of particle and cell, thus the mass of its pairs is zero.
+
+    A sum over no pairs gives an abundance of zero at each time, and the plot then showed that line as network data. A
+    division by the mass of the pairs stops the plot.
+    """
+    import argparse
+
+    from artistools.gsinetwork import comparetogsinetwork
+
+    parser = argparse.ArgumentParser()
+    comparetogsinetwork.addargs(parser)
+    dfpairs = pl.DataFrame({
+        "particleid": [1],
+        "modelgridindex": [0],
+        "frac_of_cellmass": [1.0],
+        "cellmass_on_mtot": [1.0],
+    })
+    comparetogsinetwork.plot_cell_abund_evolution(
+        tmp_path,
+        dfpairs,
+        pl.DataFrame({"particleid": [1], "Sr": [[0.1, 0.2]]}, schema_overrides={"Sr": pl.Array(pl.Float32, 2)}),
+        [1.0, 2.0],
+        ["Sr"],
+        None,
+        tmp_path / "abundance.pdf",
+        1,
+        parser.parse_args([]),
+    )
+    captured = capsys.readouterr()
+    assert "[no GSINET]" in captured.out
+    assert "No particle with network data is in model cell 1" in captured.err
+    assert (tmp_path / "abundance.pdf").is_file()
 
 
 def test_abundance_correction_factors_need_the_grid_file_of_a_1d_model(

@@ -461,7 +461,7 @@ def evaluate_expression_text(text: str) -> pl.Expr:
             expr = pl.sql_expr(text.removeprefix(SQL_EXPRESSION_MARK))
         else:
             # the user typed the text, thus it runs with the rights of the user. The name pl alone is in scope
-            expr = eval(text, {"__builtins__": {}, "pl": pl})  # ruff:ignore[suspicious-eval-usage]
+            expr = eval(text, {"__builtins__": {}, "pl": pl})  # ruff:ignore[eval]
     # the text can raise any exception, e.g. IndexError for pl.col(["Te"][1])
     except Exception as exc:
         # a polars SQL error holds the text again on more lines, with a mark under the problem
@@ -525,9 +525,11 @@ def get_evaluated_expression_problem(
         )
     result = results[0]
     if result.width != 1:
+        # a pattern such as ^heating_.*$ also matches the ratio heating_heating_dep/total_dep and the column of each
+        # ion. Thus the example names the columns of the heating rates
         hint = (
             "Give one plot item for each column, e.g. =Te and =TR, or join the columns, e.g."
-            ' pl.sum_horizontal(pl.col("^heating_.*$"))'
+            ' pl.sum_horizontal(pl.col("heating_dep", "heating_coll", "heating_bf", "heating_ff"))'
         )
         return f"The plot item '{text}' gives {result.width} columns, and a series takes one column", hint
     # a series has one value for each row of the estimators, or one value for all the rows
@@ -925,10 +927,13 @@ def normalise_plotitems(plotitems: t.Any, estimatorcolumns: Collection[str]) -> 
     # the grouped form names the type of series first, e.g. -plot populations "Fe II" "Fe III"
     if seriestype is not None and seriestype == plotvars[0]:
         if len(plotvars) == 1:
-            exit_with_error(
-                f"'{plotvars[0]}' names a type of series and takes at least one name after it",
-                f'e.g. --plot {plotvars[0]} Fe. Quote an ion that holds a space, e.g. --plot {plotvars[0]} "Fe II"',
+            # a level population names an ion and the index of its level
+            hint = (
+                f'e.g. --plot {plotvars[0]} "Fe II 0" for the level 0 of Fe II'
+                if str(plotvars[0]).startswith("levelpopulation")
+                else f'e.g. --plot {plotvars[0]} Fe. Quote an ion that holds a space, e.g. --plot {plotvars[0]} "Fe II"'
             )
+            exit_with_error(f"'{plotvars[0]}' names a type of series and takes at least one name after it", hint)
         if all(isinstance(plotvar, str) for plotvar in plotvars[1:]):
             plotvars = [[plotvars[0], plotvars[1:]]]
     elif seriestype == "populations":

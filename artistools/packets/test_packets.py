@@ -1594,6 +1594,8 @@ def get_packet_types(packetsfile: Path, modelpath: Path) -> pl.DataFrame:
 
 
 def test_filterpackets_keeps_only_the_escaped_rpkts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import gzip
+
     modelpath = make_filterpackets_model(tmp_path)
     packetsfolder = modelpath / "packets"
     # a small frame size makes several zstd frames in each output file
@@ -1603,7 +1605,8 @@ def test_filterpackets_keeps_only_the_escaped_rpkts(tmp_path: Path, monkeypatch:
     # the zstd file that replaces the uncompressed file must keep its mode
     (packetsfolder / "packets00_0001.out").chmod(0o640)
     # a stale copy of a rank still holds the removed packets
-    (packetsfolder / "packets00_0001.out.gz").write_bytes(b"")
+    with gzip.open(packetsfolder / "packets00_0001.out.gz", mode="wb") as fgzip:
+        fgzip.write((packetsfolder / "packets00_0001.out").read_bytes())
     escaped_rpkt = (pl.col("type_id") == at.packets.core.type_ids["TYPE_ESCAPE"]) & (
         pl.col("escape_type_id") == at.packets.core.type_ids["TYPE_RPKT"]
     )
@@ -1657,6 +1660,99 @@ def test_filterpackets_keeps_a_file_with_no_escaped_rpkt(tmp_path: Path, capsys:
 
     assert packetsfile.read_bytes() == contents_before
     assert f"{packetsfile}: no escaped r-packets, thus the filter keeps the file" in capsys.readouterr().out
+
+
+def copy_artisoptions(modelpath: Path) -> None:
+    """Copy the artisoptions.h of the 3D test model, which gives MPKTS, the packet count of each packets file."""
+    (modelpath / "artisoptions.h").write_bytes(
+        (at.get_path("testdata") / "test-classicmode_3d" / "artisoptions.h").read_bytes()
+    )
+
+
+@pytest.mark.parametrize(
+    "cut",
+    [
+        "inside_last_value",
+        "at_line_end",
+        "shorter_than_copy",
+        "short_line",
+        "joined_lines",
+        "after_header",
+        "compressed",
+    ],
+)
+def test_filterpackets_changes_no_file_of_a_model_with_a_cut_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], cut: str
+) -> None:
+    """A cut packets file can have a complete copy of its rank, and the filter removes such copies and the caches.
+
+    A cut inside the last value keeps each value of the last line, but not the line end. A cut at a line end keeps
+    fewer packets than MPKTS of artisoptions.h, or fewer packets than the copy if the number is not known. A damaged
+    line in the middle of the file has a different number of values. A cut after the header line gave an
+    AssertionError with no text, and a cut .zst file gave an EOFError. The exit status tells a script that the filter
+    skipped the model.
+    """
+    import gzip
+
+    modelpath = make_filterpackets_model(tmp_path)
+    packetsfolder = modelpath / "packets"
+    packetsfile = packetsfolder / "packets00_0001.out"
+    completetext = packetsfile.read_bytes()
+    if cut == "inside_last_value":
+        packetsfile.write_bytes(completetext.removesuffix(b"\n"))
+    elif cut == "after_header":
+        packetsfile.write_bytes(completetext.splitlines(keepends=True)[0])
+    elif cut == "compressed":
+        zstdfile = packetsfolder / "packets00_0000.out.zst"
+        zstdfile.write_bytes(zstdfile.read_bytes()[:-1000])
+    elif cut in {"short_line", "joined_lines"}:
+        lines = completetext.splitlines(keepends=True)
+        # the line keeps the columns that the filter reads
+        lines[500] = b" ".join(lines[500].split()[:-1]) + (b"\n" if cut == "short_line" else b" ")
+        packetsfile.write_bytes(b"".join(lines))
+    else:
+        if cut == "at_line_end":
+            copy_artisoptions(modelpath)
+        packetsfile.write_bytes(b"".join(completetext.splitlines(keepends=True)[:-100]))
+    with gzip.open(packetsfolder / "packets00_0001.out.gz", mode="wb") as fgzip:
+        fgzip.write(completetext)
+    at.packets.core.get_packets_rankbatch_parquetpath(modelpath, (0, 1), 0, virtual=False).write_bytes(b"cache")
+    contents_before = {path.name: path.read_bytes() for path in packetsfolder.iterdir()}
+
+    with pytest.raises(SystemExit) as exitinfo:
+        at.packets.filterpackets.main(argsraw=[str(modelpath), "-f"])
+
+    assert exitinfo.value.code == 1
+    assert {path.name: path.read_bytes() for path in packetsfolder.iterdir()} == contents_before
+    assert f"The filter changes no file of {modelpath}, because a packets file is not complete" in " ".join(
+        capsys.readouterr().err.split()
+    )
+
+
+def test_filterpackets_takes_an_options_file_with_an_expression(tmp_path: Path) -> None:
+    """The value of MPKTS can be an expression of C++, and its packet count is then not known."""
+    modelpath = make_filterpackets_model(tmp_path)
+    (modelpath / "artisoptions.h").write_text("constexpr int MPKTS = 1000 * 960;\n", encoding="utf-8")
+
+    at.packets.filterpackets.main(argsraw=[str(modelpath), "-f"])
+
+    assert (modelpath / "packets" / "packets00_0001.out.zst").is_file()
+
+
+def test_filterpackets_changes_no_filtered_file(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """A filtered file holds fewer packets than MPKTS of artisoptions.h, but it is complete."""
+    modelpath = make_filterpackets_model(tmp_path)
+    copy_artisoptions(modelpath)
+    at.packets.filterpackets.main(argsraw=[str(modelpath), "-f"])
+    contents_filtered = {path.name: path.read_bytes() for path in (modelpath / "packets").iterdir()}
+    capsys.readouterr()
+
+    at.packets.filterpackets.main(argsraw=[str(modelpath), "-f"])
+
+    assert {path.name: path.read_bytes() for path in (modelpath / "packets").iterdir()} == contents_filtered
+    captured = capsys.readouterr()
+    assert "The filter changes none of the 2 packets files" in captured.out
+    assert "not complete" not in captured.err
 
 
 @pytest.mark.benchmark
@@ -1802,6 +1898,44 @@ def test_plotspherical_gif(tmp_path: Path) -> None:
     ]
     with Image.open(tmp_path / "sphericalplot.gif") as gif:
         assert getattr(gif, "n_frames", 1) == 3
+
+
+def test_plotspherical_gif_takes_the_frames_of_timestep() -> None:
+    """--makegif ignored --timestep, and a gif with no timestep in its time range wrote no file and gave no error."""
+    import argparse
+
+    def get_frame_labels(**kwargs: str | float | None) -> list[str]:
+        args = argparse.Namespace(**{
+            "modelpath": modelpath,
+            "makegif": True,
+            "timestep": None,
+            "timemin": None,
+            "timemax": None,
+            **kwargs,
+        })
+        return [label for _, _, label in at.packets.plotspherical.get_requested_time_ranges(args)]
+
+    assert get_frame_labels(timestep="24,25") == ["timestep 24", "timestep 25"]
+    with pytest.raises(SystemExit):
+        get_frame_labels(timemin=250.1, timemax=250.2)
+
+
+def test_plotspherical_frames_of_short_timesteps_get_separate_paths(tmp_path: Path) -> None:
+    """Two short timesteps can have the same times to two decimals, and one frame then replaced the other."""
+    import argparse
+
+    timeranges = [(0.1001, 0.1031), (0.1031, 0.1049)]
+    args = argparse.Namespace(outputfile=tmp_path, makegif=False)
+
+    _, framepaths = at.packets.plotspherical.get_frame_paths(args, timeranges, "pdf")
+
+    assert [Path(framepath).name for framepath in framepaths] == [
+        "plotspherical_0.100-0.103d.pdf",
+        "plotspherical_0.103-0.105d.pdf",
+    ]
+    args.outputfile = tmp_path / "frame_{timemindays:.2f}.pdf"
+    with pytest.raises(ValueError, match="Two figures of this command get the path"):
+        at.packets.plotspherical.get_frame_paths(args, timeranges, "pdf")
 
 
 @mock.patch.object(mplax.Axes, "pcolormesh", side_effect=mplax.Axes.pcolormesh, autospec=True)
@@ -1957,3 +2091,38 @@ def test_packet_search_does_not_read_a_nested_model(tmp_path: Path) -> None:
     found = find_packets_textsources(textfolder, ["packets00_0000.out"])
     assert Path(found["packets00_0000.out"].path) == jobfolder / "packets00_0000.out"
     assert has_packet_files(modelfolder, virtual=False)
+
+
+def test_absorption_wavelength_range_includes_the_bound_free_and_the_free_free_absorptions(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """--absorption with a wavelength range takes each r-packet absorption, with one warning about old packets.
+
+    The range took only the line absorptions. A bound-free absorption can hold most of the energy at short
+    wavelengths, thus the plot left out most of the packets there.
+    """
+    from artistools.packets import plotlastpacketinteraction
+
+    _, lzpackets, _ = plotlastpacketinteraction.get_reduced_packet_set(
+        modelpath, -1, None, lambdarange=(1000.0, 4000.0), absorption=True
+    )
+    absorptiontypes = lzpackets.select("absorption_type").collect()["absorption_type"]
+    # the test model has one escaped packet with a last bound-free absorption in this range
+    assert (absorptiontypes == -2).sum() == 1
+    assert capsys.readouterr().err.count("artis-mcrt/artis#656") == 1
+
+    # the type alone gives the null, because ARTIS writes no frequency for a gamma-ray absorption, e.g. a Compton
+    # scattering (-3)
+    dfcodes = pl.DataFrame(
+        {"absorption_type": [7, -11, -1, -2, -3, -6], "absorption_freq": [1.0e15] * 6},
+        schema={"absorption_type": pl.Int32, "absorption_freq": pl.Float64},
+    )
+    frequencies = dfcodes.select(plotlastpacketinteraction.get_rpacket_absorption_freq_expr()).to_series()
+    assert frequencies.is_null().to_list() == [False, False, False, False, True, True]
+
+    dflines = pl.DataFrame({"atomic_number": [26]}, schema={"atomic_number": pl.Int32})
+    dflabels = plotlastpacketinteraction.get_rpacket_absorption_type_labels(
+        pl.Series("absorption_type", [0, -1, -2], dtype=pl.Int32), dflines, "element"
+    )
+    labelofcode = dict(zip(dflabels["absorption_type"], dflabels["absorptiontype_str"], strict=True))
+    assert (labelofcode[0], labelofcode[-1], labelofcode[-2]) == ("Fe", "free-free", "bound-free")

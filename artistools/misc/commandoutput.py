@@ -213,6 +213,11 @@ def get_provenance_lines(args: argparse.Namespace) -> list[str]:
     ]
 
 
+def get_data_file_suffix(outputformat: str | None) -> str:
+    """Return the suffix of the file that --write-data writes for a value of --output-format."""
+    return {"json": ".json", "csv": ".csv"}.get(outputformat or "text", ".txt")
+
+
 def output_data(args: argparse.Namespace, tables: "Mapping[str, pl.DataFrame]", outputfile: Path | str) -> None:
     """Print the plotted data, write it to files, or both, as --print-data and --write-data ask.
 
@@ -253,7 +258,7 @@ def output_data(args: argparse.Namespace, tables: "Mapping[str, pl.DataFrame]", 
                 print_product(args, "")
             print_product(args, dfdata)
     if getattr(args, "write_data", False):
-        filesuffix = {"json": ".json", "csv": ".csv"}.get(outputformat or "text", ".txt")
+        filesuffix = get_data_file_suffix(outputformat)
         for suffix, dfdata in tables.items():
             datafile = Path(outputfile).with_name(f"{Path(outputfile).stem}{suffix}{filesuffix}")
             if dfdata.is_empty() and not datafile.exists(follow_symlinks=False):
@@ -413,8 +418,30 @@ def resolve_frameset_paths(
         raise ValueError(msg)
 
     productpath = frametemplate.parent / productname if productname is not None else None
+    # a merge reads pdf files, thus frames in a different format, e.g. -o 'frame_{timestep}.png', stay separate files.
+    # A suffix such as .{format} gets its value from the command, which merges only pdf frames
+    framesuffix = frametemplate.suffix.lower()
+    ismergeofotherformat = gifduration is None and "{" not in framesuffix and framesuffix != ".pdf"
 
-    return FrameSet(frametemplate, productpath, combines, gifduration)
+    return FrameSet(frametemplate, productpath, combines and not ismergeofotherformat, gifduration)
+
+
+def raise_if_frame_paths_repeat(
+    framepaths: Sequence[str | Path],
+    hint: str = "Give -o a folder, or a name with a field that differs for each frame, e.g. {timestep}",
+) -> None:
+    """Raise a ValueError if two frames of a run get one path.
+
+    A name with a field can still give two frames one path, e.g. frame_{timemindays:.0f}.pdf for two times in one day.
+    The later frame then replaces the earlier frame, thus a command calls this before it draws the first frame. hint
+    tells the user how to give each frame its own path.
+    """
+    seenpaths: set[str] = set()
+    for framepath in map(str, framepaths):
+        if framepath in seenpaths:
+            msg = f"Two figures of this command get the path {framepath}, thus one replaces the other. {hint}"
+            raise ValueError(msg)
+        seenpaths.add(framepath)
 
 
 def open_file(filepath: Path | str) -> None:
