@@ -708,19 +708,26 @@ def test_colour_evolution_plot_ylabel(mockylabel: mock.MagicMock, tmp_path: Path
 
 
 @mock.patch.object(mplax.Axes, "legend", side_effect=mplax.Axes.legend, autospec=True)
-def test_legendsubplotnumber_counts_from_one(
+def test_legendsubplotnumber_counts_from_zero(
     mocklegend: mock.MagicMock, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """The number 3 of three subplots names the last subplot. The number counted from 0, and 3 gave an IndexError."""
+    """The number 2 of three subplots names the last subplot, and 3 names no subplot.
+
+    The number 3 gave an IndexError after the command read the data.
+    """
     commonoptions: dict[str, t.Any] = {"argsraw": [], "modelpath": [modelpath], "filter": ["U", "B", "V"]}
-    at.lightcurve.plot(**commonoptions, legendsubplotnumber=3, outputfile=tmp_path / "lc.pdf")
+    at.lightcurve.plot(**commonoptions, outputfile=tmp_path / "lc.pdf")
+    axis = mocklegend.call_args.args[0]
+    assert axis is axis.figure.axes[1]
+
+    at.lightcurve.plot(**commonoptions, legendsubplotnumber=2, outputfile=tmp_path / "lc.pdf")
     axis = mocklegend.call_args.args[0]
     assert axis is axis.figure.axes[2]
 
-    for number in (0, 4):
+    for number in (3, -1):
         with pytest.raises(SystemExit):
             at.lightcurve.plot(**commonoptions, legendsubplotnumber=number, outputfile=tmp_path / "lc.pdf")
-        assert "Give a number from 1 to 3" in capsys.readouterr().err
+        assert "Give a number from 0 to 2" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("flag", ["--legendframe", "--legendframeon"])

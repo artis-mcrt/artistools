@@ -1336,10 +1336,10 @@ def create_axes(args: argparse.Namespace) -> tuple[mplfig.Figure, npt.NDArray[np
     panelcount = len(args.filter) if args.filter else len(args.colour_evolution or [])
     args.subplots = panelcount > 1
     if args.subplots:
-        if not args.nolegend and not 1 <= args.legendsubplotnumber <= panelcount:
+        if not args.nolegend and not 0 <= args.legendsubplotnumber < panelcount:
             exit_with_error(
                 f"--legendsubplotnumber {args.legendsubplotnumber} names no subplot of the figure",
-                f"Give a number from 1 to {panelcount}",
+                f"Give a number from 0 to {panelcount - 1}. The first subplot has the number 0",
             )
         # the grid holds one panel for each band or for each pair of bands. A fixed grid of six panels
         # gave an IndexError for a seventh band, and left an empty panel for fewer than six
@@ -1371,13 +1371,13 @@ def get_linelabel(
 
 
 def set_lightcurveplot_legend(ax: AxesTree, args: argparse.Namespace) -> None:
-    """Add the legend, and place it on subplot args.legendsubplotnumber, counted from 1, if the figure has subplots."""
+    """Add the legend, and place it on subplot args.legendsubplotnumber, counted from 0, if the figure has subplots."""
     if args.nolegend:
         # set_legend would draw nothing, and the subplot index below must not run for it
         return
 
     if args.subplots:
-        axis = iter_axes(ax)[args.legendsubplotnumber - 1]
+        axis = iter_axes(ax)[args.legendsubplotnumber]
         set_legend(axis, args, loc=args.legendposition, frameon=False)
     else:
         assert isinstance(ax, mplax.Axes)
@@ -2216,8 +2216,8 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     arggroup(parser, "Appearance").add_argument(
         "-legendsubplotnumber",
         type=int,
-        default=2,
-        help="The number of the subplot that holds the legend. The first subplot has the number 1",
+        default=1,
+        help="The number of the subplot that holds the legend. The first subplot has the number 0",
     )
 
     arggroup(parser, "Appearance").add_argument(
