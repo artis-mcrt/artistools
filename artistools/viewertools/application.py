@@ -1,6 +1,9 @@
 """Start the Qt application, and open, remember, and reopen the windows of the viewers."""
 
+import contextlib
 import json
+import signal
+import socket
 import sys
 import threading
 import time
@@ -25,6 +28,7 @@ from artistools.viewertools.core import ThreadOutput
 if t.TYPE_CHECKING:
     import argparse
     from collections.abc import Callable
+    from collections.abc import Generator
     from collections.abc import Mapping
     from collections.abc import Sequence
     from types import ModuleType
@@ -241,6 +245,8 @@ def start_application(
         sys.stderr = ThreadOutput(sys.stderr)
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     assert isinstance(app, QtWidgets.QApplication)
+    # a Python session can open a viewer again after a quit, and the application then stays
+    app.setProperty("quittime", None)
     app.setOrganizationName("artistools")
     app.setApplicationName("artistools")
     app.setApplicationDisplayName(applicationname)
@@ -648,10 +654,13 @@ def reopen_session_windows(open_window: OpenWindow, windows: "list[QtWidgets.QMa
     because each window fits it to its own size. An error of a window goes to the terminal. Each window opens after
     the event loop runs again, thus the first window can draw and take input while the others read their models. A
     window gets the command of the last session, and no option of the Settings window, because the user can have
-    removed such an option, e.g. --figscale.
+    removed such an option, e.g. --figscale. A quit puts the commands of the windows that did not open back in the
+    settings, thus the next start opens them.
     """
     from PySide6 import QtCore
 
+    app = QtCore.QCoreApplication.instance()
+    assert app is not None
     shown = [
         remove_figwidthscale(get_absolute_tokens(window.property("sessiontokens")()))
         for window in windows
@@ -660,7 +669,15 @@ def reopen_session_windows(open_window: OpenWindow, windows: "list[QtWidgets.QMa
     pending = [tokens for tokens in take_session_windows() if remove_figwidthscale(tokens) not in shown]
     firstwindows = list(windows)
 
+    def keep_pending_windows() -> None:
+        for tokens in pending:
+            add_session_window(tokens)
+        pending.clear()
+
     def open_next_window() -> None:
+        # the event loop runs its waiting timers after the quit closed the windows
+        if app.property("quittime") is not None:
+            return
         if not pending:
             for window in firstwindows:
                 if is_live(window):
@@ -673,7 +690,55 @@ def reopen_session_windows(open_window: OpenWindow, windows: "list[QtWidgets.QMa
         QtCore.QTimer.singleShot(0, open_next_window)
 
     if pending:
+        app.aboutToQuit.connect(keep_pending_windows)
         QtCore.QTimer.singleShot(0, open_next_window)
+
+
+@contextlib.contextmanager
+def quit_at_interrupt(app: "QtWidgets.QApplication") -> "Generator[None]":
+    """Make Ctrl-C in the terminal quit the application in the block, as the Quit item of the menu does.
+
+    Python runs the handler of a signal only between two of its own instructions. The event loop of Qt runs no such
+    instruction while the window waits, thus a socket gives the event loop an event for each signal. That event
+    then quits the application. When the handler quit the application, a window could not open fully, and the session
+    lost that window.
+
+    A second Ctrl-C stops the process at once if the application did not quit. The end of the block restores the old
+    handler, because a Python session can open a viewer and then continue. A shell script starts a background job
+    with Ctrl-C ignored, and the viewer then ignores it too. Python accepts a handler only in the main thread.
+    """
+    from PySide6 import QtCore
+
+    isignored = signal.getsignal(signal.SIGINT) is signal.SIG_IGN
+    if isignored or threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def on_interrupt(_signalnumber: int, _frame: object) -> None:
+        signal.signal(signal.SIGINT, signal.SIG_DFL)
+
+    readsocket, writesocket = socket.socketpair()
+    with readsocket, writesocket:
+        readsocket.settimeout(0.0)
+        writesocket.settimeout(0.0)
+        notifier = QtCore.QSocketNotifier(readsocket.fileno(), QtCore.QSocketNotifier.Type.Read, app)
+
+        def read_signal() -> None:
+            # the socket gives the number of each signal, e.g. also of a change of the size of the terminal
+            if signal.SIGINT in readsocket.recv(64):
+                app.quit()
+
+        notifier.activated.connect(read_signal)
+        oldwakeupfd = signal.set_wakeup_fd(writesocket.fileno())
+        oldhandler = signal.signal(signal.SIGINT, on_interrupt)
+        try:
+            yield
+        finally:
+            # Python gives None for a handler that it did not set
+            signal.signal(signal.SIGINT, signal.SIG_DFL if oldhandler is None else oldhandler)
+            signal.set_wakeup_fd(oldwakeupfd)
+            notifier.setEnabled(False)
+            notifier.deleteLater()
 
 
 def run_viewer_application(
@@ -698,7 +763,8 @@ def run_viewer_application(
     handle_file_open_events(app, open_dock_folder)
     open_window(tokens, windows)
     reopen_session_windows(open_window, windows)
-    app.exec()
+    with quit_at_interrupt(app):
+        app.exec()
 
 
 def run_viewer(

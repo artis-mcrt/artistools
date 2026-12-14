@@ -1,7 +1,6 @@
 """Make the menus and the actions of a viewer window, e.g. the copy, the save, and the export of the figure."""
 
 import dataclasses as dc
-import shlex
 import sys
 import typing as t
 from functools import partial
@@ -22,6 +21,7 @@ from artistools.viewertools.application import get_settings
 from artistools.viewertools.application import open_model_folder
 from artistools.viewertools.core import find_option_action
 from artistools.viewertools.core import get_actions_by_flag
+from artistools.viewertools.core import join_command
 from artistools.viewertools.core import MAX_ANIMATION_FRAMES
 from artistools.viewertools.core import remove_options
 from artistools.viewertools.core import run_command_step
@@ -737,7 +737,7 @@ def export_animation(
                 framepath = Path(folder) / f"frame{index:04d}.png"
                 command.main(argsraw=[*tokens, "-o", str(framepath)])
                 if not framepath.is_file():
-                    return f"The command wrote no frame for {shlex.join(tokens)}"
+                    return f"The command wrote no frame for {join_command(tokens)}"
                 framepaths.append(framepath)
             write_gif(filename, framepaths, duration=1000.0 / fps)
         return None
@@ -800,7 +800,7 @@ def save_figure_of_command(
                 statusbar, f"The command wrote no file at {filename}. The terminal shows its output", ""
             )
         else:
-            print(shlex.join(["artistools", commandname, *savetokens]))
+            print(join_command(["artistools", commandname, *savetokens]))
             show_status_note(statusbar, f"Saved {filename}{get_pixel_size_text(Path(filename).read_bytes(), suffix)}")
 
     if not queue.run_task(lambda: run_command_step(save), "Save of the figure in progress...", show_result):
