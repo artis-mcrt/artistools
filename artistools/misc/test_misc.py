@@ -354,6 +354,34 @@ def test_a_stale_estimator_cache_does_not_hide_new_timesteps(tmp_path: Path) -> 
     assert get_runfolder_timesteps(current_folder) == (0,)
 
 
+def test_each_batch_cache_gives_the_timesteps_of_a_job_folder(tmp_path: Path) -> None:
+    """The first batch cache can be of empty cells, or it can hold fewer timesteps than the next one.
+
+    The function read the first batch cache alone. Thus it stopped with the error of an absent column, or the folder
+    did not show its last timesteps. A copy of the user with the suffix .bak is not a cache.
+    """
+    from artistools.estimators import CACHEVERSION
+    from artistools.misc.modelinfo import get_runfolder_timesteps
+    from artistools.misc.modelinfo import get_runfolders
+
+    for batchindex, dfcache in enumerate((
+        pl.DataFrame(),
+        pl.DataFrame({"timestep": [0]}),
+        pl.DataFrame({"timestep": [0, 1]}),
+    )):
+        at.misc.write_parquet_atomic(
+            dfcache,
+            tmp_path / f"estimbatch{batchindex:02d}_{batchindex:04d}_{batchindex:04d}.out.parquet",
+            metadata={"cacheversion": str(CACHEVERSION), "textsource_mtime": "1000.0"},
+        )
+    (tmp_path / "estimbatch00_0000_0000.out.parquet.bak").write_bytes(b"damaged")
+
+    assert get_runfolder_timesteps(tmp_path) == (0, 1)
+    # a numpy array has no truth value
+    assert get_runfolders(tmp_path, timesteps=np.array([1, 2])) == [tmp_path]
+    assert get_runfolders(tmp_path, timesteps=np.array([2])) == []
+
+
 def test_add_cli_arg_helpers() -> None:
     """The shared argument helpers must define the standard flags and types."""
     parser = argparse.ArgumentParser()
@@ -1764,7 +1792,7 @@ def test_server_protocol_changes_with_the_readers(package_modules: list[Path]) -
     digest = hashlib.sha256("\n".join(hashedlines).encode()).hexdigest()[:16]
 
     # each release keeps its server protocol, thus give each new digest a new number
-    assert (remote.SERVER_PROTOCOL, digest) == (44, "29c986d6701639b3"), (
+    assert (remote.SERVER_PROTOCOL, digest) == (45, "a3c4d3727505349e"), (
         f"The readers on the server have the digest {digest}. Increase SERVER_PROTOCOL in remote.py. Then write the"
         " new number and the digest in this test"
     )
@@ -3094,7 +3122,7 @@ def test_read_rank_outputfiles_of_a_timestep_list_equals_the_filter_of_a_full_re
 @pytest.mark.parametrize("timestep", [1, [1]])
 def test_read_nltepops_of_one_timestep_keeps_the_cells_of_a_restart(tmp_path: Path, timestep: int | list[int]) -> None:
     """A read of one timestep must read each job folder, because a later job folder can hold more cells."""
-    # the restart stopped after its repeated timestep, thus its folder owns no timestep
+    # the restart stopped after its repeated timestep, thus its folder holds no new timestep
     write_rank_output_model(tmp_path, {"job0": [(1, 0, 2.0)], "job1": [(1, 0, 9.0), (1, 4, 8.0)]})
 
     dfpops = at.nltepops.read_nltepops(tmp_path, timestep=timestep).sort("modelgridindex")
@@ -3830,7 +3858,7 @@ def test_get_runfolder_timesteps_tries_every_rank_stem(tmp_path: Path) -> None:
         "timestep 7 modelgridindex 0\n\ntimestep 8 modelgridindex 0\n\n", encoding="utf-8"
     )
 
-    # the result holds the first timestep of the folder. Only get_runfolders knows if an earlier folder holds it
+    # the result holds the first timestep of the folder, also when an earlier folder holds it
     assert get_runfolder_timesteps(tmp_path) == (7, 8)
 
 
@@ -4413,27 +4441,30 @@ def test_a_cached_reader_goes_through_pickle_and_to_the_server(tmp_path: Path) -
     assert servercomposition(tmp_path)["Z"].to_list() == [28]
 
 
-def test_get_runfolders_gives_a_repeated_timestep_to_the_earlier_folder(tmp_path: Path) -> None:
-    """A restarted run repeats the last timestep of the folder before it, and only the earlier folder keeps it.
+def test_get_runfolders_gives_each_folder_of_a_repeated_timestep(tmp_path: Path) -> None:
+    """A restarted run repeats the last timestep of the folder before it, and the result holds both folders.
 
-    A folder with no earlier folder keeps its first timestep, e.g. a model whose first job folder is gone. The rule of
-    a restart dropped that timestep, thus no folder held it, and a plot of that timestep stopped.
+    The earlier folder can hold that timestep with some cells only, thus a scan needs the two folders. This also
+    applies to a restart that stopped after the repeated timestep. A folder with no earlier folder keeps its first
+    timestep, e.g. a model whose first job folder is gone. The rule of a restart dropped that timestep, thus no folder
+    held it, and a plot of that timestep stopped.
     """
     import shutil
 
-    for foldername, timesteps in (("job0", (0, 1, 2)), ("job1", (2, 3, 4))):
+    for foldername, timesteps in (("job0", (0, 1, 2)), ("job1", (2, 3, 4)), ("job2", (4,))):
         (tmp_path / foldername).mkdir()
         (tmp_path / foldername / "estimators_0000.out").write_text(
             "".join(f"timestep {timestep} modelgridindex 0\n\n" for timestep in timesteps), encoding="utf-8"
         )
 
-    job0, job1 = tmp_path / "job0", tmp_path / "job1"
-    assert at.misc.get_runfolders(tmp_path) == [job0, job1]
-    assert at.misc.get_runfolders(tmp_path, timesteps=[2]) == (job0,)
-    assert at.misc.get_runfolders(tmp_path, timesteps=[2, 3]) == (job0, job1)
+    job0, job1, job2 = (tmp_path / foldername for foldername in ("job0", "job1", "job2"))
+    assert at.misc.get_runfolders(tmp_path) == [job0, job1, job2]
+    assert at.misc.get_runfolders(tmp_path, timesteps=[1]) == [job0]
+    assert at.misc.get_runfolders(tmp_path, timesteps=[2]) == [job0, job1]
+    assert at.misc.get_runfolders(tmp_path, timesteps=[4]) == [job1, job2]
 
     shutil.rmtree(job0)
-    assert at.misc.get_runfolders(tmp_path, timesteps=[2]) == (job1,)
+    assert at.misc.get_runfolders(tmp_path, timesteps=[2]) == [job1]
 
 
 def test_get_runfolders_finds_a_job_folder_after_its_first_timestep_appears(
