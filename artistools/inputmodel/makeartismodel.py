@@ -127,7 +127,8 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         default=None,
         help="The format version of the model.txt that the command writes. If the command has no other action,"
         " it converts the model.txt of one model into the -o folder, which holds no model file. With --dimensionreduce,"
-        " the reduced model gets this version. Version 2 starts with the line 'format_version 2' and has a header"
+        " --downscale3dgrid, or --downscale-2d-grid, the new model gets this version. Without it, a downscale keeps"
+        " the version of the model. Version 2 starts with the line 'format_version 2' and has a header"
         " of keys with the cell edges, and its model has no abundances.txt. An older sn3d, which does not know format"
         " version 2, cannot read such a file. A 2D spherical or a 3D spherical model has version 2 only",
     )
@@ -589,28 +590,18 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
     require_downscale_as_the_only_action(args)
 
     if args.subcells_per_axis > 1 and (
-        args.dimensionreduce != 2
-        or args.downscale3dgrid
-        or args.downscale2dgrid
-        or args.make2dmodelfromsliceaxis is not None
-        or args.modelrcoordaxis2d is not None
+        args.dimensionreduce != 2 or args.make2dmodelfromsliceaxis is not None or args.modelrcoordaxis2d is not None
     ):
         exit_with_error(
             "--subcells-per-axis applies only to --dimensionreduce 2 of a 3D Cartesian model",
-            "Give it without a downscale option and without the options of a cylindrical slice",
+            "Give it with --dimensionreduce 2 and without the options of a cylindrical slice",
         )
 
     if args.make2dmodelfromsliceaxis is not None or args.modelrcoordaxis2d is not None:
-        if (
-            args.dimensionreduce != 2
-            or args.downscale3dgrid
-            or args.downscale2dgrid
-            or args.make2dmodelfromsliceaxis is None
-            or args.modelrcoordaxis2d is None
-        ):
+        if args.dimensionreduce != 2 or args.make2dmodelfromsliceaxis is None or args.modelrcoordaxis2d is None:
             exit_with_error(
                 "A cylindrical slice needs --dimensionreduce 2 and both slice axis options",
-                "Give --make-2d-model-from-slice-axis and --model-r-coord-axis-2d without --downscale3dgrid",
+                "Give --dimensionreduce 2, --make-2d-model-from-slice-axis, and --model-r-coord-axis-2d",
             )
         if args.make2dmodelfromsliceaxis == args.modelrcoordaxis2d[1:]:
             exit_with_error("The slice axis and the cylindrical radius axis must be different")

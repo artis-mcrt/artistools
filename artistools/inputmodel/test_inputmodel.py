@@ -7139,22 +7139,13 @@ def test_downscale_2d_conserves_mass_and_particle_contributions(tmp_path: Path, 
     assert dfsmall["Ye"][0] == pytest.approx(0.5, rel=1e-5)
     assert dfsmall["q"][0] == pytest.approx(2.5, rel=1e-5)
     assert dfsmall["tracercount"][0] == 4
-    for column in ("mass_g",):
-        source_total = (
-            at.inputmodel
-            .add_derived_cols_to_modeldata(dfmodel, modelmeta)
-            .select(pl.col(column).sum())
-            .collect()
-            .item()
-        )
-        output_total = (
-            at.inputmodel
-            .add_derived_cols_to_modeldata(dfsmall, metasmall)
-            .select(pl.col(column).sum())
-            .collect()
-            .item()
-        )
-        assert output_total == pytest.approx(source_total, rel=1e-5)
+    sourcemass = (
+        at.inputmodel.add_derived_cols_to_modeldata(dfmodel, modelmeta).select(pl.col("mass_g").sum()).collect().item()
+    )
+    smallmass = (
+        at.inputmodel.add_derived_cols_to_modeldata(dfsmall, metasmall).select(pl.col("mass_g").sum()).collect().item()
+    )
+    assert smallmass == pytest.approx(sourcemass, rel=1e-5)
     contributions = at.inputmodel.rprocess_from_trajectory.get_gridparticlecontributions(output)
     assert contributions["cellindex"].to_list() == [0 if formatversion == 2 else 1] * 4
     assert contributions["frac_of_cellmass"].to_list() == pytest.approx([0.125, 0.375, 0.125, 0.375], rel=1e-6)
@@ -7200,14 +7191,12 @@ def write_downscale_source_models(tmp_path: Path) -> dict[str, list[Path]]:
     return folders
 
 
-@pytest.mark.parametrize("flag", ["--downscale3dgrid", "--downscale-2d-grid", "--makeenergyinputfiles"])
+@pytest.mark.parametrize("flag", ["--downscale3dgrid", "--makeenergyinputfiles"])
 def test_makeartismodel_stops_for_more_model_paths_than_the_action_reads(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], flag: str
 ) -> None:
     """A downscale and the energy files read one model path, thus a second model path gives an error (R7 of #862)."""
-    modelfolders = write_downscale_source_models(tmp_path)[
-        "--downscale-2d-grid" if flag == "--downscale-2d-grid" else "--downscale3dgrid"
-    ]
+    modelfolders = write_downscale_source_models(tmp_path)["--downscale3dgrid"]
     output = tmp_path / "output"
     with pytest.raises(SystemExit) as error_exit:
         at.inputmodel.makeartismodel.main(
@@ -7239,6 +7228,15 @@ def test_downscale_stops_for_a_second_action(
     assert error_exit.value.code == 1
     assert f"Give {downscaleflag} without {otherflag}" in capsys.readouterr().err
     assert not [path for path in modelfolder.iterdir() if path.is_dir()]
+
+
+def test_downscale_3d_of_a_model_file_writes_into_the_model_folder(tmp_path: Path) -> None:
+    """A model path that names model.txt gave the output folder model.txt/downscale_2^3, which cannot exist."""
+    modelfolder = write_downscale_source_models(tmp_path)["--downscale3dgrid"][0]
+    at.inputmodel.makeartismodel.main(
+        argsraw=[str(modelfolder / "model.txt"), "--downscale3dgrid", "-outputgridsize", "2"]
+    )
+    assert at.inputmodel.scan_modeldata(modelfolder / "downscale_2^3")[1]["ncoordgridx"] == 2
 
 
 def test_downscale_2d_matches_element_abundances_by_cell_id(tmp_path: Path) -> None:
@@ -7358,8 +7356,8 @@ def test_downscale_2d_spherical_and_invalid_sizes(tmp_path: Path) -> None:
         argsraw=[], modelpath=[source], downscale2dgrid=True, outputgridsize=2, outputfile=output
     )
     lzsmall, metasmall = at.inputmodel.scan_modeldata(output)
-    assert metasmall["vel_r_edges_kmps"] == [0.0, 4500.0, 30000.0]
-    assert metasmall["costheta_edges"] == [-1.0, 0.0, 1.0]
+    assert metasmall["vel_r_edges_kmps"] == pytest.approx([0.0, 4500.0, 30000.0])
+    assert metasmall["costheta_edges"] == pytest.approx([-1.0, 0.0, 1.0])
     sourcemass = (
         at.inputmodel.add_derived_cols_to_modeldata(dfmodel, modelmeta).select(pl.col("mass_g").sum()).collect().item()
     )

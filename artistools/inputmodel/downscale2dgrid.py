@@ -12,7 +12,6 @@ from artistools.constants import day_to_s
 from artistools.inputmodel.core import add_derived_cols_to_modeldata
 from artistools.inputmodel.core import clamped_nuclide_massfrac
 from artistools.inputmodel.core import get_gridcontributions_folder
-from artistools.inputmodel.core import get_model_file_path
 from artistools.inputmodel.core import remap_gridcontributions
 from artistools.inputmodel.core import renormalise_composition
 from artistools.inputmodel.core import require_no_ye_file_of_earlier_model
@@ -20,12 +19,12 @@ from artistools.inputmodel.core import save_modeldata
 from artistools.inputmodel.core import scan_initelemabundances
 from artistools.inputmodel.core import scan_modeldata
 from artistools.inputmodel.core import with_ye_of_column_or_yefile
+from artistools.inputmodel.downscale3dgrid import get_downscale_parent_folder
 from artistools.inputmodel.downscale3dgrid import require_contribution_cells_in_model
 from artistools.inputmodel.rprocess_from_trajectory import delete_gridparticlecontributions
 from artistools.inputmodel.rprocess_from_trajectory import get_gridparticlecontributions_or_none
 from artistools.inputmodel.rprocess_from_trajectory import save_gridparticlecontributions
 from artistools.misc import get_model_coordinates
-from artistools.misc import get_model_folder
 from artistools.misc import MODEL_EDGE_KEYS
 from artistools.plottools import save_figure
 from artistools.plottools import set_mpl_style
@@ -35,10 +34,7 @@ def get_downscale_2d_outputfolder(modelpath: Path | str, outputgridsize: int, ou
     """Return the output folder of a downscaled 2D model."""
     if outputfolder is not None:
         return Path(outputfolder)
-    path = Path(modelpath)
-    if not path.is_dir():
-        path = get_model_folder(get_model_file_path(path) or path)
-    return path / f"downscale_{outputgridsize}_2d"
+    return get_downscale_parent_folder(modelpath) / f"downscale_{outputgridsize}_2d"
 
 
 def make_downscaled_2d_grid(
@@ -199,6 +195,7 @@ def make_downscaled_2d_grid(
         from mpl_toolkits.axes_grid1 import make_axes_locatable
 
         set_mpl_style()
+        firstaxisname, secondaxisname = ("rcyl", "z") if coordinates == "cylindrical2d" else ("r", "cos(theta)")
         fig, axes = plt.subplots(nrows=1, ncols=2, figsize=(10.2, 4.8))
         for ax, density, title in zip(
             axes,
@@ -206,10 +203,10 @@ def make_downscaled_2d_grid(
             ("Original resolution", "Downscaled resolution"),
             strict=True,
         ):
-            image = ax.imshow(density)
+            image = ax.imshow(density, origin="lower")
             cbar = fig.colorbar(image, cax=make_axes_locatable(ax).append_axes("right", size="5%", pad=0.05))
-            ax.set_xlabel("Cell index")
-            ax.set_ylabel("Cell index")
+            ax.set_xlabel(f"Cell index of {firstaxisname}")
+            ax.set_ylabel(f"Cell index of {secondaxisname}")
             ax.set_title(title)
             cbar.set_label(r"$\rho$ (g/cm$^3$)")
         fig.tight_layout()
