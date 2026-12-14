@@ -5312,6 +5312,14 @@ def test_each_cone_of_an_odd_grid_holds_the_centre_cell(tmp_path: Path) -> None:
             # a 30 degree cone of a 5^3 grid holds the centre cell and the two cells on the half-axis
             assert cone.height == 3
 
+    # a cone of 90 degrees holds the 8 cells on its surface. Above 180 degrees, the tangent of the half angle is
+    # negative. A cone of 270 degrees leaves out the 10 cells below 45 degrees from the other half-axis
+    for coneangle, cellcount in ((90.0, 19), (270.0, ncoordgrid**3 - 10), (360.0, ncoordgrid**3)):
+        args = argparse.Namespace(
+            coneangle=coneangle, sliceaxis="z", other_axis1="x", other_axis2="y", positive_axis=False
+        )
+        assert make_cone(args, lzmodel, modelmeta, logprint=print).height == cellcount, coneangle
+
 
 def test_dimension_reduce_model_to_2d_of_an_odd_grid_keeps_the_mass() -> None:
     """A 3D grid with an odd number of cells on each axis gives a 2D model, as it gives a 1D model.

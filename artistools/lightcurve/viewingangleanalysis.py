@@ -714,6 +714,10 @@ def make_peak_colour_viewing_angle_plot(args: argparse.Namespace) -> None:
     bands = [args.filter[0], args.filter[1]]
     print_band_integration_method(bands)
     print_lightcurve_fit_method(args.fit_white_noise)
+    print_detail(
+        f"The peak and its time in {bands[0]} come from the data file of an earlier fit. That fit can have a different"
+        f" method. The method above gives the {bands[1]} magnitude at that time"
+    )
     # the observed data give B-V at B maximum and the peak B magnitude, thus only the axes of these values show them.
     # The package holds no copy of the observed data, thus look for the file before the slow fits
     observations = get_phillips_relation_data() if bands == ["B", "V"] else None

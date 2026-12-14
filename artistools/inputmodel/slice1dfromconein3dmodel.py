@@ -69,9 +69,18 @@ def make_cone(
         get_centre_of_layer_index_expr(axis, modelmeta.get(f"wid_init_{axis}", modelmeta["wid_init"]))
         for axis in (args.other_axis1, args.other_axis2, args.sliceaxis)
     )
-    # math.tan(pi / 4) is below 1, thus the tolerance keeps a cell on the surface of the cone, e.g. at 45 degrees
-    radial = (centre1**2 + centre2**2).sqrt() / math.tan(theta) * (1.0 - 1e-12)
-    cone = dfmodel.filter(axiscentre >= radial if args.positive_axis else axiscentre <= -radial)
+    # the angle from the half-axis is correct also for a cone of more than 180 degrees, where the tangent is negative.
+    # The tolerance keeps a cell on the surface of the cone, e.g. at 45 degrees
+    radius = (centre1**2 + centre2**2).sqrt()
+    signedaxiscentre = axiscentre if args.positive_axis else -axiscentre
+    # the centre cell has no direction, and arctan2 gives it the angle pi for a position of -0.0
+    angle_from_axis = (
+        pl
+        .when((radius == 0.0) & (signedaxiscentre == 0.0))
+        .then(pl.lit(0.0))
+        .otherwise(pl.arctan2(radius, signedaxiscentre))
+    )
+    cone = dfmodel.filter(angle_from_axis <= theta + 1e-12)
 
     return cone.collect()
 
