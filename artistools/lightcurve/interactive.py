@@ -485,9 +485,14 @@ class LightCurveViewer:
         parser, args, startpaths, otheroptions, self.helptexts = parse_viewer_tokens(addargs, tokens, CONTROLLED_DESTS)
         # True while the viewer gave --frompackets to the observers of the virtual packets. See set_direction
         self.observerfrompackets = bool(args.plotvspecpol) and not args.frompackets
+        # a different action, e.g. --brightnessattime, stops the window before it drops the refused options. The error
+        # then names the action
+        check_viewer_args(args)
+        # the table keeps the rows of the other options, thus a refused option must also leave the table
+        refusedflags = {option.flag for option in get_refused_options(args)}
+        otheroptions = tuple(row for row in otheroptions if row[0] not in refusedflags)
         drop_refused_start_options(args)
         resolve_plot_args(args)
-        check_viewer_args(args)
         if args.rpkt and args.gamma:
             print_warning(
                 "The window shows the UVOIR light curve or the gamma-ray light curve, and not both. It starts with the"

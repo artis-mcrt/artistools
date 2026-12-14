@@ -139,7 +139,7 @@ def addarg_seriesstyle(
         default=list(colordefault) if colordefault else [],
         action=KeepDefaultColors,
         nargs="*",
-        help=f"List of line colors. {SERIES_DEFAULT_HELP}",
+        help=f"List of line colours. {SERIES_DEFAULT_HELP}",
     )
     if include_linestyles:
         group.add_argument(
