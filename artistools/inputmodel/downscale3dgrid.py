@@ -111,15 +111,15 @@ def require_contribution_cells_in_model(
 def get_downscale_parent_folder(modelpath: Path | str) -> Path:
     """Return the folder that holds the default output folder of a downscale.
 
-    This is the model path if it names a folder. If it names a file, e.g. model.txt or model_alt.txt.zst, it is the
-    model folder of the file that the reader of model.txt opens.
+    If the model path names a folder, the function returns that folder. If the model path names a file, e.g. model.txt
+    or model_alt.txt.zst, it returns the model folder of the file that the reader of model.txt opens.
     """
     path = Path(modelpath)
     return path if path.is_dir() else get_model_folder(get_model_file_path(path) or path)
 
 
 def get_downscale_outputfolder(modelpath: Path | str, outputgridsize: int, outputfolder: Path | str | None) -> Path:
-    """Return the output folder of a downscaled model, which is a subfolder of the model if the caller gives none."""
+    """Return the output folder of a downscaled model, which by default is a subfolder of the model folder."""
     if outputfolder is not None:
         return Path(outputfolder)
     return get_downscale_parent_folder(modelpath) / f"downscale_{outputgridsize}^3"

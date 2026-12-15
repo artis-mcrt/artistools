@@ -7170,7 +7170,7 @@ def test_downscale_2d_flag_and_multiple_paths(tmp_path: Path, capsys: pytest.Cap
 
 
 def write_downscale_source_models(tmp_path: Path) -> dict[str, list[Path]]:
-    """Write two 3D models and two 2D models, and return the folders of each downscale flag."""
+    """Write two 3D models and two 2D models, and return the model folders for each downscale option."""
     folders: dict[str, list[Path]] = {"--downscale3dgrid": [], "--downscale-2d-grid": []}
     for name in ("first", "second"):
         lzmodel, modelmeta = get_empty_3d_model(ncoordgrid=4, vmax=1.0e9, t_model_init_days=1.0)
@@ -7195,7 +7195,7 @@ def write_downscale_source_models(tmp_path: Path) -> dict[str, list[Path]]:
 def test_makeartismodel_stops_for_more_model_paths_than_the_action_reads(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], flag: str
 ) -> None:
-    """A downscale and the energy files read one model path, thus a second model path gives an error (R7 of #862)."""
+    """A downscale and --makeenergyinputfiles read one model path, thus a second one gives an error (R7 of #862)."""
     modelfolders = write_downscale_source_models(tmp_path)["--downscale3dgrid"]
     output = tmp_path / "output"
     with pytest.raises(SystemExit) as error_exit:
@@ -7205,6 +7205,18 @@ def test_makeartismodel_stops_for_more_model_paths_than_the_action_reads(
     assert error_exit.value.code == 1
     assert f"Give one model path with {flag}" in capsys.readouterr().err
     assert not list(output.glob("*"))
+
+
+def test_makemodelfromgriddata_without_output_folder_stops_for_more_model_paths(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Without -o, the first model path was the output folder, and the command ignored the other paths (R7 of #862)."""
+    with pytest.raises(SystemExit) as error_exit:
+        at.inputmodel.makeartismodel.main(
+            argsraw=["--makemodelfromgriddata", str(tmp_path / "first"), str(tmp_path / "second")]
+        )
+    assert error_exit.value.code == 1
+    assert "thus it needs one model path" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("downscaleflag", ["--downscale3dgrid", "--downscale-2d-grid"])

@@ -127,10 +127,11 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         default=None,
         help="The format version of the model.txt that the command writes. If the command has no other action,"
         " it converts the model.txt of one model into the -o folder, which holds no model file. With --dimensionreduce,"
-        " --downscale3dgrid, or --downscale-2d-grid, the new model gets this version. Without it, a downscale keeps"
-        " the version of the model. Version 2 starts with the line 'format_version 2' and has a header"
-        " of keys with the cell edges, and its model has no abundances.txt. An older sn3d, which does not know format"
-        " version 2, cannot read such a file. A 2D spherical or a 3D spherical model has version 2 only",
+        " --downscale3dgrid, or --downscale-2d-grid, the new model gets this version, and a downscale with no"
+        " --format-version keeps the format version of the model. Version 2 starts with the line 'format_version 2'"
+        " and has a header of keys with the cell edges, and its model has no abundances.txt. An older sn3d, which"
+        " does not know format version 2, cannot read such a file. A 2D spherical or a 3D spherical model has"
+        " version 2 only",
     )
 
     parser.add_argument(
@@ -173,6 +174,12 @@ def get_griddata_outputfolder(outputfile: Path | None, modelpaths: Sequence[Path
         return outputfile
 
     if modelpath_given:
+        if len(modelpaths) > 1:
+            exit_with_error(
+                "Without -o, --makemodelfromgriddata writes into the folder of the model path, thus it needs one model"
+                " path",
+                "Give the output folder with -o",
+            )
         print_warning(f"--modelpath sets the output folder to {modelpaths[0]}. Use -o for the output folder.")
         return Path(modelpaths[0])
 
@@ -298,7 +305,7 @@ def get_model_output_folders(args: argparse.Namespace, modelpath_given: bool) ->
     }
     for flag, given in onepathflags.items():
         if given and len(args.modelpath) > 1:
-            exit_with_error(f"Give one model path with {flag}", "Run the command once for each model path")
+            exit_with_error(f"Give one model path with {flag}", "Run the command one time for each model path")
     if args.downscale2dgrid:
         return {
             "downscale2dgrid": [get_downscale_2d_outputfolder(args.modelpath[0], args.outputgridsize, args.outputfile)]
@@ -564,7 +571,7 @@ def reduce_model_dimensions(
 def require_downscale_as_the_only_action(args: argparse.Namespace) -> None:
     """Stop the command if a downscale option comes with a different action.
 
-    The command runs a downscale and then stops, thus it does not run a different action.
+    The command runs a downscale and then stops, thus it ignores a different action.
     """
     downscaleflags = [
         flag
