@@ -32,6 +32,8 @@ from artistools.inputmodel.core import scan_modeldata
 from artistools.inputmodel.core import with_cell_ids_from_zero
 from artistools.inputmodel.core import with_ye_of_column_or_yefile
 from artistools.inputmodel.core import with_ye_of_yefile
+from artistools.inputmodel.downscale2dgrid import get_downscale_2d_outputfolder
+from artistools.inputmodel.downscale2dgrid import make_downscaled_2d_grid
 from artistools.inputmodel.downscale3dgrid import get_downscale_outputfolder
 from artistools.inputmodel.downscale3dgrid import make_downscaled_3d_grid
 from artistools.inputmodel.energyinputfiles import ENERGY_FILE_NAMES
@@ -66,6 +68,10 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--downscale3dgrid", action="store_true", help="Downscale a 3D ARTIS model to smaller grid size"
     )
+    parser.add_argument(
+        "--downscale-2d-grid", dest="downscale2dgrid", action="store_true", help="Downscale a 2D ARTIS model"
+    )
+    parser.add_argument("--downscale2dgrid", dest="downscale2dgrid", action="store_true", help=argparse.SUPPRESS)
 
     parser.add_argument(
         "--downscaleplot", action="store_true", help="Write a density-slice diagnostic plot when downscaling"
@@ -73,7 +79,12 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     addarg_darkmode(parser)
     addarg_show(parser)
 
-    parser.add_argument("-outputgridsize", default=50, type=int, help="Size of small model grid for downscale script")
+    parser.add_argument(
+        "-outputgridsize",
+        default=50,
+        type=int,
+        help="Number of cells on each axis of a downscaled 3D grid, or on the larger axis of a 2D grid",
+    )
 
     parser.add_argument(
         "-dimensionreduce",
@@ -116,9 +127,11 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         default=None,
         help="The format version of the model.txt that the command writes. If the command has no other action,"
         " it converts the model.txt of one model into the -o folder, which holds no model file. With --dimensionreduce,"
-        " the reduced model gets this version. Version 2 starts with the line 'format_version 2' and has a header"
-        " of keys with the cell edges, and its model has no abundances.txt. An older sn3d, which does not know format"
-        " version 2, cannot read such a file. A 2D spherical or a 3D spherical model has version 2 only",
+        " --downscale3dgrid, or --downscale-2d-grid, the new model gets this version, and a downscale with no"
+        " --format-version keeps the format version of the model. Version 2 starts with the line 'format_version 2'"
+        " and has a header of keys with the cell edges, and its model has no abundances.txt. An older sn3d, which"
+        " does not know format version 2, cannot read such a file. A 2D spherical or a 3D spherical model has"
+        " version 2 only",
     )
 
     parser.add_argument(
@@ -161,6 +174,12 @@ def get_griddata_outputfolder(outputfile: Path | None, modelpaths: Sequence[Path
         return outputfile
 
     if modelpath_given:
+        if len(modelpaths) > 1:
+            exit_with_error(
+                "Without -o, --makemodelfromgriddata writes into the folder of the model path, thus it needs one model"
+                " path",
+                "Give the output folder with -o",
+            )
         print_warning(f"--modelpath sets the output folder to {modelpaths[0]}. Use -o for the output folder.")
         return Path(modelpaths[0])
 
@@ -279,6 +298,18 @@ def convert_model_format(modelpath: Path, outputfolder: Path, formatversion: int
 
 def get_model_output_folders(args: argparse.Namespace, modelpath_given: bool) -> dict[str, list[Path]]:
     """Return the folders that get the output files, for each action of args."""
+    onepathflags = {
+        "--downscale-2d-grid": args.downscale2dgrid,
+        "--downscale3dgrid": args.downscale3dgrid,
+        "--makeenergyinputfiles": args.makeenergyinputfiles,
+    }
+    for flag, given in onepathflags.items():
+        if given and len(args.modelpath) > 1:
+            exit_with_error(f"Give one model path with {flag}", "Run the command one time for each model path")
+    if args.downscale2dgrid:
+        return {
+            "downscale2dgrid": [get_downscale_2d_outputfolder(args.modelpath[0], args.outputgridsize, args.outputfile)]
+        }
     if args.downscale3dgrid:
         return {
             "downscale3dgrid": [get_downscale_outputfolder(args.modelpath[0], args.outputgridsize, args.outputfile)]
@@ -311,7 +342,7 @@ def get_model_output_folders(args: argparse.Namespace, modelpath_given: bool) ->
         outputfolders["makeenergyinputfiles"] = [Path(args.outputfile or Path())]
     if args.format_version is not None and (args.makemodelfromgriddata or args.makeenergyinputfiles):
         exit_with_error(
-            "--format-version applies to a conversion, to --dimensionreduce, and to --downscale3dgrid, but not to"
+            "--format-version applies to a conversion, to --dimensionreduce, and to a downscale, but not to"
             " --makemodelfromgriddata or --makeenergyinputfiles",
             "Run the conversion with --format-version as a separate command",
         )
@@ -334,7 +365,7 @@ def get_output_format_version(args: argparse.Namespace, modelpath: Path) -> int:
     if args.format_version is not None:
         return int(args.format_version)
     modelmeta = get_modelmeta(modelpath)
-    if args.downscale3dgrid:
+    if args.downscale3dgrid or args.downscale2dgrid:
         return int(modelmeta["formatversion"])
     return 2 if get_model_coordinates(modelmeta) == "spherical3d" and args.dimensionreduce == 2 else 1
 
@@ -537,31 +568,47 @@ def reduce_model_dimensions(
         delete_gridparticlecontributions(outdir)
 
 
+def require_downscale_as_the_only_action(args: argparse.Namespace) -> None:
+    """Stop the command if a downscale option comes with a different action.
+
+    The command runs a downscale and then stops, thus it ignores a different action.
+    """
+    downscaleflags = [
+        flag
+        for flag, given in (("--downscale-2d-grid", args.downscale2dgrid), ("--downscale3dgrid", args.downscale3dgrid))
+        if given
+    ]
+    otheractions = {
+        "--dimensionreduce": args.dimensionreduce is not None,
+        "--makemodelfromgriddata": args.makemodelfromgriddata,
+        "--makeenergyinputfiles": args.makeenergyinputfiles,
+    }
+    otherflags = [*downscaleflags[1:], *(flag for flag, given in otheractions.items() if given)]
+    if downscaleflags and otherflags:
+        exit_with_error(
+            f"Give {downscaleflags[0]} without {', '.join(otherflags)}", "Run each action as a separate command"
+        )
+
+
 def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None = None, **kwargs: t.Any) -> None:
     """Tools to create an ARTIS input model."""
     args = parse_cli_args(addargs, __doc__, args, argsraw, kwargs)
 
+    require_downscale_as_the_only_action(args)
+
     if args.subcells_per_axis > 1 and (
-        args.dimensionreduce != 2
-        or args.downscale3dgrid
-        or args.make2dmodelfromsliceaxis is not None
-        or args.modelrcoordaxis2d is not None
+        args.dimensionreduce != 2 or args.make2dmodelfromsliceaxis is not None or args.modelrcoordaxis2d is not None
     ):
         exit_with_error(
             "--subcells-per-axis applies only to --dimensionreduce 2 of a 3D Cartesian model",
-            "Give it without --downscale3dgrid and without the options of a cylindrical slice",
+            "Give it with --dimensionreduce 2 and without the options of a cylindrical slice",
         )
 
     if args.make2dmodelfromsliceaxis is not None or args.modelrcoordaxis2d is not None:
-        if (
-            args.dimensionreduce != 2
-            or args.downscale3dgrid
-            or args.make2dmodelfromsliceaxis is None
-            or args.modelrcoordaxis2d is None
-        ):
+        if args.dimensionreduce != 2 or args.make2dmodelfromsliceaxis is None or args.modelrcoordaxis2d is None:
             exit_with_error(
                 "A cylindrical slice needs --dimensionreduce 2 and both slice axis options",
-                "Give --make-2d-model-from-slice-axis and --model-r-coord-axis-2d without --downscale3dgrid",
+                "Give --dimensionreduce 2, --make-2d-model-from-slice-axis, and --model-r-coord-axis-2d",
             )
         if args.make2dmodelfromsliceaxis == args.modelrcoordaxis2d[1:]:
             exit_with_error("The slice axis and the cylindrical radius axis must be different")
@@ -579,6 +626,7 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
 
     actions = (
         args.downscale3dgrid,
+        args.downscale2dgrid,
         args.dimensionreduce is not None,
         args.makemodelfromgriddata,
         args.makeenergyinputfiles,
@@ -587,8 +635,8 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
     if not any(actions):
         exit_with_error(
             "The command needs an action",
-            "Give --downscale3dgrid, --dimensionreduce, --format-version, --makemodelfromgriddata, or"
-            " --makeenergyinputfiles",
+            "Give one of these actions:\n  --downscale-2d-grid\n  --downscale3dgrid\n  --dimensionreduce"
+            "\n  --format-version\n  --makemodelfromgriddata\n  --makeenergyinputfiles",
         )
 
     outputfolders = get_model_output_folders(args, modelpath_given)
@@ -607,12 +655,14 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
             filenames = (*MODEL_FILE_NAMES, *CELL_ID_FILE_NAMES) if writesversion2 else MODEL_FILE_NAMES
         confirm_overwrite(folders, filenames, force=args.force)
 
-    if args.downscale3dgrid:
-        make_downscaled_3d_grid(
+    if args.downscale3dgrid or args.downscale2dgrid:
+        downscale = make_downscaled_2d_grid if args.downscale2dgrid else make_downscaled_3d_grid
+        action = "downscale2dgrid" if args.downscale2dgrid else "downscale3dgrid"
+        downscale(
             modelpath=Path(args.modelpath[0]),
             outputgridsize=args.outputgridsize,
             plot=args.downscaleplot,
-            outputfolder=outputfolders["downscale3dgrid"][0],
+            outputfolder=outputfolders[action][0],
             args=args,
             formatversion=get_output_format_version(args, Path(args.modelpath[0])),
         )
