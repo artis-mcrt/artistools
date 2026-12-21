@@ -68,7 +68,7 @@ artistools describe modelA modelB
 The table has one row for each setting that differs, and one column for each model. The settings are:
 
 - the dimensions, the cells, the start time, and the maximum velocity of `model.txt`;
-- the timesteps;
+- the number of timesteps, their time range, and the start of each timestep;
 - the parameters of `input.txt` that change the result;
 - the ion stages of each element;
 - the ARTIS version and the git branch of the runs;

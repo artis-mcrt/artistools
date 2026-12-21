@@ -234,3 +234,30 @@ def test_describe_compares_the_settings_of_two_models(tmp_path: Path, capsys: py
     comparison = get_comparison(*folders)
     assert {row[str(folders[1])] for row in comparison["rows"] if row["source"] == "artisoptions.h"} == {"unknown"}
     assert any(line.startswith("not compared: artisoptions.h") for line in comparison["comments"])
+
+
+def test_describe_compares_the_start_of_each_timestep_and_keeps_the_columns_apart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two grids with one count and range can have different timesteps, and a model can have the name of a column."""
+    from artistools.describemodel import get_model_comparison
+
+    monkeypatch.chdir(tmp_path)
+    folders = (Path("source"), Path("setting"))
+    differentrow = ("timesteps", "first different timestep start", "timestep 1 at 2 d", "timestep 1 at 3 d")
+    # the first pair differs only by the rounding to 6 digits
+    for starttimes, isdifferent in (((1.0, 2.00001, 4.0), False), ((1.0, 3.0, 5.0), True)):
+        for folder, starts in zip(folders, ((1.0, 2.0, 4.0), starttimes), strict=True):
+            folder.mkdir(exist_ok=True)
+            shutil.copy(modelpath / "input.txt", folder)
+            rows = [
+                f"{timestep} {start} {(start * end) ** 0.5} {end - start}"
+                for timestep, (start, end) in enumerate(zip(starts, (*starts[1:], 8.0), strict=True))
+            ]
+            (folder / "timesteps.out").write_text(
+                "\n".join(["#timestep tstart_days tmid_days twidth_days", *rows]), encoding="utf-8"
+            )
+        at.get_timestep_times.cache_clear()
+        dfdifferences, _ = get_model_comparison(folders)
+        assert dfdifferences.columns == ["source", "setting", *(str(tmp_path / folder) for folder in folders)]
+        assert dfdifferences.rows() == ([differentrow] if isdifferent else [])

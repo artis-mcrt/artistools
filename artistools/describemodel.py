@@ -517,15 +517,20 @@ def get_inputmodel_settings(modelpath: Path) -> dict[str, str]:
     }
 
 
+STARTTIMESSETTING: t.Final = "start of each timestep"
+
+
 def get_timestep_settings(modelpath: Path) -> dict[str, str]:
-    """Return the number of timesteps and the days that they cover.
+    """Return the number of timesteps, the days that they cover, and the start time of each timestep.
 
     The sum of the start and the width in timesteps.out is correct to 5 digits, because each has 6 significant digits.
     """
+    starttimes = get_timestep_times(modelpath, loc="start")
     return {
-        "timesteps": str(len(get_timestep_times(modelpath, loc="start"))),
-        "tstart_days": f"{get_timestep_times(modelpath, loc='start')[0]:.5g}",
+        "timesteps": str(len(starttimes)),
+        "tstart_days": f"{starttimes[0]:.5g}",
         "tend_days": f"{get_timestep_times(modelpath, loc='end')[-1]:.5g}",
+        STARTTIMESSETTING: " ".join(f"{starttime:.6g}" for starttime in starttimes),
     }
 
 
@@ -635,10 +640,33 @@ def get_comparable_value(value: str) -> str | tuple[str, float]:
         return re.sub(r"(?<!\w)\((\d[\w.]*(?:(?<=[eE])[+-]\d+)?)\)", r"\1", code)
 
 
+def get_first_different_start(settings: Mapping[str, str], othersettings: Mapping[str, str]) -> tuple[str, str] | None:
+    """Return the first start time that differs between two models with the same count and range of timesteps.
+
+    A different count or range has its own row. The start times have 6 significant digits, thus the text of one time can
+    differ in its last digit between timesteps.out and the logarithmic timesteps of input.txt.
+    """
+    if any(settings.get(name) != othersettings.get(name) for name in ("timesteps", "tstart_days", "tend_days")):
+        return None
+    starttimes, otherstarttimes = (values.get(STARTTIMESSETTING, "").split() for values in (settings, othersettings))
+    return next(
+        (
+            (f"timestep {timestep} at {starttime} d", f"timestep {timestep} at {otherstarttime} d")
+            for timestep, (starttime, otherstarttime) in enumerate(zip(starttimes, otherstarttimes, strict=True))
+            if not math.isclose(float(starttime), float(otherstarttime), rel_tol=2e-5)
+        ),
+        None,
+    )
+
+
 def get_model_headings(modelfolders: Sequence[Path]) -> list[str]:
-    """Return the name of each model, or the path of each model if two models have the same name."""
-    names = [get_model_name(modelfolder) for modelfolder in modelfolders]
-    return names if len(set(names)) == len(names) else [str(modelfolder) for modelfolder in modelfolders]
+    """Return the name of each model, or its path if a name is not unique among the columns of the table."""
+    paths = [str(modelfolder) for modelfolder in modelfolders]
+    for headings in ([get_model_name(modelfolder) for modelfolder in modelfolders], paths):
+        if len({"source", "setting", *headings}) == 2 + len(headings):
+            return headings
+    # a relative path can also be "source" or "setting"
+    return [str(resolve_modelpath(modelfolder)) for modelfolder in modelfolders]
 
 
 def get_model_comparison(modelfolders: tuple[Path, Path]) -> tuple[pl.DataFrame, list[str]]:
@@ -664,6 +692,10 @@ def get_model_comparison(modelfolders: tuple[Path, Path]) -> tuple[pl.DataFrame,
         # compositiondata.txt names each element of the model, thus an element that it lacks is known
         missingtext = "not in the model" if source == "compositiondata.txt" and not missingheadings else "unknown"
         for setting in dict.fromkeys((*values, *othervalues)):
+            if setting == STARTTIMESSETTING:
+                if (starttexts := get_first_different_start(values, othervalues)) is not None:
+                    rows.append((source, "first different timestep start", *starttexts))
+                continue
             value, othervalue = values.get(setting, missingtext), othervalues.get(setting, missingtext)
             if get_comparable_value(value) != get_comparable_value(othervalue):
                 rows.append((source, setting, value, othervalue))
