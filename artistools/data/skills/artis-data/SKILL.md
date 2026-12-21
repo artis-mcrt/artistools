@@ -64,8 +64,13 @@ The physics options change the meaning of many outputs. More commands help befor
 - `artistools check <modelpath>` gives one row for each check of trust, e.g. the cells at a temperature limit, the
   complete time steps, a restart with a different build, and the Katz energy test. `--frompackets` adds the packet
   noise. Read its warnings before you trust a number of the model;
+- `artistools describe <modelA> <modelB>` gives one row for each setting that differs between two models, e.g. an option
+  of `artisoptions.h`, the ion stages, or the ARTIS version. Use it to explain why two spectra differ. `unknown` means
+  that the files of the model do not give the value;
 - `artistools catalog <folder>` gives one row for each model below a folder, e.g. the physics options and the peak;
 - `artistools report <modelpath>` makes an HTML page with the check, the summary, the logs, and standard figures.
+  Its section "Population methods" names the ionisation method and the excitation method of each element. It also counts
+  the cells of each timestep whose NLTE solution of an element fell back to LTE;
 - `artistools values Te nne -t 300 --modelgridindex 12 <modelpath>` prints the raw estimators of cells and timesteps,
   with no average and the unit in each column name. Use it for the value of one cell, in place of Python.
 - `--dirbin 93` selects the cells whose centre is in one direction bin: the cos θ range and the ϕ range of the bin.
@@ -297,7 +302,8 @@ main columns are:
   name, e.g. `heating_heating_dep/total_dep`, is a ratio and not a rate.
 
 To get a table of each column of a model with its units and a description, run
-`artistools plotestimators --listvariables --print-data --quiet <modelpath>`.
+`artistools plotestimators --listvariables --print-data --quiet <modelpath>`. To search the names and the descriptions,
+put a term first, e.g. `artistools plotestimators 'electron temperature' --listvariables --print-data --quiet <modelpath>`.
 `join_modeldata=True` adds these columns:
 
 - `tmid_days` (the mid time of the time step);

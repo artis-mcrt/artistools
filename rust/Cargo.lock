@@ -65,7 +65,7 @@ checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
 
 [[package]]
 name = "artistools"
-version = "2026.11.23"
+version = "2026.12.16"
 dependencies = [
  "autocompress",
  "polars",

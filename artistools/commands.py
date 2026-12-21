@@ -276,7 +276,10 @@ subcommandtree: CommandTree = {
     "describe": CommandSpec(
         "describemodel",
         helptext="Summarise an ARTIS model, e.g. its cells, timesteps, output files, ions, and physics options.",
-        note="Run it first to choose the readers and the timesteps for a question about the model.",
+        note=(
+            "Run it first to choose the readers and the timesteps for a question about the model. With a second model,"
+            " e.g. artistools describe modelA modelB, the command gives one row for each setting that differs."
+        ),
         examples=((".", "the summary of the model in the working folder"),),
     ),
     # the help lists this name under "inputmodel describe", thus the top level hides it
@@ -512,6 +515,10 @@ subcommandtree: CommandTree = {
             ("Te TR . -t 300", "two estimator variables against velocity"),
             ("Te TR . -t 300 --dim 2", "each variable as a colour image at each cylindrical radius and z"),
             (". --listvariables", "every variable that a model holds"),
+            (
+                "'electron temperature' . --listvariables",
+                "the variables with these words in the name or the description",
+            ),
         ),
         aliases=("estimators",),
     ),
@@ -679,7 +686,8 @@ subcommandtree: CommandTree = {
         "report",
         helptext="Make one HTML page that is the first page to read about an ARTIS model.",
         note=(
-            "The page holds the provenance, the health check, the model summary, the log summary, and standard figures."
+            "The page holds the provenance, the health check, the model summary, the population methods of each"
+            " element, the log summary, and standard figures."
         ),
         examples=((". -o myreport", "the report of the model in the working folder, in the folder myreport"),),
     ),

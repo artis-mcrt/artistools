@@ -19,12 +19,14 @@ from artistools.constants import C_cm_per_s
 from artistools.constants import km_to_cm
 from artistools.estimators.core import convert_estimator_batch_caches
 from artistools.estimators.core import get_cell_selection_description
+from artistools.estimators.core import get_described_name
 from artistools.estimators.core import get_estimator_batch_states
 from artistools.estimators.core import get_estimator_timesteps
 from artistools.estimators.core import get_units_string
 from artistools.estimators.core import join_cell_modeldata
 from artistools.estimators.core import scan_estimators
 from artistools.estimators.core import scan_parquet_file
+from artistools.estimators.core import search_variables
 from artistools.estimators.estimators_classic import has_classic_estimator_format
 from artistools.estimators.plotestimators import add_plot_columns
 from artistools.estimators.plotestimators import addargs
@@ -136,10 +138,10 @@ from artistools.viewertools.widgets import get_python_code
 from artistools.viewertools.widgets import make_note_label
 from artistools.viewertools.widgets import make_range_slider
 from artistools.viewertools.widgets import make_row_layout
+from artistools.viewertools.widgets import make_search_completer
 from artistools.viewertools.widgets import make_slider
 from artistools.viewertools.widgets import set_edit_text
 from artistools.viewertools.widgets import set_note_text
-from artistools.viewertools.widgets import set_search_completion
 from artistools.viewertools.widgets import set_spin_value
 from artistools.viewertools.window import add_command_sections
 from artistools.viewertools.window import connect_plot_mouse
@@ -1399,9 +1401,12 @@ def open_window(
     xbox = QtWidgets.QComboBox()
     xbox.setEditable(True)
     xbox.setInsertPolicy(QtWidgets.QComboBox.InsertPolicy.NoInsert)
-    xbox.addItems([*XVARIABLES, *(column for column in viewer.modeldata.estimatorcolumns if column not in XVARIABLES)])
-    if (completer := xbox.completer()) is not None:
-        set_search_completion(completer)
+    xnames = [*XVARIABLES, *(column for column in viewer.modeldata.estimatorcolumns if column not in XVARIABLES)]
+    xbox.addItems(xnames)
+    # a completer of the box itself gives the text of the popup to the box, and that text also holds the description
+    xcompleter = make_search_completer(lambda text: search_variables(xnames, [text]), get_described_name, xbox)
+    if (xlineedit := xbox.lineEdit()) is not None:
+        xlineedit.setCompleter(xcompleter)
     xbox.setToolTip(helptexts.get("x", ""))
     xminedit, xmaxedit, xbinsedit = QtWidgets.QLineEdit(), QtWidgets.QLineEdit(), QtWidgets.QLineEdit()
     xminlabel, xmaxlabel = QtWidgets.QLabel("--xmin"), QtWidgets.QLabel("--xmax")
@@ -1860,6 +1865,10 @@ def open_window(
         if xvariable := xbox.currentText().strip():
             apply(viewer.set_xvariable(viewer.values, xvariable))
 
+    def on_complete_xvariable(xvariable: str) -> None:
+        xbox.setCurrentText(xvariable)
+        on_xvariable()
+
     def on_xedit() -> None:
         if (texts := read_limit_fields([(xminedit, "--xmin"), (xmaxedit, "--xmax")], show_error)) is not None:
             apply(dc.replace(viewer.values, xmin=texts[0], xmax=texts[1]))
@@ -2086,7 +2095,8 @@ def open_window(
     subplotsperrowbox.valueChanged.connect(on_subplotsperrow)
     linewidthscalebox.valueChanged.connect(on_linewidthscale)
     xbox.activated.connect(on_xvariable)
-    if (xlineedit := xbox.lineEdit()) is not None:
+    xcompleter.activated.connect(on_complete_xvariable)
+    if xlineedit is not None:
         xlineedit.editingFinished.connect(on_xvariable)
     xminedit.editingFinished.connect(on_xedit)
     xmaxedit.editingFinished.connect(on_xedit)

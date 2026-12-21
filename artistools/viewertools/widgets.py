@@ -1415,48 +1415,75 @@ def make_completer(names: "Sequence[str]", parent: "QtWidgets.QWidget") -> "QtWi
 
 
 @cache
-def get_word_completer_class() -> "type[QtWidgets.QCompleter]":
-    """Return the class of the completers of make_word_completer.
+def get_search_completer_classes() -> "tuple[type[QtWidgets.QCompleter], type[QtCore.QStringListModel]]":
+    """Return the class of the completers of make_search_completer, and the class of the models of their popups.
 
-    PySide keeps approximately 1.5 KB of memory for each class, thus the viewers make the class one time.
+    PySide keeps approximately 1.5 KB of memory for each class, thus the viewers make each class one time.
     """
     from PySide6 import QtCore
     from PySide6 import QtWidgets
 
-    class WordCompleter(QtWidgets.QCompleter):
+    class DescribedNamesModel(QtCore.QStringListModel):
+        """A list of names that shows the text of describe_name for each name."""
+
+        @t.override
+        def data(self, index: QtCore.QModelIndex | QtCore.QPersistentModelIndex, /, role: int = 0) -> t.Any:
+            name = super().data(index, QtCore.Qt.ItemDataRole.EditRole)
+            if role in {QtCore.Qt.ItemDataRole.DisplayRole, QtCore.Qt.ItemDataRole.ToolTipRole}:
+                return self.property("describe_name")(name)
+            return name if role == QtCore.Qt.ItemDataRole.EditRole else super().data(index, role)
+
+    class SearchCompleter(QtWidgets.QCompleter):
         """A completer that completes the word at the end of a text, or else the whole text."""
 
         @t.override
         def splitPath(self, path: str, /) -> list[str]:
             parts = self.property("get_word_start")(path)
-            return [path if parts is None else parts[1]]
+            model = self.model()
+            if isinstance(model, QtCore.QStringListModel):
+                model.setStringList(self.property("search_names")(path if parts is None else parts[1]))
+            # the model holds only the names of the search, and an empty text lets Qt show all of them in their order
+            return [""]
 
         @t.override
         def pathFromIndex(self, index: QtCore.QModelIndex | QtCore.QPersistentModelIndex, /) -> str:
-            name = str(index.data())
+            name = str(index.data(QtCore.Qt.ItemDataRole.EditRole))
             widget = self.widget()
             text = widget.text() if isinstance(widget, QtWidgets.QLineEdit) else ""
             return name if self.property("get_word_start")(text) is None else self.property("complete_word")(text, name)
 
-    return WordCompleter
+    return SearchCompleter, DescribedNamesModel
 
 
-def make_word_completer(
-    names: "Sequence[str]",
+def make_search_completer(
+    search_names: "Callable[[str], list[str]]",
+    describe_name: "Callable[[str], str]",
     parent: "QtWidgets.QWidget",
-    get_word_start: "Callable[[str], tuple[str, str] | None]",
-    complete_word: "Callable[[str, str], str]",
+    get_word_start: "Callable[[str], tuple[str, str] | None] | None" = None,
+    complete_word: "Callable[[str, str], str] | None" = None,
 ) -> "QtWidgets.QCompleter":
-    """Return a completer that finds each name that holds the start of the word at the end of a text.
+    """Return a completer that offers the names that search_names finds for the text of a field.
 
-    get_word_start returns the text before the word and the start of the word, or None for a text with no such word.
-    The completer then completes the whole text, as make_completer does. complete_word returns the text with the name
-    in place of the word, e.g. pl.col("heating_coll") for pl.col("heat.
+    The popup shows the text of describe_name for each name, and the field takes the name alone. With get_word_start
+    and complete_word, the completer completes only the word at the end of a text. get_word_start returns the text
+    before the word and the start of the word, or None for a text with no such word. complete_word returns the text
+    with the name in place of the word, e.g. pl.col("heating_coll") for pl.col("heat.
     """
-    completer = get_word_completer_class()(list(names), parent)
-    completer.setProperty("get_word_start", get_word_start)
+    from PySide6 import QtWidgets
+
+    completerclass, modelclass = get_search_completer_classes()
+    completer = completerclass(parent)
+    model = modelclass(completer)
+    model.setProperty("describe_name", describe_name)
+    completer.setProperty("search_names", search_names)
+    completer.setProperty("get_word_start", get_word_start or (lambda _: None))
     completer.setProperty("complete_word", complete_word)
+    completer.setModel(model)
     set_search_completion(completer)
+    popup = completer.popup()
+    if isinstance(popup, QtWidgets.QListView):
+        # a kilonova model has more than 5000 names, and Qt otherwise reads the text of each name for the row height
+        popup.setUniformItemSizes(True)
     return completer
 
 
@@ -1814,6 +1841,7 @@ def get_menu_items() -> "list[tuple[str, str, QtGui.QKeySequence]]":
         ("File", "Open Model…", QtGui.QKeySequence(standardkey.Open)),
         ("File", "Reload Data", QtGui.QKeySequence(standardkey.Refresh)),
         ("File", "Save Figure…", QtGui.QKeySequence(standardkey.Save)),
+        ("File", "Save Figure with Command…", QtGui.QKeySequence("Ctrl+Shift+S")),
         ("File", "Export Animation…", QtGui.QKeySequence("Ctrl+Shift+E")),
         ("File", "Close Window", QtGui.QKeySequence(standardkey.Close)),
         ("Edit", "Undo", QtGui.QKeySequence(standardkey.Undo)),

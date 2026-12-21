@@ -1792,7 +1792,7 @@ def test_server_protocol_changes_with_the_readers(package_modules: list[Path]) -
     digest = hashlib.sha256("\n".join(hashedlines).encode()).hexdigest()[:16]
 
     # each release keeps its server protocol, thus give each new digest a new number
-    assert (remote.SERVER_PROTOCOL, digest) == (46, "a3c4d3727505349e"), (
+    assert (remote.SERVER_PROTOCOL, digest) == (49, "e077c469e0b08808"), (
         f"The readers on the server have the digest {digest}. Increase SERVER_PROTOCOL in remote.py. Then write the"
         " new number and the digest in this test"
     )
@@ -1949,6 +1949,7 @@ def test_model_readers_of_a_remote_model_run_on_the_server(tmp_path: Path) -> No
     modelgridindex.
     """
     from artistools.check import get_check_results
+    from artistools.describemodel import get_model_settings
     from artistools.describemodel import get_model_summary
     from artistools.logs.core import get_log_summary
     from artistools.logs.core import get_logfiles
@@ -2001,6 +2002,7 @@ def test_model_readers_of_a_remote_model_run_on_the_server(tmp_path: Path) -> No
             # a str path stayed on this host, and the missing local folder then gave no options and no error
             remotemintemp = at.misc.get_artis_option(f"testhost:{optionsfolder}", "MINTEMP")
             remotesummary = get_model_summary(remotepath)
+            remotesettings = get_model_settings(remotepath)
             # the check of a local model folder stopped for host:path, because the folder is not on this host
             dfremotechecks = get_check_results(remotepath)
             # the logs of host:path were not found, because the search ran on this host
@@ -2032,6 +2034,7 @@ def test_model_readers_of_a_remote_model_run_on_the_server(tmp_path: Path) -> No
     assert remotemintemp == "3500."
     # scan_modeldata stopped with an error for a remote path, thus the summary said only that the model was missing
     assert remotesummary == get_model_summary(modelpath)
+    assert remotesettings == get_model_settings(modelpath)
     pltest.assert_frame_equal(dfremotechecks, get_check_results(modelpath))
     assert remotelogfiles == [Path(f"testhost:{logfolder / 'output_0-0.txt'}")]
     pltest.assert_frame_equal(dfremotelogsummary, get_log_summary(get_logfiles(logfolder, [0])))

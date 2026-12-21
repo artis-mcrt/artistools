@@ -207,6 +207,108 @@ def get_variable(name: str) -> VariableInfo:
     return VARIABLES.get(name.rstrip("_").removesuffix("_prevtimestep"), VariableInfo())
 
 
+# The descriptions that the table VARIABLES does not give. A key that ends with _ names a family of columns, e.g.
+# nnion_Fe_II. The longest key that matches wins
+LISTING_DESCRIPTIONS: Mapping[str, str] = MappingProxyType({
+    "Te": "electron temperature",
+    "TR": "radiation temperature",
+    "TJ": "temperature of a black body with the mean intensity J",
+    "Ye": "electron fraction, which is the number of electrons per nucleon",
+    "nne": "number density of the free electrons",
+    "nntot": "total number density of the ions",
+    "rho": "mass density",
+    "total_dep": "total energy deposition rate",
+    "mass_g": "mass of the cell",
+    "volume": "volume of the cell",
+    "volume_prevtimestep": "volume of the cell at the timestep before",
+    "tstart_days": "start time of the timestep",
+    "tmid_days": "mid time of the timestep",
+    "tmid_days_prevtimestep": "mid time of the timestep before",
+    "twidth_days": "duration of the timestep",
+    "deltavol_deltat": "volume of the cell multiplied by the duration of the timestep",
+    "heating_heating_dep/total_dep": "fraction of the deposited energy that heats the gas",
+    "init_rho": "mass density of the model snapshot model.txt, before the first timestep",
+    "init_X_": "mass fraction in the model snapshot model.txt, before the first timestep",
+    "init_X_lanthanides": "sum of the mass fractions of the lanthanides La to Lu (Z = 57 to 71) in the model file",
+    "init_X_actinides": "sum of the mass fractions of the actinides Ac to Lr (Z = 89 to 103) in the model file",
+    "nnelement_": "number density of an element",
+    "nnion_": "number density of an ion",
+    "nniso_": "number density of a nuclide",
+    "gamma_R_": "photoionisation rate of each ion of this ion",
+    "gamma_NT_": "non-thermal ionisation rate of each ion of this ion",
+    "Alpha_R_": "recombination coefficient of this ion to the ion below it",
+    "Alpha_R*nne_": "recombination rate of each ion of this ion to the ion below it",
+})
+
+
+# the viewer searches all the columns after each key, and a kilonova model has more than 5000 columns
+@lru_cache(maxsize=2**14)
+def get_description(column: str) -> str:
+    """Return what an estimator column or the start of a family holds, or an empty string when no table gives it."""
+    listingkey = max(
+        (key for key in LISTING_DESCRIPTIONS if column == key or (key.endswith("_") and column.startswith(key))),
+        key=len,
+        default=None,
+    )
+    if listingkey is not None:
+        return LISTING_DESCRIPTIONS[listingkey]
+    info = get_variable(column)
+    prefix = get_prefix_group(column)
+    return info.note or (PREFIX_GROUPS[prefix] if prefix is not None else "") or info.longlabel.split(" [")[0]
+
+
+def get_described_name(column: str) -> str:
+    """Return the name of an estimator column with its units and its description, for a search result."""
+    units = get_units(column, latex=False)
+    description = get_description(column)
+    return column + (f" [{units}]" if units else "") + (f": {description}" if description else "")
+
+
+# a shorter term is often the name of a variable, e.g. Te, and many descriptions hold a word such as "temperature"
+MIN_WORD_START_LENGTH = 4
+
+
+@lru_cache(maxsize=4096)
+def description_matches(description: str, searchterm: str) -> bool:
+    """Return whether the description holds each word of the search term.
+
+    A word of the term can be the start of a word of the description, e.g. "electron temp" in the field of the viewer.
+    A term of fewer than MIN_WORD_START_LENGTH characters must be a whole word.
+    """
+    termwords = re.findall(r"\w+", searchterm.lower())
+    words = re.findall(r"\w+", description.lower())
+    if len(searchterm.strip()) < MIN_WORD_START_LENGTH:
+        return bool(termwords) and set(termwords) <= set(words)
+
+    return bool(termwords) and all(any(word.startswith(start) for word in words) for start in termwords)
+
+
+def search_variables(columns: Sequence[str], searchterms: Collection[str]) -> list[str]:
+    """Return the columns whose name or description matches a search term, or every column when there is no term.
+
+    The terminal and the viewer use this search. It ignores the case. An exact name comes first, then each name that
+    holds a term, then each description that description_matches accepts. Each of these groups keeps the order of the
+    columns.
+    """
+    terms = [term.strip().lower() for term in searchterms if term.strip()]
+    if not terms:
+        return list(columns)
+
+    exactnames: list[str] = []
+    names: list[str] = []
+    described: list[str] = []
+    for column in columns:
+        name = column.lower()
+        if name in terms:
+            exactnames.append(column)
+        elif any(term in name for term in terms):
+            names.append(column)
+        elif any(description_matches(get_description(column), term) for term in terms):
+            described.append(column)
+
+    return [*exactnames, *names, *described]
+
+
 def get_units(name: str, *, latex: bool = True) -> str | None:
     """Return the units of an estimator variable, or None when it carries none.
 
@@ -343,6 +445,46 @@ def summarise_nuclides(species: Collection[str]) -> str:
     return f"{counts}{across}. For a full list pass --listnuclides"
 
 
+def wrap_listing(text: str) -> str:
+    """Return the text in indented lines that a terminal can show."""
+    return textwrap.fill(text, width=110, initial_indent="    ", subsequent_indent="    ")
+
+
+def summarise_family(family: str, species: Collection[str], *, fullnuclides: bool) -> list[str]:
+    """Return a heading with the units and the description of a family such as nnion, and the list of its species."""
+    listing = summarise_ions(species)
+    # summarise_ions gives back the plain names when the species are nuclides and not ions, thus a
+    # family of thousands of nuclides would fill the terminal. A family of bare element symbols stays
+    # whole, because 83 of them take three lines and no name of them is a nuclide
+    nuclides = [one for one in species if one not in get_elsymbolset()]
+    if not fullnuclides and nuclides and len(species) > MAXSPECIES_LISTED and listing == ", ".join(sorted(species)):
+        listing = summarise_nuclides(species)
+
+    heading = f"  {family}_<{species_placeholder(species)}>  ({len(species)}){format_units(family)}"
+    return [f"{heading}: {get_description(f'{family}_')}".rstrip(), wrap_listing(listing)]
+
+
+def describe_columns(columns: Collection[str], *, fullnuclides: bool = False) -> str:
+    """Return a listing with the units and the description of each column, in the order of the columns.
+
+    The columns of a family such as nnion_Fe_II share one entry, because a model can hold thousands of them.
+    """
+    families: dict[str, list[str]] = defaultdict(list)
+    for colname in columns:
+        if split := split_species_suffix(colname):
+            families[split[0]].append(split[1])
+
+    lines = [f"{len(columns)} estimator variable{'' if len(columns) == 1 else 's'}:", ""]
+    for colname in columns:
+        family = split[0] if (split := split_species_suffix(colname)) else ""
+        if len(families.get(family, ())) < 2:
+            lines.append(f"  {get_described_name(colname)}")
+        elif split and split[1] == families[family][0]:
+            lines.extend(summarise_family(family, families[family], fullnuclides=fullnuclides))
+
+    return "\n".join(lines)
+
+
 def summarise_columns(columns: Collection[str], *, fullnuclides: bool = False) -> str:
     """Return a listing of the estimator columns, with each family and each group on one line."""
     families: dict[str, list[str]] = defaultdict(list)
@@ -356,16 +498,13 @@ def summarise_columns(columns: Collection[str], *, fullnuclides: bool = False) -
         else:
             plain.append(colname)
 
-    def wrap(text: str) -> str:
-        return textwrap.fill(text, width=110, initial_indent="    ", subsequent_indent="    ")
-
     lines = [f"{len(columns)} estimator variables:"]
     # a search of the listing can remove every plain column, thus write this section only when one stays
     if plain:
         lines.extend([
             "",
             f"  ({len(plain)}): one value for each cell and timestep",
-            wrap(", ".join(f"{name}{format_units(name)}" for name in sorted(plain))),
+            wrap_listing(", ".join(f"{name}{format_units(name)}" for name in sorted(plain))),
         ])
 
     for prefix in sorted(groups):
@@ -399,21 +538,11 @@ def summarise_columns(columns: Collection[str], *, fullnuclides: bool = False) -
         lines.extend([
             "",
             f"  {names}  ({len(members)}){headingunits}: {PREFIX_GROUPS[prefix]}",
-            wrap(", ".join(memberlist)),
+            wrap_listing(", ".join(memberlist)),
         ])
 
     for family in sorted(families):
-        species = families[family]
-        listing = summarise_ions(species)
-        # summarise_ions gives back the plain names when the species are nuclides and not ions, thus a
-        # family of thousands of nuclides would fill the terminal. A family of bare element symbols stays
-        # whole, because 83 of them take three lines and no name of them is a nuclide
-        nuclides = [one for one in species if one not in get_elsymbolset()]
-        if not fullnuclides and nuclides and len(species) > MAXSPECIES_LISTED and listing == ", ".join(sorted(species)):
-            listing = summarise_nuclides(species)
-
-        placeholder = species_placeholder(species)
-        lines.extend(["", f"  {family}_<{placeholder}>  ({len(species)}){format_units(family)}:", wrap(listing)])
+        lines.extend(["", *summarise_family(family, families[family], fullnuclides=fullnuclides)])
 
     return "\n".join(lines)
 
