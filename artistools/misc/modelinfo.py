@@ -21,7 +21,6 @@ import numpy as np
 import numpy.typing as npt
 import polars as pl
 
-from artistools.constants import h_ev_s
 from artistools.constants import km_to_cm
 from artistools.misc.console import add_help_note
 from artistools.misc.console import print_detail
@@ -919,9 +918,9 @@ def get_inputparams(modelpath: Path) -> dict[str, t.Any]:
     - pre_zseed, the seed of the random numbers if it is above 0. ARTIS makes a random seed for a different value;
     - ntstep, the number of timesteps;
     - itstep and ftstep, the first timestep of the run and the timestep after its last timestep;
-    - tmin and tmax (days), the start time and the end time of the timesteps;
-    - nusyn_min, nusyn_max (Hz), nsyn_time, nsyn_time_start, and nsyn_time_end, which the current ARTIS does not use;
-    - n_dimensions, the number of dimensions of model.txt. The current ARTIS reads that number from model.txt.
+    - tmin and tmax (days), the start time and the end time of the timesteps.
+
+    The function does not read the later lines. sn3d ignores the twelve value lines after tmax.
 
     artistools keeps the dict of the last eight models in memory, and the call writes no cache to the disk. Do not
     change the dict that this function returns. The next caller gets the same object. docs/data.md gives the readers.
@@ -942,19 +941,6 @@ def get_inputparams(modelpath: Path) -> dict[str, t.Any]:
         params["itstep"], params["ftstep"] = (int(x) for x in read_values(2))
 
         params["tmin"], params["tmax"] = (float(x) for x in read_values(2))
-
-        MeV_in_Hz = 1e6 / h_ev_s
-        params["nusyn_min"], params["nusyn_max"] = (float(x) * MeV_in_Hz for x in read_values(2))
-
-        # number of times for synthesis
-        params["nsyn_time"] = int(read_values(1)[0])
-
-        # start and end times for synthesis
-        params["nsyn_time_start"], params["nsyn_time_end"] = (float(x) for x in read_values(2))
-
-        params["n_dimensions"] = int(read_values(1)[0])
-
-        # there are more parameters in the file that are not read yet...
 
     return params
 

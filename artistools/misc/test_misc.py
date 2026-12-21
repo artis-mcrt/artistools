@@ -7,7 +7,6 @@ tests/data, e.g. testmodel and test-classicmode_3d.
 import argparse
 import contextlib
 import gzip
-import hashlib
 import importlib.metadata
 import io
 import lzma
@@ -5218,17 +5217,25 @@ def test_timestep_times() -> None:
 
 
 def test_get_inputparams() -> None:
-    inputparams = at.get_inputparams(modelpath)
-    dicthash = hashlib.sha256(str(sorted(inputparams.items())).encode("utf-8")).hexdigest()
-    # nusyn_min and nusyn_max moved by 7.4e-10 in relative terms when the hardcoded MeV_in_Hz became
-    # 1e6 / h_ev_s, which is the same conversion expressed with the Planck constant of constants.py
-    assert dicthash == "477eb9a026a0d526499ab11b53f32ed256d48898479dde9d2109213b988c4456", dicthash
+    assert at.get_inputparams(modelpath) == {
+        "pre_zseed": 1281360349,
+        "ntstep": 100,
+        "itstep": 99,
+        "ftstep": 100,
+        "tmin": 250.0,
+        "tmax": 350.0,
+    }
 
 
 def test_readers_of_input_txt_accept_text_after_the_values(tmp_path: Path) -> None:
-    """sn3d reads only the values that it needs from a line. The readers gave an error for text with no "#"."""
+    """sn3d reads only the values that it needs from a line. The readers gave an error for text with no "#".
+
+    sn3d also ignores the twelve lines after tmax. get_inputparams gave an error for text in the first four of them.
+    """
     sourcefolder = at.get_path("testdata") / "test-classicmode_1d"
     inputlines = (sourcefolder / "input.txt").read_text(encoding="utf-8").splitlines()
+    firstunusedline = inputlines.index("1.33  1.330000001")
+    inputlines[firstunusedline : firstunusedline + 4] = ["unused"] * 4
     (tmp_path / "input.txt").write_text(
         "\n".join(line if "#" in line or not line.strip() else f"{line} text of 1 user" for line in inputlines),
         encoding="utf-8",
