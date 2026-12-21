@@ -105,13 +105,37 @@ Give `-h` to a command for a summary of its arguments, or `--help` for the full 
 
 ### The plotted data as text
 
-Each plot command gives the plotted data as a table with a header row and a space between the values. `--print-data` prints the table to the standard output. The progress messages go to the standard error, thus a pipe or a redirect gets the table alone. `--output-format json` or `--output-format csv` gives the table in that format. `--write-data` writes the same table to a .txt file beside the figure. A value that is not available is `nan`, and a value or a column name that contains a space has quotes. A written file starts with comment lines that give the artistools version, the time, the working folder, and the command. Thus the file tells how the command made each value. Read it with `pl.read_csv(path, separator=" ", comment_prefix="#", null_values="nan")`, or with `comment="#"` in pandas. For example, this command writes the electron temperature against the velocity at 300 days to `te.txt`, and a summary of each series to `te_summary.txt`:
+Use `--print-data` to send the plotted data to standard output. Progress messages go to standard error.
+Use `--write-data` to write one file per table beside the figure. The option `--output-format` applies to both.
+
+| Format | Standard output | Files from `--write-data` |
+| --- | --- | --- |
+| Text (default) | A blank line separates tables. | The `.txt` files start with `#` comments. |
+| Comma-separated values (CSV, `csv`) | Only the main table appears. | The `.csv` files start with `#` comments. |
+| JavaScript Object Notation (JSON, `json`) | Table names are keys. | Each file has `comments` and `rows`. |
+
+A missing value appears as `nan` in text, an empty field in CSV and `null` in JSON.
+The JSON format also uses `null` for non-finite numbers.
+
+The comments give the artistools version, the time, the working folder and the command.
+In the default text format, each table has a header. A space separates the fields.
+Quotes enclose names and values that contain spaces.
+Read one text file with `pl.read_csv(path, separator=" ", comment_prefix="#", null_values="nan")`.
+A redirect of several tables needs a separate read for each table.
+
+This example writes the electron temperature against velocity at 300 days to `te.txt`.
+It writes the summary of each series to `te_summary.txt`.
 
 ```sh
 artistools plotestimators Te -t 300 mymodel --write-data -o te.pdf
 ```
 
-A plot can give more than one table. Examples are the summary of each series in `<figure>_summary.txt`, a reference spectrum in `<figure>_references.txt`, a model with a different wavelength grid in `<figure>_grid2.txt`, and the statistics and the curves of a residual panel in `<figure>_residuals.txt` and `<figure>_residualcurves.txt`. On the standard output, an empty line separates two tables. Thus `pl.read_csv` cannot read a redirect of `--print-data` that holds two tables. With `--output-format csv`, the standard output holds the main table alone. With `--output-format json`, the standard output holds one JSON object, with the rows of each table under its name, e.g. `data` and `residuals`. With `--write-data`, `--output-format` also gives the format and the suffix of each file, e.g. `<figure>.json`.
+The command and its options determine which tables you get. A plot can also give these files in the text format.
+
+- `<figure>_references.txt` holds a reference spectrum.
+- `<figure>_grid2.txt` holds a model with a different wavelength grid.
+- `<figure>_residuals.txt` holds the statistics of a residual panel.
+- `<figure>_residualcurves.txt` holds the curves of that panel.
 
 The window of `plotspectra --interactive` shows the luminosity of each spectrum of the plot in its section Measurements. A row gives the wavelength limits, the width of any gaps, and the integration rule. **Copy Row** puts the selected row on the clipboard.
 
