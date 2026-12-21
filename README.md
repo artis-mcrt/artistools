@@ -79,6 +79,26 @@ pip install --group dev --editable '.[extras]'
 prek install
 ```
 
+### Build the documentation
+
+Use a fresh clone for these steps. The setup script replaces `tests/data/testmodel`.
+Run the commands from the root of the clone.
+
+```sh
+uv sync --locked --all-extras --group docs
+(cd tests/data && bash setuptestdata.sh)
+uv run --no-sync -- python -P docs/make_examples.py
+uv run --no-sync -- sphinx-build -W --keep-going -b html docs build/html
+```
+
+Open `build/html/index.html` to check the site. To reproduce the first plot separately, run
+`uv run --no-sync -- artistools plotspectra -t 300 tests/data/testmodel` in the root of the clone.
+
+- The home page includes `README.md`.
+- `docs/conf.py` generates the command reference from `artistools/commands.py` and the help of each command.
+- `docs/data.md` includes part of `artistools/data/skills/artis-data/SKILL.md`.
+- `docs/make_examples.py` generates the figures and text for `docs/examples.md`.
+
 ## Citing artistools
 
 If you use artistools for a paper or a presentation, please cite it with the DOI [10.5281/zenodo.6418832](https://doi.org/10.5281/zenodo.6418832). This DOI names all the versions of artistools, and it always resolves to the latest version. `CITATION.cff` gives the authors.
