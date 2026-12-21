@@ -276,7 +276,10 @@ subcommandtree: CommandTree = {
     "describe": CommandSpec(
         "describemodel",
         helptext="Summarise an ARTIS model, e.g. its cells, timesteps, output files, ions, and physics options.",
-        note="Run it first to choose the readers and the timesteps for a question about the model.",
+        note=(
+            "Run it first to choose the readers and the timesteps for a question about the model. With a second model,"
+            " e.g. artistools describe modelA modelB, the command gives one row for each setting that differs."
+        ),
         examples=((".", "the summary of the model in the working folder"),),
     ),
     # the help lists this name under "inputmodel describe", thus the top level hides it

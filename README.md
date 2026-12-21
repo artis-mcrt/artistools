@@ -49,10 +49,12 @@ These steps use a model folder `mymodel`, which holds `input.txt` and the output
    - the output files;
    - the ions;
    - the direction bins.
+
+   `artistools describe modelA modelB` gives the settings that differ between two models.
 2. `artistools check mymodel` tests the output files, e.g. for a run that stopped early.
 3. `artistools plotspectra -t 300 mymodel` writes the spectrum at 300 days to the file `plotspectra_<timemin>d-<timemax>d.pdf` in the working folder. `-o` gives a different file name.
 4. Give `--show` to show the figure in a window.
-5. Give `--interactive` to change the options of the plot in a window.
+5. Give `--interactive` to change the options of the plot in a window. In that window, **Save Figure with Command…** in the File menu also writes a text file beside the figure, e.g. `spectrum.command.txt` for `spectrum.pdf`. The file gives the artistools version, the working folder, and the command that saved the figure. The folder and the command each have a line of their own, thus you can copy each one.
 6. Give `--print-data` to print the plotted data as a table (see [The plotted data as text](#the-plotted-data-as-text)).
 7. Give `--explain` to see what the arguments select, e.g. the timesteps of a time range. The command then stops and reads no data.
 
@@ -96,7 +98,7 @@ Run "artistools" (or the short alias "at") at the command-line to get a full lis
 - artistools plotlightcurves (alias: at lc)
 - artistools plotestimators (alias: at estimators)
 - artistools plotnltepops
-- artistools describe (a summary of a model: its cells, timesteps, output files, and ions)
+- artistools describe (a summary of a model: its cells, timesteps, output files, and ions, or the settings that differ between two models)
 - artistools inputmodel describe
 
 Give `-h` to a command for a summary of its arguments, or `--help` for the full help and the examples. Set `ARTISTOOLS_TRACEBACK=1` to get the full traceback of an error. Run a command in a model folder, or give the path of the model folder. A command that reads a model takes the model path with `--modelpath`, e.g. `artistools timesteps --modelpath mymodel`. Most of these commands also take the model path as the last positional argument, e.g. `artistools plotspectra -t 300 mymodel`.

@@ -1,4 +1,5 @@
 import shutil
+import typing as t
 from pathlib import Path
 
 import pytest
@@ -249,3 +250,93 @@ def test_commands_leave_out_the_classic_estimators_of_a_nested_model(tmp_path: P
 
     assert get_classic_estimator_files(nestedmodelfolder)
     assert check_temperature_limits(tmp_path) == ("not checked", "the model has no estimator files")
+
+
+def test_describe_compares_the_settings_of_two_models(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """The table must give each setting that differs, and no row for a rename or for a new text of the same value."""
+    import json
+
+    import artistools.__main__
+
+    oldoptions = """
+        constexpr int MPKTS = 100000;
+        constexpr int TABLESIZE = 100;
+        constexpr double nu_upper_superbin = CLIGHT / (10e-8);
+        constexpr double MINTEMP = 3500.;
+        constexpr bool INSTANT_PARTICLE_DEPOSITION = true;
+        constexpr auto GAMMA_THERMALISATION_SCHEME = ThermalisationScheme::BARNES;
+        constexpr bool FORCE_SAHA_ION_BALANCE(int element_z) { return false; }
+        constexpr bool SINGLE_GROUND_LEVEL = false;
+    """
+    newoptions = """
+        constexpr std::int64_t NUM_PACKETS = 100'000;
+        constexpr int RATECOEFF_TABLESIZE = 1e2;
+        constexpr double RADFIELDBINS_T_E_SUPERBIN_NU_MAX = (CLIGHT / 10e-8);
+        constexpr double MINTEMP = 500.;  // a lower limit
+        constexpr ParticleThermalisationScheme PARTICLE_THERMALISATION_SCHEME =
+            ParticleThermalisationScheme::BARNES;
+        constexpr GammaThermalisationScheme GAMMA_THERMALISATION_SCHEME = GammaThermalisationScheme::BARNES;
+        constexpr bool FORCE_SAHA_ION_BALANCE(int element_z) {
+          return false;  // no element
+        }
+    """
+    composition = "{}\n0\n0\n26 5 1 5 -1 0.0 55.8\n{}"
+    cobalt = "27 3 2 4 -1 0.0 58.9\n"
+    # the two model folders have one name, thus the table needs the paths as its headings
+    folders = [tmp_path / parent / "model" for parent in ("old", "new")]
+    for folder, options, compositiontext in zip(
+        folders, (oldoptions, newoptions), (composition.format(2, cobalt), composition.format(1, "")), strict=True
+    ):
+        folder.mkdir(parents=True)
+        shutil.copy(modelpath / "model.txt", folder)
+        shutil.copy(modelpath / "input.txt", folder)
+        (folder / "artisoptions.h").write_text(options, encoding="utf-8")
+        (folder / "compositiondata.txt").write_text(compositiontext, encoding="utf-8")
+
+    def get_comparison(*paths: Path) -> dict[str, t.Any]:
+        artistools.__main__.main(argsraw=["describe", *map(str, paths), "--output-format", "json", "--quiet"])
+        comparison: dict[str, t.Any] = json.loads(capsys.readouterr().out)
+        return comparison
+
+    comparison = get_comparison(*folders)
+    assert [tuple(row.values()) for row in comparison["rows"]] == [
+        ("compositiondata.txt", "ions of Co", "Co II to Co IV", "not in the model"),
+        ("artisoptions.h", "NUM_PACKETS", "MPKTS = 100000", "100'000"),
+        ("artisoptions.h", "MINTEMP", "3500.", "500."),
+        ("artisoptions.h", "PARTICLE_THERMALISATION_SCHEME", "INSTANT_PARTICLE_DEPOSITION = true", "BARNES"),
+        ("artisoptions.h", "SINGLE_GROUND_LEVEL", "false", "unknown"),
+    ]
+    assert list(comparison["rows"][0]) == ["source", "setting", *map(str, folders)]
+    assert "not compared: ARTIS version, because the two models give none" in comparison["comments"]
+
+    (folders[1] / "artisoptions.h").unlink()
+    comparison = get_comparison(*folders)
+    assert {row[str(folders[1])] for row in comparison["rows"] if row["source"] == "artisoptions.h"} == {"unknown"}
+    assert any(line.startswith("not compared: artisoptions.h") for line in comparison["comments"])
+
+
+def test_describe_compares_the_start_of_each_timestep_and_keeps_the_columns_apart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two grids with one count and range can have different timesteps, and a model can have the name of a column."""
+    from artistools.describemodel import get_model_comparison
+
+    monkeypatch.chdir(tmp_path)
+    folders = (Path("source"), Path("setting"))
+    differentrow = ("timesteps", "first different timestep start", "timestep 1 at 2 d", "timestep 1 at 3 d")
+    # the first pair differs only by the rounding to 6 digits
+    for starttimes, isdifferent in (((1.0, 2.00001, 4.0), False), ((1.0, 3.0, 5.0), True)):
+        for folder, starts in zip(folders, ((1.0, 2.0, 4.0), starttimes), strict=True):
+            folder.mkdir(exist_ok=True)
+            shutil.copy(modelpath / "input.txt", folder)
+            rows = [
+                f"{timestep} {start} {(start * end) ** 0.5} {end - start}"
+                for timestep, (start, end) in enumerate(zip(starts, (*starts[1:], 8.0), strict=True))
+            ]
+            (folder / "timesteps.out").write_text(
+                "\n".join(["#timestep tstart_days tmid_days twidth_days", *rows]), encoding="utf-8"
+            )
+        at.get_timestep_times.cache_clear()
+        dfdifferences, _ = get_model_comparison(folders)
+        assert dfdifferences.columns == ["source", "setting", *(str(tmp_path / folder) for folder in folders)]
+        assert dfdifferences.rows() == ([differentrow] if isdifferent else [])
