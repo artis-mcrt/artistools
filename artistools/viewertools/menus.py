@@ -810,7 +810,9 @@ def save_figure_of_command(
     commandpath = figurepath.with_suffix(".command.txt")
 
     def write_command() -> None:
-        lines = get_provenance_lines(argparse.Namespace(commandline=commandline))
+        *lines, _ = get_provenance_lines(argparse.Namespace(commandline=commandline))
+        # the command has a line of its own, thus a user can copy the full line into a terminal
+        lines += ["command:", commandline]
         write_text_file_atomic(commandpath, lambda stream: stream.writelines(f"{line}\n" for line in lines))
 
     def show_result(message: str | None) -> None:

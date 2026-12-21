@@ -1059,16 +1059,14 @@ def test_viewer_saves_a_command_that_makes_the_figure_again(
         return message
 
     assert save().endswith(f" px) and {commandpath.name}")
-    versionline, folderline, commandline = commandpath.read_text(encoding="utf-8").splitlines()
+    versionline, folderline, headingline, commandline = commandpath.read_text(encoding="utf-8").splitlines()
     assert versionline.startswith(f"artistools {version('artistools')}, ")
     assert folderline == f"working folder: {tmp_path}"
+    assert headingline == "command:"
     pixels = plt.imread(figurepath)
     figurepath.unlink()
     shellwords = subprocess.run(  # ruff:ignore[subprocess-without-shell-equals-true]
-        ["/bin/sh", "-c", f"printf '%s\\0' {commandline.removeprefix('command: ')}"],
-        capture_output=True,
-        text=True,
-        check=True,
+        ["/bin/sh", "-c", f"printf '%s\\0' {commandline}"], capture_output=True, text=True, check=True
     ).stdout.split("\0")[:-1]
     assert shellwords[:2] == ["artistools", "plotspectra"]
     plotspectra.main(argsraw=shellwords[2:])
