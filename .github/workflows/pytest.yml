@@ -27,7 +27,11 @@ jobs:
         # runs them only for a fork
         if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
         timeout-minutes: 30
-        name: Format, lint, and type check
+        # the branch rules require the check "Format, lint, and type check", and GitHub counts a skipped check as a
+        # success. Thus the skipped job of a pull request event must have a different name
+        name: >-
+            ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository)
+            && 'Format, lint, and type check' || 'Lint (the push event runs it)' }}
         runs-on: ubuntu-26.04-arm
         steps:
             - name: Checkout Code
