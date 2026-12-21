@@ -80,6 +80,11 @@ def test_describe_recognises_optional_first_timesteps(tmp_path: Path) -> None:
     text = "\n".join(get_option_lines(tmp_path))
     assert "DETAILED_BF_ESTIMATORS_FIRST_TIMESTEP = 13" in text
     assert "each frequency bin" in text
+    assert "in place of a fit of the radiation field" in text
+    assert not get_option_effects("estimators", {"DETAILED_BF_ESTIMATORS_FIRST_TIMESTEP": "std::nullopt"})
+    oldestimators = {"DETAILED_BF_ESTIMATORS_ON": "false", "DETAILED_BF_ESTIMATORS_USEFROMTIMESTEP": "13"}
+    assert not get_option_effects("estimators", oldestimators)
+    assert get_option_effects("estimators", oldestimators | {"DETAILED_BF_ESTIMATORS_ON": "true"})
     assert not get_option_effects("radiation field", {"MULTIBIN_RADFIELD_FIRST_TIMESTEP": "std::nullopt"})
     old = {"MULTIBIN_RADFIELD_MODEL_ON": "false", "MULTIBIN_RADFIELD_FIRST_TIMESTEP": "12"}
     assert not get_option_effects("radiation field", old)

@@ -379,8 +379,18 @@ def get_option_effects(topic: str, options: Mapping[str, str]) -> list[str]:
                 effects.append("the virtual packets give a spectrum for each direction of vpkt.txt, with less noise")
             if options.get("POL_ON") == "true":
                 effects.append("specpol.out and specpol_res.out give the Stokes parameters of the spectra")
+        case "estimators":
+            # an older ARTIS has a separate switch, and its first time step has a value even when the switch is false
+            detailedbfswitch = options.get("DETAILED_BF_ESTIMATORS_ON")
+            detailedbffirststep = options.get("DETAILED_BF_ESTIMATORS_FIRST_TIMESTEP", "std::nullopt")
+            if detailedbfswitch == "true" or (detailedbfswitch is None and detailedbffirststep != "std::nullopt"):
+                effects.append(
+                    "from the first time step of the detailed bound-free estimators (the option above), these"
+                    " estimators give the photoionisation rates of the selected levels, in place of a fit of the"
+                    " radiation field"
+                )
         case _:
-            # the estimators topic names the columns that ARTIS writes, and it changes no physics
+            # each topic of PHYSICSOPTIONS has a case above
             pass
     return effects
 

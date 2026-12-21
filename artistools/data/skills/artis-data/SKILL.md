@@ -380,10 +380,10 @@ The estimators give the ionisation state of each element in each cell:
 - The mean charge of an element is the sum of the charge times the ion fraction, over the ions of the element.
 - `gamma_R_<ion>` (photoionisation, s^-1) and `gamma_NT_<ion>` (non-thermal ionisation, s^-1) are the rates of
   ionisation from that ion. Thus the top ion has no such column.
-- Check the column names before you calculate a recombination rate. Older versions of ARTIS can supply
-  `Alpha_R_<ion>` (cm³/s), the coefficient for recombination to the ion below. The rate in s⁻¹ is the coefficient
-  times `nne`. Its column name is `Alpha_R*nne_<ion>` or `AlphaR*nne_<ion>`. ARTIS versions after June 2022 omit
-  the rate. If the model has neither column, compare the ionisation processes alone.
+- Check the column names before you calculate a recombination rate. ARTIS wrote the rate of recombination from an ion
+  to the ion below it as `Alpha_R*nne_<ion>` (s^-1) before August 2019, and as `AlphaR*nne_<ion>` until June 2022.
+  artistools divides this rate by `nne` to get the coefficient, `Alpha_R_<ion>` or `AlphaR_<ion>` (cm^3/s). The output
+  of a later version of ARTIS has none of these columns. For such a model, compare the ionisation processes alone.
 
 Possible errors:
 
