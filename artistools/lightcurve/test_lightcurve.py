@@ -1067,7 +1067,7 @@ def test_bolometric_reader_explains_the_format_of_an_incorrect_table(tmp_path: P
     """The bolometric reader gave a traceback for these tables, or it read the magnitudes as luminosities."""
     datafile = tmp_path / "obs.csv"
     datafile.write_text(datatext, encoding="utf-8")
-    with pytest.raises(ValueError, match=r"luminosity in erg/s.*--band"):
+    with pytest.raises(ValueError, match=r"luminosity in erg/s.*--band.*--reflightcurves"):
         at.lightcurve.read_bol_reflightcurve_data(datafile)
 
 

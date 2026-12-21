@@ -83,6 +83,7 @@ dist_mpc: 10
 artistools plotlightcurves mymodel --band B --magnitude --reflightcurves obs.csv -o band.pdf
 ```
 
+- For the bands `rs`, `gs`, `is`, and `zs` of `--band`, write `r`, `g`, `i`, and `z` in the file.
 - The reader subtracts `timecorrection` from the time in the file. Give zero if the times already use the model origin.
 - With a redshift `z`, the reader divides the result by `1 + z`. Give `time_is_rest_frame: true` to skip this division.
 - Give the distance in megaparsecs as `dist_mpc` or the distance modulus as `dist_modulus` for apparent magnitudes.

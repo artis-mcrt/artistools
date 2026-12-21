@@ -947,7 +947,7 @@ def read_bol_reflightcurve_data(lightcurvefilename: str | Path) -> tuple[pl.Data
         msg = (
             f"The bolometric light curve {data_path} needs two columns of numbers with a space between them."
             " Give the time in days and the luminosity in erg/s. Start a header line with #."
-            " For band magnitudes, give --band."
+            " For band magnitudes, give --band, and give the file with --reflightcurves."
         )
         raise ValueError(msg)
 
