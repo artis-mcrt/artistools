@@ -1059,10 +1059,10 @@ def test_viewer_saves_a_command_that_makes_the_figure_again(
         return message
 
     assert save().endswith(f" px) and {commandpath.name}")
-    versionline, folderline, headingline, commandline = commandpath.read_text(encoding="utf-8").splitlines()
+    versionline, *folderlines, commandheading, commandline = commandpath.read_text(encoding="utf-8").splitlines()
     assert versionline.startswith(f"artistools {version('artistools')}, ")
-    assert folderline == f"working folder: {tmp_path}"
-    assert headingline == "command:"
+    assert folderlines == ["working folder:", str(tmp_path)]
+    assert commandheading == "command:"
     pixels = plt.imread(figurepath)
     figurepath.unlink()
     shellwords = subprocess.run(  # ruff:ignore[subprocess-without-shell-equals-true]
