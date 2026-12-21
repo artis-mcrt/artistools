@@ -66,6 +66,8 @@ The physics options change the meaning of many outputs. More commands help befor
   noise. Read its warnings before you trust a number of the model;
 - `artistools catalog <folder>` gives one row for each model below a folder, e.g. the physics options and the peak;
 - `artistools report <modelpath>` makes an HTML page with the check, the summary, the logs, and standard figures.
+  Its section "Population methods" names the ionisation method and the excitation method of each element. It also counts
+  the cells of each timestep whose NLTE solution of an element fell back to LTE;
 - `artistools values Te nne -t 300 --modelgridindex 12 <modelpath>` prints the raw estimators of cells and timesteps,
   with no average and the unit in each column name. Use it for the value of one cell, in place of Python.
 - `--dirbin 93` selects the cells whose centre is in one direction bin: the cos θ range and the ϕ range of the bin.
