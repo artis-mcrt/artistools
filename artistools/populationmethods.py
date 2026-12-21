@@ -152,8 +152,11 @@ def element_has_nlte_levels(options: Mapping[str, str], Z: int, ion_stages: rang
     """Return whether ARTIS solves the rate equations of the levels of an element, or None if it is not known.
 
     The rate matrix holds all the ions of an element, thus one ion with an excited NLTE level is sufficient. An older
-    ARTIS has the option LEVEL_IS_NLTE, which selects each level.
+    ARTIS has the option LEVEL_IS_NLTE, which selects each level. ARTIS needs NLTE levels that are consecutive from
+    level 1, thus level 1 shows if an ion has them. An ARTIS of 2023 ignores this option if NLTE_POPS_ON is false.
     """
+    if options.get("NLTE_POPS_ON") == "false":
+        return False
     if (countoption := options.get("ION_NLEVELS_EXCITED_NLTE")) is not None:
         results = [evaluate_option_function(countoption, Z, ion_stage) for ion_stage in ion_stages]
     elif (leveloption := options.get("LEVEL_IS_NLTE")) is not None:
