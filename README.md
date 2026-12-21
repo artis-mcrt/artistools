@@ -112,7 +112,7 @@ Use `--write-data` to write one file per table beside the figure. The option `--
 | --- | --- | --- |
 | Text (default) | A blank line separates tables. | The `.txt` files start with `#` comments. |
 | Comma-separated values (CSV, `csv`) | Only the main table appears. | The `.csv` files start with `#` comments. |
-| JavaScript Object Notation (JSON, `json`) | Table names are keys. | Each file has `comments` and `rows`. |
+| JavaScript Object Notation (JSON, `json`) | One object has a key for each table, e.g. `data` for the main table and `summary`. | Each file has `comments` and `rows`. |
 
 A missing value appears as `nan` in text, an empty field in CSV and `null` in JSON.
 The JSON format also uses `null` for non-finite numbers.
@@ -121,7 +121,8 @@ The comments give the artistools version, the time, the working folder and the c
 In the default text format, each table has a header. A space separates the fields.
 Quotes enclose names and values that contain spaces.
 Read one text file with `pl.read_csv(path, separator=" ", comment_prefix="#", null_values="nan")`.
-A redirect of several tables needs a separate read for each table.
+`pl.read_csv` cannot read a redirect of `--print-data` that holds two tables. For such a plot, use `--write-data` or
+`--output-format json`.
 
 This example writes the electron temperature against velocity at 300 days to `te.txt`.
 It writes the summary of each series to `te_summary.txt`.
@@ -132,6 +133,7 @@ artistools plotestimators Te -t 300 mymodel --write-data -o te.pdf
 
 The command and its options determine which tables you get. A plot can also give these files in the text format.
 
+- `<figure>_summary.txt` holds the summary of each series.
 - `<figure>_references.txt` holds a reference spectrum.
 - `<figure>_grid2.txt` holds a model with a different wavelength grid.
 - `<figure>_residuals.txt` holds the statistics of a residual panel.

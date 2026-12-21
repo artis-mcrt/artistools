@@ -84,7 +84,8 @@ The physics options change the meaning of many outputs. More commands help befor
 Use `--print-data --quiet` for the plotted data, e.g. `artistools plotestimators Te -t 300 <modelpath> --print-data
 --quiet`. With the default text format, `--write-data` writes a file per table with `#` comments that give the command.
 Read a text file with `pl.read_csv(path, separator=" ", comment_prefix="#", null_values="nan")`.
-With `--output-format json`, read the table names from standard output or the `rows` key from each file.
+With `--output-format json`, the standard output is one object with a key for each table. The key `data` holds the main
+table, and the key `summary` holds the table _summary. Each file of `--write-data` holds its table in the key `rows`.
 
 `--explain` prints the time steps, the direction bins, and the output file that the arguments select. Then it stops
 before it reads the data. A time or a wavelength can have a unit, e.g. `-t 12h` or `--lambdamin 600nm`. A value with no unit
