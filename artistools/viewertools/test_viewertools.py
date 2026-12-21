@@ -1024,7 +1024,8 @@ def test_viewer_saves_a_command_that_makes_the_figure_again(
 ) -> None:
     """A shell in the working folder can run the command of the text file, and it writes the same figure.
 
-    An error of the text file must give a message that also names the saved figure, and it must not end the process.
+    An error of the text file must give a message that also names the saved figure, and it must not end the process. A
+    window that closed during the save lost the text file, and a plain save left the old text file with no message.
     """
     pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
     from artistools.spectra import plotspectra
@@ -1036,13 +1037,17 @@ def test_viewer_saves_a_command_that_makes_the_figure_again(
     figurepath, commandpath = tmp_path / "-spectrum.v1.png", tmp_path / "-spectrum.v1.command.txt"
     commandpath.write_text("the command of an earlier figure", encoding="utf-8")
 
+    windowisopen = True
+
     def run_task(task: Callable[[], str | None], _statustext: str, on_done: Callable[[str | None], None]) -> bool:
-        on_done(task())
+        message = task()
+        if windowisopen:
+            on_done(message)
         return True
 
     statusbar = mock.Mock()
 
-    def save() -> str:
+    def save(*, withcommand: bool = True) -> str:
         with mock.patch("PySide6.QtWidgets.QFileDialog.getSaveFileName", return_value=(str(figurepath), "")):
             viewermenus.save_figure_of_command(
                 mock.Mock(),
@@ -1053,12 +1058,12 @@ def test_viewer_saves_a_command_that_makes_the_figure_again(
                 viewer.get_plot_tokens(),
                 viewer.parser,
                 ("png", 60),
-                withcommand=True,
+                withcommand=withcommand,
             )
         message: str = statusbar.message.setText.call_args.args[0]
         return message
 
-    assert save().endswith(f" px) and {commandpath.name}")
+    assert save().endswith(f" px) and {commandpath.name} in {tmp_path}")
     versionline, *folderlines, commandheading, commandline = commandpath.read_text(encoding="utf-8").splitlines()
     assert versionline.startswith(f"artistools {version('artistools')}, ")
     assert folderlines == ["working folder:", str(tmp_path)]
@@ -1074,8 +1079,13 @@ def test_viewer_saves_a_command_that_makes_the_figure_again(
 
     with mock.patch.object(viewermenus, "write_text_file_atomic", side_effect=PermissionError("no permission")):
         message = save()
-    assert message.startswith(f"Saved {figurepath}")
-    assert message.endswith("no permission")
+    assert message.startswith(f"The viewer did not save {commandpath.name}: no permission. It saved {figurepath}")
+
+    commandpath.write_text("the command of an earlier figure", encoding="utf-8")
+    assert f"{commandpath.name} is from an earlier save" in save(withcommand=False)
+    windowisopen = False
+    save()
+    assert commandline in commandpath.read_text(encoding="utf-8")
 
 
 def test_viewer_copy_gives_the_file_of_the_selected_format() -> None:

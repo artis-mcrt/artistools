@@ -796,10 +796,10 @@ def save_figure_of_command(
     if not Path(filename).suffix:
         filename += f".{suffix}"
     figurepath, workingfolder = Path(filename), Path.cwd()
-    # a co-author has a different working folder, thus the command names a figure in that folder with a relative path.
+    # with a relative path, a co-author can run the command in a different folder.
     # argparse reads a file name that starts with "-" as a flag, and the "./" prevents this
-    isinfolder = figurepath.is_relative_to(workingfolder)
-    outputfile = f"./{figurepath.relative_to(workingfolder)}" if isinfolder else filename
+    isbelowworkingfolder = figurepath.is_relative_to(workingfolder)
+    outputfile = f"./{figurepath.relative_to(workingfolder)}" if isbelowworkingfolder else filename
     savetokens = [*plottokens, *([] if dpi == defaultdpi else ["--dpi", str(dpi)]), "-o", outputfile]
     commandline = join_command(["artistools", commandname, *savetokens])
 
@@ -808,12 +808,21 @@ def save_figure_of_command(
         return None
 
     commandpath = figurepath.with_suffix(".command.txt")
+    commandfileerror: str | None = None
 
     def write_command() -> None:
         versionline = get_provenance_lines(argparse.Namespace(commandline=commandline))[0]
-        # the folder and the command have lines of their own, thus a user can copy each full line into a terminal
+        # the folder and the command have lines of their own, thus a user can copy each full line
         lines = [versionline, "working folder:", str(workingfolder), "command:", commandline]
         write_text_file_atomic(commandpath, lambda stream: stream.writelines(f"{line}\n" for line in lines))
+
+    def save_files() -> str | None:
+        # the worker thread also writes the command file, because show_result does not run after the window closes
+        nonlocal commandfileerror
+        message = run_command_step(save)
+        if withcommand and message is None and figurepath.is_file():
+            commandfileerror = run_command_step(write_command)
+        return message
 
     def show_result(message: str | None) -> None:
         if message is not None:
@@ -824,15 +833,28 @@ def save_figure_of_command(
             )
         else:
             print(commandline)
-            savedtext = f"Saved {filename}{get_pixel_size_text(figurepath.read_bytes(), suffix)}"
-            if not withcommand:
-                show_status_note(statusbar, savedtext)
-            elif (writeerror := run_command_step(write_command)) is not None:
-                show_status_message(statusbar, f"{savedtext}, but not its command in {commandpath}: {writeerror}", "")
+            sizetext = get_pixel_size_text(figurepath.read_bytes(), suffix)
+            # the status bar cuts a long text at its end, thus the folder comes last
+            if commandfileerror is not None:
+                message = (
+                    f"The viewer did not save {commandpath.name}: {commandfileerror}. It saved {filename}{sizetext}"
+                )
+                show_status_message(statusbar, message, "")
+            elif withcommand:
+                show_status_note(
+                    statusbar, f"Saved {figurepath.name}{sizetext} and {commandpath.name} in {figurepath.parent}"
+                )
+            elif commandpath.is_file():
+                # the user did not name that file, thus the viewer does not replace it
+                show_status_note(
+                    statusbar,
+                    f"Saved {figurepath.name}{sizetext}. {commandpath.name} is from an earlier save"
+                    f" in {figurepath.parent}",
+                )
             else:
-                show_status_note(statusbar, f"{savedtext} and {commandpath.name}")
+                show_status_note(statusbar, f"Saved {filename}{sizetext}")
 
-    if not queue.run_task(lambda: run_command_step(save), "Save of the figure in progress...", show_result):
+    if not queue.run_task(save_files, "Save of the figure in progress...", show_result):
         show_status_message(statusbar, "A different task is in progress. Save the figure after it", "")
 
 
