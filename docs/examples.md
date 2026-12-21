@@ -121,8 +121,8 @@ artistools plotestimators Te . -t 300
 
 ### Plotted data as text
 
-The option `--print-data` prints the plotted data as tables. In this example, the last table gives the statistics
-of each series. Some commands, such as `plotnltepops`, give only the data table.
+The option `--print-data` of a plot command prints the plotted data as tables. In this example, the last table gives
+the statistics of each series.
 
 ```sh
 artistools plotestimators Te . -t 300 --print-data

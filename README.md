@@ -105,39 +105,30 @@ Give `-h` to a command for a summary of its arguments, or `--help` for the full 
 
 ### The plotted data as text
 
-Use `--print-data` to send the plotted data to standard output. Progress messages go to standard error.
-Use `--write-data` to write one file per table beside the figure. The option `--output-format` applies to both.
+`--print-data` prints the tables of the plotted data to the standard output, and the progress messages go to the standard error. `--write-data` writes each table to a file beside the figure. `--output-format` sets the format of both:
 
-| Format | Standard output | Files from `--write-data` |
-| --- | --- | --- |
-| Text (default) | A blank line separates tables. | The `.txt` files start with `#` comments. |
-| Comma-separated values (CSV, `csv`) | Only the main table appears. | The `.csv` files start with `#` comments. |
-| JavaScript Object Notation (JSON, `json`) | One object has a key for each table, e.g. `data` for the main table and `summary`. | Each file has `comments` and `rows`. |
+| Format | Standard output | Files | Missing value |
+| --- | --- | --- | --- |
+| `text` (default) | each table, with an empty line between two tables | `.txt` | `nan` |
+| `csv` | the main table alone | `.csv` | an empty field |
+| `json` | one object with a key for each table | `.json`, with the keys `comments` and `rows` | `null`, also for NaN and infinity |
 
-A missing value appears as `nan` in text, an empty field in CSV and `null` in JSON.
-The JSON format also uses `null` for non-finite numbers.
+In the text format, a space separates the values, and a value or a column name that contains a space has quotes. The comments of a file give the artistools version, the time, the working folder, the command, and the meaning of each usual column. In a text or CSV file, each comment line starts with `#`.
 
-The comments give the artistools version, the time, the working folder and the command.
-In the default text format, each table has a header. A space separates the fields.
-Quotes enclose names and values that contain spaces.
-Read one text file with `pl.read_csv(path, separator=" ", comment_prefix="#", null_values="nan")`.
-`pl.read_csv` cannot read a redirect of `--print-data` that holds two tables. For such a plot, use `--write-data` or
-`--output-format json`.
-
-This example writes the electron temperature against velocity at 300 days to `te.txt`.
-It writes the summary of each series to `te_summary.txt`.
+For example, this command writes the electron temperature against the velocity at 300 days to `te.txt`, and a summary of each series to `te_summary.txt`:
 
 ```sh
 artistools plotestimators Te -t 300 mymodel --write-data -o te.pdf
 ```
 
-The command and its options determine which tables you get. A plot can also give these files in the text format.
+Read a text file with `pl.read_csv(path, separator=" ", comment_prefix="#", null_values="nan")`, or with `sep=" "` and `comment="#"` in pandas. These readers take one table, thus use `--write-data` or `json` for a plot with more than one table.
 
-- `<figure>_summary.txt` holds the summary of each series.
-- `<figure>_references.txt` holds a reference spectrum.
-- `<figure>_grid2.txt` holds a model with a different wavelength grid.
-- `<figure>_residuals.txt` holds the statistics of a residual panel.
-- `<figure>_residualcurves.txt` holds the curves of that panel.
+The main table has the name of the figure, and the key `data` in JSON. Each other table adds its own name, e.g. the key `summary` and the file `<figure>_summary.txt`. For example, `plotspectra` can give these tables:
+
+- `summary`: the summary of each series;
+- `references`: the reference spectra;
+- `grid2`: the models with a second wavelength grid;
+- `residuals` and `residualcurves`: the statistics and the curves of the residual panel.
 
 The window of `plotspectra --interactive` shows the luminosity of each spectrum of the plot in its section Measurements. A row gives the wavelength limits, the width of any gaps, and the integration rule. **Copy Row** puts the selected row on the clipboard.
 
