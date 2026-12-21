@@ -1814,6 +1814,7 @@ def get_menu_items() -> "list[tuple[str, str, QtGui.QKeySequence]]":
         ("File", "Open Model…", QtGui.QKeySequence(standardkey.Open)),
         ("File", "Reload Data", QtGui.QKeySequence(standardkey.Refresh)),
         ("File", "Save Figure…", QtGui.QKeySequence(standardkey.Save)),
+        ("File", "Save Figure with Command…", QtGui.QKeySequence("Ctrl+Shift+S")),
         ("File", "Export Animation…", QtGui.QKeySequence("Ctrl+Shift+E")),
         ("File", "Close Window", QtGui.QKeySequence(standardkey.Close)),
         ("Edit", "Undo", QtGui.QKeySequence(standardkey.Undo)),

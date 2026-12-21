@@ -14,10 +14,12 @@ import time
 import typing as t
 from collections.abc import Callable
 from collections.abc import Sequence
+from importlib.metadata import version
 from pathlib import Path
 from unittest import mock
 
 import matplotlib.figure as mplfig
+import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 from matplotlib.backends.backend_agg import FigureCanvasAgg
@@ -1015,6 +1017,67 @@ def test_viewer_save_gives_the_resolution_of_the_command(tmp_path: Path) -> None
         # a name with no suffix takes the suffix of the selected format
         assert savedtokens[-1] == ["--xmin", "5", "--dpi", "300", "-o", f"{filename}.{suffix}"]
         statusbar.message.setText.assert_called_with(f"Saved {filename}.{suffix}")
+
+
+def test_viewer_saves_a_command_that_makes_the_figure_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, make_viewer: Callable[[str, list[str]], t.Any]
+) -> None:
+    """A shell in the working folder can run the command of the text file, and it writes the same figure.
+
+    An error of the text file must give a message that also names the saved figure, and it must not end the process.
+    """
+    pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
+    from artistools.spectra import plotspectra
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "my model").symlink_to(modelpath)
+    viewer = make_viewer("spectra", ["my model", "-t", "300", "-title", "it's $HOME", "--interactive"])
+    # argparse reads a file name that starts with "-" as a flag
+    figurepath, commandpath = tmp_path / "-spectrum.v1.png", tmp_path / "-spectrum.v1.command.txt"
+    commandpath.write_text("the command of an earlier figure", encoding="utf-8")
+
+    def run_task(task: Callable[[], str | None], _statustext: str, on_done: Callable[[str | None], None]) -> bool:
+        on_done(task())
+        return True
+
+    statusbar = mock.Mock()
+
+    def save() -> str:
+        with mock.patch("PySide6.QtWidgets.QFileDialog.getSaveFileName", return_value=(str(figurepath), "")):
+            viewermenus.save_figure_of_command(
+                mock.Mock(),
+                mock.Mock(task=None, run_task=run_task),
+                statusbar,
+                plotspectra.main,
+                "plotspectra",
+                viewer.get_plot_tokens(),
+                viewer.parser,
+                ("png", 60),
+                withcommand=True,
+            )
+        message: str = statusbar.message.setText.call_args.args[0]
+        return message
+
+    assert save().endswith(f" px) and {commandpath.name}")
+    versionline, folderline, commandline = commandpath.read_text(encoding="utf-8").splitlines()
+    assert versionline.startswith(f"artistools {version('artistools')}, ")
+    assert folderline == f"working folder: {tmp_path}"
+    pixels = plt.imread(figurepath)
+    figurepath.unlink()
+    shellwords = subprocess.run(  # ruff:ignore[subprocess-without-shell-equals-true]
+        ["/bin/sh", "-c", f"printf '%s\\0' {commandline.removeprefix('command: ')}"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.split("\0")[:-1]
+    assert shellwords[:2] == ["artistools", "plotspectra"]
+    plotspectra.main(argsraw=shellwords[2:])
+    assert np.array_equal(plt.imread(figurepath), pixels)
+
+    with mock.patch.object(viewermenus, "write_text_file_atomic", side_effect=PermissionError("no permission")):
+        message = save()
+    assert message.startswith(f"Saved {figurepath}")
+    assert message.endswith("no permission")
 
 
 def test_viewer_copy_gives_the_file_of_the_selected_format() -> None:

@@ -1,5 +1,6 @@
 """Make the menus and the actions of a viewer window, e.g. the copy, the save, and the export of the figure."""
 
+import argparse
 import dataclasses as dc
 import sys
 import typing as t
@@ -7,9 +8,11 @@ from functools import partial
 from pathlib import Path
 from types import MappingProxyType
 
+from artistools.misc import get_provenance_lines
 from artistools.misc import import_optional
 from artistools.misc import is_remote_path
 from artistools.misc import write_gif
+from artistools.misc import write_text_file_atomic
 from artistools.viewertools.application import activate_window
 from artistools.viewertools.application import APPEARANCES
 from artistools.viewertools.application import apply_appearance
@@ -62,6 +65,7 @@ MENU_HELPTEXTS: t.Final = MappingProxyType({
     "Open Model…": "Open a model in a new window",
     "Reload Data": "Read the model again, e.g. while ARTIS writes more timesteps",
     "Save Figure…": "Save the figure in the format of the Figure section",
+    "Save Figure with Command…": "Save the figure, and save its command in a text file beside it",
     "Export Animation…": "Save a GIF file of the steps of Play",
     "Undo": "Undo the last change",
     "Redo": "Redo the change that Undo removed",
@@ -763,8 +767,13 @@ def save_figure_of_command(
     plottokens: "Sequence[str]",
     parser: "SuggestingArgumentParser",
     choice: tuple[str, int],
+    *,
+    withcommand: bool = False,
 ) -> None:
     """Save the figure of the command in a file that the user selects, in the format and the resolution of choice.
+
+    With withcommand, a text file beside the figure gives the command, the working folder, and the artistools version,
+    e.g. spectrum.command.txt for spectrum.pdf. It replaces the file of an earlier figure of that name.
 
     The figure comes from the command, thus the file is the same as the output of the command. The command reads a
     name with no suffix as a folder, thus the name takes the suffix of the format. The status bar shows the result.
@@ -786,22 +795,40 @@ def save_figure_of_command(
         return
     if not Path(filename).suffix:
         filename += f".{suffix}"
-    savetokens = [*plottokens, *([] if dpi == defaultdpi else ["--dpi", str(dpi)]), "-o", filename]
+    figurepath, workingfolder = Path(filename), Path.cwd()
+    # a co-author has a different working folder, thus the command names a figure in that folder with a relative path.
+    # argparse reads a file name that starts with "-" as a flag, and the "./" prevents this
+    isinfolder = figurepath.is_relative_to(workingfolder)
+    outputfile = f"./{figurepath.relative_to(workingfolder)}" if isinfolder else filename
+    savetokens = [*plottokens, *([] if dpi == defaultdpi else ["--dpi", str(dpi)]), "-o", outputfile]
+    commandline = join_command(["artistools", commandname, *savetokens])
 
     def save() -> str | None:
         commandmain(argsraw=savetokens)
         return None
 
+    commandpath = figurepath.with_suffix(".command.txt")
+
+    def write_command() -> None:
+        lines = get_provenance_lines(argparse.Namespace(commandline=commandline))
+        write_text_file_atomic(commandpath, lambda stream: stream.writelines(f"{line}\n" for line in lines))
+
     def show_result(message: str | None) -> None:
         if message is not None:
             show_status_message(statusbar, f"The command did not save the figure: {message}", "")
-        elif not Path(filename).is_file():
+        elif not figurepath.is_file():
             show_status_message(
                 statusbar, f"The command wrote no file at {filename}. The terminal shows its output", ""
             )
         else:
-            print(join_command(["artistools", commandname, *savetokens]))
-            show_status_note(statusbar, f"Saved {filename}{get_pixel_size_text(Path(filename).read_bytes(), suffix)}")
+            print(commandline)
+            savedtext = f"Saved {filename}{get_pixel_size_text(figurepath.read_bytes(), suffix)}"
+            if not withcommand:
+                show_status_note(statusbar, savedtext)
+            elif (writeerror := run_command_step(write_command)) is not None:
+                show_status_message(statusbar, f"{savedtext}, but not its command in {commandpath}: {writeerror}", "")
+            else:
+                show_status_note(statusbar, f"{savedtext} and {commandpath.name}")
 
     if not queue.run_task(lambda: run_command_step(save), "Save of the figure in progress...", show_result):
         show_status_message(statusbar, "A different task is in progress. Save the figure after it", "")
@@ -894,11 +921,21 @@ def add_window_actions[ValuesT: PlotValues](
         tokens = get_figure_tokens()
         copy_figure_of_command(queue, statusbar, command.main, command.parser, tokens, get_figure_choice())
 
-    def on_save() -> None:
-        tokens = get_figure_tokens()
+    def on_save(*, withcommand: bool = False) -> None:
         save_figure_of_command(
-            window, queue, statusbar, command.main, command.name, tokens, command.parser, get_figure_choice()
+            window,
+            queue,
+            statusbar,
+            command.main,
+            command.name,
+            get_figure_tokens(),
+            command.parser,
+            get_figure_choice(),
+            withcommand=withcommand,
         )
+
+    def on_save_with_command() -> None:
+        on_save(withcommand=True)
 
     def on_copy() -> None:
         copy_text(viewer.get_command())
@@ -925,6 +962,7 @@ def add_window_actions[ValuesT: PlotValues](
     menucallbacks: dict[str, Callable[[], object]] = {
         "Open Model…": on_open_model,
         "Save Figure…": on_save,
+        "Save Figure with Command…": on_save_with_command,
         "Close Window": window.close,
         "Copy Figure": on_copy_figure,
         "Copy Command": on_copy,
@@ -945,6 +983,7 @@ def add_window_actions[ValuesT: PlotValues](
         """Add the actions on the figure to a context menu, as the context menu of a Mac app gives them."""
         menu.addAction("Copy Figure").triggered.connect(on_copy_figure)
         menu.addAction("Save Figure…").triggered.connect(on_save)
+        menu.addAction("Save Figure with Command…").triggered.connect(on_save_with_command)
         if (exportanimation := callbacks.get("Export Animation…")) is not None:
             menu.addAction("Export Animation…").triggered.connect(exportanimation)
 
