@@ -8,24 +8,16 @@ files in `artistools/data/refspectra` and `artistools/data/lightcurves`.
 Give the file name of a reference spectrum as a positional argument of `plotspectra`, beside the model paths:
 
 ```sh
-artistools plotspectra -t 300 mymodel 2003du_20031213_3219_8822_00.txt
+artistools plotspectra -t 242 mymodel 2003du_20031213_3219_8822_00.txt
 ```
 
-This example shows how to put two spectra on the same axes. The two spectra have different time origins:
+The time of a model counts from the explosion. The label of this spectrum, `SN2003du +221.3d`, counts from the maximum
+in the B band (Stanishev et al. 2007, A&A, 469, 645-661, doi:10.1051/0004-6361:20066020). The maximum was approximately
+21 days after the explosion (Tanaka et al. 2011, MNRAS, 410, 1725-1738, doi:10.1111/j.1365-2966.2010.17556.x). Thus the
+example gives `-t 242`.
 
-- The model time is 300 days after the explosion.
-- The label `SN2003du +221.3d` gives the time after the maximum in the B band (Stanishev et al. 2007, A&A, 469, 645-661,
-  doi:10.1051/0004-6361:20066020).
-
-The maximum in the B band was approximately 21 days after the explosion (Tanaka et al. 2011, MNRAS, 410, 1725-1737,
-arXiv:1008.3140). Thus the observation is at approximately 242 days after the explosion. Use `-t 242` to compare the
-two spectra at the same time.
-
-The reference metadata gives a distance of 30.47 megaparsecs (Mpc). The command uses this distance for the plot.
-The metadata gives no redshift, so the command warns that it assumes `z = 0`.
-
-For the model, `--print-data` gives the flux density `f_lambda` at 1 Mpc.
-In this example, the command divides that value by `30.47²` to get `flux_plotted`.
+The plot is at the distance of the spectrum, 30.47 Mpc. With `--print-data`, the column `f_lambda` of the model is the
+flux density at 1 Mpc, and `flux_plotted` is the flux density at 30.47 Mpc.
 
 artistools looks for the file in the working folder first. Then it looks in the reference spectra of the package.
 artistools also accepts a compressed file, e.g. with the extension `.zst`, `.gz`, or `.xz`.
