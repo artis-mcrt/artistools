@@ -2611,13 +2611,17 @@ def save_modeldata(
     function writes a column X_<element>_otherstable for each element whose nuclide columns do not hold its mass
     fraction (see with_otherstable_columns), and it deletes an abundances.txt of the output folder.
 
-    The metadata gives values such as the time after the explosion. The file gets zstd compression, and the extension
-    .zst, e.g. model.txt.zst for model.txt or for model.txt.gz. ARTIS reads such a file directly.
+    Every grid needs t_model_init_days, the time of the snapshot in days after the explosion. Supply it in modelmeta
+    or as a keyword argument. The function updates modelmeta. To keep the original values from scan_modeldata, pass
+    modelmeta=meta.copy().
+
+    The function writes a file with zstd compression and the extension .zst, e.g. model.txt.zst for model.txt or
+    model.txt.gz. ARTIS reads this file directly.
 
     1D
     -------
     dfmodel must contain columns inputcellid, vel_r_max_kmps, logrho, X_Fegroup, X_Ni56, X_Co56, X_Fe52, X_Cr48
-    modelmeta is not required
+    For a 1D grid, the keyword t_model_init_days is sufficient without a metadata dictionary.
 
     2D cylindrical
     -------
