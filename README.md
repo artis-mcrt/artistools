@@ -81,23 +81,15 @@ prek install
 
 ### Build the documentation
 
-Use a fresh clone for these steps. The setup script replaces `tests/data/testmodel`.
-Run the commands from the root of the clone.
+Run these commands in the root of the clone. The setup script replaces `tests/data/testmodel`, thus keep no files of your own there.
 
 ```sh
-uv sync --locked --all-extras --group docs
 (cd tests/data && bash setuptestdata.sh)
-uv run --no-sync -- python -P docs/make_examples.py
-uv run --no-sync -- sphinx-build -W --keep-going -b html docs build/html
+uv run --group docs -- python docs/make_examples.py
+uv run --group docs -- sphinx-build -W docs docs/_build
 ```
 
-Open `build/html/index.html` to check the site. To reproduce the first plot separately, run
-`uv run --no-sync -- artistools plotspectra -t 300 tests/data/testmodel` in the root of the clone.
-
-- The home page includes `README.md`.
-- `docs/conf.py` generates the command reference from `artistools/commands.py` and the help of each command.
-- `docs/data.md` includes part of `artistools/data/skills/artis-data/SKILL.md`.
-- `docs/make_examples.py` generates the figures and text for `docs/examples.md`.
+Then open `docs/_build/index.html`. After you change a page, run only the last command again.
 
 ## Citing artistools
 
