@@ -13,10 +13,14 @@ import polars as pl
 
 from artistools.atomic import get_composition_data
 from artistools.atomic import get_elsymbol
+from artistools.atomic import get_kept_level_counts
+from artistools.atomic import get_levels
+from artistools.atomic import get_single_level_top_ion_stages
 from artistools.estimators import scan_estimators
 from artistools.misc import get_artis_options
 from artistools.misc import get_timestep_times
 from artistools.misc import on_model_host
+from artistools.misc import scan_deposition
 from artistools.nltepops import has_nlte_populations
 from artistools.nltepops import read_nlte_solution_states
 
@@ -159,6 +163,25 @@ def element_has_nlte_levels(options: Mapping[str, str], Z: int, ion_stages: rang
     return None if None in results else any(result is not None and result > 0 for result in results)
 
 
+def atomic_data_give_nlte_levels(modelpath: Path, options: Mapping[str, str], Z: int, ion_stages: range) -> bool | None:
+    """Return whether an ion of an element has an excited level that the options select, or None if it is not known.
+
+    An element with only ground levels has no NLTE solution. Its rows are thus absent without a fallback.
+    """
+    try:
+        dflevels = get_levels(modelpath, ionlist=[(Z, ion_stage) for ion_stage in ion_stages], quiet=True)
+    except FileNotFoundError:
+        return None
+    keptlevelcount = get_kept_level_counts(modelpath)[Z]
+    singlelevelstage = get_single_level_top_ion_stages(modelpath).get(Z)
+    results = [
+        element_has_nlte_levels(options, Z, range(ion_stage, ion_stage + 1))
+        for ion_stage, levelcount in dflevels.select("ion_stage", "level_count").iter_rows()
+        if ion_stage != singlelevelstage and levelcount > 1 and (keptlevelcount is None or keptlevelcount > 1)
+    ]
+    return None if None in results else any(results)
+
+
 def get_unknown_text(options: Mapping[str, str], *names: str) -> str:
     """Return the text for a method that the options do not give, with the text of the option."""
     if not options:
@@ -207,6 +230,20 @@ def get_element_methods(options: Mapping[str, str], Z: int, ion_stages: range) -
     return ionisation, excitation, change
 
 
+def get_complete_timesteps(modelpath: Path, estimatortimesteps: pl.Series) -> list[int]:
+    """Return the timesteps of the estimators whose nlte rows are all in the files.
+
+    ARTIS writes the nlte rows of a timestep after its estimators. Thus the last timestep of a run that stopped or
+    still runs can lack some rows. ARTIS writes the row of deposition.out at the end of a timestep.
+    """
+    timesteps = estimatortimesteps.unique().sort().to_list()
+    try:
+        finishedtimesteps = set(scan_deposition(modelpath).select("timestep").collect()["timestep"].to_list())
+    except (FileNotFoundError, ValueError):
+        finishedtimesteps = set()
+    return [timestep for timestep in timesteps if timestep != timesteps[-1] or timestep in finishedtimesteps]
+
+
 def get_cell_updates(modelpath: Path, elements: list[int]) -> pl.DataFrame:
     """Return one row for each timestep and cell: the method of its grid update, and the elements that it holds.
 
@@ -243,12 +280,15 @@ def get_cell_updates(modelpath: Path, elements: list[int]) -> pl.DataFrame:
     )
 
 
-def count_lte_fallbacks(dfcells: pl.DataFrame, dfstates: pl.DataFrame, Z: int) -> pl.DataFrame:
+def count_lte_fallbacks(
+    dfcells: pl.DataFrame, dfstates: pl.DataFrame, Z: int, completetimesteps: list[int]
+) -> pl.DataFrame:
     """Return the counts of the NLTE solutions of an element in each timestep: all, fallback, and unknown.
 
     A solution is one cell with mass of the element in an update with no LTE method and no grey method. The state is
     the state after the last iteration of the solver, because ARTIS writes the nlte files after the grid update. An
     element that fell back to LTE has no rows. An ARTIS before 23 September 2026 wrote rows with a negative n_NLTE.
+    Absent rows show a fallback only in the timesteps of get_complete_timesteps.
     """
     return (
         dfcells
@@ -269,7 +309,10 @@ def count_lte_fallbacks(dfcells: pl.DataFrame, dfstates: pl.DataFrame, Z: int) -
             isfallback=pl
             .when(pl.col("holdssolution").is_not_null())
             .then(~pl.col("holdssolution"))
-            .when(pl.col("cellhasrows").is_not_null() | pl.col("ismissingcellfallback"))
+            .when(
+                pl.col("timestep").is_in(completetimesteps)
+                & (pl.col("cellhasrows").is_not_null() | pl.col("ismissingcellfallback"))
+            )
             .then(statement=True)
         )
         .group_by("timestep")
@@ -327,6 +370,7 @@ def get_population_tables(modelpath: Path) -> tuple[pl.DataFrame, pl.DataFrame |
         unknownreason = str(exc)
 
     dftimesteps: pl.DataFrame | None = None
+    completetimesteps: list[int] = []
     if dfcells is not None:
         dftimesteps = (
             dfcells
@@ -335,6 +379,7 @@ def get_population_tables(modelpath: Path) -> tuple[pl.DataFrame, pl.DataFrame |
             .sort("timestep")
         )
         tmids = get_timestep_times(modelpath, loc="mid")
+        completetimesteps = get_complete_timesteps(modelpath, dfcells["timestep"])
         dftimesteps.insert_column(
             1, pl.Series("mid-time [days]", [f"{tmids[timestep]:.4g}" for timestep in dftimesteps["timestep"]])
         )
@@ -343,15 +388,21 @@ def get_population_tables(modelpath: Path) -> tuple[pl.DataFrame, pl.DataFrame |
     for Z in nlteelements:
         if dfcells is None or dfstates is None or dftimesteps is None:
             fallbacktexts[Z] = f"unknown: {unknownreason}"
-        elif f"holds_{Z}" not in dfcells.columns:
+        elif (
+            f"holds_{Z}" not in dfcells.columns
+            or dfcells.filter(~pl.col("isltecell") & pl.col(f"holds_{Z}")).is_empty()
+        ):
             fallbacktexts[Z] = "no NLTE solution"
-        elif dfstates.filter(pl.col("Z") == Z).is_empty():
-            hassolutions = dfcells.select((~pl.col("isltecell") & pl.col(f"holds_{Z}")).any()).item()
+        elif dfstates.filter(pl.col("Z") == Z).is_empty() and not (
+            hasnltelevels := atomic_data_give_nlte_levels(modelpath, options, Z, ion_stages_of_element[Z])
+        ):
             fallbacktexts[Z] = (
-                "unknown: the nlte files hold no excited level of the element" if hassolutions else "no NLTE solution"
+                "unknown: the nlte files hold no excited level of the element"
+                if hasnltelevels is None
+                else "none, because the atomic data of the element have no NLTE levels"
             )
         else:
-            dfcounts = count_lte_fallbacks(dfcells, dfstates, Z)
+            dfcounts = count_lte_fallbacks(dfcells, dfstates, Z, completetimesteps)
             fallbacktexts[Z] = get_count_text(*dfcounts.select("solutions", "fallbacks", "unknown").sum().row(0))
             texts = {
                 timestep: get_count_text(solutions, fallbacks, unknown)

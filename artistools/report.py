@@ -184,7 +184,8 @@ def get_population_methods_html(modelfolder: Path) -> str:
             " solver, over all the timesteps in the estimators and all the ranks. The report counts one solution for"
             " each cell and timestep with mass of the element, but not for an LTE or a grey update. A solution fell"
             " back if the nlte files have no rows of the element for the cell, or a negative n_NLTE. The count is"
-            " unknown if the files do not show why the rows are absent.</p>\n"
+            " unknown if the files do not show why the rows are absent, e.g. in the last timestep of a run that"
+            " stopped.</p>\n"
         )
         parts.extend((methodtext, get_table_html(dfelements), counttext))
         if dftimesteps is not None:

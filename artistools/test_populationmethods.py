@@ -1,3 +1,4 @@
+import shutil
 from collections.abc import Callable
 from collections.abc import Sequence
 from pathlib import Path
@@ -83,16 +84,12 @@ def test_population_methods_name_the_method_of_each_element(tmp_path: Path) -> N
     """The model summary said that a conditional Saha rule applies to "some elements", with no names."""
     rows = get_method_rows(tmp_path, OPTIONS_KILONOVA_LTE)
     noneltelevels = "none, because the element has no NLTE levels"
-    assert rows.pop("He")[:3] == ("no ions", "no ions", "no change")
-    for element in ("Sr", "Y", "Zr"):
-        assert rows.pop(element) == (
-            "ionisation and recombination rates",
-            "Boltzmann distribution at Te",
-            "changes to Saha ionisation",
-            noneltelevels,
-        )
-    assert rows.keys() == {"Fe", "La", "U"}
-    assert set(rows.values()) == {("Saha equation at Te", "Boltzmann distribution at Te", "no change", noneltelevels)}
+    boltzmann = "Boltzmann distribution at Te"
+    assert rows["He"][:3] == ("no ions", "no ions", "no change")
+    ratesmethods = ("ionisation and recombination rates", boltzmann, "changes to Saha ionisation", noneltelevels)
+    assert {rows[element] for element in ("Sr", "Y", "Zr")} == {ratesmethods}
+    sahamethods = ("Saha equation at Te", boltzmann, "no change", noneltelevels)
+    assert {rows[element] for element in ("Fe", "La", "U")} == {sahamethods}
 
     # the Saha rule of an element with NLTE levels sets only the balance of its ions
     rows = get_method_rows(tmp_path, OPTIONS_KILONOVA_NLTE)
@@ -137,6 +134,7 @@ def test_lte_fallback_count_excludes_the_other_causes_of_absent_rows(
         18: (nosolution, nosolution),  # no rows after a grey update
         20: (solution, fallback),  # an older ARTIS wrote the marker of a fallback as the populations of Co
         22: (solution, solution),
+        24: (solution, unknown),  # no rows of Co in the last timestep, which can be incomplete
     }
     blocks = (modelpath / "estimators_0000.out").read_text(encoding="utf-8").split("\ntimestep ")
     estimatorblocks: list[str] = []
@@ -159,8 +157,8 @@ def test_lte_fallback_count_excludes_the_other_causes_of_absent_rows(
     iscobalt = pl.col("Z") == 27
     (
         read_nltepops(modelpath)
-        .filter(pl.col("timestep").is_in([10, 16, 20, 22]))
-        .filter(~(iscobalt & pl.col("timestep").is_in([10, 16])))
+        .filter(pl.col("timestep").is_in([10, 16, 20, 22, 24]))
+        .filter(~(iscobalt & pl.col("timestep").is_in([10, 16, 24])))
         .with_columns(
             n_NLTE=pl
             .when(iscobalt & (pl.col("timestep") == 20) & (pl.col("level") != 0))
@@ -179,4 +177,23 @@ def test_lte_fallback_count_excludes_the_other_causes_of_absent_rows(
             "timestep", "LTE fallbacks of Fe", "LTE fallbacks of Co"
         ).iter_rows()
     } == expected
-    assert dfelements["LTE fallbacks"].to_list() == ["1 of 5, and 1 unknown", "3 of 4, and 1 unknown"]
+    assert dfelements["LTE fallbacks"].to_list() == ["1 of 6, and 1 unknown", "3 of 4, and 2 unknown"]
+
+    # an element with no solution in the whole run has no rows. The atomic data show that it has NLTE levels
+    (
+        pl
+        .read_csv(tmp_path / "nlte_0000.out", separator=" ")
+        .filter(pl.col("Z") == 26)
+        .write_csv(tmp_path / "nlte_0000.out", separator=" ")
+    )
+    dfelements, _ = get_population_tables(tmp_path)
+    assert dfelements["LTE fallbacks"][1].startswith("unknown")
+
+    shutil.copy(modelpath / "adata.txt.xz", tmp_path)
+    # the row of deposition.out shows that the last timestep is complete
+    tmids = at.get_timestep_times(tmp_path, loc="mid")[:25]
+    rows = "".join(f"{timestep} {tmid}\n" for timestep, tmid in enumerate(tmids))
+    (tmp_path / "deposition.out").write_text(f"#ts tmid_days\n{rows}", encoding="utf-8")
+    at.scan_deposition.cache_clear()
+    dfelements, _ = get_population_tables(tmp_path)
+    assert dfelements["LTE fallbacks"].to_list() == ["1 of 6, and 1 unknown", "5 of 5, and 1 unknown"]
