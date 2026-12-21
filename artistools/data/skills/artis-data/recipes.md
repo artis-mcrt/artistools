@@ -7,19 +7,14 @@ Each recipe answers one type of question with a tested example. SKILL.md gives t
 
 Question: where does the deposited energy go, and does the luminosity agree with the deposition?
 
-- In steady state, ARTIS finds the Te at which the heating equals the cooling. The heating and the cooling of a cell
-  can differ by more than 1 % for these reasons:
-  - One step of the solver changes Te by a factor of 2 or less. If this limit sets the Te of a cell, that Te is not a
-    solution of the thermal balance. It often has few significant digits, e.g. 7000 K.
-  - The solver finds Te with an accuracy of 0.1 %. The cooling can change fast with Te, thus the heating and the cooling
-    can differ by a few per cent.
-  - From the time step `NLTE_TIME_DEPENDENT_FIRST_TIMESTEP`, the thermal balance also has a time-dependent term (see
-    `physics.md`). The estimators do not give this term, thus the rates of a correct solution can differ.
-- The first table gives the number of cells and the rates of each group. The second table gives the rates of each
-  process for the cells with rates that agree and for the cells with rates that differ. It does not include these cells:
-  - a cell in LTE (see `physics.md`);
-  - a cell at `MINTEMP` or `MAXTEMP`;
-  - a cell with no rates, e.g. in the first time step of a resumed job.
+- ARTIS finds the Te at which the heating equals the cooling. A cell in LTE (see `physics.md`) and a cell at `MINTEMP`
+  or `MAXTEMP` have no such balance. The first table counts these cells, and the second table does not include them.
+- In each other cell, the heating and the cooling can differ by more than 1 % for these reasons:
+  - One step of the solver changes Te by a factor of 2 or less. A cell at this limit has no balance, and its Te
+    often has few significant digits, e.g. 7000 K. The logs `output_*.txt` name such a cell with `T_e damping`.
+  - From the time step `NLTE_TIME_DEPENDENT_FIRST_TIMESTEP`, the balance includes the change of the thermal energy. The
+    estimators do not give this term. The logs give it as `heat-capacity term of the thermal balance`.
+  - The solver finds Te with an accuracy of 0.1 %, which can change the cooling by a few per cent.
 - With `WRITE_ION_HEATING_COOLING_RATES`, ARTIS also writes the part of each ion, e.g. `heating_coll_Fe_II`. The
   total, e.g. `heating_coll`, already includes these parts, thus the recipe adds only the totals.
 - `heating_dep` is the part of the deposition that heats the electrons. The other part ionises and excites the ions.
@@ -56,9 +51,7 @@ cellstate = (
     .then(pl.lit("LTE"))
     .when(pl.col("Te").is_in(temperaturelimits))
     .then(pl.lit("at a temperature limit"))
-    .when((heating == 0.0) & (cooling == 0.0))
-    .then(pl.lit("no rates"))
-    .when((heating - cooling).abs() > 0.01 * cooling.abs())
+    .when(((heating / cooling) - 1.0).abs() > 0.01)
     .then(pl.lit("rates differ by more than 1 %"))
     .otherwise(pl.lit("rates agree within 1 %"))
 )
@@ -79,7 +72,7 @@ print(
     lfcells
     .filter(pl.col("cellstate").str.starts_with("rates"))
     .group_by("cellstate")
-    .agg(*((pl.col(col) * pl.col("volume")).sum().alias(col) for col in heatingcols + coolingcols))
+    .agg(*((pl.col(col).fill_null(0.0) * pl.col("volume")).sum().alias(col) for col in heatingcols + coolingcols))
     .collect()
     .unpivot(index="cellstate", variable_name="process", value_name="rate_erg/s")
     .with_columns(kind=pl.col("process").str.split("_").list.first())
@@ -105,14 +98,9 @@ Question: which process cools each region of the ejecta, and why is Te high or l
 - Use the velocity of each cell to make the regions. The ejecta expand homologously, thus the velocity of a cell
   gives its position.
 - A cell with no thermal balance has rates that do not explain its Te. The recipe does not include these cells:
-  - a cell in LTE;
-  - a cell at a temperature limit;
-  - a cell with no rates;
-  - in a time step in steady state, a cell with heating and cooling that differ by more than 1 %.
-- In a time-dependent time step, the recipe keeps the cells with heating and cooling that differ. It prints the number
-  of these cells. The estimators do not show the cause of the difference, but the logs `output_*.txt` do:
-  - the message `T_e damping` shows that the limit of a factor of 2 sets the Te of a cell;
-  - the message `heat-capacity term of the thermal balance` gives the time-dependent term of a cell.
+  a cell in LTE, a cell at a temperature limit, and a cell with heating and cooling that differ by more than 1 %.
+  In a time-dependent time step, it keeps the cells with a difference, because their Te can be correct. See "The
+  energy budget at a time".
 - A region can have a high Te because its cooling is weak, e.g. because of a low density or few ions with strong
   lines. Compare the cooling of a region with its heating.
 
@@ -136,24 +124,14 @@ temperaturelimits = [
     float(value) for name in ("MINTEMP", "MAXTEMP") if (value := at.misc.get_artis_option(modelpath, name)) is not None
 ]
 islte = (pl.col("W") == 1.0) & (pl.col("Te") == pl.col("TR")) & (pl.col("Te") == pl.col("TJ"))
-heating = pl.sum_horizontal(heatingcols)
-cooling = pl.sum_horizontal(coolingcols)
-hasnorates = (heating == 0.0) & (cooling == 0.0)
-ratesdiffer = (heating - cooling).abs() > 0.01 * cooling.abs()
+isunbalanced = ((pl.sum_horizontal(heatingcols) / pl.sum_horizontal(coolingcols)) - 1.0).abs() > 0.01
+# None shows an older ARTIS version, which uses the steady state, or a model with no artisoptions.h
 firsttimedependent = at.misc.get_artis_option(modelpath, "NLTE_TIME_DEPENDENT_FIRST_TIMESTEP")
-if firsttimedependent is None:
-    # an older ARTIS version has no such option and uses the steady state, but artisoptions.h can also be missing
-    print("found no option NLTE_TIME_DEPENDENT_FIRST_TIMESTEP, thus the recipe assumes the steady state")
 istimedependent = firsttimedependent not in {None, "std::nullopt"} and timestep >= int(firsttimedependent)
-isleftout = islte | pl.col("Te").is_in(temperaturelimits) | hasnorates
-leftoutreasons = "in LTE, at a temperature limit, or with no rates"
-if not istimedependent:
-    isleftout |= ratesdiffer
-    leftoutreasons += ", or with heating and cooling that differ by more than 1 %"
-leftoutcount, differcount = lfcells.select(isleftout.sum(), differ=(~isleftout & ratesdiffer).sum()).collect().row(0)
-print(f"time step {timestep} is {'time-dependent' if istimedependent else 'in steady state'}")
-print(f"removed {leftoutcount} cells {leftoutreasons}")
-print(f"kept {differcount} cells with heating and cooling that differ by more than 1 %")
+print(f"time-dependent: {istimedependent} (NLTE_TIME_DEPENDENT_FIRST_TIMESTEP is {firsttimedependent})")
+isleftout = islte | pl.col("Te").is_in(temperaturelimits) | (isunbalanced & (not istimedependent))
+leftoutcount = lfcells.select(isleftout.sum()).collect().item()
+print(f"removed {leftoutcount} cells in LTE, at a temperature limit, or with no thermal balance")
 vmax = lfcells.select(pl.col("vel_r_mid").max()).collect().item()
 dfregions = (
     lfcells
