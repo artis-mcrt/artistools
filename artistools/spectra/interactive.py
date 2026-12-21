@@ -115,6 +115,7 @@ from artistools.viewertools.series import SeriesRow
 from artistools.viewertools.widgets import add_row
 from artistools.viewertools.widgets import add_section
 from artistools.viewertools.widgets import blocked_signals
+from artistools.viewertools.widgets import copy_text
 from artistools.viewertools.widgets import fit_canvas
 from artistools.viewertools.widgets import get_python_code
 from artistools.viewertools.widgets import make_range_slider
@@ -196,6 +197,9 @@ APPLICATION_NAME: t.Final = "artistools plotspectra"
 # the items that the Dock icon takes: a model folder, or a file, e.g. a reference spectrum, which the active window adds
 # to its spectra
 DOCUMENT_TYPES: t.Final = ("public.folder", "public.data")
+
+# the Measurements section shows this number of spectra, and the list scrolls to the others
+MAX_SHOWN_MEASUREMENTS: t.Final = 3
 
 # the number of decimals of a time in days in the command
 DAYS_DECIMALS: t.Final = 6
@@ -573,6 +577,8 @@ class RenderedSpectrum(t.NamedTuple):
     # at the time of the plot has no count, because the plot of a different time can draw it
     residualcounts: dict[str, int]
     dfalldata: pl.DataFrame
+    # the fields of the summary line of each drawn spectrum, see print_spectrum_summary
+    dfsummary: pl.DataFrame
     # the bin width factor of -deltalogx in the drawn plot, and the note of a keyword of -deltalogx, e.g. largestscale
     deltalogx: float | None
     deltalogxnote: str
@@ -859,6 +865,8 @@ class SpectrumViewer:
         self.figsize: tuple[float, float] = (0.0, 0.0)
         # the readout of the window reads the contributions of an emission plot from this frame
         self.dfalldata = pl.DataFrame()
+        # the Measurements section shows this table of the drawn plot
+        self.dfsummary = pl.DataFrame()
         # the bin width factor of the drawn plot, and the note of a keyword of -deltalogx, e.g. largestscale
         self.drawndeltalogx: float | None = None
         self.deltalogxnote = ""
@@ -1074,7 +1082,7 @@ class SpectrumViewer:
                 return rejection
             _, axes, residualaxis = make_plot_figure(plotargs, fig=fig)
             residualstarts: list[int] = []
-            dfalldata = draw_plot(plotargs, axes, residualaxis, residualstarts)[""]
+            tables = draw_plot(plotargs, axes, residualaxis, residualstarts)
             residualcounts = get_residual_counts(values.spectra, residualstarts) if residualaxis else {}
             return RenderedSpectrum(
                 axes=tuple(axes),
@@ -1084,14 +1092,16 @@ class SpectrumViewer:
                     for path, count in residualcounts.items()
                     if covers_timedays(path, plotargs.timedays, notimeclamp=values.notimeclamp)
                 },
-                dfalldata=dfalldata,
+                dfalldata=tables[""],
+                dfsummary=tables["_summary"],
                 deltalogx=plotargs.deltalogx,
                 deltalogxnote=plotargs.deltalogxnote,
             )
 
         def keep(plot: RenderedSpectrum) -> None:
             self.axes, self.residualaxis, self.residualcounts = plot.axes, plot.residualaxis, plot.residualcounts
-            self.dfalldata, self.drawndeltalogx, self.deltalogxnote = plot.dfalldata, plot.deltalogx, plot.deltalogxnote
+            self.dfalldata, self.dfsummary = plot.dfalldata, plot.dfsummary
+            self.drawndeltalogx, self.deltalogxnote = plot.deltalogx, plot.deltalogxnote
             self.drawnvalues = values
 
         return render_command(self, values, draw, keep, quiet=quiet)
@@ -1536,6 +1546,78 @@ def get_bin_width_box_class() -> "type[QtWidgets.QDoubleSpinBox]":
     return BinWidthSpinBox
 
 
+def get_measurement_lines(row: "Mapping[str, t.Any]") -> list[str]:
+    """Return the name, the luminosity, and the integration rule of a spectrum, from its row of the table _summary."""
+    if row.get("luminosity_erg_per_s") is None:
+        return [row["series"], "no point in the x range"]
+    gapwidth: float = row["gap_width_angstroms"]
+    return [
+        row["series"],
+        (
+            f"luminosity {row['luminosity_erg_per_s']:.4g} erg/s from {row['lambda_min_angstroms']:.7g} to"
+            f" {row['lambda_max_angstroms']:.7g} Å, {f'gaps of {gapwidth:.4g} Å' if gapwidth > 0.0 else 'no gaps'}"
+        ),
+        row["method"],
+    ]
+
+
+def add_measurement_section(
+    panellayout: "QtWidgets.QVBoxLayout", show_note: "Callable[[str], None]"
+) -> "Callable[[pl.DataFrame], None]":
+    """Add the list of the luminosities of the drawn spectra, and return the function that shows a table _summary.
+
+    The Copy Row button puts the selected row on the clipboard as one line of text.
+    """
+    from PySide6 import QtCore
+    from PySide6 import QtWidgets
+
+    _, grid = add_section(panellayout, "Measurements")
+    measurementlist = QtWidgets.QListWidget()
+    measurementlist.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    measurementlist.setAlternatingRowColors(True)
+    copybutton = QtWidgets.QPushButton("Copy Row")
+    copybutton.setToolTip("Copy the measurement of the selected spectrum to the clipboard as one line of text")
+    grid.addWidget(measurementlist, 0, 0, 1, -1)
+    grid.addWidget(copybutton, 1, 0, QtCore.Qt.AlignmentFlag.AlignLeft)
+
+    def show_measurements(dfsummary: pl.DataFrame) -> None:
+        measurements = [get_measurement_lines(row) for row in dfsummary.to_dicts()]
+        # the list keeps its items, thus the selected row stays when a new plot has the same spectra
+        while measurementlist.count() > len(measurements):
+            measurementlist.takeItem(measurementlist.count() - 1)
+        while measurementlist.count() < len(measurements):
+            measurementlist.addItem("")
+        rowheight = 3 * measurementlist.fontMetrics().lineSpacing() + 6
+        for index, lines in enumerate(measurements):
+            item = measurementlist.item(index)
+            item.setText("\n".join(lines))
+            # an item with no width of its own takes the width of the list, and Qt then shortens a long line with "…"
+            item.setSizeHint(QtCore.QSize(0, rowheight))
+            item.setToolTip(
+                "\n".join([
+                    *lines,
+                    (
+                        "The luminosity is 4π (1 Mpc)² ∫ f_λ dλ, with f_λ at 1 Mpc. Thus the spectrum of one direction"
+                        " gives the isotropic-equivalent luminosity"
+                    ),
+                ])
+            )
+            item.setData(QtCore.Qt.ItemDataRole.UserRole, f"{lines[0]}: {'; '.join(lines[1:])}")
+        if measurements and measurementlist.currentRow() < 0:
+            measurementlist.setCurrentRow(0)
+        copybutton.setEnabled(bool(measurements))
+        shownrows = min(max(len(measurements), 1), MAX_SHOWN_MEASUREMENTS)
+        measurementlist.setFixedHeight(shownrows * rowheight + 2 * measurementlist.frameWidth())
+
+    def on_copy() -> None:
+        if (item := measurementlist.currentItem()) is not None:
+            copy_text(item.data(QtCore.Qt.ItemDataRole.UserRole))
+            show_note("Copied the measurement")
+
+    copybutton.clicked.connect(on_copy)
+    return show_measurements
+
+
 def open_window(
     tokens: "Sequence[str]", windows: "list[QtWidgets.QMainWindow]", *, newwindow: bool = True
 ) -> str | None:
@@ -1789,6 +1871,7 @@ def open_window(
         lambda message: show_error(message),  # ruff:ignore[unnecessary-lambda]
         viewer.has_direction_data,
     )
+    show_measurements = add_measurement_section(panellayout, lambda note: show_status_note(statusbar, note))
     for box in (countbox, binwidthbox):
         # a typed number applies when the user presses Return or leaves the box, and not after each digit
         box.setKeyboardTracking(False)
@@ -2111,6 +2194,8 @@ def open_window(
             show_status_note(statusbar, viewer.deltalogxnote)
         # matplotlib keeps the connections of the mouse in the figure, and each plot has a new figure
         connect_mouse_to_figure()
+        # a rejected plot keeps the table of the plot on the screen
+        show_measurements(viewer.dfsummary)
         # -yscale auto reads the drawn values, thus only the drawn plot gives the scale that it chose
         if message is None and viewer.values.yscale == "auto" and plot_shows_values():
             show_auto_yscale(yscalebox, viewer.axes[0].get_yscale())
@@ -2485,5 +2570,6 @@ def open_window(
         queue,
         lambda: get_session_tokens(viewer.get_plot_tokens(), viewer.values.spectra),
     )
+    show_measurements(viewer.dfsummary)
     show_values()
     return None
