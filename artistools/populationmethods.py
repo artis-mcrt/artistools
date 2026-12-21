@@ -164,22 +164,28 @@ def element_has_nlte_levels(options: Mapping[str, str], Z: int, ion_stages: rang
 
 
 def atomic_data_give_nlte_levels(modelpath: Path, options: Mapping[str, str], Z: int, ion_stages: range) -> bool | None:
-    """Return whether an ion of an element has an excited level that the options select, or None if it is not known.
+    """Return whether ARTIS keeps an excited level that the options select, or None if it is not known.
 
-    An element with only ground levels has no NLTE solution. Its rows are thus absent without a fallback.
+    compositiondata.txt or SINGLE_LEVEL_TOP_ION can limit an ion to its ground level. An ion of adata.txt can also
+    have no excited level. An element with only ground levels has no NLTE solution.
     """
+    if get_kept_level_counts(modelpath)[Z] in {0, 1}:
+        return False
+    singlelevelstage = get_single_level_top_ion_stages(modelpath).get(Z)
+    selected = {
+        ion_stage: isselected
+        for ion_stage in ion_stages
+        if ion_stage != singlelevelstage
+        and (isselected := element_has_nlte_levels(options, Z, range(ion_stage, ion_stage + 1))) is not False
+    }
+    if not selected:
+        return False
     try:
-        dflevels = get_levels(modelpath, ionlist=[(Z, ion_stage) for ion_stage in ion_stages], quiet=True)
+        dflevels = get_levels(modelpath, ionlist=[(Z, ion_stage) for ion_stage in selected], quiet=True)
     except FileNotFoundError:
         return None
-    keptlevelcount = get_kept_level_counts(modelpath)[Z]
-    singlelevelstage = get_single_level_top_ion_stages(modelpath).get(Z)
-    results = [
-        element_has_nlte_levels(options, Z, range(ion_stage, ion_stage + 1))
-        for ion_stage, levelcount in dflevels.select("ion_stage", "level_count").iter_rows()
-        if ion_stage != singlelevelstage and levelcount > 1 and (keptlevelcount is None or keptlevelcount > 1)
-    ]
-    return None if None in results else any(results)
+    results = [selected[ion_stage] for ion_stage in dflevels.filter(pl.col("level_count") > 1)["ion_stage"]]
+    return None if None in results else bool(results)
 
 
 def get_unknown_text(options: Mapping[str, str], *names: str) -> str:
@@ -190,11 +196,12 @@ def get_unknown_text(options: Mapping[str, str], *names: str) -> str:
     return f"unknown: {'; '.join(found) or f'artisoptions.h has no option {names[0]}'}"
 
 
-def get_element_methods(options: Mapping[str, str], Z: int, ion_stages: range) -> tuple[str, str, str]:
+def get_element_methods(
+    options: Mapping[str, str], Z: int, ion_stages: range, *, hasnltelevels: bool | None
+) -> tuple[str, str, str]:
     """Return the ionisation method, the excitation method, and the change of them in an LTE or a grey update."""
     if not ion_stages:
         return "no ions", "no ions", "no change"
-    hasnltelevels = element_has_nlte_levels(options, Z, ion_stages)
     # an ARTIS before October 2023 has no FORCE_SAHA_ION_BALANCE, and it uses the Saha equation only in an LTE or a
     # grey update
     sahaoption = options.get("FORCE_SAHA_ION_BALANCE")
@@ -351,12 +358,17 @@ def get_population_tables(modelpath: Path) -> tuple[pl.DataFrame, pl.DataFrame |
             "Z", "nions", "lowermost_ion_stage", "uppermost_ion_stage"
         ).iter_rows()
     }
-    # an element with an option that the code cannot read can have NLTE levels
-    nlteelements = [
-        Z
+    atomicdataresults = {
+        Z: atomic_data_give_nlte_levels(modelpath, options, Z, ion_stages)
         for Z, ion_stages in ion_stages_of_element.items()
-        if ion_stages and element_has_nlte_levels(options, Z, ion_stages) is not False
-    ]
+    }
+    # with no adata.txt, only the options tell if an element has NLTE levels
+    hasnltelevels = {
+        Z: result if result is not None else element_has_nlte_levels(options, Z, ion_stages_of_element[Z])
+        for Z, result in atomicdataresults.items()
+    }
+    # an element with an option that the code cannot read can have NLTE levels
+    nlteelements = [Z for Z, result in hasnltelevels.items() if result is not False]
 
     dfcells: pl.DataFrame | None = None
     dfstates: pl.DataFrame | None = None
@@ -393,14 +405,8 @@ def get_population_tables(modelpath: Path) -> tuple[pl.DataFrame, pl.DataFrame |
             or dfcells.filter(~pl.col("isltecell") & pl.col(f"holds_{Z}")).is_empty()
         ):
             fallbacktexts[Z] = "no NLTE solution"
-        elif dfstates.filter(pl.col("Z") == Z).is_empty() and not (
-            hasnltelevels := atomic_data_give_nlte_levels(modelpath, options, Z, ion_stages_of_element[Z])
-        ):
-            fallbacktexts[Z] = (
-                "unknown: the nlte files hold no excited level of the element"
-                if hasnltelevels is None
-                else "none, because the atomic data of the element have no NLTE levels"
-            )
+        elif dfstates.filter(pl.col("Z") == Z).is_empty() and atomicdataresults[Z] is None:
+            fallbacktexts[Z] = "unknown: the nlte files hold no excited level of the element"
         else:
             dfcounts = count_lte_fallbacks(dfcells, dfstates, Z, completetimesteps)
             fallbacktexts[Z] = get_count_text(*dfcounts.select("solutions", "fallbacks", "unknown").sum().row(0))
@@ -421,7 +427,7 @@ def get_population_tables(modelpath: Path) -> tuple[pl.DataFrame, pl.DataFrame |
         [
             (
                 f"{get_elsymbol(Z)} (Z={Z})",
-                *get_element_methods(options, Z, ion_stages),
+                *get_element_methods(options, Z, ion_stages, hasnltelevels=hasnltelevels[Z]),
                 fallbacktexts.get(Z, "none, because the element has no NLTE levels"),
             )
             for Z, ion_stages in ion_stages_of_element.items()

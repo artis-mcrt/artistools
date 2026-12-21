@@ -197,3 +197,12 @@ def test_lte_fallback_count_excludes_the_other_causes_of_absent_rows(
     at.scan_deposition.cache_clear()
     dfelements, _ = get_population_tables(tmp_path)
     assert dfelements["LTE fallbacks"].to_list() == ["1 of 6, and 1 unknown", "5 of 5, and 1 unknown"]
+
+    # the element keeps no excited level, thus the option gives it no NLTE levels
+    composition = (tmp_path / "compositiondata.txt").read_text(encoding="utf-8")
+    assert "27  3  2  4  -1" in composition
+    (tmp_path / "compositiondata.txt").write_text(composition.replace("27  3  2  4  -1", "27  3  2  4  1"), "utf-8")
+    at.atomic.get_composition_data.cache_clear()
+    dfelements, _ = get_population_tables(tmp_path)
+    assert dfelements.row(1)[1:3] == ("ionisation and recombination rates", "Boltzmann distribution at Te")
+    assert dfelements["LTE fallbacks"][1] == "none, because the element has no NLTE levels"
