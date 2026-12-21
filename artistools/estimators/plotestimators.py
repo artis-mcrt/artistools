@@ -7,6 +7,7 @@ import argparse
 import contextlib
 import math
 import re
+import shlex
 import string
 import typing as t
 from collections.abc import Collection
@@ -36,12 +37,13 @@ from artistools.constants import C_cm_per_s
 from artistools.constants import day_to_s
 from artistools.constants import km_to_cm
 from artistools.constants import Msun_to_g
+from artistools.estimators.core import describe_columns
 from artistools.estimators.core import get_averageexcitation
 from artistools.estimators.core import get_cell_selection_description
 from artistools.estimators.core import get_cells_along_axis
 from artistools.estimators.core import get_cells_of_slice
+from artistools.estimators.core import get_description
 from artistools.estimators.core import get_levelpop_modeldata
-from artistools.estimators.core import get_prefix_group
 from artistools.estimators.core import get_temperature_limits
 from artistools.estimators.core import get_units
 from artistools.estimators.core import get_units_string
@@ -51,6 +53,7 @@ from artistools.estimators.core import join_cell_modeldata
 from artistools.estimators.core import parse_slice_argument
 from artistools.estimators.core import PREFIX_GROUPS
 from artistools.estimators.core import scan_estimators
+from artistools.estimators.core import search_variables
 from artistools.estimators.core import summarise_columns
 from artistools.estimators.core import VARIABLES
 from artistools.estimators.estimators_classic import has_classic_estimator_format
@@ -3128,90 +3131,51 @@ def complete_plotitem(prefix: str, **kwargs: t.Any) -> list[str]:
     return sorted({name for name in names if name.startswith(prefix)} | set(folders))
 
 
-def filter_listed_columns(columns: Sequence[str], searchterms: Sequence[str]) -> list[str]:
-    """Return the columns that hold one of the search terms, or every column when there is no term.
-
-    A model holds many variables, thus "--listvariables heating" searches the list. An empty term
-    matches every column, thus this function ignores it.
-    """
-    lowerterms = [term.lower() for term in searchterms if term]
-    if not lowerterms:
-        return list(columns)
-
-    return [column for column in columns if any(term in column.lower() for term in lowerterms)]
-
-
-# the descriptions of the table of --listvariables --print_data that the table VARIABLES does not give. A key that ends
-# with _ names a family of columns, e.g. nnion_Fe_II. The longest key that matches wins
-LISTING_DESCRIPTIONS: Mapping[str, str] = MappingProxyType({
-    "Te": "electron temperature",
-    "TR": "radiation temperature",
-    "TJ": "temperature of a black body with the mean intensity J",
-    "nne": "number density of the free electrons",
-    "tmid_days": "mid time of the timestep",
-    "heating_heating_dep/total_dep": "fraction of the deposited energy that heats the gas",
-    "init_X_lanthanides": "sum of the mass fractions of the lanthanides La to Lu (Z = 57 to 71) in the model file",
-    "init_X_actinides": "sum of the mass fractions of the actinides Ac to Lr (Z = 89 to 103) in the model file",
-    "nnelement_": "number density of an element",
-    "nnion_": "number density of an ion",
-    "nniso_": "number density of a nuclide",
-    "gamma_R_": "photoionisation rate of each ion of this ion",
-    "gamma_NT_": "non-thermal ionisation rate of each ion of this ion",
-    "Alpha_R_": "recombination coefficient of this ion to the ion below it",
-    "Alpha_R*nne_": "recombination rate of each ion of this ion to the ion below it",
-})
-
-
 def get_variables_table(columns: Sequence[str]) -> pl.DataFrame:
     """Return one row for each estimator column, with its units and a description, for a reader of the output."""
-    descriptions = []
-    for column in columns:
-        info = get_variable(column)
-        prefix = get_prefix_group(column)
-        listingkey = max(
-            (key for key in LISTING_DESCRIPTIONS if column == key or (key.endswith("_") and column.startswith(key))),
-            key=len,
-            default=None,
-        )
-        descriptions.append(
-            (LISTING_DESCRIPTIONS[listingkey] if listingkey is not None else "")
-            or info.note
-            or (PREFIX_GROUPS[prefix] if prefix is not None else "")
-            or info.longlabel.split(" [")[0]
-        )
     return pl.DataFrame({
         "variable": list(columns),
         "units": [get_units(column, latex=False) or "" for column in columns],
-        "description": descriptions,
+        "description": [get_description(column) for column in columns],
     })
 
 
 def print_listing(args: argparse.Namespace, estimatorcolumns: Sequence[str]) -> None:
-    """Print the estimator variables of the model, or the variables that hold a search term.
+    """Print the estimator variables of the model, or the variables that search_variables finds for the search terms.
 
-    A search shows fewer variables than the full list. Thus the heading names the search terms. With --print-data, the
-    listing is a table with one row for each column, thus a script reads the units of each column.
+    A search shows fewer variables than the full list. Thus the heading names the search terms, and the listing
+    describes each variable. With --print-data, the listing is a table with one row for each column, thus a script
+    reads the units of each column.
     """
-    searchterms = [term for term in args.plotitems if term]
-    listedcolumns = filter_listed_columns(estimatorcolumns, searchterms)
+    searchterms = [term for term in args.plotitems if term.strip()]
+    searchtext = " or ".join(searchterms)
+    listedcolumns = search_variables(sorted(estimatorcolumns), searchterms)
     if searchterms and not listedcolumns:
         exit_with_error(
-            f"No estimator variable of this model holds {' or '.join(searchterms)}",
+            f"No estimator variable of this model has {searchtext} in its name or its description",
             suggest_names(searchterms[0], estimatorcolumns) or "Give no name to list every variable",
         )
     if args.print_data:
-        print_product(args, get_variables_table(sorted(listedcolumns)))
+        print_product(args, get_variables_table(listedcolumns))
         return
 
     # the heading and the folder are progress, thus --quiet leaves the listing alone
     print(
         f"Estimator variables of '{get_model_name(args.modelpath)}'"
-        + (f" that hold {' or '.join(searchterms)}" if searchterms else "")
+        + (f" with {searchtext} in the name or the description" if searchterms else "")
     )
     print_modelpath(args.modelpath)
 
-    print_product(args, summarise_columns(listedcolumns, fullnuclides=args.listnuclides))
-    print_product(args, "Plot a variable with e.g. `artistools plotestimators Te rho -t 300`")
+    if not searchterms:
+        print_product(args, summarise_columns(listedcolumns, fullnuclides=args.listnuclides))
+        print_product(args, "Plot a variable with e.g. `artistools plotestimators Te rho -t 300`")
+        return
+
+    print_product(args, describe_columns(listedcolumns, fullnuclides=args.listnuclides))
+    # a name such as Alpha_R*nne_Fe_II needs quotes in a shell
+    name = shlex.quote(listedcolumns[0])
+    print_product(args, f"Print the value of each cell with e.g. `artistools values {name} -t 300`")
+    print_product(args, f"Plot a profile with e.g. `artistools plotestimators {name} -t 300`")
 
 
 def addargs(parser: argparse.ArgumentParser) -> None:
@@ -3329,8 +3293,8 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         "--listvars",
         action="store_true",
         help=(
-            "List the estimator variables of this model, then stop. A name before the folder searches "
-            "the listing, e.g. `artistools plotestimators heating --listvariables`"
+            "List the estimator variables of this model, then stop. A term before the folder searches the names and "
+            "the descriptions, e.g. `artistools plotestimators 'electron temperature' --listvariables`"
         ),
     )
 
