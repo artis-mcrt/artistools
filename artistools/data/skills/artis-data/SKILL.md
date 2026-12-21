@@ -161,6 +161,19 @@ The other readers stop with an error. For these readers, run the script on the h
 
 <!-- The page docs/data.md shows the text from this line to the heading "Report". -->
 
+## Times for the Python examples
+
+Run `artistools timesteps .` in the model folder to check the time range. Use times within that range.
+For `tests/data/test-classicmode_3d` (3 to 8 days), use the same substitutions as the tests.
+
+| Time in the example | Time for this test model |
+| --- | --- |
+| 10 or 50 days | 5 days |
+| 10 to 12 days | 5 to 6 days |
+
+For a deposition rate per cell, check `artistools deposition . --listchannels` first.
+The file `deposition.out` gives the total for the model. The estimators supply the rates for individual cells.
+
 ## Light curves
 
 `at.lightcurve.find_lightcurve_file(modelpath)` gives the path of `light_curve.out`. Give `gamma=True` for
@@ -255,7 +268,7 @@ Possible errors:
 
 - `scan_spectra` takes time steps and not days. Change a range of days to time steps with
   `at.misc.get_time_range(modelpath, timemin=..., timemax=...)`. It keeps the time steps whose mid time is in the range,
-  as `artistools plotspectra --timedays` does. For a range after the end of the model, it gives the time step -1.
+  as `artistools plotspectra --timedays` does. If these limits lie entirely outside the model, both indices are -1.
 - A maximum in a range of wavelengths can be at an edge of that range. Compare it with the maximum of the full spectrum.
 - Multiply the flux by `4 * math.pi * megaparsec_to_cm**2` to get a luminosity density. Integrate it over the
   wavelength or the frequency to get a luminosity. `megaparsec_to_cm` is in `artistools.constants`.
@@ -277,6 +290,9 @@ from artistools.constants import megaparsec_to_cm
 
 modelpath = "."
 timestepmin, timestepmax, daysmin, daysmax = at.misc.get_time_range(modelpath, timemin=10, timemax=12)
+if timestepmin < 0:
+    msg = "The interval lies outside the model. Use artistools timesteps . to find a valid interval."
+    raise ValueError(msg)
 dfspec = at.spectra.scan_spectra(Path(modelpath), timestepmin, timestepmax, directionbins=[-1])[-1].collect()
 print(f"time steps {timestepmin} to {timestepmax}, {daysmin:.2f} to {daysmax:.2f} days")
 print(dfspec.filter(pl.col("lambda_angstroms").is_between(3000, 10000)).top_k(1, by="f_lambda"))

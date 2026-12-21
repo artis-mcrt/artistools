@@ -1,8 +1,10 @@
 # Example outputs
 
-This page shows the output of some common commands. Each command runs in the model folder of the test model, which is a 1D
-model with one cell. Each build of this site runs the script `docs/make_examples.py`, which makes these outputs. The [commands page](commands.md) gives
-the arguments of each command.
+The plots on this page use `tests/data/testmodel`. This model has one cell and covers 250 to 350 days.
+Run the plot commands from that model folder. For example, 300 days selects timestep 54, from 299.81 to 300.82 days.
+
+The script `docs/make_examples.py` produces these outputs at each site build. The [command reference](commands.md)
+gives the arguments. The [Python examples](data.md) use a different test model.
 
 ## Plots
 
