@@ -941,15 +941,13 @@ def read_bol_reflightcurve_data(lightcurvefilename: str | Path) -> tuple[pl.Data
 
     # the column names come from a leading comment line if there is one
     dflightcurve = read_wsv(data_path, has_header=False, comment_prefix="#", header_from_comment=True)
-    # the reader takes the columns by position, thus it can read the magnitudes of a band table as luminosities
-    isbandtable = {"time", "magnitude", "band"}.issubset(dflightcurve.columns)
-    if isbandtable or dflightcurve.width < 2 or not all(dtype.is_numeric() for dtype in dflightcurve.dtypes[:2]):
+    # a band table with a "#" header has numbers in these columns, but they are not luminosities
+    if "band" in dflightcurve.columns or [dtype.is_numeric() for dtype in dflightcurve.dtypes[:2]] != [True, True]:
         msg = (
-            f"The bolometric light curve {data_path} needs two columns of numbers with a space between them."
-            " Give the time in days and the luminosity in erg/s. Start a header line with #."
-            " For band magnitudes, give --band, and give the file with --reflightcurves."
+            f"{data_path} is not a bolometric light curve. The first two columns must be the time in days and the"
+            " luminosity in erg/s, with a space between them. A header line must start with #"
         )
-        raise ValueError(msg)
+        raise add_help_note(ValueError(msg), "For a table of band magnitudes, give --band and --reflightcurves")
 
     if colrenames := {
         k: v

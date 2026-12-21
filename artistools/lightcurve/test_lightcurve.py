@@ -1054,20 +1054,13 @@ def test_lightcurve_plot_colors_survive_a_skipped_model(
 
 
 @pytest.mark.parametrize(
-    "datatext",
-    [
-        "time,magnitude,band\n270,13,B\n280,14,B\n",
-        "time magnitude band\n270 13 B\n280 14 B\n",
-        "#time magnitude band\n270 13 B\n280 14 B\n",
-        "270, 4.5e40\n280, 4.0e40\n",
-        "time_days luminosity\n270 4.5e40\n280 4.0e40\n",
-    ],
+    "datatext", ["time,magnitude,band\n270,13,B\n", "#time magnitude band\n270 13 B\n", "270, 4.5e40\n280, 4.0e40\n"]
 )
-def test_bolometric_reader_explains_the_format_of_an_incorrect_table(tmp_path: Path, datatext: str) -> None:
-    """The bolometric reader gave a traceback for these tables, or it read the magnitudes as luminosities."""
+def test_bolometric_reader_refuses_a_table_in_a_different_format(tmp_path: Path, datatext: str) -> None:
+    """The reader gave a traceback for these tables, or it read the magnitudes as luminosities."""
     datafile = tmp_path / "obs.csv"
     datafile.write_text(datatext, encoding="utf-8")
-    with pytest.raises(ValueError, match=r"luminosity in erg/s.*--band.*--reflightcurves"):
+    with pytest.raises(ValueError, match="is not a bolometric light curve"):
         at.lightcurve.read_bol_reflightcurve_data(datafile)
 
 

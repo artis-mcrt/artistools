@@ -35,60 +35,52 @@ data file that it finds.
 
 ## Reference light curves
 
-Use `--reflightcurves` to give one or more file names. The format depends on the quantity that you plot.
-The examples below use sample values and a model that covers days 270 and 280.
+Give one or more files with `--reflightcurves` of `plotlightcurves`. The format of a file depends on the plot.
 
 ### Bolometric luminosity
 
-Put the time in days in the first column of `bol.txt`. Put the luminosity in erg/s in the second column.
-Separate the columns with spaces. A header line is optional, and it must start with `#`.
+The first two columns are the time since the explosion in rest-frame days and the luminosity in erg/s, with spaces
+between them. The columns of the error sizes and the header line are optional. A header line must start with `#`:
 
 ```text
-#time_days luminosity_erg/s
-270 4.5e40
-280 4.0e40
+#time_days luminosity_erg/s luminosity_errminus_erg/s luminosity_errplus_erg/s
+270 4.5e40 1e39 2e39
+280 4.0e40 1e39 2e39
 ```
 
 ```sh
-artistools plotlightcurves mymodel --reflightcurves bol.txt -o bol.pdf
+artistools plotlightcurves mymodel --reflightcurves bol.txt
 ```
 
-To show error bars, add the columns `luminosity_errminus_erg/s` and `luminosity_errplus_erg/s`, and name the
-columns in the header line. The values are the sizes of the error bars, and not the limits of the luminosity.
+The file `bol.txt.meta.yml` can give the `label` for the legend. The command uses no other key for this plot.
 
-The file `bol.txt.meta.yml` is optional, and its `label` gives the label in the legend. The reader does not apply a
-time correction, a redshift, or a distance to a bolometric light curve. Thus give the rest-frame time since the
-explosion and the intrinsic luminosity.
+### Band magnitudes
 
-### Magnitude in a band
-
-For a band, give the time in days, the magnitude and the band name. Use commas or spaces between columns.
-For example, save these apparent magnitudes in `obs.csv`.
+The columns are `time` in days, `magnitude`, and `band`, with commas or spaces between them. The header line is
+necessary. For the bands `rs`, `gs`, `is`, and `zs` of `--band`, write `r`, `g`, `i`, and `z` in the file.
 
 ```text
 time,magnitude,band
-270,13,B
-280,14,B
+58000,13,B
+58010,14,B
 ```
 
-Save the metadata beside the data in `obs.csv.meta.yml`.
+Put the metadata in the file `obs.csv.meta.yml` beside `obs.csv`:
 
 ```yaml
 label: Example
-timecorrection: 0
+timecorrection: 57730
 dist_mpc: 10
 ```
 
 ```sh
-artistools plotlightcurves mymodel --band B --magnitude --reflightcurves obs.csv -o band.pdf
+artistools plotlightcurves mymodel --band B --reflightcurves obs.csv
 ```
 
-- For the bands `rs`, `gs`, `is`, and `zs` of `--band`, write `r`, `g`, `i`, and `z` in the file.
-- The reader subtracts `timecorrection` from the time in the file. Give zero if the times already use the model origin.
-- With a redshift `z`, the reader divides the result by `1 + z`. Give `time_is_rest_frame: true` to skip this division.
-- Give the distance in megaparsecs as `dist_mpc` or the distance modulus as `dist_modulus` for apparent magnitudes.
-  At 10 megaparsecs, the distance modulus is 30. The absolute magnitudes are −17 and −16
-  before any extinction correction.
-- If the metadata has no `dist_mpc` and no `dist_modulus`, the reader calculates the distance from a `z` above 0.
-  The log gives the distance and the cosmology.
-- Give two of the keys `a_v`, `r_v`, and `e_bminusv` to correct the magnitudes for the extinction.
+| Key | Effect |
+| --- | --- |
+| `label` | The label in the legend. |
+| `timecorrection` | The time of the explosion on the time scale of the file, e.g. an MJD. The command subtracts it from each time. This key is necessary. |
+| `z` | The redshift. The command divides the time since the explosion by 1 + z, unless `time_is_rest_frame` is `true`. |
+| `dist_mpc` or `dist_modulus` | The distance in Mpc or the distance modulus. The command uses it to calculate the absolute magnitudes. Without these keys, a `z` above 0 gives the distance. |
+| `a_v`, `r_v`, `e_bminusv` | The extinction, as for a reference spectrum. |

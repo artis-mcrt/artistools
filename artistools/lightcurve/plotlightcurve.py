@@ -2103,8 +2103,8 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         nargs="+",
         dest="reflightcurves",
         help=(
-            "Plot reference files. For bolometric data, separate days and luminosity in erg/s with spaces."
-            " With --band, give time, magnitude and band columns and a timecorrection in <file>.meta.yml"
+            "Also plot the reference light curves in these files. A file gives the time in days and the luminosity in"
+            " erg/s. With --band, it gives the columns time, magnitude, and band"
         ),
     )
 
