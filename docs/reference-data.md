@@ -11,8 +11,15 @@ Give the file name of a reference spectrum as a positional argument of `plotspec
 artistools plotspectra -t 300 mymodel 2003du_20031213_3219_8822_00.txt
 ```
 
-This example shows how to put two spectra on the same axes. The model time is 300 days.
-The observation has the label `SN2003du +221.3d`. Check the time origin of each spectrum before you compare the epochs.
+This example shows how to put two spectra on the same axes. The two spectra have different time origins:
+
+- The model time is 300 days after the explosion.
+- The label `SN2003du +221.3d` gives the time after the maximum in the B band (Stanishev et al. 2007, A&A, 469, 645-661,
+  doi:10.1051/0004-6361:20066020).
+
+The maximum in the B band was approximately 21 days after the explosion (Tanaka et al. 2011, MNRAS, 410, 1725-1737,
+arXiv:1008.3140). Thus the observation is at approximately 242 days after the explosion. Use `-t 242` to compare the
+two spectra at the same time.
 
 The reference metadata gives a distance of 30.47 megaparsecs (Mpc). The command uses this distance for the plot.
 The metadata gives no redshift, so the command warns that it assumes `z = 0`.
