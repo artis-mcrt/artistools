@@ -97,4 +97,6 @@ the steps. These steps put the completion of artistools before the completion of
 ### The command does not know the name of a variable or a column
 
 `artistools plotestimators --listvariables mymodel` gives each estimator variable with its units.
+`artistools plotestimators 'electron temperature' --listvariables mymodel` searches the names and the descriptions of
+the variables. See [Search for a variable](examples.md#search-for-a-variable).
 `artistools describe mymodel` gives the output files, the ions, and the direction bins.

@@ -72,6 +72,35 @@ artistools timesteps .
 :lines: 1-12
 ```
 
+### Search for a variable
+
+This command searches the names and the descriptions of the estimator variables of the model. The field for a new series
+in the viewer of `artistools plotestimators --interactive` uses the same search.
+
+```sh
+artistools plotestimators 'electron temperature' --listvariables .
+```
+
+```{literalinclude} examples/search_variables.txt
+:language: text
+```
+
+The search finds `Te`. `artistools values` prints the value of each cell at 300 days, with no average:
+
+```sh
+artistools values Te . -t 300
+```
+
+```{literalinclude} examples/values.txt
+:language: text
+```
+
+`artistools plotestimators` plots a profile of the variable against the velocity:
+
+```sh
+artistools plotestimators Te . -t 300
+```
+
 ### Plotted data as text
 
 The option `--print-data` of a plot command prints the plotted data as tables. The last table gives the statistics

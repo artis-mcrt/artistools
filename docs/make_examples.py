@@ -23,6 +23,8 @@ PLOT_COMMANDS = {
 TEXT_COMMANDS = {
     "describe.txt": ["describe", "."],
     "timesteps.txt": ["timesteps", "."],
+    "search_variables.txt": ["plotestimators", "electron temperature", "--listvariables", "."],
+    "values.txt": ["values", "Te", ".", "-t", "300"],
     "plotestimators_print_data.txt": ["plotestimators", "Te", ".", "-t", "300", "--print-data"],
 }
 

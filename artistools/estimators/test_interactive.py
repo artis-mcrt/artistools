@@ -326,6 +326,20 @@ next(
 ).click()
 settle()
 results["suggestioncommand"] = get_command()
+
+# the words of a description find a variable, and the field takes its plain name
+addedit = next(edit for edit in window.findChildren(QtWidgets.QLineEdit, "add") if edit.isVisible())
+addedit.setFocus()
+QtTest.QTest.keyClicks(addedit, "total number")
+settle()
+completer = addedit.completer()
+results["foundvariables"] = [
+    completer.completionModel().index(row, 0).data() for row in range(completer.completionCount())
+]
+for key in (QtCore.Qt.Key.Key_Down, QtCore.Qt.Key.Key_Return):
+    QtTest.QTest.keyClick(completer.popup(), key)
+settle()
+results["foundcommand"] = get_command()
 print(json.dumps(results))
 window.close()
 settle(0.3)
@@ -378,6 +392,8 @@ def test_estimator_window_keeps_the_keyboard_and_the_popup_values(tmp_path: Path
     assert results["addsubplotfocus"] == "add"
     assert results["yaxisfocus"]
     assert " Te '=Te / 2' TJ " in results["suggestioncommand"]
+    assert results["foundvariables"] == ["nntot [cm^-3]: total number density of the ions"]
+    assert " rho nntot " in results["foundcommand"]
 
 
 def test_colour_note_follows_the_colours_of_the_plot(
