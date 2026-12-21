@@ -226,7 +226,8 @@ Question: at which velocities do the packets of a spectral feature last interact
   away. The blue absorption comes from the gas that moves towards the observer.
   `--print-data` gives the values and the number of packets in each bin. Its `_summary` table gives one row for each
   group, with the luminosity, the number of packets, the relative error `luminosity_relative_error`, and the
-  quartiles of the velocity. The command warns for a group with a relative error above 10 %.
+  quartiles of the velocity. The command weights the 25th, 50th and 75th percentiles in each group by the packet
+  energy `e_rf`. It warns for a group with a relative error above 10 %.
 - `artistools plotlinecontributions -t <days> --lambdamin <Å> --lambdamax <Å> <modelpath>` plots the Sobolev emission
   and the median tau_sobolev of the strongest lines against velocity, from the level populations. `--rankby tau`
   selects the lines with the largest tau_sobolev, e.g. for an absorption trough. The `_summary` table of
@@ -248,6 +249,9 @@ Question: at which velocities do the packets of a spectral feature last interact
   tau_sobolev shows where a line can absorb, e.g. for a P Cygni absorption trough. Its emission is the energy that
   leaves each cell in the line. It is not the flux that escapes the ejecta. Compare it with the packets before you
   give an answer.
+
+The example below gives each packet equal weight. It calculates the 10th, 50th and 90th percentiles of radial
+velocity for all packets in the selection. The median can differ from the energy-weighted median of a group.
 
 ```python
 import artistools as at
@@ -299,10 +303,11 @@ Do these steps in this sequence, for each direction bin:
 1. Compare the spectra: `artistools plotspectra <modelpath> --frompackets -t <days> --dirbin 50 90
    --average-over-phi-angle`. Give the wavelength of the trough and the velocity that it gives for each line.
 2. Find the velocity where the continuum forms: `artistools plotlastinteractionvelocity <modelpath> --lambdamin <Å>
-   --lambdamax <Å> --dirbin 50 90 --average-over-phi-angle`. Give the model path first. `--dirbin` takes a list, thus it
-   takes a model path after it as a direction bin. Use a wavelength range with no strong line, e.g. a range at a shorter
-   wavelength than the trough. The median is an estimate of the velocity of the photosphere in that direction. The
-   quartiles show the width of the region.
+   --lambdamax <Å> --dirbin 50 90 --average-over-phi-angle`. Put the model path first as in this command.
+   The parser also recognises a model folder at the end of the command. Between the list of bins and another
+   option, the parser reads the path as a bin number.
+   Use a wavelength range with no strong line, for example on the blue side of the trough.
+   The median estimates the velocity of the photosphere in that direction. The quartiles show the width of the region.
 3. Compare the optical depth of the lines in the cells of each direction: `artistools plotlinecontributions <modelpath>
    -t <days> --lambdamin <Å> --lambdamax <Å> --dirbin 90 --average-over-phi-angle`. These are the cells in the costheta
    bin of direction bin 90, at each ϕ. For the cells near the equator, give `--dirbin 50 --average-over-phi-angle`. A
