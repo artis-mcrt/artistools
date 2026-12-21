@@ -1,10 +1,11 @@
 """Make one HTML page that is the first page to read about an ARTIS model.
 
-The page gives the provenance, the health check, the model summary, and the log summary of rank 0. It also gives the
-bolometric light curve, and the spectrum and the electron temperature at three timesteps. Each figure comes from a call
-of its plot command, and the page gives that command and the lines that it printed. A figure whose command fails gives
-a line with the error, and the page continues. The figures read light_curve.out, spec.out, and the estimators. They
-read no packets file.
+The page gives the provenance, the health check, the model summary, and the log summary of rank 0. It names the methods
+of the ion populations and the level populations of each element, and it counts the NLTE solutions that fell back to
+LTE. It also gives the bolometric light curve, and the spectrum and the electron temperature at three timesteps. Each
+figure comes from a call of its plot command, and the page gives that command and the lines that it printed. A figure
+whose command fails gives a line with the error, and the page continues. The figures read light_curve.out, spec.out,
+and the estimators. They read no packets file.
 """
 
 import argparse
@@ -155,6 +156,49 @@ def get_model_summary_html(modelfolder: Path) -> str:
     parts = ['<h2 id="model-summary">Model summary</h2>\n', "<p>The output of <code>artistools describe</code>.</p>\n"]
     if summarylines is not None:
         parts.append(get_lines_html(summarylines))
+    parts.append(get_output_html(lines, errortext))
+    return "".join(parts)
+
+
+def get_population_methods_html(modelfolder: Path) -> str:
+    """Return the section with the population methods of each element, and the LTE cells of each timestep."""
+    from artistools.populationmethods import get_population_tables
+    from artistools.populationmethods import get_timestep_ranges_text
+    from artistools.populationmethods import LTECELLCOUNTCOLUMN
+
+    tables, errortext, lines = run_captured(lambda: get_population_tables(modelfolder))
+    parts = ['<h2 id="population-methods">Population methods</h2>\n']
+    if tables is not None:
+        dfelements, dftimesteps = tables
+        methodtext = (
+            "<p>The method of the ion populations and of the level populations of each element, from artisoptions.h and"
+            " compositiondata.txt. The ionisation and recombination rates are the photoionisation, the collisional"
+            " ionisation, the non-thermal ionisation (if it is active), and the spontaneous recombination between"
+            " adjacent ion stages.</p>\n"
+            "<p>An LTE or a grey update replaces these methods in a cell. It uses the Saha equation and the Boltzmann"
+            " distribution for each element, with Te = TR = TJ. An LTE update occurs in the first timesteps, as"
+            " input.txt sets. A grey update occurs in the timestep after the cell got the grey opacity.</p>\n"
+        )
+        counttext = (
+            "<p>LTE fallbacks: the count of the NLTE solutions that fell back to LTE after the last iteration of the"
+            " solver, over all the timesteps in the estimators and all the ranks. The report counts one solution for"
+            " each cell and timestep with mass of the element, but not for an LTE or a grey update. A solution fell"
+            " back if the nlte files have no rows of the element for the cell, or a negative n_NLTE. The count is"
+            " unknown if the files do not show why the rows are absent.</p>\n"
+        )
+        parts.extend((methodtext, get_table_html(dfelements), counttext))
+        if dftimesteps is not None:
+            ltecount, cellcount = pl.col(LTECELLCOUNTCOLUMN), pl.col("cells")
+            alltext = get_timestep_ranges_text(dftimesteps.filter(ltecount == cellcount)["timestep"].to_list())
+            sometext = get_timestep_ranges_text(
+                dftimesteps.filter((ltecount > 0) & (ltecount < cellcount))["timestep"].to_list()
+            )
+            parts.append(
+                f"<p>Timesteps with an LTE or a grey update of every cell: {alltext}. Timesteps with such an update of"
+                f" some cells: {sometext}. The report finds these cells from Te = TR = TJ and W = 1 in the"
+                " estimators.</p>\n<details><summary>The cells of each timestep</summary>\n"
+                f"{get_table_html(dftimesteps)}</details>\n"
+            )
     parts.append(get_output_html(lines, errortext))
     return "".join(parts)
 
@@ -424,6 +468,7 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
         get_provenance_html(args, modelfolder),
         get_health_check_html(modelfolder),
         get_model_summary_html(modelfolder),
+        get_population_methods_html(modelfolder),
         get_log_summary_html(modelfolder),
         get_light_curve_html(modelfolder, reportfolder),
         get_spectra_html(modelfolder, reportfolder, timesteps, method),

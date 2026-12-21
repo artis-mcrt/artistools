@@ -679,7 +679,8 @@ subcommandtree: CommandTree = {
         "report",
         helptext="Make one HTML page that is the first page to read about an ARTIS model.",
         note=(
-            "The page holds the provenance, the health check, the model summary, the log summary, and standard figures."
+            "The page holds the provenance, the health check, the model summary, the population methods of each"
+            " element, the log summary, and standard figures."
         ),
         examples=((". -o myreport", "the report of the model in the working folder, in the folder myreport"),),
     ),
