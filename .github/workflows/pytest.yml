@@ -12,9 +12,10 @@ on:
     repository_dispatch:
         types: [trigger_checks]
 # a new push to a branch makes the run of the previous commit obsolete. A group also cancels a run that
-# waits for it, thus each run on main has its own group, and each commit on main has a test result
+# waits for it, thus each run on main has its own group, and each commit on main has a test result.
+# The branch rules do not count a manual run. Thus the group holds the event, and a manual run cancels no push run
 concurrency:
-    group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
+    group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
     cancel-in-progress: true
 env:
     # pyo3 0.29 supports Python 3.15 at most. This setting permits a build for Python 3.16.
@@ -27,7 +28,12 @@ jobs:
         # runs them only for a fork
         if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
         timeout-minutes: 30
-        name: Format, lint, and type check
+        # GitHub does not fill in the matrix of a skipped job. Thus the skipped check of a pull request event has a
+        # different name, and only the job that runs has the name that the branch rules require
+        strategy:
+            matrix:
+                check: [type check]
+        name: Format, lint, and ${{ matrix.check }}
         runs-on: ubuntu-26.04-arm
         steps:
             - name: Checkout Code
@@ -59,59 +65,66 @@ jobs:
             - name: Check that uv.lock matches pyproject.toml
               run: uv lock --check
 
+            # `uv sync` builds the extension, and cargo then corrects Cargo.lock with no error. Thus this step comes first
+            - name: Check that Cargo.lock matches Cargo.toml
+              if: ${{ !cancelled() }}
+              run: cargo metadata --locked --format-version 1 --manifest-path rust/Cargo.toml > /dev/null
+
             - name: Check that actions.lock matches the workflows
-              if: always()
+              if: ${{ !cancelled() }}
               env:
                   GH_TOKEN: ${{ github.token }}
               run: |
                   gh extension install github/gh-actions-lock --pin v0.5.1
                   gh actions-lock --verify
 
+            # pyrefly and ty need the extras, thus this step also runs after a lock file check fails
             - name: Install artistools[extras]
+              if: ${{ !cancelled() }}
               run: uv sync --all-extras
 
             - name: Run Ruff
-              if: always()
+              if: ${{ !cancelled() }}
               run: |
                   uv run -- ruff --version
                   uv run -- ruff check --exit-non-zero-on-fix --no-fix
 
             - name: Run Ruff Format
-              if: always()
+              if: ${{ !cancelled() }}
               run: uv run -- ruff format --check --exit-non-zero-on-format
 
             - name: Run pyrefly
-              if: always()
+              if: ${{ !cancelled() }}
               run: uv run -- pyrefly check --output-format github
 
             - name: Run ty
-              if: always()
+              if: ${{ !cancelled() }}
               run: uv run -- ty check --output-format github
 
             # informational only: vulture reports possibly-unused code at 60% confidence, which
             # includes false positives, so it must not gate the build
             - name: Run vulture (informational)
-              if: always()
+              if: ${{ !cancelled() }}
               continue-on-error: true
               run: uv run -- vulture
 
             # the steps above run Ruff and ty from uv.lock, thus this step skips their hooks. The Ruff hooks show
             # only the files that they change. The ty hook runs the version of its `rev`, which can differ from uv.lock
             - name: Run prek pre-commit checks
-              if: always()
-              uses: j178/prek-action@v3.1.2
+              if: ${{ !cancelled() }}
               env:
                   SKIP: ruff-check,ruff-format,ty
+              run: uv run -- prek run --all-files --show-diff-on-failure --color=always
 
             - name: Run rust format check
-              if: always()
+              if: ${{ !cancelled() }}
               working-directory: rust/
               run: |
                   rustup component add rustfmt
                   cargo fmt --check
 
             - name: Run rust clippy
-              if: always()
+              if: ${{ !cancelled() }}
               working-directory: rust/
               run: |
                   rustup component add clippy

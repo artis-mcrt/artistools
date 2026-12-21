@@ -321,3 +321,31 @@ def has_nlte_populations(modelpath: Path | str) -> bool:
     return folder_holds_match(Path(modelpath), "**/nlte_*.out*") or folder_holds_match(
         Path(modelpath), f"**/{NLTE_CACHE_FILENAME}"
     )
+
+
+def read_nlte_solution_states(modelpath: Path) -> pl.DataFrame:
+    """Return the timestep, the cell, and the element of each set of excited NLTE levels, and if it is a solution.
+
+    holdssolution is false if the element fell back to LTE. An ARTIS before 23 September 2026 then wrote the marker -1
+    times the density as the population of each excited level. A later ARTIS writes no rows. The rows of a ground level
+    alone give no result, because an ARTIS before April 2024 wrote them also for an element with no NLTE levels.
+    """
+    dfstates = read_rank_outputfiles(
+        modelpath,
+        NLTE_RANK_FILENAME_FORMAT,
+        cachefilename=NLTE_CACHE_FILENAME,
+        reducerows=lambda rows: (
+            rows
+            .filter(pl.col("level") != 0)
+            .group_by("timestep", "modelgridindex", "Z")
+            .agg(holdssolution=(pl.col("n_NLTE") >= 0).all())
+        ),
+    )
+    # files with no row keep the columns of the text
+    return (
+        dfstates
+        if "holdssolution" in dfstates.columns
+        else pl.DataFrame(
+            schema={"timestep": pl.Int64, "modelgridindex": pl.Int64, "Z": pl.Int64, "holdssolution": pl.Boolean}
+        )
+    )
