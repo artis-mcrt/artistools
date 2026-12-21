@@ -12,9 +12,10 @@ on:
     repository_dispatch:
         types: [trigger_checks]
 # a new push to a branch makes the run of the previous commit obsolete. A group also cancels a run that
-# waits for it, thus each run on main has its own group, and each commit on main has a test result
+# waits for it, thus each run on main has its own group, and each commit on main has a test result.
+# The branch rules do not count a manual run. Thus the group holds the event, and a manual run cancels no push run
 concurrency:
-    group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
+    group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
     cancel-in-progress: true
 env:
     # pyo3 0.29 supports Python 3.15 at most. This setting permits a build for Python 3.16.
@@ -27,11 +28,12 @@ jobs:
         # runs them only for a fork
         if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
         timeout-minutes: 30
-        # the branch rules require the check "Format, lint, and type check", and GitHub counts a skipped check as a
-        # success. Thus the skipped job of a pull request event must have a different name
-        name: >-
-            ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository)
-            && 'Format, lint, and type check' || 'Lint (the push event runs it)' }}
+        # GitHub does not fill in the matrix of a skipped job. Thus the skipped check of a pull request event has a
+        # different name, and only the job that runs has the name that the branch rules require
+        strategy:
+            matrix:
+                check: [type check]
+        name: Format, lint, and ${{ matrix.check }}
         runs-on: ubuntu-26.04-arm
         steps:
             - name: Checkout Code
@@ -64,7 +66,7 @@ jobs:
               run: uv lock --check
 
             - name: Check that actions.lock matches the workflows
-              if: always()
+              if: ${{ !cancelled() }}
               env:
                   GH_TOKEN: ${{ github.token }}
               run: |
@@ -75,47 +77,47 @@ jobs:
               run: uv sync --all-extras
 
             - name: Run Ruff
-              if: always()
+              if: ${{ !cancelled() }}
               run: |
                   uv run -- ruff --version
                   uv run -- ruff check --exit-non-zero-on-fix --no-fix
 
             - name: Run Ruff Format
-              if: always()
+              if: ${{ !cancelled() }}
               run: uv run -- ruff format --check --exit-non-zero-on-format
 
             - name: Run pyrefly
-              if: always()
+              if: ${{ !cancelled() }}
               run: uv run -- pyrefly check --output-format github
 
             - name: Run ty
-              if: always()
+              if: ${{ !cancelled() }}
               run: uv run -- ty check --output-format github
 
             # informational only: vulture reports possibly-unused code at 60% confidence, which
             # includes false positives, so it must not gate the build
             - name: Run vulture (informational)
-              if: always()
+              if: ${{ !cancelled() }}
               continue-on-error: true
               run: uv run -- vulture
 
             # the steps above run Ruff and ty from uv.lock, thus this step skips their hooks. The Ruff hooks show
             # only the files that they change. The ty hook runs the version of its `rev`, which can differ from uv.lock
             - name: Run prek pre-commit checks
-              if: always()
+              if: ${{ !cancelled() }}
               uses: j178/prek-action@v3.1.2
               env:
                   SKIP: ruff-check,ruff-format,ty
 
             - name: Run rust format check
-              if: always()
+              if: ${{ !cancelled() }}
               working-directory: rust/
               run: |
                   rustup component add rustfmt
                   cargo fmt --check
 
             - name: Run rust clippy
-              if: always()
+              if: ${{ !cancelled() }}
               working-directory: rust/
               run: |
                   rustup component add clippy
