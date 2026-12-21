@@ -113,6 +113,8 @@ artistools plotestimators Te -t 300 mymodel --write-data -o te.pdf
 
 A plot can give more than one table. Examples are the summary of each series in `<figure>_summary.txt`, a reference spectrum in `<figure>_references.txt`, a model with a different wavelength grid in `<figure>_grid2.txt`, and the statistics and the curves of a residual panel in `<figure>_residuals.txt` and `<figure>_residualcurves.txt`. On the standard output, an empty line separates two tables. Thus `pl.read_csv` cannot read a redirect of `--print-data` that holds two tables. With `--output-format csv`, the standard output holds the main table alone. With `--output-format json`, the standard output holds one JSON object, with the rows of each table under its name, e.g. `data` and `residuals`. With `--write-data`, `--output-format` also gives the format and the suffix of each file, e.g. `<figure>.json`.
 
+The window of `plotspectra --interactive` shows the luminosity of each spectrum of the plot in its section Measurements. A row gives the wavelength limits, the width of any gaps, and the integration rule. **Copy Row** puts the selected row on the clipboard.
+
 ### A model on a different host
 
 These commands accept a model path of the form `host:path`, where `host` is a name that ssh knows:
