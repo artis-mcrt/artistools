@@ -236,7 +236,8 @@ Question: at which velocities do the packets of a spectral feature last interact
   packet. `at.packets.get_emission_velocity_expr("em")` gives its radial velocity.
 - An `emissiontype` of 0 or more is the row of the line in `linelist.out`. Thus the packets of a line feature show
   the lines that emit in the wavelength range.
-- Divide the sum of `e_rf` by the number of ranks that the reader used. The result is the energy in ergs.
+- Divide the sum of `e_rf` by the number of ranks that the reader used. The result is the energy in ergs that
+  escapes in all directions and arrives in the selected time range. It is not a luminosity.
   The fraction for each line uses the energy of all packets with a line identifier in the selected range.
   The relative Monte Carlo error of the energy is `sqrt(sum(e_rf²)) / sum(e_rf)`.
 - The packets give the region where the radiation last interacts. This region can be different from the region where
