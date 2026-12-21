@@ -1210,6 +1210,7 @@ def explain_model_selection(modelpath: Path, args: argparse.Namespace) -> None:
 
     timeselection = {name: getattr(args, name, None) for name in ("timestep", "timemin", "timemax", "timedays")}
     if any(value is not None for value in timeselection.values()):
+        clamp_to_timesteps = getattr(args, "clamptimerange", True) and not getattr(args, "notimeclamp", False)
         # the deposition command takes a list of times or of timesteps, e.g. "1,5,30", and each item is one selection
         listname = next((name for name in ("timedays", "timestep") if "," in str(timeselection[name] or "")), None)
         listitems = [None] if listname is None else str(timeselection[listname]).split(",")
@@ -1222,12 +1223,15 @@ def explain_model_selection(modelpath: Path, args: argparse.Namespace) -> None:
                     timemin=selection["timemin"],
                     timemax=selection["timemax"],
                     timedays_range_str=selection["timedays"],
+                    clamp_to_timesteps=clamp_to_timesteps,
                 )
             except (OSError, ValueError) as exc:
                 print_detail(f"Time: the selection gives an error: {exc}")
             else:
                 print_detail(
                     f"Time: timesteps {timestepmin} to {timestepmax}, which cover {timemin:.3f} to {timemax:.3f} d"
+                    if clamp_to_timesteps
+                    else f"Time: {timemin:.3f} to {timemax:.3f} d, with no clamp to whole timesteps"
                 )
 
     if dirbins := [dirbin for dirbin in getattr(args, "plotviewingangle", None) or [] if dirbin != -2]:

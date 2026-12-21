@@ -20,6 +20,8 @@ import polars as pl
 from artistools.atomic import get_composition_data
 from artistools.atomic import get_elsymbol
 from artistools.atomic import get_ionstring
+from artistools.estimators.estimators_classic import get_classic_estimator_files
+from artistools.estimators.estimators_classic import has_classic_estimator_format
 from artistools.inputmodel import add_derived_cols_to_modeldata
 from artistools.inputmodel import scan_modeldata
 from artistools.lightcurve import scan_lightcurve
@@ -32,6 +34,7 @@ from artistools.misc import folder_is_artis_model
 from artistools.misc import get_artis_options
 from artistools.misc import get_model_folder
 from artistools.misc import get_rank_outputfiles
+from artistools.misc import get_run_subfolders
 from artistools.misc import get_runfolders
 from artistools.misc import get_timestep_times
 from artistools.misc import get_viewingdirection_costhetabincount
@@ -79,7 +82,8 @@ def get_reader_text(outputname: str) -> str:
 
 
 # the options of artisoptions.h that change the physics of a run or the meaning of an output, by topic. ARTIS renamed
-# some options, thus each entry gives the names of one option, the newest name first
+# some options, thus each entry gives the names of one option, the newest name first. An option of an older ARTIS alone,
+# e.g. MULTIBIN_RADFIELD_MODEL_ON before 2026-10-18, has its own entry
 PHYSICSOPTIONS: tuple[tuple[str, tuple[tuple[str, ...], ...]], ...] = (
     (
         "NLTE",
@@ -107,6 +111,7 @@ PHYSICSOPTIONS: tuple[tuple[str, tuple[tuple[str, ...], ...]], ...] = (
         "estimators",
         (
             ("DETAILED_BF_ESTIMATORS_ON",),
+            ("DETAILED_BF_ESTIMATORS_FIRST_TIMESTEP", "DETAILED_BF_ESTIMATORS_USEFROMTIMESTEP"),
             ("DETAILED_LINE_ESTIMATORS_ON",),
             ("USE_LUT_PHOTOION",),
             ("WRITE_ION_HEATING_COOLING_RATES",),
@@ -144,6 +149,11 @@ def get_timestep_lines(modelpath: Path) -> list[str]:
 def get_output_lines(modelpath: Path) -> list[str]:
     """Return the lines that name the output files of the model and of its job folders."""
     runfolders = get_runfolders(modelpath)
+    classicfiles = get_classic_estimator_files(modelpath) if has_classic_estimator_format(modelpath) else []
+    if classicfiles:
+        # get_runfolders reads the timesteps of the modern format only
+        classicfolders = {file.parent for file in classicfiles}
+        runfolders = [folder for folder in get_run_subfolders(modelpath) if folder in classicfolders]
     runfoldernames = [str(folder.relative_to(modelpath)) if folder != modelpath else "." for folder in runfolders]
     lines = [f"job folders with estimators: {', '.join(runfoldernames) or 'none'}"]
     for kind, filenameformat in (("estimators", "estimators_{mpirank:04d}.out"), ("nlte", "nlte_{mpirank:04d}.out")):
@@ -154,7 +164,9 @@ def get_output_lines(modelpath: Path) -> list[str]:
             for folder in runfolders
         )
         alltext = f", {allrankscount} files of all ranks ({kind}_allranks.out)" if allrankscount else ""
-        lines.append(f"{kind}: {rankcount} rank files{alltext}{get_reader_text(kind) if rankcount or alltext else ''}")
+        formattext = " in the format of the classic ARTIS code" if classicfiles and kind == "estimators" else ""
+        readertext = get_reader_text(kind) if rankcount or alltext else ""
+        lines.append(f"{kind}: {rankcount} rank files{formattext}{alltext}{readertext}")
 
     packetcount, otherrankcount = count_packets_textfiles(modelpath)
     if packetcount == 0 and has_packets_files(modelpath):
@@ -216,7 +228,7 @@ def get_selection_lines(modelpath: Path) -> list[str]:
             f" {vpktconfig['nspectraperobs']} opacity choices{timetext}. --plotvspecpol N selects spectrum N of 0 to"
             f" {spectrumcount - 1}"
         )
-    if get_runfolders(modelpath):
+    if get_runfolders(modelpath) or get_classic_estimator_files(modelpath):
         lines.append(
             "  estimator variables: plotestimators --listvariables lists them, and --listnuclides lists the nuclides"
         )
@@ -351,7 +363,11 @@ def get_option_effects(topic: str, options: Mapping[str, str]) -> list[str]:
                     if scheme is not None and scheme.endswith(f"::{schemename}"):
                         effects.append(method)
         case "radiation field":
-            if options.get("MULTIBIN_RADFIELD_MODEL_ON") == "true":
+            # ARTIS removed MULTIBIN_RADFIELD_MODEL_ON on 2026-10-18 (artis-mcrt/artis#705). A value of
+            # MULTIBIN_RADFIELD_FIRST_TIMESTEP then turns the binned radiation field on
+            modelon = options.get("MULTIBIN_RADFIELD_MODEL_ON")
+            firsttimestep = options.get("MULTIBIN_RADFIELD_FIRST_TIMESTEP", "std::nullopt")
+            if modelon == "true" or (modelon is None and firsttimestep != "std::nullopt"):
                 effects.append(
                     "from the first time step of the binned radiation field (the option above), the photoionisation"
                     " rates use a fit of TR and W to each frequency bin of J"

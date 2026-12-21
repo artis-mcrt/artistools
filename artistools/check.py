@@ -34,6 +34,7 @@ from artistools.constants import Lsun_to_erg_per_s
 from artistools.describemodel import get_run_versions
 from artistools.estimators import get_temperature_limits
 from artistools.estimators import scan_estimators
+from artistools.estimators.estimators_classic import has_classic_estimator_format
 from artistools.inputmodel import find_abundance_file
 from artistools.inputmodel import get_model_file_path
 from artistools.lightcurve import find_lightcurve_file
@@ -160,7 +161,7 @@ def check_temperature_limits(modelpath: Path) -> tuple[str, str]:
     limits = get_temperature_limits(modelpath)
     if not limits:
         return "not checked", "artisoptions.h gives no MINTEMP and no MAXTEMP"
-    if not get_runfolders(modelpath):
+    if not get_runfolders(modelpath) and not has_classic_estimator_format(modelpath):
         return "not checked", "the model has no estimator files"
 
     print_detail(

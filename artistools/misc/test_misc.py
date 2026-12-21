@@ -5089,6 +5089,17 @@ def test_explain_gives_the_timesteps_of_each_time_of_a_list(capsys: pytest.Captu
     assert [line.split(",")[0] for line in timelines] == ["Time: timesteps 54 to 54", "Time: timesteps 82 to 82"]
 
 
+@pytest.mark.parametrize("command", [["plotspectra", "--frompackets", "--notimeclamp"], ["plotlightcurves"]])
+def test_explain_keeps_the_time_range_that_the_command_does_not_clamp(
+    command: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """--explain reported an error for a range inside one timestep, which the command accepts with no clamp."""
+    from artistools.__main__ import main
+
+    main(argsraw=[*command, str(at.get_path("testartismodel")), "-t", "260.0-260.1", "--explain"])
+    assert "Time: 260.000 to 260.100 d" in capsys.readouterr().out
+
+
 def test_explain_says_that_a_plot_command_overwrites_its_figure(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

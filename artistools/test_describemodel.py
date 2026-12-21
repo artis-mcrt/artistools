@@ -65,6 +65,17 @@ def test_describe_gives_the_effect_of_the_physics_options() -> None:
     assert "rate equations of the NLTE levels" in nebulareffects[1]
     assert "analytic" in get_option_effects("thermalisation", nebular)[0]
 
+    # ARTIS removed MULTIBIN_RADFIELD_MODEL_ON on 2026-10-18, and the first timestep then turns the fits on
+    for radfieldoptions, hasfits in (
+        ({"MULTIBIN_RADFIELD_FIRST_TIMESTEP": "12"}, True),
+        ({"MULTIBIN_RADFIELD_FIRST_TIMESTEP": "std::nullopt"}, False),
+        ({"MULTIBIN_RADFIELD_MODEL_ON": "false", "FIRST_NLTE_RADFIELD_TIMESTEP": "12"}, False),
+        ({"MULTIBIN_RADFIELD_MODEL_ON": "false", "MULTIBIN_RADFIELD_FIRST_TIMESTEP": "12"}, False),
+    ):
+        assert any("each frequency bin" in text for text in get_option_effects("radiation field", radfieldoptions)) == (
+            hasfits
+        )
+
 
 def test_describe_names_the_packets_files_of_an_earlier_run_with_more_ranks(tmp_path: Path) -> None:
     """The count took the ranks of input.txt alone, thus it said nothing of the packets of an earlier run with more."""
@@ -170,3 +181,41 @@ def test_describe_finds_the_light_curve_in_a_run_folder(tmp_path: Path) -> None:
         line.startswith("estimators: 0 rank files, 1 files of all ranks (estimators_allranks.out) (read with:")
         for line in lines
     )
+
+
+def test_commands_read_a_classic_model_with_text_in_input_txt_and_an_input_check(tmp_path: Path) -> None:
+    """The commands reported no estimators for a classic model, and they took the folder of an input check as a run.
+
+    sn3d reads only the values that it needs from a line of input.txt. The readers of artistools gave an error for text
+    after these values with no "#".
+    """
+    from artistools.cache import make_estimator_caches
+    from artistools.check import check_restarts
+    from artistools.check import check_temperature_limits
+    from artistools.describemodel import get_model_summary
+    from artistools.lines.linecontributions import get_num_lte_timesteps
+
+    sourcefolder = at.get_path("testdata") / "test-classicmode_1d"
+    shutil.copytree(sourcefolder, tmp_path, dirs_exist_ok=True)
+    (tmp_path / "artisoptions.h").write_text(
+        "constexpr double MINTEMP = 3500.;\nconstexpr double MAXTEMP = 140000.;\n", encoding="utf-8"
+    )
+    inputlines = (sourcefolder / "input.txt").read_text(encoding="utf-8").splitlines()
+    (tmp_path / "input.txt").write_text(
+        "\n".join(line if "#" in line or not line.strip() else f"{line} text of 1 user" for line in inputlines),
+        encoding="utf-8",
+    )
+    (tmp_path / "inputcheck").mkdir()
+    (tmp_path / "inputcheck" / "output_0-0.txt").write_text("git version: v2026.12\n", encoding="utf-8")
+
+    assert at.get_inputparams(tmp_path) == at.get_inputparams(sourcefolder)
+    assert at.get_nprocs(tmp_path) == at.get_nprocs(sourcefolder)
+    assert get_num_lte_timesteps(tmp_path) == get_num_lte_timesteps(sourcefolder)
+
+    summary = "\n".join(get_model_summary(tmp_path))
+    assert "job folders with estimators: 32086771.slurm\n" in summary
+    assert "estimators: 3 rank files in the format of the classic ARTIS code" in summary
+    assert "estimator variables: plotestimators --listvariables" in summary
+    assert "inputcheck" not in summary + check_restarts(tmp_path)[1]
+    assert "are at MINTEMP = 3500 K" in check_temperature_limits(tmp_path)[1]
+    assert "classic ARTIS code have no cache" in (make_estimator_caches(tmp_path) or "")

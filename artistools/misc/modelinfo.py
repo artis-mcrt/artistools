@@ -905,7 +905,7 @@ def get_nprocs(modelpath: Path) -> int:
     """
     lines = get_inputfilepath(modelpath).read_text(encoding="utf-8").splitlines()
     valuelines = [line for line in lines if line.strip() and not line.lstrip().startswith("#")]
-    return int(valuelines[21].split("#")[0])
+    return int(valuelines[21].split("#")[0].split()[0])
 
 
 @modelpath_cache(maxsize=8)
@@ -927,30 +927,31 @@ def get_inputparams(modelpath: Path) -> dict[str, t.Any]:
     """
     params: dict[str, t.Any] = {}
     with get_inputfilepath(modelpath).open("r", encoding="utf-8") as inputfile:
-        params["pre_zseed"] = int(readnoncommentline(inputfile).split("#")[0])
+
+        def read_values(count: int) -> list[str]:
+            # sn3d reads only the values that it needs, thus text can follow them with no "#"
+            return readnoncommentline(inputfile).split("#")[0].split()[:count]
+
+        params["pre_zseed"] = int(read_values(1)[0])
 
         # number of timesteps
-        params["ntstep"] = int(readnoncommentline(inputfile).split("#")[0])
+        params["ntstep"] = int(read_values(1)[0])
 
         # the first timestep and the last timestep
-        params["itstep"], params["ftstep"] = (int(x) for x in readnoncommentline(inputfile).split("#")[0].split())
+        params["itstep"], params["ftstep"] = (int(x) for x in read_values(2))
 
-        params["tmin"], params["tmax"] = (float(x) for x in readnoncommentline(inputfile).split("#")[0].split())
+        params["tmin"], params["tmax"] = (float(x) for x in read_values(2))
 
         MeV_in_Hz = 1e6 / h_ev_s
-        params["nusyn_min"], params["nusyn_max"] = (
-            float(x) * MeV_in_Hz for x in readnoncommentline(inputfile).split("#")[0].split()
-        )
+        params["nusyn_min"], params["nusyn_max"] = (float(x) * MeV_in_Hz for x in read_values(2))
 
         # number of times for synthesis
-        params["nsyn_time"] = int(readnoncommentline(inputfile).split("#")[0])
+        params["nsyn_time"] = int(read_values(1)[0])
 
         # start and end times for synthesis
-        params["nsyn_time_start"], params["nsyn_time_end"] = (
-            float(x) for x in readnoncommentline(inputfile).split("#")[0].split()
-        )
+        params["nsyn_time_start"], params["nsyn_time_end"] = (float(x) for x in read_values(2))
 
-        params["n_dimensions"] = int(readnoncommentline(inputfile).split("#")[0])
+        params["n_dimensions"] = int(read_values(1)[0])
 
         # there are more parameters in the file that are not read yet...
 
@@ -1082,11 +1083,16 @@ def get_run_subfolders(modelpath: Path | str) -> tuple[Path, ...]:
 
     A job folder carries the number of the job, thus a lexical order puts a run of 10000001 in front
     of a run of 9876543. The natural order gives the folders in the order of the runs. A subfolder with
-    an input.txt holds a different model, e.g. a copy in lowres_test/, thus the result does not include it.
+    an input.txt holds a different model, e.g. a copy in lowres_test/, thus the result does not include it. `sn3d -c`
+    writes the logs of a check of the input files into inputcheck/. It runs no timestep, thus that folder is no run.
     """
     return (
         *sorted(
-            (child for child in Path(modelpath).iterdir() if child.is_dir() and not folder_is_artis_model(child)),
+            (
+                child
+                for child in Path(modelpath).iterdir()
+                if child.is_dir() and child.name != "inputcheck" and not folder_is_artis_model(child)
+            ),
             key=natural_sort_key,
         ),
         Path(modelpath),
