@@ -41,9 +41,10 @@ The examples below use sample values and a model that covers days 270 and 280.
 ### Bolometric luminosity
 
 Put the time in days in the first column of `bol.txt`. Put the luminosity in erg/s in the second column.
-Separate the columns with spaces.
+Separate the columns with spaces. A header line is optional, and it must start with `#`.
 
 ```text
+#time_days luminosity_erg/s
 270 4.5e40
 280 4.0e40
 ```
@@ -51,6 +52,13 @@ Separate the columns with spaces.
 ```sh
 artistools plotlightcurves mymodel --reflightcurves bol.txt -o bol.pdf
 ```
+
+To show error bars, add the columns `luminosity_errminus_erg/s` and `luminosity_errplus_erg/s`, and name the
+columns in the header line. The values are the sizes of the error bars, and not the limits of the luminosity.
+
+The file `bol.txt.meta.yml` is optional, and its `label` gives the label in the legend. The reader does not apply a
+time correction, a redshift, or a distance to a bolometric light curve. Thus give the rest-frame time since the
+explosion and the intrinsic luminosity.
 
 ### Magnitude in a band
 
@@ -80,3 +88,6 @@ artistools plotlightcurves mymodel --band B --magnitude --reflightcurves obs.csv
 - Give the distance in megaparsecs as `dist_mpc` or the distance modulus as `dist_modulus` for apparent magnitudes.
   At 10 megaparsecs, the distance modulus is 30. The absolute magnitudes are −17 and −16
   before any extinction correction.
+- If the metadata has no `dist_mpc` and no `dist_modulus`, the reader calculates the distance from a `z` above 0.
+  The log gives the distance and the cosmology.
+- Give two of the keys `a_v`, `r_v`, and `e_bminusv` to correct the magnitudes for the extinction.

@@ -1053,10 +1053,20 @@ def test_lightcurve_plot_colors_survive_a_skipped_model(
     assert modelcolors == ["C1"]
 
 
-def test_bolometric_reader_explains_the_format_for_band_data(tmp_path: Path) -> None:
-    """A table with commas gave an index error in the bolometric reader."""
+@pytest.mark.parametrize(
+    "datatext",
+    [
+        "time,magnitude,band\n270,13,B\n280,14,B\n",
+        "time magnitude band\n270 13 B\n280 14 B\n",
+        "#time magnitude band\n270 13 B\n280 14 B\n",
+        "270, 4.5e40\n280, 4.0e40\n",
+        "time_days luminosity\n270 4.5e40\n280 4.0e40\n",
+    ],
+)
+def test_bolometric_reader_explains_the_format_of_an_incorrect_table(tmp_path: Path, datatext: str) -> None:
+    """The bolometric reader gave a traceback for these tables, or it read the magnitudes as luminosities."""
     datafile = tmp_path / "obs.csv"
-    datafile.write_text("time,magnitude,band\n270,13,B\n280,14,B\n", encoding="utf-8")
+    datafile.write_text(datatext, encoding="utf-8")
     with pytest.raises(ValueError, match=r"luminosity in erg/s.*--band"):
         at.lightcurve.read_bol_reflightcurve_data(datafile)
 
