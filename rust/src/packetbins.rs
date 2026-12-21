@@ -11,11 +11,14 @@ const PARTCOUNT: usize = 64;
 /// The smallest part, because a part with few packets costs more to make and to add than it saves.
 const MINPARTSIZE: usize = 1 << 16;
 
-/// Return the count of values in each part, which does not depend on the count of threads
+/// Return the number of values per part. The thread count has no effect on this number.
 ///
-/// A part makes, fills, and adds one sum for each bin of each group, thus a part holds at least one value for each
-/// such sum. With 16500 bins of 100 groups and 4 million values, this rule gives 3 parts and not 62, and the
-/// sums of the parts need 120 MB of memory and not 2.5 GB.
+/// Each part needs one entry for each bin of each group in each array. With 16 500 bins and 100 groups, an array of
+/// eight-byte entries needs 13.2 megabytes. Four million values give three parts. Each part needs arrays for
+/// the sums and counts, plus a third array if `squares` is true. With all three arrays, each part needs 39.6 megabytes.
+///
+/// A wave holds at most one part per thread. Three simultaneous parts need 118.8 megabytes with squared weights.
+/// The arrays for the totals need a further 39.6 megabytes in this case.
 fn get_partsize(valuecount: usize, sumcount: usize) -> usize {
     valuecount
         .div_ceil(PARTCOUNT)
