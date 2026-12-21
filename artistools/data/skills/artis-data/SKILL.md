@@ -320,10 +320,15 @@ Possible errors:
   not a physical value. Get the limits with `at.misc.get_artis_option(modelpath, "MINTEMP")`. It reads `artisoptions.h`
   in the model folder. If that file does not exist, it reads `artis/artisoptions.h`. Give the number of cells at each
   limit.
-- ARTIS can omit a process with zero rate. The reader can supply zero for an absent column.
-  At the first time step of a resumed job, ARTIS can omit all heating and cooling rates.
-  It has no new thermal solution for that time step. Check whether the previous job folder has rates for the same
-  time step. If neither job has a solution, report the rates as unavailable. Exclude ratios from sums of rates.
+- If a rate column of `heating_`, `cooling_`, or `deposition_` has no value, the rate is 0. The reader gives this 0. Do
+  not include a ratio column in a sum of the rates.
+- A heating or cooling rate of 0 can also show that ARTIS solved no thermal balance. A cell that has 0 in each
+  `cooling_` column shows this. Report its heating and cooling rates as unavailable, and give the number of such cells.
+  This occurs in two cases:
+  - a cell in LTE (see `physics.md`);
+  - the first time step of a resumed job. ARTIS writes no rates or only zeros there. `at.scan_estimators` takes the row
+    of the earlier job, which holds the rates. Thus the zeros occur only if the model has no such row, e.g. in a partial
+    copy.
 - ARTIS writes the Monte Carlo deposition rate of time step n into the row of time step n + 1. It divides the rate by
   the volume of time step n. Thus the row of n + 1 gives the rate of time step n in erg/s/cm^3. For the rate of the
   cell in erg/s, multiply that value by `volume_prevtimestep`. The last time step has no Monte Carlo rate.

@@ -38,8 +38,8 @@ for each time step and cell. SKILL.md gives the main columns. The other column f
 `artistools plotestimators --listvariables --print-data --quiet <modelpath>` gives a table of each column of a model,
 with its units and a description.
 
-A resumed job can omit the heating and cooling rows at its first time step. Check the previous job folder
-for the same time step before you interpret zeros in these columns (see SKILL.md).
+If each `cooling_` rate of a cell is 0, ARTIS solved no thermal balance for the cell in that time step. SKILL.md gives
+the two cases.
 
 To find the process that heats or cools the ejecta most, multiply each rate by `volume`, then add the values of all the
 cells. Do this for each process at the same time step.
