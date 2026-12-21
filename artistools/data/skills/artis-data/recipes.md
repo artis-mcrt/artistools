@@ -262,6 +262,9 @@ from artistools.constants import km_to_cm
 modelpath = "."
 lambdamin, lambdamax = 3500.0, 4500.0
 timestepmin, timestepmax, daysmin, daysmax = at.misc.get_time_range(modelpath, timemin=10, timemax=12)
+if timestepmin < 0:
+    msg = "The time range is outside the model"
+    raise ValueError(msg)
 nranks, lfpackets = at.packets.scan_packets(modelpath, escape_type="TYPE_RPKT")
 dfpackets = (
     lfpackets

@@ -73,7 +73,7 @@ SINGLEOUTPUTFILES = (
 # the artistools command that reads each output, as a hint for a person or an agent. <days> is a time in days, N is a
 # direction bin, and <cell> is a cell
 READERCOMMANDS: Mapping[str, str] = MappingProxyType({
-    "estimators": "plotestimators <variable> -t <days>; deposition --listchannels; deposition -t <days>; check",
+    "estimators": "plotestimators <variable> -t <days>; deposition; check",
     "classic estimators": "plotestimators <variable> -t <days>",
     "nlte": "plotnltepops -t <days> --modelgridindex <cell>",
     "packets": "plotspectra --frompackets; plotlightcurves --frompackets; plotlastpacketinteraction; plotspherical",

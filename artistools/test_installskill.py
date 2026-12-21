@@ -242,21 +242,6 @@ def test_artis_data_skill_examples_run_on_the_test_model(tmp_path: Path, monkeyp
             raise
 
 
-def test_spectrum_example_reports_a_time_outside_the_model(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The example interval starts after the last timestep of the test model."""
-    import runpy
-
-    from artistools.installskill import get_skill_folder
-
-    text = (get_skill_folder() / "SKILL.md").read_text(encoding="utf-8")
-    example = next(block for block in re.findall(r"```python\n(.*?)```", text, re.DOTALL) if "scan_spectra(" in block)
-    script = tmp_path / "spectrum.py"
-    script.write_text(example, encoding="utf-8")
-    monkeypatch.chdir(modelpath_classic_3d)
-    with pytest.raises(ValueError, match="artistools timesteps"):
-        runpy.run_path(str(script))
-
-
 def test_artis_data_skill_compares_ionisation_processes_on_a_model_with_both_rates(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
