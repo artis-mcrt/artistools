@@ -512,6 +512,10 @@ subcommandtree: CommandTree = {
             ("Te TR . -t 300", "two estimator variables against velocity"),
             ("Te TR . -t 300 --dim 2", "each variable as a colour image at each cylindrical radius and z"),
             (". --listvariables", "every variable that a model holds"),
+            (
+                "'electron temperature' . --listvariables",
+                "the variables with these words in the name or the description",
+            ),
         ),
         aliases=("estimators",),
     ),

@@ -20,8 +20,10 @@ from matplotlib.collections import QuadMesh
 
 from artistools.atomic import get_ionstring
 from artistools.estimators.core import format_units
+from artistools.estimators.core import get_described_name
 from artistools.estimators.core import get_prefix_group
 from artistools.estimators.core import PREFIX_GROUPS
+from artistools.estimators.core import search_variables
 from artistools.estimators.core import split_species_suffix
 from artistools.estimators.plotestimators import get_panel_axes_label
 from artistools.estimators.plotestimators import get_ylabel
@@ -62,7 +64,7 @@ from artistools.viewertools.widgets import make_glyph_button
 from artistools.viewertools.widgets import make_grip
 from artistools.viewertools.widgets import make_note_label
 from artistools.viewertools.widgets import make_row_layout
-from artistools.viewertools.widgets import make_word_completer
+from artistools.viewertools.widgets import make_search_completer
 from artistools.viewertools.widgets import set_disclosure_symbol
 from artistools.viewertools.widgets import set_edit_text
 from artistools.viewertools.widgets import set_note_text
@@ -956,7 +958,13 @@ def add_subplot_section(
         editeditems.pop(row, None)
         # a column name inside an expression also takes the completer, e.g. heat in =Te - heat
         addcompleter = (
-            make_word_completer(choices, addedit, get_expression_name_start, complete_expression_name)
+            make_search_completer(
+                lambda text: search_variables(get_variable_choices(tuple(columns)), [text]),
+                get_described_name,
+                addedit,
+                get_expression_name_start,
+                complete_expression_name,
+            )
             if currenttype == VARIABLES_TYPE
             else make_completer(choices, addedit)
         )
@@ -972,8 +980,9 @@ def add_subplot_section(
         else:
             addedit.setPlaceholderText(f"Add a species{example}")
         addedit.setToolTip(
-            "Press Return to add the name. A part of a name shows the names that hold it. A directive such as"
-            " ymin=1e-16 also goes here. A polars expression after an = gives a series, e.g. =heating_coll -"
+            "Press Return to add the name. A part of a name shows the names that hold it. In a subplot of"
+            " variables, the words of a description such as electron temperature also show the variable. A directive"
+            " such as ymin=1e-16 also goes here. A polars expression after an = gives a series, e.g. =heating_coll -"
             ' cooling_coll. Python text such as pl.col("Te") / 1e4 also gives a series.'
         )
         addedit.returnPressed.connect(partial(on_add_item, row, addedit))

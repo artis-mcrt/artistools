@@ -5274,22 +5274,48 @@ def test_the_listing_takes_a_search_term(capsys: pytest.CaptureFixture[str]) -> 
     at.estimators.plot(argsraw=[], modelpath=modelpath, listvariables=True, plotitems=["heating"])
 
     out = capsys.readouterr().out
-    assert "heating_<name>" in out
-    assert "cooling_<name>" not in out
+    assert "heating_coll [erg/s/cm^3]" in out
+    assert "cooling_" not in out
     # a search shows fewer variables than the full list, thus the heading names the search terms
-    assert "that hold heating" in out
+    assert "with heating in the name" in out
     assert f"modelpath: {modelpath.resolve()}" in out
 
     # an empty term matches every column, thus the listing ignores it
     at.estimators.plot(argsraw=[], modelpath=modelpath, listvariables=True, plotitems=[""])
 
-    assert "that hold" not in capsys.readouterr().out
+    assert "in the name" not in capsys.readouterr().out
 
     # a term that no variable holds gives an error and a suggestion, and not an empty listing
     with pytest.raises(SystemExit):
         at.estimators.plot(argsraw=[], modelpath=modelpath, listvariables=True, plotitems=["heatng"])
 
     assert "heating" in capsys.readouterr().err
+
+    # the words of a description find the variable, and the listing gives its units and its description
+    at.estimators.plot(argsraw=[], modelpath=modelpath, listvariables=True, plotitems=["electron temperature"])
+
+    out = capsys.readouterr().out
+    assert "1 estimator variable:\n\n  Te [K]: electron temperature\n" in out
+
+
+def test_search_puts_names_first_and_keeps_a_short_term_out_of_the_descriptions() -> None:
+    """The term Te is a name, thus it must not find each description that holds "temperature" or "integrated"."""
+    from artistools.estimators.core import describe_columns
+    from artistools.estimators.core import search_variables
+
+    columns = ["TR", "nne", "nnelement_Te", "nniso_Fe56", "nniso_Fe57", "rho", "tdays", "Te"]
+    assert search_variables(columns, ["te"]) == ["Te", "nnelement_Te"]
+    assert search_variables(columns, ["Temperature"]) == ["TR", "Te"]
+    # each word can be the start of a word, because the viewer searches while the user types
+    assert search_variables(columns, ["temp electr"]) == ["Te"]
+    assert search_variables(columns, ["rho", "radiation"]) == ["rho", "TR"]
+    # a term with no word, e.g. the * of Alpha_R*nne, is in no description
+    assert search_variables(columns, ["*"]) == []
+
+    # a model can hold thousands of nuclides, thus the search result gives one entry for the family
+    listing = describe_columns(search_variables(columns, ["number density"]))
+    assert "nniso_<nuclide>  (2) [cm^-3]: number density of a nuclide" in listing
+    assert "nniso_Fe56" not in listing
 
 
 def test_an_error_names_the_artis_subfolders_that_are_near(
