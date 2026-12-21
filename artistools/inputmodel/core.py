@@ -2611,17 +2611,16 @@ def save_modeldata(
     function writes a column X_<element>_otherstable for each element whose nuclide columns do not hold its mass
     fraction (see with_otherstable_columns), and it deletes an abundances.txt of the output folder.
 
-    Every grid needs t_model_init_days, the time of the snapshot in days after the explosion. Supply it in modelmeta
-    or as a keyword argument. The function updates modelmeta. To keep the original values from scan_modeldata, pass
-    modelmeta=meta.copy().
+    modelmeta must define t_model_init_days, the time of the snapshot in days after the explosion, and the keys of the
+    grid below. A keyword argument can give a key in place of modelmeta. The function does not change modelmeta.
 
-    The function writes a file with zstd compression and the extension .zst, e.g. model.txt.zst for model.txt or
-    model.txt.gz. ARTIS reads this file directly.
+    The file gets zstd compression, and the extension .zst, e.g. model.txt.zst for model.txt or for model.txt.gz. ARTIS
+    reads such a file directly.
 
     1D
     -------
     dfmodel must contain columns inputcellid, vel_r_max_kmps, logrho, X_Fegroup, X_Ni56, X_Co56, X_Fe52, X_Cr48
-    For a 1D grid, the keyword t_model_init_days is sufficient without a metadata dictionary.
+    modelmeta needs only t_model_init_days
 
     2D cylindrical
     -------
@@ -2715,8 +2714,8 @@ def save_modeldata(
     """
     assert isinstance(dfmodel, (pl.LazyFrame, pl.DataFrame))
 
-    if modelmeta is None:
-        modelmeta = {}
+    # the function adds keys of this model, e.g. npts_model, and the caller can use modelmeta for a different model
+    modelmeta = dict(modelmeta or {})
 
     assert all(
         key not in modelmeta or modelmeta[key] == kwargs[key] for key in kwargs
