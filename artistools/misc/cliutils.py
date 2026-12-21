@@ -40,6 +40,7 @@ from artistools.misc.remote import is_remote_path
 from artistools.misc.remote import model_path_from_text
 from artistools.misc.seriesstyles import KeepDefaultColors
 from artistools.misc.timesteps import get_time_range
+from artistools.misc.timesteps import get_timestep_times
 from artistools.misc.timesteps import parse_timedays_range
 from artistools.misc.units import time_days_arg
 from artistools.misc.units import time_days_range_arg
@@ -1209,6 +1210,14 @@ def explain_model_selection(modelpath: Path, args: argparse.Namespace) -> None:
     print_detail(f"Model: {modelfolder}")
 
     timeselection = {name: getattr(args, name, None) for name in ("timestep", "timemin", "timemax", "timedays")}
+    if (
+        getattr(args, "brightnessattime", None) is False
+        and (timedays := timeselection["timedays"]) is not None
+        and parse_timedays_range(timedays) is None
+    ):
+        # plotlightcurves takes one time of --timedays for this flag alone, as apply_time_range_args does
+        print_detail("Time: the command uses one time of --timedays only with --brightnessattime")
+        timeselection["timedays"] = None
     if any(value is not None for value in timeselection.values()):
         clamp_to_timesteps = getattr(args, "clamptimerange", True) and not getattr(args, "notimeclamp", False)
         # the deposition command takes a list of times or of timesteps, e.g. "1,5,30", and each item is one selection
@@ -1228,11 +1237,26 @@ def explain_model_selection(modelpath: Path, args: argparse.Namespace) -> None:
             except (OSError, ValueError) as exc:
                 print_detail(f"Time: the selection gives an error: {exc}")
             else:
-                print_detail(
-                    f"Time: timesteps {timestepmin} to {timestepmax}, which cover {timemin:.3f} to {timemax:.3f} d"
-                    if clamp_to_timesteps
-                    else f"Time: {timemin:.3f} to {timemax:.3f} d, with no clamp to whole timesteps"
+                # a timestep, or one time in days, always selects whole timesteps
+                isdayrange = selection["timestep"] is None and (
+                    selection["timedays"] is None or parse_timedays_range(selection["timedays"]) is not None
                 )
+                if timestepmin < 0:
+                    print_detail("Time: the model has no timestep in this selection")
+                elif clamp_to_timesteps or not isdayrange:
+                    print_detail(
+                        f"Time: timesteps {timestepmin} to {timestepmax}, which cover {timemin:.3f} to {timemax:.3f} d"
+                    )
+                else:
+                    tmids = get_timestep_times(modelfolder, loc="mid")
+                    timesteps = [timestep for timestep, tmid in enumerate(tmids) if timemin <= tmid <= timemax]
+                    midtimetext = (
+                        f"timesteps {timesteps[0]} to {timesteps[-1]} have" if timesteps else "no timestep has"
+                    )
+                    print_detail(
+                        f"Time: {timemin:.3f} to {timemax:.3f} d, with no clamp to whole timesteps"
+                        f" ({midtimetext} a mid time in this range)"
+                    )
 
     if dirbins := [dirbin for dirbin in getattr(args, "plotviewingangle", None) or [] if dirbin != -2]:
         try:

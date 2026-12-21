@@ -500,6 +500,8 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     addarg_modelpath(parser, positional=True, default=Path())
     addarg_timestep(parser)
     addarg_timeminmax(parser)
+    # --explain reads this value, because the command selects the exact days of the user
+    parser.set_defaults(clamptimerange=False)
     # the old spellings stay as aliases, because a script and a note hold them. SUPPRESS keeps the
     # help text to one spelling
     parser.add_argument("-tmin", dest="timemin", type=float, help=argparse.SUPPRESS)

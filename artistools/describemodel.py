@@ -20,8 +20,7 @@ import polars as pl
 from artistools.atomic import get_composition_data
 from artistools.atomic import get_elsymbol
 from artistools.atomic import get_ionstring
-from artistools.estimators.estimators_classic import get_classic_estimator_files
-from artistools.estimators.estimators_classic import has_classic_estimator_format
+from artistools.estimators.estimators_classic import get_classic_job_folders
 from artistools.inputmodel import add_derived_cols_to_modeldata
 from artistools.inputmodel import scan_modeldata
 from artistools.lightcurve import scan_lightcurve
@@ -32,9 +31,9 @@ from artistools.misc import exit_with_error
 from artistools.misc import firstexisting_or_none
 from artistools.misc import folder_is_artis_model
 from artistools.misc import get_artis_options
+from artistools.misc import get_decompress_errors
 from artistools.misc import get_model_folder
 from artistools.misc import get_rank_outputfiles
-from artistools.misc import get_run_subfolders
 from artistools.misc import get_runfolders
 from artistools.misc import get_timestep_times
 from artistools.misc import get_viewingdirection_costhetabincount
@@ -64,6 +63,7 @@ SINGLEOUTPUTFILES = (
 # direction bin, and <cell> is a cell
 READERCOMMANDS: Mapping[str, str] = MappingProxyType({
     "estimators": "plotestimators <variable> -t <days>; deposition; check",
+    "classic estimators": "plotestimators <variable> -t <days>",
     "nlte": "plotnltepops -t <days> --modelgridindex <cell>",
     "packets": "plotspectra --frompackets; plotlightcurves --frompackets; plotlastpacketinteraction; plotspherical",
     "light_curve.out": "plotlightcurves",
@@ -74,6 +74,9 @@ READERCOMMANDS: Mapping[str, str] = MappingProxyType({
     "gamma_spec.out": "plotspectra --gamma -t <days>",
     "deposition.out": "plotlightcurves --deposition gamma betaplus",
 })
+
+
+CLASSICFORMATTEXT = " in the format of the classic ARTIS code"
 
 
 def get_reader_text(outputname: str) -> str:
@@ -146,14 +149,26 @@ def get_timestep_lines(modelpath: Path) -> list[str]:
     ]
 
 
+def get_estimator_folders(modelpath: Path) -> tuple[Sequence[Path], str]:
+    """Return the job folders with estimators, and a text about the classic format or about a damaged file.
+
+    A job that stopped in its first timestep can leave an empty or cut file, which must not stop the summary.
+    """
+    if runfolders := get_runfolders(modelpath):
+        return runfolders, ""
+    try:
+        classicfolders = get_classic_job_folders(modelpath)
+    except (OSError, *get_decompress_errors()) as exc:
+        return (
+            [],
+            f". artistools cannot read an estimator file: {'; '.join([str(exc), *getattr(exc, '__notes__', [])])}",
+        )
+    return classicfolders, CLASSICFORMATTEXT if classicfolders else ""
+
+
 def get_output_lines(modelpath: Path) -> list[str]:
     """Return the lines that name the output files of the model and of its job folders."""
-    runfolders = get_runfolders(modelpath)
-    classicfiles = get_classic_estimator_files(modelpath) if has_classic_estimator_format(modelpath) else []
-    if classicfiles:
-        # get_runfolders reads the timesteps of the modern format only
-        classicfolders = {file.parent for file in classicfiles}
-        runfolders = [folder for folder in get_run_subfolders(modelpath) if folder in classicfolders]
+    runfolders, estimatortext = get_estimator_folders(modelpath)
     runfoldernames = [str(folder.relative_to(modelpath)) if folder != modelpath else "." for folder in runfolders]
     lines = [f"job folders with estimators: {', '.join(runfoldernames) or 'none'}"]
     for kind, filenameformat in (("estimators", "estimators_{mpirank:04d}.out"), ("nlte", "nlte_{mpirank:04d}.out")):
@@ -164,8 +179,10 @@ def get_output_lines(modelpath: Path) -> list[str]:
             for folder in runfolders
         )
         alltext = f", {allrankscount} files of all ranks ({kind}_allranks.out)" if allrankscount else ""
-        formattext = " in the format of the classic ARTIS code" if classicfiles and kind == "estimators" else ""
-        readertext = get_reader_text(kind) if rankcount or alltext else ""
+        formattext = estimatortext if kind == "estimators" else ""
+        # the other readers of the estimators need a column that the classic format does not have
+        readername = "classic estimators" if formattext == CLASSICFORMATTEXT else kind
+        readertext = get_reader_text(readername) if rankcount or alltext else ""
         lines.append(f"{kind}: {rankcount} rank files{formattext}{alltext}{readertext}")
 
     packetcount, otherrankcount = count_packets_textfiles(modelpath)
@@ -228,7 +245,7 @@ def get_selection_lines(modelpath: Path) -> list[str]:
             f" {vpktconfig['nspectraperobs']} opacity choices{timetext}. --plotvspecpol N selects spectrum N of 0 to"
             f" {spectrumcount - 1}"
         )
-    if get_runfolders(modelpath) or get_classic_estimator_files(modelpath):
+    if get_estimator_folders(modelpath)[0]:
         lines.append(
             "  estimator variables: plotestimators --listvariables lists them, and --listnuclides lists the nuclides"
         )
@@ -365,9 +382,9 @@ def get_option_effects(topic: str, options: Mapping[str, str]) -> list[str]:
         case "radiation field":
             # ARTIS removed MULTIBIN_RADFIELD_MODEL_ON on 2026-10-18 (artis-mcrt/artis#705). A value of
             # MULTIBIN_RADFIELD_FIRST_TIMESTEP then turns the binned radiation field on
-            modelon = options.get("MULTIBIN_RADFIELD_MODEL_ON")
-            firsttimestep = options.get("MULTIBIN_RADFIELD_FIRST_TIMESTEP", "std::nullopt")
-            if modelon == "true" or (modelon is None and firsttimestep != "std::nullopt"):
+            binnedfitsoption = options.get("MULTIBIN_RADFIELD_MODEL_ON")
+            firsttimestepoption = options.get("MULTIBIN_RADFIELD_FIRST_TIMESTEP", "std::nullopt")
+            if binnedfitsoption == "true" or (binnedfitsoption is None and firsttimestepoption != "std::nullopt"):
                 effects.append(
                     "from the first time step of the binned radiation field (the option above), the photoionisation"
                     " rates use a fit of TR and W to each frequency bin of J"

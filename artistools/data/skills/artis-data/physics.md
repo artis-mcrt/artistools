@@ -59,8 +59,8 @@ the Boltzmann equation, and it does not solve the thermal balance. Thus a row wi
 in LTE. The heating columns and the cooling columns do not explain the Te of that cell.
 
 If the option `MULTIBIN_RADFIELD_FIRST_TIMESTEP` has a value, ARTIS also fits a TR and a W to each frequency bin of J
-(Shingles et al. 2020). From that time step, the photoionisation rates use the fit of each bin. An ARTIS before
-2026-10-18 also has the option `MULTIBIN_RADFIELD_MODEL_ON`, which turns these fits on.
+(Shingles et al. 2020). From that time step, the photoionisation rates use the fit of each bin. For an ARTIS
+before 2026-10-18, only the option `MULTIBIN_RADFIELD_MODEL_ON` turns these fits on.
 
 ## Ionisation and level populations
 

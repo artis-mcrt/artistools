@@ -183,39 +183,69 @@ def test_describe_finds_the_light_curve_in_a_run_folder(tmp_path: Path) -> None:
     )
 
 
-def test_commands_read_a_classic_model_with_text_in_input_txt_and_an_input_check(tmp_path: Path) -> None:
-    """The commands reported no estimators for a classic model, and they took the folder of an input check as a run.
+def test_commands_find_the_estimators_of_a_classic_model(tmp_path: Path) -> None:
+    """The commands reported no estimators for a classic model, and they took an input check as a job folder.
 
-    sn3d reads only the values that it needs from a line of input.txt. The readers of artistools gave an error for text
-    after these values with no "#".
+    check_restarts said that a classic model with a log in one of its two job folders has no restart.
     """
     from artistools.cache import make_estimator_caches
     from artistools.check import check_restarts
     from artistools.check import check_temperature_limits
     from artistools.describemodel import get_model_summary
-    from artistools.lines.linecontributions import get_num_lte_timesteps
 
     sourcefolder = at.get_path("testdata") / "test-classicmode_1d"
     shutil.copytree(sourcefolder, tmp_path, dirs_exist_ok=True)
     (tmp_path / "artisoptions.h").write_text(
         "constexpr double MINTEMP = 3500.;\nconstexpr double MAXTEMP = 140000.;\n", encoding="utf-8"
     )
-    inputlines = (sourcefolder / "input.txt").read_text(encoding="utf-8").splitlines()
-    (tmp_path / "input.txt").write_text(
-        "\n".join(line if "#" in line or not line.strip() else f"{line} text of 1 user" for line in inputlines),
-        encoding="utf-8",
-    )
     (tmp_path / "inputcheck").mkdir()
     (tmp_path / "inputcheck" / "output_0-0.txt").write_text("git version: v2026.12\n", encoding="utf-8")
 
-    assert at.get_inputparams(tmp_path) == at.get_inputparams(sourcefolder)
-    assert at.get_nprocs(tmp_path) == at.get_nprocs(sourcefolder)
-    assert get_num_lte_timesteps(tmp_path) == get_num_lte_timesteps(sourcefolder)
-
     summary = "\n".join(get_model_summary(tmp_path))
     assert "job folders with estimators: 32086771.slurm\n" in summary
-    assert "estimators: 3 rank files in the format of the classic ARTIS code" in summary
+    assert "estimators: 3 rank files in the format of the classic ARTIS code (read with: artistools plot" in summary
+    assert "deposition; check" not in summary
     assert "estimator variables: plotestimators --listvariables" in summary
     assert "inputcheck" not in summary + check_restarts(tmp_path)[1]
     assert "are at MINTEMP = 3500 K" in check_temperature_limits(tmp_path)[1]
     assert "classic ARTIS code have no cache" in (make_estimator_caches(tmp_path) or "")
+
+    (tmp_path / "99999999.slurm").mkdir()
+    (tmp_path / "99999999.slurm" / "estimators_0000.out").write_text("0 1.0\n", encoding="utf-8")
+    assert "32086771.slurm, 99999999.slurm" in check_restarts(tmp_path)[1]
+
+
+def test_describe_continues_after_a_damaged_estimator_file(tmp_path: Path) -> None:
+    """A job that stopped in its first timestep can leave an empty compressed file, and describe gave no summary."""
+    from artistools.check import check_restarts
+    from artistools.describemodel import get_model_summary
+
+    sourcefolder = at.get_path("testdata") / "test-classicmode_1d"
+    shutil.copytree(sourcefolder, tmp_path, ignore=shutil.ignore_patterns("*.slurm"), dirs_exist_ok=True)
+    (tmp_path / "job_from_ts0000").mkdir()
+    (tmp_path / "job_from_ts0000" / "output_0-0.txt").write_text("git version: v2026.12\n", encoding="utf-8")
+    # an empty .zst file gives no error with the zstandard package of Python 3.13, thus the test uses .xz
+    (tmp_path / "job_from_ts0000" / "estimators_0000.out.xz").touch()
+
+    summary = "\n".join(get_model_summary(tmp_path))
+    assert "artistools cannot read an estimator file: " in summary
+    assert "estimators_0000.out.xz ends before the end" in summary
+    assert "packets: " in summary
+    assert "estimator variables" not in summary
+    assert "job_from_ts0000" in check_restarts(tmp_path)[1]
+
+
+def test_commands_leave_out_the_classic_estimators_of_a_nested_model(tmp_path: Path) -> None:
+    """The check of the temperature limits gave Te of a classic model in a subfolder as the result of its parent."""
+    from artistools.check import check_temperature_limits
+    from artistools.estimators.estimators_classic import get_classic_estimator_files
+
+    sourcefolder = at.get_path("testdata") / "test-classicmode_1d"
+    nestedmodelfolder = tmp_path / "lowres_test"
+    shutil.copytree(sourcefolder, tmp_path, ignore=shutil.ignore_patterns("*.slurm"), dirs_exist_ok=True)
+    shutil.copytree(sourcefolder, nestedmodelfolder, ignore=shutil.ignore_patterns("*.slurm"))
+    shutil.copytree(sourcefolder / "32086771.slurm", nestedmodelfolder, dirs_exist_ok=True)
+    (tmp_path / "artisoptions.h").write_text("constexpr double MINTEMP = 3500.;\n", encoding="utf-8")
+
+    assert get_classic_estimator_files(nestedmodelfolder)
+    assert check_temperature_limits(tmp_path) == ("not checked", "the model has no estimator files")

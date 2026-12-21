@@ -3822,7 +3822,7 @@ def test_a_nested_model_is_not_a_run_folder(tmp_path: Path) -> None:
     """
     modelfolder = tmp_path / "model"
     nestedmodelfolder = modelfolder / "lowres_test"
-    jobfolder = modelfolder / "12345.slurm"
+    jobfolder = modelfolder / "job_from_ts0000"
     for folder in (nestedmodelfolder, jobfolder):
         folder.mkdir(parents=True)
     for filename in ("input.txt", "model.txt", "abundances.txt", "compositiondata.txt"):
@@ -3834,8 +3834,11 @@ def test_a_nested_model_is_not_a_run_folder(tmp_path: Path) -> None:
         estimatortext.replace(" Te 5856.71 ", " Te 1234.5 "), encoding="utf-8"
     )
     (nestedmodelfolder / "light_curve.out").write_text("0.0 1.0 1.0\n", encoding="utf-8")
-    # the folder of a cluster job holds no input.txt, thus it stays a job folder
-    (jobfolder / "output_0-0.txt").write_text("log\n", encoding="utf-8")
+    # the folder of a cluster job holds no input.txt, thus it stays a job folder. `sn3d -c` writes its logs into
+    # inputcheck/, and firstexisting gave the log of the check in place of the log of the run
+    (modelfolder / "inputcheck").mkdir()
+    for folder in (modelfolder / "inputcheck", jobfolder):
+        (folder / "output_0-0.txt").write_text("log\n", encoding="utf-8")
 
     assert at.misc.get_run_subfolders(modelfolder) == (jobfolder, modelfolder)
     assert at.misc.firstexisting_or_none("light_curve.out", folder=modelfolder) is None
@@ -5096,8 +5099,28 @@ def test_explain_keeps_the_time_range_that_the_command_does_not_clamp(
     """--explain reported an error for a range inside one timestep, which the command accepts with no clamp."""
     from artistools.__main__ import main
 
-    main(argsraw=[*command, str(at.get_path("testartismodel")), "-t", "260.0-260.1", "--explain"])
-    assert "Time: 260.000 to 260.100 d" in capsys.readouterr().out
+    main(argsraw=[*command, str(at.get_path("testartismodel")), "-t", "299.9-300.2", "--explain"])
+    assert "Time: 299.900 to 300.200 d" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("arguments", "expectedtext"),
+    [
+        (["plotlightcurves", "--timestep", "20-30"], "timesteps 20 to 30, which cover"),
+        (["plotlightcurves", "-t", "290-293"], "(timesteps 44 to 46 have a mid time in this range)"),
+        (["plotlightcurves", "-t", "300"], "one time of --timedays only with --brightnessattime"),
+        (["plotspherical", "--timemin", "299.9", "--timemax", "300.2"], "299.900 to 300.200 d, with no clamp"),
+        (["plotspherical", "--timestep", "50-52"], "timesteps 50 to 52, which cover"),
+    ],
+)
+def test_explain_agrees_with_a_command_that_does_not_clamp(
+    arguments: list[str], expectedtext: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """--explain gave no timesteps for a selection of whole timesteps, and an error for the exact days of a map."""
+    from artistools.__main__ import main
+
+    main(argsraw=[*arguments, str(modelpath), "--explain"])
+    assert expectedtext in capsys.readouterr().out
 
 
 def test_explain_says_that_a_plot_command_overwrites_its_figure(
@@ -5200,6 +5223,18 @@ def test_get_inputparams() -> None:
     # nusyn_min and nusyn_max moved by 7.4e-10 in relative terms when the hardcoded MeV_in_Hz became
     # 1e6 / h_ev_s, which is the same conversion expressed with the Planck constant of constants.py
     assert dicthash == "477eb9a026a0d526499ab11b53f32ed256d48898479dde9d2109213b988c4456", dicthash
+
+
+def test_readers_of_input_txt_accept_text_after_the_values(tmp_path: Path) -> None:
+    """sn3d reads only the values that it needs from a line. The readers gave an error for text with no "#"."""
+    sourcefolder = at.get_path("testdata") / "test-classicmode_1d"
+    inputlines = (sourcefolder / "input.txt").read_text(encoding="utf-8").splitlines()
+    (tmp_path / "input.txt").write_text(
+        "\n".join(line if "#" in line or not line.strip() else f"{line} text of 1 user" for line in inputlines),
+        encoding="utf-8",
+    )
+    assert at.get_inputparams(tmp_path) == at.get_inputparams(sourcefolder)
+    assert at.get_nprocs(tmp_path) == at.get_nprocs(sourcefolder)
 
 
 def test_opacity_condition_labels_match_artis() -> None:
