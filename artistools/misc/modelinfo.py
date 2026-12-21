@@ -1475,6 +1475,7 @@ def read_rank_outputfiles(
     timestep: int | Sequence[int] | None = None,
     modelgridindex: int | Sequence[int] | None = None,
     cachefilename: str | None = None,
+    reducerows: Callable[[pl.LazyFrame], pl.LazyFrame] | None = None,
 ) -> pl.DataFrame:
     """Read the output files of each MPI rank, e.g. radfield_{mpirank:04d}.out, in the job folders into one DataFrame.
 
@@ -1484,6 +1485,9 @@ def read_rank_outputfiles(
     cachefilename names a parquet cache in each job folder. A read of the text of all ranks in a job folder converts the
     text one time. A later read selects the rows from the cache. The rows of the cache have the order of the timesteps
     and the cells. Thus the rows of a large read can have a different order from the text.
+
+    reducerows makes a smaller frame from the rows of each file or cache, e.g. one row for each element of a cell. The
+    memory then never holds all the rows of a large model. The smaller frame must keep the timestep and the cell.
 
     With the option WRITE_COMBINED_ALLRANK_OUT_FILES, ARTIS writes the rows of all ranks into one file of a job
     folder, e.g. radfield_allranks.out. The script scripts/combine_allrank_out_files.py of ARTIS makes the same file
@@ -1600,6 +1604,9 @@ def read_rank_outputfiles(
 
     def read_file(filepath: Path, folderindex: int, line_filter: pl.Expr | None) -> pl.DataFrame | None:
         dffile = read_rank_file_rows(filepath, line_filter=line_filter)
+        # a file with no row has a String column for each value, thus a reduction can fail on it
+        if dffile is not None and reducerows is not None and not dffile.is_empty():
+            dffile = reducerows(dffile.lazy()).collect()
         return None if dffile is None else dffile.with_columns(pl.lit(folderindex, dtype=pl.Int32).alias("folderindex"))
 
     allranks_with_matter: Sequence[int] = ()
@@ -1626,8 +1633,9 @@ def read_rank_outputfiles(
             else scan_rank_text_cache(folderpath, filenameformat, cachefilename, allranks_with_matter, folderfilepaths)
         )
         if cachescan is not None:
+            selectedrows = cachescan.filter(cacheconditions) if cacheconditions else cachescan
             dfsoffiles.append(
-                (cachescan.filter(cacheconditions) if cacheconditions else cachescan)
+                (reducerows(selectedrows) if reducerows is not None else selectedrows)
                 .with_columns(pl.lit(folderindex, dtype=pl.Int32).alias("folderindex"))
                 .collect()
             )

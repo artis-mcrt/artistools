@@ -33,6 +33,7 @@ def test_report_holds_each_part_and_its_figures(tmp_path: Path) -> None:
         "Provenance",
         "Health check",
         "Model summary",
+        "Population methods",
         "Log summary of rank 0",
         "Bolometric light curve",
         "Spectra",
@@ -41,6 +42,10 @@ def test_report_holds_each_part_and_its_figures(tmp_path: Path) -> None:
     # the page escapes the text of a check, and the row of a warning has its class
     assert '<tr class="status-warning"><td>estimators</td><td>warning</td><td>121 cells &lt;at MAXTEMP&gt;</td>' in page
     assert "model.txt: 3D, 1000 cells, 695 cells with matter" in page
+    # the grey opacity of a cell in one timestep gives a grey update in the next timestep
+    assert (
+        "an LTE or a grey update of every cell: 0 to 4. Timesteps with such an update of some cells: 5 to 29." in page
+    )
     assert "call_T_e_finder: heating bigger than cooling" in page
 
     imagenames = re.findall(r'<img src="([^"]+)" alt="[^"]+">', page)
@@ -99,6 +104,7 @@ def test_report_replaces_a_link_at_the_page_and_leaves_its_target(tmp_path: Path
         "get_provenance_html",
         "get_health_check_html",
         "get_model_summary_html",
+        "get_population_methods_html",
         "get_log_summary_html",
         "get_light_curve_html",
         "get_spectra_html",
