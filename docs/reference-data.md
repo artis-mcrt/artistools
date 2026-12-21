@@ -11,6 +11,15 @@ Give the file name of a reference spectrum as a positional argument of `plotspec
 artistools plotspectra -t 300 mymodel 2003du_20031213_3219_8822_00.txt
 ```
 
+This example shows how to put two spectra on the same axes. The model time is 300 days.
+The observation has the label `SN2003du +221.3d`. Check the time origin of each spectrum before you compare the epochs.
+
+The reference metadata gives a distance of 30.47 megaparsecs (Mpc). The command uses this distance for the plot.
+The metadata gives no redshift, so the command warns that it assumes `z = 0`.
+
+For the model, `--print-data` gives the flux density `f_lambda` at 1 Mpc.
+In this example, the command divides that value by `30.47²` to get `flux_plotted`.
+
 artistools looks for the file in the working folder first. Then it looks in the reference spectra of the package.
 artistools also accepts a compressed file, e.g. with the extension `.zst`, `.gz`, or `.xz`.
 
