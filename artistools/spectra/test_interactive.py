@@ -11,6 +11,8 @@ import matplotlib.colors as mplcolors
 import matplotlib.figure as mplfig
 import matplotlib.patches as mpatches
 import numpy as np
+import polars as pl
+import polars.testing as pltest
 import pytest
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 
@@ -594,6 +596,34 @@ def test_interactive_rejected_frames_leave_a_plot_on_the_figure(
     assert apply_values(viewer, dc.replace(viewer.values, otheroptions=(("-figscale", ("-10",)),))) is not None
     assert apply_values(viewer, viewer.step_time(1) or viewer.values) is None
     assert viewer.fig.axes, "the figure must hold the frames of the plot"
+
+
+def test_interactive_measurements_agree_with_the_command_of_the_plot(
+    tmp_path: Path,
+    make_viewer: Callable[[str, list[str]], interactive.SpectrumViewer],
+    read_data_file: Callable[[Path], pl.DataFrame],
+) -> None:
+    """The measurements follow a new x range, and they stay those of the plot on the screen after a rejected change."""
+    maskedpath = tmp_path / "masked.txt"
+    maskedpath.write_text("5000 1e-15\n5500 1e-15\n6000 nan\n6500 1e-15\n6900 1e-15\n", encoding="utf-8")
+    viewer = make_viewer("spectra", [str(modelpath), str(maskedpath), "-t", "300", "--interactive"])
+    assert apply_values(viewer, dc.replace(viewer.values, xmin="5000", xmax="7000")) is None
+    rejectedvalues = dc.replace(viewer.values, xmax="6000", otheroptions=(("-figscale", ("-10",)),))
+    assert apply_values(viewer, rejectedvalues) is not None
+
+    # the command reads the same arguments as the plot, and it writes the same table
+    plotspectra.main(argsraw=[*viewer.get_plot_tokens(), "-o", str(tmp_path / "plot.pdf"), "--write-data"])
+    dfcommand = read_data_file(tmp_path / "plot_summary.txt")
+    pltest.assert_frame_equal(
+        viewer.dfsummary.select("series", "luminosity_erg_per_s"), dfcommand.select("series", "luminosity_erg_per_s")
+    )
+    _, measurement, _ = interactive.get_measurement_lines(viewer.dfsummary.row(1, named=True))
+    # the two segments beside the masked point have no value, and the data end before the x limit
+    assert measurement.endswith("erg/s from 5000 to 6900 Å, gaps of 1000 Å")
+
+    assert apply_values(viewer, dc.replace(viewer.values, xmin="7000", xmax="8000")) is None
+    lines = interactive.get_measurement_lines(viewer.dfsummary.row(1, named=True))
+    assert lines[1:] == ["no point in the x range"]
 
 
 def test_interactive_redraw_matches_a_new_plot(
