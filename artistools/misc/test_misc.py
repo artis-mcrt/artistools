@@ -5083,6 +5083,19 @@ def test_explain_reads_no_packets_and_gives_the_timesteps(capsys: pytest.Capture
     assert "Time: timesteps" in stdout
 
 
+def test_explain_gives_the_packet_interval_of_the_plot(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Check that the preview and the plot keep the same interval inside two timesteps."""
+    from artistools.__main__ import main
+
+    args = ["plotspectra", str(at.get_path("testartismodel")), "--frompackets", "--notimeclamp", "-t", "300-301"]
+    main(argsraw=[*args, "--explain"])
+    preview = capsys.readouterr().out
+    interval = "Packets from 300.00 to 301.00 d"
+    assert f"Time: {interval}" in preview
+    main(argsraw=[*args, "-o", str(tmp_path / "spectrum.pdf")])
+    assert interval in capsys.readouterr().err
+
+
 def test_explain_gives_the_timesteps_of_each_time_of_a_list(capsys: pytest.CaptureFixture[str]) -> None:
     """The deposition command takes a list of times, and --explain reported an error for such a list."""
     from artistools.__main__ import main

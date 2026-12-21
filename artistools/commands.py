@@ -84,7 +84,7 @@ def get_epilog() -> str:
         + "\nfolder as the last positional argument."
         + "\nA time or a wavelength can have a unit, e.g. -t 12h or --lambdamin 600nm. A value with no unit"
         + "\nis in days or in Angstroms. The x range of plotspectra takes a number in the unit of --xunit."
-        + "\n--explain prints what the arguments select. Then it stops before it reads the data."
+        + "\n--explain previews the selection. It can read local timestep information. It reads no remote files."
         + "\nSet ARTISTOOLS_TRACEBACK=1 to get the full traceback of an error."
         + "\nThe exit status is 0 for success, 2 for an argument that the parser refuses, and 1 for a different"
         + "\nerror. `artistools check` also gives 1 for a check with a warning or an error."

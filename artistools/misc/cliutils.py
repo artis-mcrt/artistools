@@ -40,6 +40,7 @@ from artistools.misc.remote import is_remote_path
 from artistools.misc.remote import model_path_from_text
 from artistools.misc.seriesstyles import KeepDefaultColors
 from artistools.misc.timesteps import get_time_range
+from artistools.misc.timesteps import get_time_range_text
 from artistools.misc.timesteps import parse_timedays_range
 from artistools.misc.units import time_days_arg
 from artistools.misc.units import time_days_range_arg
@@ -1132,8 +1133,8 @@ def addarg_common(parser: argparse.ArgumentParser) -> None:
             "--explain",
             action="store_true",
             help=(
-                "Print the model folders, the selection, and the output files that the arguments give, then stop."
-                " The command then reads no data"
+                "Preview the model folders, the selection and any explicit output path."
+                " The preview can read local timestep information. It reads no remote files"
             ),
         )
 
@@ -1141,7 +1142,7 @@ def addarg_common(parser: argparse.ArgumentParser) -> None:
 def print_explanation(
     parser: argparse.ArgumentParser, args: argparse.Namespace, parsedargs: argparse.Namespace
 ) -> None:
-    """Print what the command reads and writes, as the arguments give it. Read no data.
+    """Preview the selection and output paths with the local model information.
 
     parsedargs holds the arguments before resolve_args, thus a value that resolve_args sets, e.g. the scale "auto" of
     the y axis, is not a value of the user. The lines give each argument of the user with its value after the
@@ -1156,7 +1157,7 @@ def print_explanation(
     if isinstance(parser, SuggestingArgumentParser) and (itemsdest := parser.positionalitemsdest) is not None:
         setattr(parsedargs, itemsdest, resolve_positional_modelpath(args, itemsdest))
 
-    print_heading("The arguments select these data and files. --explain stops the command before it reads the data")
+    print_heading("The arguments select these data and files. The preview uses local model information")
     for action in parser._actions:  # ruff:ignore[private-member-access]
         if action.dest in {"help", "explain", "quiet", *MODELPATH_DESTS} or not hasattr(args, action.dest):
             continue
@@ -1210,6 +1211,7 @@ def explain_model_selection(modelpath: Path, args: argparse.Namespace) -> None:
 
     timeselection = {name: getattr(args, name, None) for name in ("timestep", "timemin", "timemax", "timedays")}
     if any(value is not None for value in timeselection.values()):
+        clamp_to_timesteps = not getattr(args, "notimeclamp", False)
         # the deposition command takes a list of times or of timesteps, e.g. "1,5,30", and each item is one selection
         listname = next((name for name in ("timedays", "timestep") if "," in str(timeselection[name] or "")), None)
         listitems = [None] if listname is None else str(timeselection[listname]).split(",")
@@ -1222,13 +1224,20 @@ def explain_model_selection(modelpath: Path, args: argparse.Namespace) -> None:
                     timemin=selection["timemin"],
                     timemax=selection["timemax"],
                     timedays_range_str=selection["timedays"],
+                    clamp_to_timesteps=clamp_to_timesteps,
                 )
             except (OSError, ValueError) as exc:
                 print_detail(f"Time: the selection gives an error: {exc}")
             else:
-                print_detail(
-                    f"Time: timesteps {timestepmin} to {timestepmax}, which cover {timemin:.3f} to {timemax:.3f} d"
-                )
+                if timestepmin == -1:
+                    print_detail("Time: the requested interval lies outside the model")
+                elif clamp_to_timesteps:
+                    print_detail(
+                        f"Time: timesteps {timestepmin} to {timestepmax}, which cover {timemin:.3f} to {timemax:.3f} d"
+                    )
+                else:
+                    interval = get_time_range_text(timestepmin, timestepmax, timemin, timemax, clamped=False)
+                    print_detail(f"Time: {interval}")
 
     if dirbins := [dirbin for dirbin in getattr(args, "plotviewingangle", None) or [] if dirbin != -2]:
         try:

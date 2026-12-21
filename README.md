@@ -56,7 +56,7 @@ These steps use a model folder `mymodel`, which holds `input.txt` and the output
 4. Give `--show` to show the figure in a window.
 5. Give `--interactive` to change the options of the plot in a window. In that window, **Save Figure with Command…** in the File menu also writes a text file beside the figure, e.g. `spectrum.command.txt` for `spectrum.pdf`. The file gives the artistools version, the working folder, and the command that saved the figure. The folder and the command each have a line of their own, thus you can copy each one.
 6. Give `--print-data` to print the plotted data as a table (see [The plotted data as text](#the-plotted-data-as-text)).
-7. Give `--explain` to see what the arguments select, e.g. the timesteps of a time range. The command then stops and reads no data.
+7. Give `--explain` to preview the selection. The command can read local timestep information. It skips remote files.
 
 ## Development (editable installation)
 For development, you will need [a rust compiler](https://www.rust-lang.org/tools/install) and a clone of the repository:

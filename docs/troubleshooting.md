@@ -85,8 +85,11 @@ Set `ARTISTOOLS_TRACEBACK=1` to get the full traceback of an error, e.g. `ARTIST
 
 ### The command reads the incorrect model or the incorrect time
 
-Give `--explain`. The command then prints the model folder, the timesteps, and the file of `-o`, and it stops before
-it reads the data.
+Give `--explain` to preview the model folder, the time selection and the path from `-o`. The command can read
+local timestep information. It reads no remote files.
+
+For example, `artistools plotspectra --notimeclamp -t 300-301 mymodel --explain` gives the packet interval from
+300 to 301 days. Without `--notimeclamp`, the preview gives the limits of the selected timesteps.
 
 ### `at` runs a different command
 
