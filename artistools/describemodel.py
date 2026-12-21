@@ -118,6 +118,7 @@ PHYSICSOPTIONS: tuple[tuple[str, tuple[tuple[str, ...], ...]], ...] = (
         "estimators",
         (
             ("DETAILED_BF_ESTIMATORS_ON",),
+            ("DETAILED_BF_ESTIMATORS_FIRST_TIMESTEP", "DETAILED_BF_ESTIMATORS_USEFROMTIMESTEP"),
             ("DETAILED_LINE_ESTIMATORS_ON",),
             ("USE_LUT_PHOTOION",),
             ("WRITE_ION_HEATING_COOLING_RATES",),
@@ -362,7 +363,9 @@ def get_option_effects(topic: str, options: Mapping[str, str]) -> list[str]:
                     if scheme is not None and scheme.endswith(f"::{schemename}"):
                         effects.append(method)
         case "radiation field":
-            if options.get("MULTIBIN_RADFIELD_MODEL_ON") == "true":
+            switch = options.get("MULTIBIN_RADFIELD_MODEL_ON")
+            firststep = options.get("MULTIBIN_RADFIELD_FIRST_TIMESTEP", "")
+            if switch == "true" or (switch is None and firststep.isdigit()):
                 effects.append(
                     "from the first time step of the binned radiation field (the option above), the photoionisation"
                     " rates use a fit of TR and W to each frequency bin of J"
@@ -450,7 +453,6 @@ NEWESTOPTIONNAMES: Mapping[str, str] = MappingProxyType(
     {oldername: names[0] for _, optionnames in PHYSICSOPTIONS for names in optionnames for oldername in names[1:]}
     | {
         "COL_HEAT_FROM_LEVELPOPS": "COLLISIONAL_HEATING_FROM_LEVELPOPS",
-        "DETAILED_BF_ESTIMATORS_USEFROMTIMESTEP": "DETAILED_BF_ESTIMATORS_FIRST_TIMESTEP",
         "DIRECT_COL_HEAT": "COLLISIONAL_HEATING_FROM_LEVELPOPS",
         "EXPANSIONOPACITIES_ON": "RPKT_USE_BINNED_OPACITIES",
         "EXPANSION_OPACITY_METHOD": "BINNED_OPACITY_LINE_WEIGHT",

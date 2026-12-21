@@ -67,6 +67,25 @@ def test_describe_gives_the_effect_of_the_physics_options() -> None:
     assert "analytic" in get_option_effects("thermalisation", nebular)[0]
 
 
+def test_describe_recognises_optional_first_timesteps(tmp_path: Path) -> None:
+    """Show the fit of each bin only when the model uses it."""
+    from artistools.describemodel import get_option_effects
+    from artistools.describemodel import get_option_lines
+
+    (tmp_path / "artisoptions.h").write_text(
+        "constexpr std::optional<int> MULTIBIN_RADFIELD_FIRST_TIMESTEP = 0;\n"
+        "constexpr std::optional<int> DETAILED_BF_ESTIMATORS_FIRST_TIMESTEP = 13;\n",
+        encoding="utf-8",
+    )
+    text = "\n".join(get_option_lines(tmp_path))
+    assert "DETAILED_BF_ESTIMATORS_FIRST_TIMESTEP = 13" in text
+    assert "each frequency bin" in text
+    assert not get_option_effects("radiation field", {"MULTIBIN_RADFIELD_FIRST_TIMESTEP": "std::nullopt"})
+    old = {"MULTIBIN_RADFIELD_MODEL_ON": "false", "MULTIBIN_RADFIELD_FIRST_TIMESTEP": "12"}
+    assert not get_option_effects("radiation field", old)
+    assert get_option_effects("radiation field", {"MULTIBIN_RADFIELD_MODEL_ON": "true"})
+
+
 def test_describe_names_the_packets_files_of_an_earlier_run_with_more_ranks(tmp_path: Path) -> None:
     """The count took the ranks of input.txt alone, thus it said nothing of the packets of an earlier run with more."""
     from artistools.describemodel import get_output_lines
