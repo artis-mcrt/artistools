@@ -8,8 +8,9 @@
 # E_alpha is the average of the tabulated alpha spectrum, and E_gamma the average decay energy
 # EEM (gamma rays and X-rays). Both are averaged over one decay of the parent summed over its
 # branches, so E_alpha carries the alpha branching ratio, which the reader divides back out.
-# E_beta is the average of the beta continuum, likewise per decay of the parent, and matches the
-# E_elec column of betaminusdecays.txt for every nuclide listed in both files.
+# E_beta is the average energy of the beta continuum per decay of the parent. For a nuclide in
+# both files, it agrees with E_elec in betaminusdecays.txt except for Pb-210 and Ra-228.
+# Use E_elec from betaminusdecays.txt for these two nuclides.
 # An all-zero row is a nuclide with no alpha branch this file can represent: the stable Pb-207
 # and Pb-208, and the beta-minus emitters Pb-210 and Ra-228, whose decay data betaminusdecays.txt
 # supplies (Pb-210 also has a 2e-08 alpha branch that the six-digit Q column cannot resolve).
