@@ -941,6 +941,12 @@ def read_bol_reflightcurve_data(lightcurvefilename: str | Path) -> tuple[pl.Data
 
     # the column names come from a leading comment line if there is one
     dflightcurve = read_wsv(data_path, has_header=False, comment_prefix="#", header_from_comment=True)
+    if dflightcurve.width < 2:
+        msg = (
+            f"The bolometric light curve {data_path} needs two columns with a space between them."
+            " Give the time in days and the luminosity in erg/s. For band magnitudes, give --band."
+        )
+        raise ValueError(msg)
 
     if colrenames := {
         k: v

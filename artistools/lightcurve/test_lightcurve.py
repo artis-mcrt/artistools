@@ -1053,6 +1053,14 @@ def test_lightcurve_plot_colors_survive_a_skipped_model(
     assert modelcolors == ["C1"]
 
 
+def test_bolometric_reader_explains_the_format_for_band_data(tmp_path: Path) -> None:
+    """A table with commas gave an index error in the bolometric reader."""
+    datafile = tmp_path / "obs.csv"
+    datafile.write_text("time,magnitude,band\n270,13,B\n280,14,B\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"luminosity in erg/s.*--band"):
+        at.lightcurve.read_bol_reflightcurve_data(datafile)
+
+
 def test_find_bol_reflightcurve_file_reads_a_compressed_file(tmp_path: Path) -> None:
     """A reference light curve that is compressed must be found under the name of the plain file."""
     import lzma

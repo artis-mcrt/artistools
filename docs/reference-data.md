@@ -35,5 +35,48 @@ data file that it finds.
 
 ## Reference light curves
 
-Give the file names of reference light curves with `--reflightcurves` of `plotlightcurves`. `plotlightcurves --help`
-gives the other options of the bands and the magnitudes.
+Use `--reflightcurves` to give one or more file names. The format depends on the quantity that you plot.
+The examples below use sample values and a model that covers days 270 and 280.
+
+### Bolometric luminosity
+
+Put the time in days in the first column of `bol.txt`. Put the luminosity in erg/s in the second column.
+Separate the columns with spaces.
+
+```text
+270 4.5e40
+280 4.0e40
+```
+
+```sh
+artistools plotlightcurves mymodel --reflightcurves bol.txt -o bol.pdf
+```
+
+### Magnitude in a band
+
+For a band, give the time in days, the magnitude and the band name. Use commas or spaces between columns.
+For example, save these apparent magnitudes in `obs.csv`.
+
+```text
+time,magnitude,band
+270,13,B
+280,14,B
+```
+
+Save the metadata beside the data in `obs.csv.meta.yml`.
+
+```yaml
+label: Example
+timecorrection: 0
+dist_mpc: 10
+```
+
+```sh
+artistools plotlightcurves mymodel --band B --magnitude --reflightcurves obs.csv -o band.pdf
+```
+
+- The reader subtracts `timecorrection` from the time in the file. Give zero if the times already use the model origin.
+- With a redshift `z`, the reader divides the result by `1 + z`. Give `time_is_rest_frame: true` to skip this division.
+- Give the distance in megaparsecs as `dist_mpc` or the distance modulus as `dist_modulus` for apparent magnitudes.
+  At 10 megaparsecs, the distance modulus is 30. The absolute magnitudes are −17 and −16
+  before any extinction correction.

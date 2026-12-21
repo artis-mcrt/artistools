@@ -2102,7 +2102,10 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         type=str,
         nargs="+",
         dest="reflightcurves",
-        help="Also plot reference lightcurves from these files",
+        help=(
+            "Plot reference files. For bolometric data, separate days and luminosity in erg/s with spaces."
+            " With --band, give time, magnitude and band columns and a timecorrection in <file>.meta.yml"
+        ),
     )
 
     arggroup(parser, "Bands and reference data").add_argument(
