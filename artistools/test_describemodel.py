@@ -77,14 +77,9 @@ def test_describe_gives_the_effect_of_the_physics_options() -> None:
             hasfits
         )
 
-    # from their first timestep, the detailed estimators replace the fits of the radiation field
-    for estimatoroptions, hasestimators in (
-        ({"DETAILED_BF_ESTIMATORS_FIRST_TIMESTEP": "13"}, True),
-        ({"DETAILED_BF_ESTIMATORS_FIRST_TIMESTEP": "std::nullopt"}, False),
-        ({"DETAILED_BF_ESTIMATORS_ON": "true", "DETAILED_BF_ESTIMATORS_USEFROMTIMESTEP": "13"}, True),
-        ({"DETAILED_BF_ESTIMATORS_ON": "false", "DETAILED_BF_ESTIMATORS_USEFROMTIMESTEP": "13"}, False),
-    ):
-        assert bool(get_option_effects("estimators", estimatoroptions)) == hasestimators
+    detailedestimators = {"DETAILED_BF_ESTIMATORS_FIRST_TIMESTEP": "13"}
+    assert "in place of the radiation field" in get_option_effects("estimators", detailedestimators)[0]
+    assert not get_option_effects("estimators", detailedestimators | {"DETAILED_BF_ESTIMATORS_ON": "false"})
 
 
 def test_describe_names_the_packets_files_of_an_earlier_run_with_more_ranks(tmp_path: Path) -> None:

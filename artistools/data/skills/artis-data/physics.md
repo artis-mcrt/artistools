@@ -62,9 +62,9 @@ If the option `MULTIBIN_RADFIELD_FIRST_TIMESTEP` has a value, ARTIS also fits a 
 (Shingles et al. 2020). From that time step, the photoionisation rates use the fit of each bin. For an ARTIS
 before 2026-10-18, only the option `MULTIBIN_RADFIELD_MODEL_ON` turns these fits on.
 
-If the option `DETAILED_BF_ESTIMATORS_FIRST_TIMESTEP` has a value, ARTIS also has a detailed bound-free estimator for
-each level that `DETAILED_BF_ESTIMATORS_LEVEL_SELECTED` selects. From that time step, this estimator gives the
-photoionisation rate of the level, in place of the fits. For an ARTIS before 2026-10-18, only the option
+If the option `DETAILED_BF_ESTIMATORS_FIRST_TIMESTEP` has a value, detailed bound-free estimators replace the radiation
+field from that time step. They give the photoionisation rates of the levels that
+`DETAILED_BF_ESTIMATORS_LEVEL_SELECTED` selects. For an ARTIS before 2026-10-18, only the option
 `DETAILED_BF_ESTIMATORS_ON` turns these estimators on.
 
 ## Ionisation and level populations

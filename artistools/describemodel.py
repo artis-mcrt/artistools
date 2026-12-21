@@ -327,6 +327,17 @@ def returns_only(value: str | None, result: str) -> bool:
     return bool(results) and all(found.strip() == result for found in results)
 
 
+def is_turned_on(options: Mapping[str, str], switchname: str, firsttimestepname: str) -> bool:
+    """Return True if the options turn on a method that starts at a first timestep.
+
+    ARTIS removed the switches on 2026-10-18 (artis-mcrt/artis#705). A value of the first timestep then turns the
+    method on. An older model has a value of the first timestep even when the switch is false.
+    """
+    if switchname in options:
+        return options[switchname] == "true"
+    return options.get(firsttimestepname, "std::nullopt") != "std::nullopt"
+
+
 def get_option_effects(topic: str, options: Mapping[str, str]) -> list[str]:
     """Return what the options of a topic mean for the outputs, from the physics notes of the artis-data skill.
 
@@ -391,11 +402,7 @@ def get_option_effects(topic: str, options: Mapping[str, str]) -> list[str]:
                     if scheme is not None and scheme.endswith(f"::{schemename}"):
                         effects.append(method)
         case "radiation field":
-            # ARTIS removed MULTIBIN_RADFIELD_MODEL_ON on 2026-10-18 (artis-mcrt/artis#705). A value of
-            # MULTIBIN_RADFIELD_FIRST_TIMESTEP then turns the binned radiation field on
-            binnedfitsoption = options.get("MULTIBIN_RADFIELD_MODEL_ON")
-            firsttimestepoption = options.get("MULTIBIN_RADFIELD_FIRST_TIMESTEP", "std::nullopt")
-            if binnedfitsoption == "true" or (binnedfitsoption is None and firsttimestepoption != "std::nullopt"):
+            if is_turned_on(options, "MULTIBIN_RADFIELD_MODEL_ON", "MULTIBIN_RADFIELD_FIRST_TIMESTEP"):
                 effects.append(
                     "from the first time step of the binned radiation field (the option above), the photoionisation"
                     " rates use a fit of TR and W to each frequency bin of J"
@@ -410,10 +417,7 @@ def get_option_effects(topic: str, options: Mapping[str, str]) -> list[str]:
             if options.get("POL_ON") == "true":
                 effects.append("specpol.out and specpol_res.out give the Stokes parameters of the spectra")
         case "estimators":
-            # an older ARTIS has a separate switch, and its first timestep has a value even when the switch is false
-            detailedbfswitch = options.get("DETAILED_BF_ESTIMATORS_ON")
-            detailedbffirststep = options.get("DETAILED_BF_ESTIMATORS_FIRST_TIMESTEP", "std::nullopt")
-            if detailedbfswitch == "true" or (detailedbfswitch is None and detailedbffirststep != "std::nullopt"):
+            if is_turned_on(options, "DETAILED_BF_ESTIMATORS_ON", "DETAILED_BF_ESTIMATORS_FIRST_TIMESTEP"):
                 effects.append(
                     "from the first time step above, the detailed bound-free estimators give the photoionisation rates"
                     " of the selected levels, in place of the radiation field"
@@ -492,6 +496,7 @@ NEWESTOPTIONNAMES: Mapping[str, str] = MappingProxyType(
     {oldername: names[0] for _, optionnames in PHYSICSOPTIONS for names in optionnames for oldername in names[1:]}
     | {
         "COL_HEAT_FROM_LEVELPOPS": "COLLISIONAL_HEATING_FROM_LEVELPOPS",
+        "DETAILED_BF_ESTIMATORS_USEFROMTIMESTEP": "DETAILED_BF_ESTIMATORS_FIRST_TIMESTEP",
         "DIRECT_COL_HEAT": "COLLISIONAL_HEATING_FROM_LEVELPOPS",
         "EXPANSIONOPACITIES_ON": "RPKT_USE_BINNED_OPACITIES",
         "EXPANSION_OPACITY_METHOD": "BINNED_OPACITY_LINE_WEIGHT",

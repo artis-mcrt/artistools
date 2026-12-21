@@ -34,9 +34,8 @@ for each time step and cell. SKILL.md gives the main columns. The other column f
   In each other cell, an element with no NLTE levels and without `FORCE_SAHA_ION_BALANCE` holds the analytic rate of
   radiative and collisional ionisation. Each other element keeps the Monte Carlo estimate. In an output of ARTIS before
   artis-mcrt/artis#829, an element with `FORCE_SAHA_ION_BALANCE` also holds the analytic rate;
-- `Alpha_R*nne_<ion>` or `AlphaR*nne_<ion>` (s^-1): the recombination rate, in an output of ARTIS until June 2022.
-  artistools divides it by `nne` to get the coefficient, `Alpha_R_<ion>` or `AlphaR_<ion>` (cm^3/s). See "The
-  balance of ionisation and recombination" in `recipes.md`.
+- `Alpha_R_<ion>` (cm^3/s) and `Alpha_R*nne_<ion>` (s^-1): the coefficient and the rate of recombination, in an output
+  of ARTIS until June 2022. See SKILL.md for the names that start with `AlphaR`.
 
 `artistools plotestimators --listvariables --print-data --quiet <modelpath>` gives a table of each column of a model,
 with its units and a description.
