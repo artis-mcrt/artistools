@@ -46,10 +46,14 @@ cell:
   Planck constant and k the Boltzmann constant;
 - `W`, the dilution factor: W = pi J / (sigma TR^4). A value below 1 shows a radiation field that is weaker than a
   black body at TR, e.g. far from the source of the radiation;
-- `Te`, the electron temperature. In steady state, ARTIS finds the Te at which heating equals cooling.
-  In a time-dependent step, the difference supplies the change in thermal energy per unit volume per unit time.
-  The estimators omit this term. If the equation has no solution between `MINTEMP` and `MAXTEMP`, ARTIS uses a limit.
-  Each step of the solver changes Te by a factor of 2 or less.
+- `Te`, the electron temperature. In steady state, ARTIS finds the Te at which the heating rate equals the cooling
+  rate. If no Te from `MINTEMP` to `MAXTEMP` gives this balance, ARTIS sets Te to one of the two limits. Each step of
+  the solver changes Te by a factor of 2 or less.
+
+From the time step `NLTE_TIME_DEPENDENT_FIRST_TIMESTEP`, the thermal balance also has a time-dependent term. This term
+is the rate at which the gas stores thermal energy, in erg/s/cm^3. The heating rate then equals the sum of the cooling
+rate and this term. The term does not include the decrease of the energy density by the expansion. The estimators do not
+give this term. With the value `std::nullopt`, ARTIS uses the steady state in all the time steps.
 
 ARTIS uses LTE in the first time steps. `input.txt` gives the number of these time steps. It also gives the time steps
 of the grey approximation. In a time step of the grey approximation, ARTIS uses LTE in a cell that is optically
