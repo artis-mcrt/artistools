@@ -781,7 +781,8 @@ def test_plotlinecontributions_stops_for_a_photosphere_velocity_with_no_unit(
     assert "has no unit" in captured.out + captured.err
 
 
-def test_sobolev_trough_of_a_shell_agrees_with_the_analytic_depth() -> None:
+@pytest.mark.parametrize("tau", [0.5, 2.0])
+def test_sobolev_trough_of_a_shell_agrees_with_the_analytic_depth(tau: float) -> None:
     """A shell of constant tau_sobolev from 0.9 v_ph to 0.9 vmax gives the depth that the geometry gives.
 
     For a line-of-sight velocity u above v_ph, each ray in front of the disk crosses the shell, thus the depth is
@@ -798,7 +799,7 @@ def test_sobolev_trough_of_a_shell_agrees_with_the_analytic_depth() -> None:
     from artistools.lines.linecontributions import get_sobolev_trough
     from artistools.lines.linecontributions import LineVelocityProfiles
 
-    vmax_kmps, vph_kmps, tau, time_days = 1.0e4, 4000.0, 2.0, 1.0
+    vmax_kmps, vph_kmps, time_days = 1.0e4, 4000.0, 1.0
     line = {"ion": "X I", "lambda_angstroms": 5000.0, "lower": 0, "upper": 1, "A_per_s": 1.0}
     absorbed = -math.expm1(-tau)
 
