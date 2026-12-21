@@ -297,7 +297,8 @@ main columns are:
   name, e.g. `heating_heating_dep/total_dep`, is a ratio and not a rate.
 
 To get a table of each column of a model with its units and a description, run
-`artistools plotestimators --listvariables --print-data --quiet <modelpath>`.
+`artistools plotestimators --listvariables --print-data --quiet <modelpath>`. To search the names and the descriptions,
+put a term first, e.g. `artistools plotestimators 'electron temperature' --listvariables --print-data --quiet <modelpath>`.
 `join_modeldata=True` adds these columns:
 
 - `tmid_days` (the mid time of the time step);
