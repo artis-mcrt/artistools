@@ -306,6 +306,8 @@ Do these steps in this sequence, for each direction bin:
 3. Compare the optical depth of the lines in the cells of each direction: `artistools plotlinecontributions <modelpath>
    -t <days> --lambdamin <Å> --lambdamax <Å> --dirbin 90 --average-over-phi-angle`. These are the cells in the costheta
    bin of direction bin 90, at each ϕ. For the cells near the equator, give `--dirbin 50 --average-over-phi-angle`.
+   Use only the cells in front of the photosphere, i.e. at a velocity above the median of step 2. A line makes an
+   absorption trough only there.
    Use `tau_sobolev ≥ 1` to identify optically thick cells. An optically thin line can also absorb light.
    For pure absorption, a line of optical depth τ removes a fraction `1 - exp(-τ)` of the light along a ray.
    At τ = 0.5 this fraction is about 39 %. Check how much of the photosphere the line covers.
