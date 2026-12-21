@@ -9,8 +9,10 @@ repos:
     - repo: https://github.com/pre-commit/pre-commit-hooks
       rev: v6.0.0
       hooks:
+          # a checkout in CI has no staged file and no active merge. Without --enforce-all and --assume-in-merge, the hooks
+          # check-added-large-files and check-merge-conflict examine no file there
           - id: check-added-large-files
-            args: [--maxkb=1000]
+            args: [--maxkb=1000, --enforce-all]
           - id: check-ast
           - id: check-case-conflict
           - id: check-builtin-literals
@@ -20,6 +22,7 @@ repos:
           - id: pretty-format-json
             args: [--autofix]
           - id: check-merge-conflict
+            args: [--assume-in-merge]
           - id: check-symlinks
           - id: check-toml
           - id: check-yaml
