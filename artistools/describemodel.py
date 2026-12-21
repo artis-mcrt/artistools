@@ -3,13 +3,17 @@
 The summary reads the model file, the names of the output files, the start of the first log of each run, and
 artisoptions.h. It reads no other large file. Run it first to choose the readers and the timesteps for a question about
 a model, and to know which physics the run had on.
+
+With two models, the command compares their settings, and it gives one row for each difference.
 """
 
 import argparse
 import math
 import operator
 import re
+import shutil
 import typing as t
+from collections.abc import Callable
 from collections.abc import Mapping
 from collections.abc import Sequence
 from pathlib import Path
@@ -26,11 +30,14 @@ from artistools.lightcurve import scan_lightcurve
 from artistools.logs import get_logfiles
 from artistools.logs import RE_TIMESTEP
 from artistools.misc import addarg_modelpath
+from artistools.misc import addarg_output_format
 from artistools.misc import exit_with_error
 from artistools.misc import firstexisting_or_none
 from artistools.misc import folder_is_artis_model
 from artistools.misc import get_artis_options
+from artistools.misc import get_inputfilepath
 from artistools.misc import get_model_folder
+from artistools.misc import get_model_name
 from artistools.misc import get_rank_outputfiles
 from artistools.misc import get_runfolders
 from artistools.misc import get_timestep_times
@@ -38,9 +45,13 @@ from artistools.misc import get_viewingdirection_costhetabincount
 from artistools.misc import get_viewingdirection_phibincount
 from artistools.misc import get_viewingdirectionbincount
 from artistools.misc import get_vpkt_config
+from artistools.misc import normalize_path_list
 from artistools.misc import on_model_host
 from artistools.misc import parse_cli_args
+from artistools.misc import print_detail
+from artistools.misc import print_or_write_table
 from artistools.misc import print_product
+from artistools.misc import resolve_modelpath
 from artistools.misc import zopen
 from artistools.packets import count_packets_textfiles
 from artistools.packets import has_packets_files
@@ -433,22 +444,329 @@ def get_model_summary(modelpath: Path, alloptions: bool = False) -> list[str]:
     return lines
 
 
+# the newest name of each option that ARTIS renamed. PHYSICSOPTIONS gives the names of the physics options, and this
+# mapping adds the names of the other options
+NEWESTOPTIONNAMES: Mapping[str, str] = MappingProxyType(
+    {oldername: names[0] for _, optionnames in PHYSICSOPTIONS for names in optionnames for oldername in names[1:]}
+    | {
+        "COL_HEAT_FROM_LEVELPOPS": "COLLISIONAL_HEATING_FROM_LEVELPOPS",
+        "DETAILED_BF_ESTIMATORS_USEFROMTIMESTEP": "DETAILED_BF_ESTIMATORS_FIRST_TIMESTEP",
+        "DIRECT_COL_HEAT": "COLLISIONAL_HEATING_FROM_LEVELPOPS",
+        "EXPANSIONOPACITIES_ON": "RPKT_USE_BINNED_OPACITIES",
+        "EXPANSION_OPACITY_METHOD": "BINNED_OPACITY_LINE_WEIGHT",
+        "FIXED_TIMESTEP_WIDTH": "TIMESTEP_SIZE_CONSTANT_MAX_WIDTH_DAYS",
+        "GRID_TYPE": "GRID_TYPE_OVERRIDE",
+        "LEVEL_HAS_BFEST": "DETAILED_BF_ESTIMATORS_LEVEL_SELECTED",
+        "NLEVELS_REQUIRETRANSITIONS": "NLEVELS_ADD_MISSING_COLLISIONAL_TRANSITIONS",
+        "NLTE_OUTER_RELTOL": "NLTE_TE_NNE_RELTOL",
+        "NT_MAX_FRACDIFF_NNEPERION_BETWEEN_SOLUTIONS": "SF_RE_SOLVE_WITHIN_TIMESTEP_MIN_NNEPERION_FRACDIFF",
+        "RPKT_USE_EXPANSION_OPACITIES": "RPKT_USE_BINNED_OPACITIES",
+        "TABLESIZE": "RATECOEFF_TABLESIZE",
+        "TIMESTEP_TRANSITION_TIME": "TIMESTEP_SIZE_TRANSITION_TIME_DAYS",
+        "USE_XCOM_GAMMAPHOTOION": "GAMMA_USE_XCOM_PHOTOION",
+        "VPKT_USE_EXPANSION_OPACITIES": "VPKT_USE_BINNED_OPACITIES",
+        "WRITE_ESTIMATORS_COMBINE_ALLRANKS": "WRITE_COMBINED_ALLRANK_OUT_FILES",
+        "clumping_factor": "MICROCLUMPING_FACTOR",
+        "nu_lower_first_initial": "RADFIELDBINS_NU_MIN",
+        "nu_upper_last_initial": "RADFIELDBINS_NU_MAX",
+        "nu_upper_superbin": "RADFIELDBINS_T_E_SUPERBIN_NU_MAX",
+        "single_ground_level": "SINGLE_GROUND_LEVEL",
+        "single_level_top_ion": "SINGLE_LEVEL_TOP_ION",
+    }
+)
+
+# the older options whose value has a different meaning from the value of the newest option. For example, MPKTS counts
+# the packets of one rank and NUM_PACKETS counts all the packets, and a first timestep had a separate on/off option
+OLDEROPTIONSWITHOTHERMEANING: t.Final = frozenset({
+    "DETAILED_BF_ESTIMATORS_USEFROMTIMESTEP",
+    "EXPANSION_OPACITY_METHOD",
+    "FIRST_BINNED_RADFIELD_TIMESTEP",
+    "FIRST_NLTE_RADFIELD_TIMESTEP",
+    "FIXED_TIMESTEP_WIDTH",
+    "INSTANT_PARTICLE_DEPOSITION",
+    "LEVEL_IS_NLTE",
+    "MPKTS",
+    "NT_ON",
+    "TIMESTEP_TRANSITION_TIME",
+    "WRITE_ESTIMATORS_COMBINE_ALLRANKS",
+})
+
+# the parameters of input.txt that change the result: the index of the value line, and the names of its values. The
+# start timestep has no name here, because each restart changes it
+INPUTPARAMETERS: tuple[tuple[int, tuple[str, ...]], ...] = (
+    (0, ("pre_zseed",)),
+    (2, ("", "timestep_finish")),
+    (11, ("gamma_kappagrey",)),
+    (13, ("opacity_case",)),
+    (14, ("rho_crit_para",)),
+    (18, ("num_lte_timesteps",)),
+    (19, ("optical_depth_is_thick", "num_grey_timesteps")),
+    (21, ("nprocs",)),
+    (23, ("kpktdiffusion_timescale", "n_kpktdiffusion_timesteps")),
+)
+
+
+def get_inputmodel_settings(modelpath: Path) -> dict[str, str]:
+    """Return the dimensions, the cell count, the start time, and the maximum velocity of model.txt."""
+    _, modelmeta = scan_modeldata(modelpath, printwarningsonly=True)
+    return {
+        "dimensions": str(modelmeta["dimensions"]),
+        "cells": str(modelmeta["npts_model"]),
+        "t_model_init_days": f"{modelmeta['t_model_init_days']:.6g}",
+        "vmax_cmps": f"{modelmeta['vmax_cmps']:.6g}",
+    }
+
+
+def get_timestep_settings(modelpath: Path) -> dict[str, str]:
+    """Return the number of timesteps and the days that they cover.
+
+    The sum of the start and the width in timesteps.out is correct to 5 digits, because each has 6 significant digits.
+    """
+    return {
+        "timesteps": str(len(get_timestep_times(modelpath, loc="start"))),
+        "tstart_days": f"{get_timestep_times(modelpath, loc='start')[0]:.5g}",
+        "tend_days": f"{get_timestep_times(modelpath, loc='end')[-1]:.5g}",
+    }
+
+
+def get_inputparameter_settings(modelpath: Path) -> dict[str, str]:
+    """Return the text of each parameter of INPUTPARAMETERS that input.txt gives."""
+    lines = get_inputfilepath(modelpath).read_text(encoding="utf-8").splitlines()
+    valuelines = [values for line in lines if (values := line.partition("#")[0].split())]
+    return {
+        name: value
+        for lineindex, names in INPUTPARAMETERS
+        if lineindex < len(valuelines)
+        for name, value in zip(names, valuelines[lineindex], strict=False)
+        if name
+    }
+
+
+def get_ion_settings(modelpath: Path) -> dict[str, str]:
+    """Return the ion stages of each element, and the limit of the levels of each ion if compositiondata.txt has one."""
+    return {
+        f"ions of {get_elsymbol(z)}": "no ions"
+        if nions <= 0
+        else f"{get_ionstring(z, lowest)} to {get_ionstring(z, top)}"
+        + (f", at most {nlevelsmax} levels of each ion" if nlevelsmax >= 0 else "")
+        for z, nions, lowest, top, nlevelsmax in get_composition_data(modelpath)
+        .select("Z", "nions", "lowermost_ion_stage", "uppermost_ion_stage", "nlevelsmax_readin")
+        .iter_rows()
+    }
+
+
+def get_version_settings(modelpath: Path) -> dict[str, str]:
+    """Return the ARTIS versions and the git branches of the runs, in the order of the runs."""
+    runs = get_run_versions(modelpath).values()
+    return {
+        key: ", ".join(dict.fromkeys(fields.get(key, "unknown") for fields in runs))
+        for key in ("git version", "git branch")
+        if any(key in fields for fields in runs)
+    }
+
+
+def get_option_settings(modelpath: Path) -> dict[str, str]:
+    """Return each option of artisoptions.h under its newest name.
+
+    The value of an older option gets the older name in front if its meaning is different, e.g. "MPKTS = 100000". Thus
+    it never agrees with a value of the newest option. The type of an enumerator stays out, because ARTIS renamed some
+    types, e.g. ThermalisationScheme::BARNES to ParticleThermalisationScheme::BARNES.
+    """
+    options = get_artis_options(modelpath)
+    settings: dict[str, str] = {}
+    for name, value in options.items():
+        newestname = NEWESTOPTIONNAMES.get(name, name)
+        if newestname != name and newestname in options:
+            newestname = name
+        text = re.sub(r"^(?!std::)\w+::(\w+)$", r"\1", value)
+        settings[newestname] = (
+            f"{name} = {text}" if newestname != name and name in OLDEROPTIONSWITHOTHERMEANING else text
+        )
+    return settings
+
+
+SETTINGSREADERS: Mapping[str, Callable[[Path], dict[str, str]]] = MappingProxyType({
+    "model.txt": get_inputmodel_settings,
+    "timesteps": get_timestep_settings,
+    "input.txt": get_inputparameter_settings,
+    "compositiondata.txt": get_ion_settings,
+    "ARTIS version": get_version_settings,
+    "artisoptions.h": get_option_settings,
+})
+
+
+# the notes that a reader of a difference needs, for each source of SETTINGSREADERS
+SETTINGNOTES: Mapping[str, str] = MappingProxyType({
+    "timesteps": "from timesteps.out, or the logarithmic timesteps of input.txt if that file does not exist",
+    "input.txt": (
+        "ARTIS does not use gamma_kappagrey, opacity_case, rho_crit_para, and the kpktdiffusion parameters since"
+        " March 2026"
+    ),
+    "artisoptions.h": (
+        "an option that ARTIS renamed has its newest name. If a value has an older name in front, ARTIS also changed"
+        " the meaning of the value"
+    ),
+})
+
+
+@on_model_host
+def get_model_settings(modelpath: Path) -> dict[str, dict[str, str]]:
+    """Return the settings of a model for each source of SETTINGSREADERS. A missing source gives an empty dict."""
+    settings: dict[str, dict[str, str]] = {}
+    for source, getsettings in SETTINGSREADERS.items():
+        try:
+            settings[source] = getsettings(modelpath)
+        except FileNotFoundError:
+            settings[source] = {}
+    return settings
+
+
+def get_comparable_value(value: str) -> str | tuple[str, float]:
+    """Return a form of a setting that is the same for two texts with one meaning, e.g. 200'000'000 and 2e8.
+
+    In C++ code, a space has a meaning only between two words, and the brackets around one number have no meaning.
+    """
+    # the value of an older option can have its name in front, e.g. "MPKTS = 100000"
+    oldername, _, text = value.rpartition(" = ")
+    try:
+        return oldername, float(text.replace("'", "").rstrip("fFlLuU"))
+    except ValueError:
+        code = re.sub(r"(?<!\w)\s+|\s+(?!\w)", "", value)
+        return re.sub(r"(?<!\w)\((\d[\w.]*(?:(?<=[eE])[+-]\d+)?)\)", r"\1", code)
+
+
+def get_model_headings(modelfolders: Sequence[Path]) -> list[str]:
+    """Return the name of each model, or the path of each model if two models have the same name."""
+    names = [get_model_name(modelfolder) for modelfolder in modelfolders]
+    return names if len(set(names)) == len(names) else [str(modelfolder) for modelfolder in modelfolders]
+
+
+def get_model_comparison(modelfolders: tuple[Path, Path]) -> tuple[pl.DataFrame, list[str]]:
+    """Return a table with one row for each setting that differs between two models, and the lines that explain it."""
+    headings = get_model_headings(modelfolders)
+    settings, othersettings = (get_model_settings(modelfolder) for modelfolder in modelfolders)
+    rows: list[tuple[str, str, str, str]] = []
+    comparedsources: list[str] = []
+    missinglines: list[str] = []
+    for source, values in settings.items():
+        othervalues = othersettings[source]
+        missingheadings = [name for name, given in zip(headings, (values, othervalues), strict=True) if not given]
+        if len(missingheadings) == 2:
+            missinglines.append(f"not compared: {source}, because the two models give none")
+            continue
+        if missingheadings:
+            missinglines.append(
+                f"not compared: {source}, because {missingheadings[0]} gives none. The table has the values of the"
+                " other model"
+            )
+        else:
+            comparedsources.append(source)
+        # compositiondata.txt names each element of the model, thus an element that it lacks is known
+        missingtext = "not in the model" if source == "compositiondata.txt" and not missingheadings else "unknown"
+        for setting in dict.fromkeys((*values, *othervalues)):
+            value, othervalue = values.get(setting, missingtext), othervalues.get(setting, missingtext)
+            if get_comparable_value(value) != get_comparable_value(othervalue):
+                rows.append((source, setting, value, othervalue))
+
+    lines = [
+        *(f"{name}: {resolve_modelpath(folder)}" for name, folder in zip(headings, modelfolders, strict=True)),
+        f"compared: {', '.join(comparedsources) or 'nothing'}",
+        *missinglines,
+        *(f"{source}: {note}" for source, note in SETTINGNOTES.items() if source in {row[0] for row in rows}),
+    ]
+    dfdifferences = pl.DataFrame(rows, schema=dict.fromkeys(("source", "setting", *headings), pl.String), orient="row")
+    return dfdifferences, lines
+
+
+def print_differences(args: argparse.Namespace, dfdifferences: pl.DataFrame) -> None:
+    """Print the table of get_model_comparison for a terminal, with each long value on several lines of its cell.
+
+    A line above the settings of each source names the source. Thus the values get the room of the first column.
+    """
+    from rich.box import SIMPLE_HEAD
+    from rich.console import Console
+    from rich.table import Table
+    from rich.text import Text
+
+    width = shutil.get_terminal_size(fallback=(120, 24)).columns
+    table = Table(box=SIMPLE_HEAD, pad_edge=False)
+    settingheading, *headings = dfdifferences.columns[1:]
+    # rich folds a long name to give more room to the values, and a user searches artisoptions.h for the full name
+    settingwidth = min(2 + max(len(setting) for setting in dfdifferences[settingheading]), width * 45 // 100)
+    table.add_column(settingheading, overflow="fold", width=settingwidth)
+    for heading in headings:
+        table.add_column(Text(heading), overflow="fold")
+    lastsource = ""
+    for source, setting, *values in dfdifferences.iter_rows():
+        if source != lastsource:
+            table.add_row(Text(source, style="bold"))
+            lastsource = source
+        # Text takes a value as it is, and rich reads "[[maybe_unused]]" in a str as markup
+        table.add_row(Text(f"  {setting}"), *(Text(value) for value in values))
+    Console(file=getattr(args, "productstream", None), width=width).print(table)
+
+
+def print_model_comparison(args: argparse.Namespace, modelfolders: tuple[Path, Path]) -> None:
+    """Print the settings that differ between two models, for a terminal or in the format of --output-format."""
+    dfdifferences, lines = get_model_comparison(modelfolders)
+    if args.output_format is None:
+        print_product(args, "\n".join(lines))
+        if dfdifferences.is_empty():
+            print_product(args, "no differences")
+        else:
+            print_differences(args, dfdifferences)
+        return
+    # a JSON table holds the lines, and a script that reads another format needs a table with no other text
+    if args.output_format != "json":
+        for line in lines:
+            print_detail(line)
+    print_or_write_table(args, dfdifferences, None, lines)
+
+
 def addargs(parser: argparse.ArgumentParser) -> None:
     """Add arguments to an argparse parser object."""
-    addarg_modelpath(parser, positional=True, default=Path())
-    parser.add_argument(
-        "--alloptions", action="store_true", help="Give each option of artisoptions.h, and not only the physics options"
+    addarg_modelpath(
+        parser,
+        positional=True,
+        multiplepaths=True,
+        default=[],
+        helptext=(
+            "The model folder, and an optional second model folder to compare the settings of two models. The default"
+            " is the working folder"
+        ),
     )
+    parser.add_argument(
+        "--alloptions",
+        action="store_true",
+        help=(
+            "Give each option of artisoptions.h, and not only the physics options. A comparison of two models always"
+            " compares each option"
+        ),
+    )
+    addarg_output_format(parser)
 
 
 def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None = None, **kwargs: t.Any) -> None:
-    """Summarise an ARTIS model: its folders, cells, timesteps, output files, ions, ARTIS version, and options."""
+    """Summarise an ARTIS model, or compare the settings of two models."""
     args = parse_cli_args(addargs, __doc__, args, argsraw, kwargs)
-    modelpath = get_model_folder(args.modelpath)
-    # each line of the summary gave its own [Errno 2] for a folder that does not exist, and the exit status was 0
-    if not folder_is_artis_model(modelpath):
+    modelfolders = [get_model_folder(modelpath) for modelpath in normalize_path_list(args.modelpath)]
+    if len(modelfolders) > 2:
         exit_with_error(
-            f"'{modelpath}' is not an ARTIS model folder",
-            "An ARTIS model folder holds input.txt. Give a model folder, e.g. `artistools describe mymodel`",
+            f"The command got {len(modelfolders)} model folders, and it takes one or two",
+            "Give two model folders to compare them, e.g. `artistools describe modelA modelB`",
         )
-    print_product(args, "\n".join(get_model_summary(modelpath, alloptions=args.alloptions)))
+    # each line of the summary gave its own [Errno 2] for a folder that does not exist, and the exit status was 0
+    for modelfolder in modelfolders:
+        if not folder_is_artis_model(modelfolder):
+            exit_with_error(
+                f"'{modelfolder}' is not an ARTIS model folder",
+                "An ARTIS model folder holds input.txt. Give a model folder, e.g. `artistools describe mymodel`",
+            )
+    if len(modelfolders) == 2:
+        if modelfolders[0] == modelfolders[1]:
+            exit_with_error(f"The two paths name the same model folder '{modelfolders[0]}'", "Give two models")
+        print_model_comparison(args, (modelfolders[0], modelfolders[1]))
+        return
+    if args.output_format is not None:
+        exit_with_error("--output-format applies to the table of two models", "Give a second model folder")
+    print_product(args, "\n".join(get_model_summary(modelfolders[0], alloptions=args.alloptions)))

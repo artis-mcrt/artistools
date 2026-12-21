@@ -64,6 +64,9 @@ The physics options change the meaning of many outputs. More commands help befor
 - `artistools check <modelpath>` gives one row for each check of trust, e.g. the cells at a temperature limit, the
   complete time steps, a restart with a different build, and the Katz energy test. `--frompackets` adds the packet
   noise. Read its warnings before you trust a number of the model;
+- `artistools describe <modelA> <modelB>` gives one row for each setting that differs between two models, e.g. an option
+  of `artisoptions.h`, the ion stages, or the ARTIS version. Use it to explain why two spectra differ. `unknown` means
+  that the files of the model do not give the value;
 - `artistools catalog <folder>` gives one row for each model below a folder, e.g. the physics options and the peak;
 - `artistools report <modelpath>` makes an HTML page with the check, the summary, the logs, and standard figures.
 - `artistools values Te nne -t 300 --modelgridindex 12 <modelpath>` prints the raw estimators of cells and timesteps,

@@ -59,6 +59,24 @@ artistools describe .
 :language: text
 ```
 
+### Differences between two models
+
+```sh
+artistools describe modelA modelB
+```
+
+The table has one row for each setting that differs, and one column for each model. The settings are:
+
+- the dimensions, the cells, the start time, and the maximum velocity of `model.txt`;
+- the timesteps;
+- the parameters of `input.txt` that change the result;
+- the ion stages of each element;
+- the ARTIS version and the git branch of the runs;
+- each option of `artisoptions.h`.
+
+A value is `unknown` if the files of the model do not give it. `--output-format json` or `--output-format csv` gives the
+table to a script.
+
 ### Timesteps
 
 This output shows only the first lines of the table.
