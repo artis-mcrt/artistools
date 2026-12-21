@@ -25,9 +25,9 @@ for each time step and cell. SKILL.md gives the main columns. The other column f
   with the option `WRITE_ION_HEATING_COOLING_RATES`. A bound-free or free-bound column has no value for the top ion;
 - `emission_ana_<particle>` and `deposition_<particle>` (erg/s/cm^3): the analytic energy release and the deposition of
   each type of particle. See SKILL.md for the time step of a Monte Carlo deposition;
-- `gamma_R_<ion>`, `gamma_NT_<ion>` and `gamma_R_integral_<ion>` (s^-1) give the ionisation rates of each ion.
-  ARTIS writes `gamma_R_integral_` if `DETAILED_BF_ESTIMATORS_FIRST_TIMESTEP` has a value.
-  Older versions use `DETAILED_BF_ESTIMATORS_ON` and can give the first time step separately.
+- `gamma_R_<ion>`, `gamma_NT_<ion>`, and `gamma_R_integral_<ion>` (s^-1): the ionisation rates of each ion. ARTIS
+  writes `gamma_R_integral_` only if `DETAILED_BF_ESTIMATORS_FIRST_TIMESTEP` has a value. For an ARTIS before
+  2026-10-18, the option is `DETAILED_BF_ESTIMATORS_ON`;
 - `corrphotoionrenorm_<ion>` and `gammaestimator_<ion>`: the correction of the photoionisation rate of the ground
   level, and the ionisation rate per ground-level population. ARTIS writes them only with `USE_LUT_PHOTOION`. In a cell
   in LTE (see `physics.md`), `gammaestimator_` holds the normalised Monte Carlo estimate of the photoionisation rate.
@@ -35,8 +35,8 @@ for each time step and cell. SKILL.md gives the main columns. The other column f
   radiative and collisional ionisation. Each other element keeps the Monte Carlo estimate. In an output of ARTIS before
   artis-mcrt/artis#829, an element with `FORCE_SAHA_ION_BALANCE` also holds the analytic rate;
 - `Alpha_R*nne_<ion>` or `AlphaR*nne_<ion>` (s^-1): the recombination rate, in an output of ARTIS until June 2022.
-  artistools divides it by `nne` to get the coefficient, `Alpha_R_<ion>` or `AlphaR_<ion>` (cm^3/s). See the example of
-  the ionisation balance in `recipes.md`.
+  artistools divides it by `nne` to get the coefficient, `Alpha_R_<ion>` or `AlphaR_<ion>` (cm^3/s). See "The
+  balance of ionisation and recombination" in `recipes.md`.
 
 `artistools plotestimators --listvariables --print-data --quiet <modelpath>` gives a table of each column of a model,
 with its units and a description.
@@ -55,8 +55,8 @@ cells. Do this for each process at the same time step.
 
 A row with `bin_num` = -1 holds the fit of the full spectrum. A row with `bin_num` below -1 holds a line estimator.
 `nu_lower` and `nu_upper` both hold the frequency of the line, `J_nu_avg` holds the estimator, and the other values are
--1. ARTIS writes this file if `MULTIBIN_RADFIELD_FIRST_TIMESTEP` has a value.
-Older versions use `MULTIBIN_RADFIELD_MODEL_ON`. The command `artistools plotradfield` plots the field of a cell.
+-1. ARTIS writes this file only if `MULTIBIN_RADFIELD_FIRST_TIMESTEP` has a value. For an ARTIS before 2026-10-18, the
+option is `MULTIBIN_RADFIELD_MODEL_ON`. The command `artistools plotradfield` plots the field of a cell.
 
 ## Non-thermal electrons
 

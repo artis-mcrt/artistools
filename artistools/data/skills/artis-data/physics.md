@@ -58,10 +58,14 @@ In a cell in LTE, Te, TR, and TJ have the same value, and W is 1. ARTIS gets the
 the Boltzmann equation, and it does not solve the thermal balance. Thus a row with W = 1 and Te = TR = TJ shows a cell
 in LTE. The heating columns and the cooling columns do not explain the Te of that cell.
 
-When `MULTIBIN_RADFIELD_FIRST_TIMESTEP` has a value, ARTIS fits TR and W to each frequency bin of J.
-From that time step, the photoionisation rates use the fit of each bin. Earlier steps use the full spectrum.
-Older versions of ARTIS use the switch `MULTIBIN_RADFIELD_MODEL_ON`.
-See [References](#references) for the method.
+If the option `MULTIBIN_RADFIELD_FIRST_TIMESTEP` has a value, ARTIS also fits a TR and a W to each frequency bin of J
+(Shingles et al. 2020). From that time step, the photoionisation rates use the fit of each bin. For an ARTIS
+before 2026-10-18, only the option `MULTIBIN_RADFIELD_MODEL_ON` turns these fits on.
+
+If the option `DETAILED_BF_ESTIMATORS_FIRST_TIMESTEP` has a value, ARTIS also has a detailed bound-free estimator for
+each level that `DETAILED_BF_ESTIMATORS_LEVEL_SELECTED` selects. From that time step, this estimator gives the
+photoionisation rate of the level, in place of the fits. For an ARTIS before 2026-10-18, only the option
+`DETAILED_BF_ESTIMATORS_ON` turns these estimators on.
 
 ## Ionisation and level populations
 
