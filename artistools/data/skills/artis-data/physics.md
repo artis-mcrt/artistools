@@ -46,9 +46,10 @@ cell:
   Planck constant and k the Boltzmann constant;
 - `W`, the dilution factor: W = pi J / (sigma TR^4). A value below 1 shows a radiation field that is weaker than a
   black body at TR, e.g. far from the source of the radiation;
-- `Te`, the electron temperature. ARTIS finds the Te at which the heating rate equals the cooling rate. If no Te from
-  `MINTEMP` to `MAXTEMP` gives this balance, ARTIS sets Te to one of the two limits. Each step of the solver changes
-  Te by a factor of 2 or less.
+- `Te`, the electron temperature. In steady state, ARTIS finds the Te at which heating equals cooling.
+  In a time-dependent step, the difference supplies the change in thermal energy per unit volume per unit time.
+  The estimators omit this term. If the equation has no solution between `MINTEMP` and `MAXTEMP`, ARTIS uses a limit.
+  Each step of the solver changes Te by a factor of 2 or less.
 
 ARTIS uses LTE in the first time steps. `input.txt` gives the number of these time steps. It also gives the time steps
 of the grey approximation. In a time step of the grey approximation, ARTIS uses LTE in a cell that is optically

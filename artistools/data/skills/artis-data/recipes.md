@@ -7,15 +7,13 @@ Each recipe answers one type of question with a tested example. SKILL.md gives t
 
 Question: where does the deposited energy go, and does the luminosity agree with the deposition?
 
-- In each cell with a thermal balance, ARTIS finds the Te at which the heating equals the cooling. Thus the heating
-  and the cooling of such a cell agree. The recipe adds the rates of these cells only.
-- The cells of these types have no thermal balance. The recipe gives the number of cells of each type:
-  - a cell in LTE (see `physics.md`);
-  - a cell at `MINTEMP` or `MAXTEMP`;
-  - a cell with heating and cooling that differ by more than 1 %. One step of the solver changes Te by a factor of 2
-    or less, thus such a cell often has a Te with few significant digits, e.g. 7000 K. With
-    `NLTE_TIME_DEPENDENT_FIRST_TIMESTEP`, the change of the thermal energy also enters the balance, and the output
-    does not give it.
+- In steady state, ARTIS solves for the electron temperature Te at which heating equals cooling.
+  With time dependence, heating minus cooling also supplies the change in thermal energy per unit volume per unit time.
+  The estimators omit this term. Check `NLTE_TIME_DEPENDENT_FIRST_TIMESTEP` before you interpret a difference.
+- The example compares the absolute difference with 1 % of the reported cooling rate. This threshold describes the
+  output. It cannot establish whether the solver converged. Use the comparison to check balance only in steady state.
+- The first table gives all cells by group. The second gives the rates of each process separately for the two
+  groups of reported rates. It excludes cells in LTE and cells at `MINTEMP` or `MAXTEMP` (see `physics.md`).
 - With `WRITE_ION_HEATING_COOLING_RATES`, ARTIS also writes the part of each ion, e.g. `heating_coll_Fe_II`. The
   total, e.g. `heating_coll`, already includes these parts, thus the recipe adds only the totals.
 - `heating_dep` is the part of the deposition that heats the electrons. The other part ionises and excites the ions.
@@ -52,9 +50,9 @@ cellstate = (
     .then(pl.lit("LTE"))
     .when(pl.col("Te").is_in(temperaturelimits))
     .then(pl.lit("at a temperature limit"))
-    .when(((heating / cooling) - 1.0).abs() > 0.01)
-    .then(pl.lit("not balanced"))
-    .otherwise(pl.lit("balanced"))
+    .when((heating - cooling).abs() > 0.01 * cooling.abs())
+    .then(pl.lit("rates differ by more than 1 %"))
+    .otherwise(pl.lit("rates agree within 1 %"))
 )
 lfcells = lfcells.with_columns(cellstate=cellstate)
 print(f"time step {timestep}, mid time {tmid_days:.2f} days")
@@ -71,13 +69,14 @@ print(
 )
 print(
     lfcells
-    .filter(pl.col("cellstate") == "balanced")
-    .select(*((pl.col(col).fill_null(0.0) * pl.col("volume")).sum().alias(col) for col in heatingcols + coolingcols))
+    .filter(~pl.col("cellstate").is_in(["LTE", "at a temperature limit"]))
+    .group_by("cellstate")
+    .agg(*((pl.col(col) * pl.col("volume")).sum().alias(col) for col in heatingcols + coolingcols))
     .collect()
-    .unpivot(variable_name="process", value_name="rate_erg/s")
+    .unpivot(index="cellstate", variable_name="process", value_name="rate_erg/s")
     .with_columns(kind=pl.col("process").str.split("_").list.first())
-    .with_columns(fraction=pl.col("rate_erg/s") / pl.col("rate_erg/s").sum().over("kind"))
-    .sort(["kind", "rate_erg/s"], descending=[False, True])
+    .with_columns(fraction=pl.col("rate_erg/s") / pl.col("rate_erg/s").sum().over("cellstate", "kind"))
+    .sort(["cellstate", "kind", "rate_erg/s"], descending=[False, False, True])
 )
 
 dfdep = at.scan_deposition(modelpath).filter(pl.col("timestep") == timestep).collect()
@@ -97,9 +96,8 @@ Question: which process cools each region of the ejecta, and why is Te high or l
   radiation, e.g. `cooling_coll` for the collisional excitation of lines.
 - Use the velocity of each cell to make the regions. The ejecta expand homologously, thus the velocity of a cell
   gives its position.
-- A cell with no thermal balance has rates that do not explain its Te. The recipe does not include these cells:
-  a cell in LTE, a cell at a temperature limit, and a cell with heating and cooling that differ by more than 1 %.
-  See "The energy budget at a time".
+- The example excludes cells in LTE and cells at a temperature limit. It keeps cells with different reported
+  heating and cooling rates. See “The energy budget at a time” for the effect of time dependence.
 - A region can have a high Te because its cooling is weak, e.g. because of a low density or few ions with strong
   lines. Compare the cooling of a region with its heating.
 
@@ -117,16 +115,14 @@ nbins = 5
 lfcells = at.scan_estimators(modelpath, timestep=timestep, join_modeldata=True)
 columns = lfcells.collect_schema().names()
 # the part of each ion, e.g. cooling_coll_Fe_II, is also in the total of its process, e.g. cooling_coll
-heatingcols = [col for col in columns if re.fullmatch(r"heating_[a-z]+", col)]
 coolingcols = [col for col in columns if re.fullmatch(r"cooling_[a-z]+", col)]
 temperaturelimits = [
     float(value) for name in ("MINTEMP", "MAXTEMP") if (value := at.misc.get_artis_option(modelpath, name)) is not None
 ]
 islte = (pl.col("W") == 1.0) & (pl.col("Te") == pl.col("TR")) & (pl.col("Te") == pl.col("TJ"))
-isunbalanced = ((pl.sum_horizontal(heatingcols) / pl.sum_horizontal(coolingcols)) - 1.0).abs() > 0.01
-isleftout = islte | pl.col("Te").is_in(temperaturelimits) | isunbalanced
+isleftout = islte | pl.col("Te").is_in(temperaturelimits)
 leftoutcount = lfcells.select(isleftout.sum()).collect().item()
-print(f"removed {leftoutcount} cells in LTE, at a temperature limit, or with no thermal balance")
+print(f"removed {leftoutcount} cells in LTE or at a temperature limit")
 vmax = lfcells.select(pl.col("vel_r_mid").max()).collect().item()
 dfregions = (
     lfcells
