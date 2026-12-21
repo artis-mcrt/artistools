@@ -220,10 +220,11 @@ Use the shared functions to build a parser and to find a path. Import them from 
 
 A command that takes only paths as positional arguments reads them first, e.g. `artistools plotlightcurves mymodel`. A command that also names its items reads the model path as the **last** positional argument, e.g. `artistools plotestimators Te TR mymodel`. Only the last argument can name a folder. A folder in an earlier place gives an error. Keep this order for each new command.
 
-A plot command can replace a figure without a prompt. Give a new file name with `-o` to keep the previous figure.
-A command with `-f` or `--force` asks before it replaces an existing file unless the user gives this flag.
-Use `addarg_force` and `confirm_overwrite` from `artistools.misc` for this behaviour.
-Do not keep an old file as a `.bak` copy.
+Use the conventions of common Linux tools for CLI behaviour. A user then knows the behaviour already. For example, a command
+that writes a file that exists asks `(y/n)` before the work starts, as `gzip` does. The flag `-f` or `--force` permits a
+destructive action with no prompt, as `rm -f` does. Use `addarg_force` and `confirm_overwrite` from `artistools.misc` for
+this behaviour. A plot command is the exception. It replaces its figure and its `--write-data` files with no prompt,
+thus it needs no `--force`. Do not keep an old file as a `.bak` copy.
 
 ## Viewers of `--interactive`
 
