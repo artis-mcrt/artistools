@@ -93,29 +93,23 @@ ionisation with the photoionisation.
 
 ## References
 
-- M. Bulla, S. A. Sim and M. Kromer (2015). Polarization spectral synthesis for Type Ia supernova explosion models.
-  Monthly Notices of the Royal Astronomical Society, 450, 967–981.
-  [10.1093/mnras/stv657](https://doi.org/10.1093/mnras/stv657). [arXiv 1503.07002](https://arxiv.org/abs/1503.07002).
-- C. Kozma and C. Fransson (1992). Gamma-ray deposition and nonthermal excitation in supernovae.
-  The Astrophysical Journal, 390, 602–621. [10.1086/171311](https://doi.org/10.1086/171311).
-- M. Kromer and S. A. Sim (2009). Time-dependent three-dimensional spectrum synthesis for Type Ia supernovae.
-  Monthly Notices of the Royal Astronomical Society, 398, 1809–1826.
-  [10.1111/j.1365-2966.2009.15256.x](https://doi.org/10.1111/j.1365-2966.2009.15256.x).
-  [arXiv 0906.3152](https://arxiv.org/abs/0906.3152).
-- L. B. Lucy (2002). Monte Carlo transition probabilities. Astronomy & Astrophysics, 384, 725–735.
-  [10.1051/0004-6361:20011756](https://doi.org/10.1051/0004-6361:20011756).
-- L. B. Lucy (2003). Monte Carlo transition probabilities. II. Astronomy & Astrophysics, 403, 261–275.
-  [10.1051/0004-6361:20030357](https://doi.org/10.1051/0004-6361:20030357).
-- L. B. Lucy (2005). Monte Carlo techniques for time-dependent radiative transfer in 3-D supernovae.
-  Astronomy & Astrophysics, 429, 19–30. [10.1051/0004-6361:20041656](https://doi.org/10.1051/0004-6361:20041656).
-- L. J. Shingles, S. A. Sim, M. Kromer, K. Maguire, M. Bulla, C. Collins, C. P. Ballance, A. S. Michel,
-  C. A. Ramsbottom, F. K. Röpke, I. R. Seitenzahl and N. B. Tyndall (2020).
-  Monte Carlo radiative transfer for the nebular phase of Type Ia supernovae.
-  Monthly Notices of the Royal Astronomical Society, 492, 2029–2043.
-  [10.1093/mnras/stz3412](https://doi.org/10.1093/mnras/stz3412). [arXiv 1912.02214](https://arxiv.org/abs/1912.02214).
-- S. A. Sim (2007). Multidimensional simulations of radiative transfer in Type Ia supernovae.
-  Monthly Notices of the Royal Astronomical Society, 375, 154–162.
-  [10.1111/j.1365-2966.2006.11271.x](https://doi.org/10.1111/j.1365-2966.2006.11271.x).
-  [arXiv astro-ph/0611677](https://arxiv.org/abs/astro-ph/0611677).
-- L. V. Spencer and U. Fano (1954). Energy Spectrum Resulting from Electron Slowing Down.
-  Physical Review, 93, 1172–1181. [10.1103/PhysRev.93.1172](https://doi.org/10.1103/PhysRev.93.1172).
+- Bulla M., Sim S. A., Kromer M., 2015, "Polarization spectral synthesis for Type Ia supernova explosion models",
+  MNRAS, 450, 967-981, <https://doi.org/10.1093/mnras/stv657>, <https://arxiv.org/abs/1503.07002>.
+- Kozma C., Fransson C., 1992, "Gamma-ray deposition and nonthermal excitation in supernovae", ApJ, 390, 602-621,
+  <https://doi.org/10.1086/171311>.
+- Kromer M., Sim S. A., 2009, "Time-dependent three-dimensional spectrum synthesis for Type Ia supernovae", MNRAS, 398,
+  1809-1826, <https://doi.org/10.1111/j.1365-2966.2009.15256.x>, <https://arxiv.org/abs/0906.3152>.
+- Lucy L. B., 2002, "Monte Carlo transition probabilities", A&A, 384, 725-735,
+  <https://doi.org/10.1051/0004-6361:20011756>, <https://arxiv.org/abs/astro-ph/0107377>.
+- Lucy L. B., 2003, "Monte Carlo transition probabilities. II.", A&A, 403, 261-275,
+  <https://doi.org/10.1051/0004-6361:20030357>, <https://arxiv.org/abs/astro-ph/0303202>.
+- Lucy L. B., 2005, "Monte Carlo techniques for time-dependent radiative transfer in 3-D supernovae", A&A, 429, 19-30,
+  <https://doi.org/10.1051/0004-6361:20041656>, <https://arxiv.org/abs/astro-ph/0409249>.
+- Shingles L. J., Sim S. A., Kromer M., Maguire K., Bulla M., Collins C., Ballance C. P., Michel A. S., Ramsbottom
+  C. A., Röpke F. K., Seitenzahl I. R., Tyndall N. B., 2020, "Monte Carlo radiative transfer for the nebular phase of
+  Type Ia supernovae", MNRAS, 492, 2029-2043, <https://doi.org/10.1093/mnras/stz3412>,
+  <https://arxiv.org/abs/1912.02214>.
+- Sim S. A., 2007, "Multidimensional simulations of radiative transfer in Type Ia supernovae", MNRAS, 375, 154-162,
+  <https://doi.org/10.1111/j.1365-2966.2006.11271.x>, <https://arxiv.org/abs/astro-ph/0611677>.
+- Spencer L. V., Fano U., 1954, "Energy Spectrum Resulting from Electron Slowing Down", Phys. Rev., 93, 1172-1181,
+  <https://doi.org/10.1103/PhysRev.93.1172>.
