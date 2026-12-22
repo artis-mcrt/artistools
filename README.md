@@ -109,7 +109,7 @@ Give `-h` to a command for a summary of its arguments, or `--help` for the full 
 
 | Format | Standard output | Files | Missing value |
 | --- | --- | --- | --- |
-| `text` (default) | each table, with an empty line between two tables | `.txt` | `nan` |
+| `text` (default) | each table, with an empty line between the tables of one figure | `.txt` | `nan` |
 | `csv` | the main table alone | `.csv` | an empty field |
 | `json` | one object with a key for each table | `.json`, with the keys `comments` and `rows` | `null`, also for NaN and infinity |
 
@@ -121,7 +121,7 @@ For example, this command writes the electron temperature against the velocity a
 artistools plotestimators Te -t 300 mymodel --write-data -o te.pdf
 ```
 
-Read a text file with `pl.read_csv(path, separator=" ", comment_prefix="#", null_values="nan")`, or with `sep=" "` and `comment="#"` in pandas. These readers take one table, thus use `--write-data` or `json` for a plot with more than one table.
+Read a text file with `pl.read_csv(path, separator=" ", comment_prefix="#", null_values="nan")`, or with `sep=" "` and `comment="#"` in pandas. These readers take one table, thus use `--write-data` or `json` for a command that gives more than one table or figure.
 
 The main table has the name of the figure, and the key `data` in JSON. Each other table adds its own name, e.g. the key `summary` and the file `<figure>_summary.txt`. For example, `plotspectra` can give these tables:
 
