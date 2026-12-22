@@ -11,19 +11,26 @@
 
 set -u
 
-projectdir="${CLAUDE_PROJECT_DIR:-$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)}"
+hookinput="$(cat)"
+projectdir="$(printf '%s' "$hookinput" | "$(dirname -- "$0")/get-checkout.sh")"
 # two sessions can work in two checkouts, e.g. a worktree, thus each checkout has its own marker and state
 checkoutid="$(printf '%s' "$projectdir" | cksum | cut -d ' ' -f 1)"
 marker="${TMPDIR:-/tmp}/artistools-claude-pyedit-$(id -u)-$checkoutid"
 statefile="${TMPDIR:-/tmp}/artistools-claude-pystate-$(id -u)-$checkoutid"
-
-hookinput="$(cat)"
 
 # Codex reads a JSON object from the stdout of a Stop hook, and Claude Code accepts one too, thus each stop with no
 # error prints an empty object
 allow_stop() {
     printf '{}\n'
     exit 0
+}
+
+# The marker makes the next stop check the tree again, also in a new session, until the errors go. Claude Code ignores
+# exit code 2 if stdout is empty and stderr contains "No such file", e.g. in an error of uv, thus this prints a line
+block_stop() {
+    touch "$marker" 2>/dev/null
+    printf 'The full tree check did not pass.\n'
+    exit 2
 }
 
 # a second block would repeat without end, thus stop after the first one
@@ -48,7 +55,8 @@ lasthead="${laststate%% *}"
 printf '%s' "$state" >"$statefile" 2>/dev/null
 
 needscheck=0
-[ -f "$marker" ] && needscheck=1
+hasmarker=""
+[ -f "$marker" ] && hasmarker=1 && needscheck=1
 rm -f "$marker"
 if [ -n "$laststate" ] && [ "$state" != "$laststate" ]; then
     if [ "${laststate#* }" != "$changes" ]; then
@@ -61,6 +69,23 @@ fi
 # the first stop runs the check
 [ -z "$laststate" ] && needscheck=1
 [ "$needscheck" -eq 1 ] || allow_stop
+
+# a new worktree has no .venv. uv then takes a tool from PATH, and the type checkers report each import as an error
+missingtools=""
+for tool in ruff ty pyrefly; do
+    [ -x ".venv/bin/$tool" ] || missingtools="$missingtools $tool"
+done
+if [ -n "$missingtools" ]; then
+    # a session that changed no Python file needs no check, thus it needs no .venv
+    if [ -z "$hasmarker" ] && [ -z "$(git status --porcelain -- '*.py' 2>/dev/null)" ] \
+        && branchchanges="$(git diff --name-only origin/main...HEAD -- '*.py' 2>/dev/null)" && [ -z "$branchchanges" ]; then
+        allow_stop
+    fi
+    printf 'The hook did not check the Python files, because %s/.venv does not hold these tools:%s.\n' \
+        "$projectdir" "$missingtools" >&2
+    printf 'Run `uv sync --all-extras --frozen` in that folder. Then run ruff, ty, and pyrefly.\n' >&2
+    block_stop
+fi
 
 run() { uv run --no-sync -- "$@"; }
 
@@ -92,7 +117,4 @@ fi
     printf 'Correct these errors. Both type checkers must give no errors.\n'
 } >&2
 
-# the state above holds this tree, thus the next stop finds no change. The marker makes it check the tree again,
-# also in a new session, until the errors go
-touch "$marker" 2>/dev/null
-exit 2
+block_stop

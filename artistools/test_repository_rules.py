@@ -1,4 +1,5 @@
 import importlib.util
+import json
 import os
 import re
 import shutil
@@ -296,9 +297,6 @@ def test_codex_finds_the_claude_setup() -> None:
     Codex rejects a key of hooks.json other than description and hooks, e.g. the attribution of Claude Code, and it
     then runs no hook.
     """
-    import json
-    import shutil
-    import subprocess
     import tomllib
 
     repo = Path(at.__file__).resolve().parent.parent
@@ -348,19 +346,20 @@ def test_codex_finds_the_claude_setup() -> None:
     assert json.loads(completed.stdout) == {}
 
 
-def test_stop_hook_checks_a_failed_tree_again(tmp_path: Path) -> None:
-    """The hook wrote the state of a tree before a failed check, thus the next stop found no change and passed."""
+def test_stop_hook_checks_the_checkout_of_the_session(tmp_path: Path) -> None:
+    """The hook checked the main checkout during a session in a worktree, thus nothing checked the worktree."""
     gitpath = shutil.which("git")
-    if gitpath is None:
-        pytest.skip("the hook needs git")
+    if gitpath is None or shutil.which("jq") is None:
+        pytest.skip("the hook needs git and jq")
     repo = Path(at.__file__).resolve().parent.parent
-    checkout = tmp_path / "checkout"
+    checkout = tmp_path.resolve() / "checkout"
+    worktree = tmp_path.resolve() / "worktree"
     checkout.mkdir()
     (checkout / "module.py").write_text("x = 1\n", encoding="utf-8")
     # the stand-in for uv makes each check fail fast, and it changes no file
     bindir = tmp_path / "bin"
     bindir.mkdir()
-    (bindir / "uv").write_text("#!/bin/sh\necho 'an error'\nexit 1\n", encoding="utf-8")
+    (bindir / "uv").write_text('#!/bin/sh\necho "an error in $PWD"\nexit 1\n', encoding="utf-8")
     (bindir / "uv").chmod(0o755)
     # git reads no configuration of the user, e.g. a signature requirement that needs an agent
     env = {
@@ -376,22 +375,44 @@ def test_stop_hook_checks_a_failed_tree_again(tmp_path: Path) -> None:
         ["init", "-q"],
         ["add", "module.py"],
         ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-qm", "a"],
+        ["update-ref", "refs/remotes/origin/main", "HEAD"],
+        ["worktree", "add", "-q", "--detach", str(worktree)],
     ):
         subprocess.run([gitpath, *gitargs], cwd=checkout, check=True, env=env)  # ruff:ignore[subprocess-without-shell-equals-true]
 
-    def run_stop_hook() -> int:
+    def run_stop_hook(cwd: Path) -> tuple[int, str]:
         completed = subprocess.run(  # ruff:ignore[subprocess-without-shell-equals-true]
             [repo / ".claude" / "hooks" / "verify-tree.sh"],
-            input="{}",
+            input=json.dumps({"cwd": str(cwd)}),
             capture_output=True,
             text=True,
             env=env,
             check=False,
         )
-        return completed.returncode
+        # Claude Code can ignore exit code 2 if stdout is empty
+        assert completed.stdout
+        return completed.returncode, completed.stderr
 
-    assert run_stop_hook() == 2
-    assert run_stop_hook() == 2
+    # a session that changed no Python file needs no .venv
+    assert run_stop_hook(worktree) == (0, "")
+    (worktree / "module.py").write_text("x = 2\n", encoding="utf-8")
+    returncode, stderr = run_stop_hook(worktree)
+    assert returncode == 2
+    assert f"{worktree}/.venv does not hold these tools: ruff ty pyrefly" in stderr
+
+    for folder in (checkout, worktree):
+        toolsdir = folder / ".venv" / "bin"
+        toolsdir.mkdir(parents=True)
+        for tool in ("ruff", "ty", "pyrefly"):
+            (toolsdir / tool).touch(mode=0o755)
+    # a failed tree gets a second check, although no file changed
+    for _ in range(2):
+        returncode, stderr = run_stop_hook(worktree)
+        assert returncode == 2
+        assert f"an error in {worktree}\n" in stderr
+        assert str(checkout) not in stderr
+    # a cwd outside the repository selects the project folder
+    assert f"an error in {checkout}\n" in run_stop_hook(tmp_path)[1]
 
 
 # the code of each order of import, which checks the names that broke after PySide6 loaded

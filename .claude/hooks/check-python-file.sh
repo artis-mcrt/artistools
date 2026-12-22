@@ -9,7 +9,8 @@
 
 set -u
 
-projectdir="${CLAUDE_PROJECT_DIR:-$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)}"
+hookinput="$(cat)"
+projectdir="$(printf '%s' "$hookinput" | "$(dirname -- "$0")/get-checkout.sh")"
 
 command -v uv >/dev/null 2>&1 || exit 0
 command -v jq >/dev/null 2>&1 || exit 0
@@ -23,8 +24,7 @@ keep_python_files() {
     done
 }
 
-# the hook receives the tool call as JSON on stdin
-filepaths="$("$(dirname -- "$0")/get-edited-files.sh" | keep_python_files)"
+filepaths="$(printf '%s' "$hookinput" | "$(dirname -- "$0")/get-edited-files.sh" | keep_python_files)"
 [ -n "$filepaths" ] || exit 0
 
 cd "$projectdir" || exit 0
@@ -33,6 +33,9 @@ cd "$projectdir" || exit 0
 # checkouts, e.g. a worktree, thus the name of the marker holds a checksum of the folder of the checkout
 checkoutid="$(printf '%s' "$projectdir" | cksum | cut -d ' ' -f 1)"
 touch "${TMPDIR:-/tmp}/artistools-claude-pyedit-$(id -u)-$checkoutid" 2>/dev/null
+
+# the Stop hook reports a .venv with no tools
+[ -x .venv/bin/ruff ] && [ -x .venv/bin/pyrefly ] || exit 0
 
 # --no-sync keeps the hook from a reinstall of the environment at each edit
 run() { uv run --no-sync -- "$@"; }
@@ -86,5 +89,7 @@ done
 IFS="$oldifs"
 set +f
 
-[ "$failed" -eq 0 ] || exit 2
-exit 0
+[ "$failed" -eq 0 ] && exit 0
+# Claude Code ignores exit code 2 if stdout is empty and stderr contains "No such file", e.g. in an error of uv
+printf 'The check of the edited files found errors.\n'
+exit 2

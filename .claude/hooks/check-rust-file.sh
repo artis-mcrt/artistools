@@ -8,7 +8,8 @@
 
 set -u
 
-projectdir="${CLAUDE_PROJECT_DIR:-$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)}"
+hookinput="$(cat)"
+projectdir="$(printf '%s' "$hookinput" | "$(dirname -- "$0")/get-checkout.sh")"
 rustdir="$projectdir/rust"
 
 command -v jq >/dev/null 2>&1 || exit 0
@@ -24,7 +25,7 @@ keep_rust_files() {
 }
 
 # Claude Code and Codex both run this hook, see get-edited-files.sh
-filepaths="$("$(dirname -- "$0")/get-edited-files.sh" | keep_rust_files)"
+filepaths="$(printf '%s' "$hookinput" | "$(dirname -- "$0")/get-edited-files.sh" | keep_rust_files)"
 [ -n "$filepaths" ] || exit 0
 
 cd "$rustdir" || exit 0
