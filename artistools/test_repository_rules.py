@@ -380,14 +380,10 @@ def test_hooks_check_the_checkout_of_the_session(tmp_path: Path) -> None:
     ):
         subprocess.run([gitpath, *gitargs], cwd=checkout, check=True, env=env)  # ruff:ignore[subprocess-without-shell-equals-true]
 
-    def run_hook(name: str, cwd: Path, editedfile: Path | None, **extraenv: str) -> tuple[int, str]:
+    def run_hook(name: str, cwd: Path, toolinput: dict[str, str], **extraenv: str) -> tuple[int, str]:
         completed = subprocess.run(  # ruff:ignore[subprocess-without-shell-equals-true]
             [repo / ".claude" / "hooks" / name],
-            input=json.dumps({
-                "cwd": str(cwd),
-                "session_id": "s",
-                "tool_input": {"file_path": str(editedfile)} if editedfile else {},
-            }),
+            input=json.dumps({"cwd": str(cwd), "session_id": "s", "tool_input": toolinput}),
             capture_output=True,
             text=True,
             env=env | extraenv,
@@ -398,7 +394,7 @@ def test_hooks_check_the_checkout_of_the_session(tmp_path: Path) -> None:
         return completed.returncode, completed.stderr
 
     def run_stop_hook(cwd: Path, **extraenv: str) -> tuple[int, str]:
-        return run_hook("verify-tree.sh", cwd, None, **extraenv)
+        return run_hook("verify-tree.sh", cwd, {}, **extraenv)
 
     # a session that changed no Python file needs no .venv
     assert run_stop_hook(worktree) == (0, "")
@@ -426,11 +422,17 @@ def test_hooks_check_the_checkout_of_the_session(tmp_path: Path) -> None:
 
     # the edited file selects the checkout, also through a symbolic link and with a cwd in a different checkout
     (tmp_path / "link").symlink_to(worktree)
-    returncode, stderr = run_hook("check-python-file.sh", checkout, tmp_path / "link" / "module.py")
+    returncode, stderr = run_hook("check-python-file.sh", checkout, {"file_path": str(tmp_path / "link" / "module.py")})
     assert returncode == 2
     assert f"an error in {worktree}\n" in stderr
-    # the stop then checks the edited checkout and the checkout of the cwd
-    stderr = run_stop_hook(checkout)[1]
+    # one patch of Codex can change files in two checkouts
+    patchinput = {"command": f"*** Update File: module.py\n*** Update File: {worktree}/module.py\n"}
+    returncode, stderr = run_hook("check-python-file.sh", checkout, patchinput)
+    assert returncode == 2
+    assert f"an error in {checkout}\n" in stderr
+    assert f"an error in {worktree}\n" in stderr
+    # the stop then checks both checkouts
+    stderr = run_stop_hook(tmp_path)[1]
     assert f"an error in {worktree}\n" in stderr
     assert f"an error in {checkout}\n" in stderr
 
