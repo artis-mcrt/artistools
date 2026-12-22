@@ -9,11 +9,25 @@
 set -u
 
 hookinput="$(cat)"
-projectdir="$(printf '%s' "$hookinput" | "$(dirname -- "$0")/get-checkout.sh")"
-rustdir="$projectdir/rust"
 
 command -v jq >/dev/null 2>&1 || exit 0
 command -v cargo >/dev/null 2>&1 || exit 0
+
+# print the first path of stdin that names a Rust file
+get_first_file() {
+    while IFS= read -r filepath; do
+        case "$filepath" in
+            *.rs) [ -f "$filepath" ] && printf '%s\n' "$filepath" && return ;;
+        esac
+    done
+}
+
+# the cwd of the session can be in a different checkout, thus the first edited file selects the checkout
+editedfiles="$(printf '%s' "$hookinput" | "$(dirname -- "$0")/get-edited-files.sh")"
+firstfile="$(printf '%s\n' "$editedfiles" | get_first_file)"
+[ -n "$firstfile" ] || exit 0
+projectdir="$("$(dirname -- "$0")/get-checkout.sh" "$(dirname -- "$firstfile")")"
+rustdir="$projectdir/rust"
 
 # print each path of stdin that names a Rust file of the crate
 keep_rust_files() {
@@ -25,7 +39,7 @@ keep_rust_files() {
 }
 
 # Claude Code and Codex both run this hook, see get-edited-files.sh
-filepaths="$(printf '%s' "$hookinput" | "$(dirname -- "$0")/get-edited-files.sh" | keep_rust_files)"
+filepaths="$(printf '%s\n' "$editedfiles" | keep_rust_files)"
 [ -n "$filepaths" ] || exit 0
 
 cd "$rustdir" || exit 0

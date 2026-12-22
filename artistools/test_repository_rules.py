@@ -346,8 +346,8 @@ def test_codex_finds_the_claude_setup() -> None:
     assert json.loads(completed.stdout) == {}
 
 
-def test_stop_hook_checks_the_checkout_of_the_session(tmp_path: Path) -> None:
-    """The hook checked the main checkout during a session in a worktree, thus nothing checked the worktree."""
+def test_hooks_check_the_checkout_of_the_session(tmp_path: Path) -> None:
+    """The hooks checked the main checkout during a session in a worktree, thus nothing checked the worktree."""
     gitpath = shutil.which("git")
     if gitpath is None or shutil.which("jq") is None:
         pytest.skip("the hook needs git and jq")
@@ -380,18 +380,25 @@ def test_stop_hook_checks_the_checkout_of_the_session(tmp_path: Path) -> None:
     ):
         subprocess.run([gitpath, *gitargs], cwd=checkout, check=True, env=env)  # ruff:ignore[subprocess-without-shell-equals-true]
 
-    def run_stop_hook(cwd: Path) -> tuple[int, str]:
+    def run_hook(name: str, cwd: Path, editedfile: Path | None, **extraenv: str) -> tuple[int, str]:
         completed = subprocess.run(  # ruff:ignore[subprocess-without-shell-equals-true]
-            [repo / ".claude" / "hooks" / "verify-tree.sh"],
-            input=json.dumps({"cwd": str(cwd)}),
+            [repo / ".claude" / "hooks" / name],
+            input=json.dumps({
+                "cwd": str(cwd),
+                "session_id": "s",
+                "tool_input": {"file_path": str(editedfile)} if editedfile else {},
+            }),
             capture_output=True,
             text=True,
-            env=env,
+            env=env | extraenv,
             check=False,
         )
         # Claude Code can ignore exit code 2 if stdout is empty
         assert completed.stdout
         return completed.returncode, completed.stderr
+
+    def run_stop_hook(cwd: Path, **extraenv: str) -> tuple[int, str]:
+        return run_hook("verify-tree.sh", cwd, None, **extraenv)
 
     # a session that changed no Python file needs no .venv
     assert run_stop_hook(worktree) == (0, "")
@@ -400,11 +407,14 @@ def test_stop_hook_checks_the_checkout_of_the_session(tmp_path: Path) -> None:
     assert returncode == 2
     assert f"{worktree}/.venv does not hold these tools: ruff ty pyrefly" in stderr
 
-    for folder in (checkout, worktree):
-        toolsdir = folder / ".venv" / "bin"
+    for environment in (tmp_path / "env", checkout / ".venv", worktree / ".venv"):
+        toolsdir = environment / "bin"
         toolsdir.mkdir(parents=True)
         for tool in ("ruff", "ty", "pyrefly"):
             (toolsdir / tool).touch(mode=0o755)
+        if environment.name == "env":
+            # uv can keep the environment outside the checkout
+            assert f"an error in {worktree}\n" in run_stop_hook(worktree, UV_PROJECT_ENVIRONMENT=str(environment))[1]
     # a failed tree gets a second check, although no file changed
     for _ in range(2):
         returncode, stderr = run_stop_hook(worktree)
@@ -413,6 +423,16 @@ def test_stop_hook_checks_the_checkout_of_the_session(tmp_path: Path) -> None:
         assert str(checkout) not in stderr
     # a cwd outside the repository selects the project folder
     assert f"an error in {checkout}\n" in run_stop_hook(tmp_path)[1]
+
+    # the edited file selects the checkout, also through a symbolic link and with a cwd in a different checkout
+    (tmp_path / "link").symlink_to(worktree)
+    returncode, stderr = run_hook("check-python-file.sh", checkout, tmp_path / "link" / "module.py")
+    assert returncode == 2
+    assert f"an error in {worktree}\n" in stderr
+    # the stop then checks the edited checkout and the checkout of the cwd
+    stderr = run_stop_hook(checkout)[1]
+    assert f"an error in {worktree}\n" in stderr
+    assert f"an error in {checkout}\n" in stderr
 
 
 # the code of each order of import, which checks the names that broke after PySide6 loaded

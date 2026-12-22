@@ -10,10 +10,24 @@
 set -u
 
 hookinput="$(cat)"
-projectdir="$(printf '%s' "$hookinput" | "$(dirname -- "$0")/get-checkout.sh")"
 
 command -v uv >/dev/null 2>&1 || exit 0
 command -v jq >/dev/null 2>&1 || exit 0
+
+# print the first path of stdin that names a Python file
+get_first_file() {
+    while IFS= read -r filepath; do
+        case "$filepath" in
+            *.py) [ -f "$filepath" ] && printf '%s\n' "$filepath" && return ;;
+        esac
+    done
+}
+
+# the cwd of the session can be in a different checkout, thus the first edited file selects the checkout
+editedfiles="$(printf '%s' "$hookinput" | "$(dirname -- "$0")/get-edited-files.sh")"
+firstfile="$(printf '%s\n' "$editedfiles" | get_first_file)"
+[ -n "$firstfile" ] || exit 0
+projectdir="$("$(dirname -- "$0")/get-checkout.sh" "$(dirname -- "$firstfile")")"
 
 # print each path of stdin that names a Python file of the repository. A file outside it uses different settings
 keep_python_files() {
@@ -24,7 +38,7 @@ keep_python_files() {
     done
 }
 
-filepaths="$(printf '%s' "$hookinput" | "$(dirname -- "$0")/get-edited-files.sh" | keep_python_files)"
+filepaths="$(printf '%s\n' "$editedfiles" | keep_python_files)"
 [ -n "$filepaths" ] || exit 0
 
 cd "$projectdir" || exit 0
@@ -34,8 +48,16 @@ cd "$projectdir" || exit 0
 checkoutid="$(printf '%s' "$projectdir" | cksum | cut -d ' ' -f 1)"
 touch "${TMPDIR:-/tmp}/artistools-claude-pyedit-$(id -u)-$checkoutid" 2>/dev/null
 
-# the Stop hook reports a .venv with no tools
-[ -x .venv/bin/ruff ] && [ -x .venv/bin/pyrefly ] || exit 0
+# the cwd can be in a different checkout at the stop, thus the Stop hook reads the edited checkouts of the session here
+sessionid="$(printf '%s' "$hookinput" | jq -r '.session_id // empty')"
+if [ -n "$sessionid" ]; then
+    printf '%s\n' "$projectdir" \
+        >>"${TMPDIR:-/tmp}/artistools-claude-checkouts-$(id -u)-$(printf '%s' "$sessionid" | cksum | cut -d ' ' -f 1)"
+fi
+
+# the Stop hook reports an environment with no tools
+bindir="${UV_PROJECT_ENVIRONMENT:-.venv}/bin"
+[ -x "$bindir/ruff" ] && [ -x "$bindir/pyrefly" ] || exit 0
 
 # --no-sync keeps the hook from a reinstall of the environment at each edit
 run() { uv run --no-sync -- "$@"; }
