@@ -16,8 +16,8 @@ in the B band (Stanishev et al. 2007, A&A, 469, 645-661, doi:10.1051/0004-6361:2
 21 days after the explosion (Tanaka et al. 2011, MNRAS, 410, 1725-1738, doi:10.1111/j.1365-2966.2010.17556.x). Thus the
 example gives `-t 242`.
 
-The plot is at the distance of the spectrum, 30.47 Mpc. With `--print-data`, the column `f_lambda` of the model is the
-flux density at 1 Mpc, and `flux_plotted` is the flux density at 30.47 Mpc.
+The plot is at the distance of the spectrum, 30.47 Mpc. With `--print-data`, the column `f_lambda.<model>` is the flux
+density at 1 Mpc, and `flux_plotted.<model>` is the flux density at 30.47 Mpc.
 
 artistools looks for the file in the working folder first. Then it looks in the reference spectra of the package.
 artistools also accepts a compressed file, e.g. with the extension `.zst`, `.gz`, or `.xz`.
