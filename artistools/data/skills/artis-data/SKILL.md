@@ -74,9 +74,10 @@ The physics options change the meaning of many outputs. More commands help befor
 - `artistools values Te nne -t 300 --modelgridindex 12 <modelpath>` prints the raw estimators of cells and timesteps,
   with no average and the unit in each column name. Use it for the value of one cell, in place of Python.
 - `--dirbin 93` selects the cells whose centre is in one direction bin: the cos θ range and the ϕ range of the bin.
-  `--average-over-phi-angle` selects the whole cos θ range at each ϕ, e.g. `--dirbin 90 --average-over-phi-angle` for
-  the cells near the pole. `--average-over-theta-angle` selects the ϕ range at each cos θ, e.g. `--dirbin 3
-  --average-over-theta-angle`. `values`, `plotestimators`, `plotopacity`, and `plotlinecontributions` take these options.
+  `--average-over-phi-angle` keeps the cos θ range and takes each ϕ, e.g. bins 90 to 99 near the pole for
+  `--dirbin 90`. Then the bin must be a multiple of 10. `--average-over-theta-angle` keeps the ϕ range and takes each
+  cos θ, e.g. bins 3, 13, …, 93 for `--dirbin 3`. Then the bin must be from 0 to 9, and a 2D model refuses the option.
+  `values`, `plotestimators`, `plotopacity`, and `plotlinecontributions` take these options.
   Use them to compare two directions, e.g. `artistools plotestimators init_X_lanthanides Ye -t 10 --dirbin 50
   --average-over-phi-angle <modelpath> --print-data --quiet`. The summary table gives the mean with the mass of each
   cell as the weight for a mass fraction and for Ye.
