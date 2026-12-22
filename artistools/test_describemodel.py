@@ -66,6 +66,17 @@ def test_describe_gives_the_effect_of_the_physics_options() -> None:
     assert "rate equations of the NLTE levels" in nebulareffects[1]
     assert "analytic" in get_option_effects("thermalisation", nebular)[0]
 
+    # ARTIS removed MULTIBIN_RADFIELD_MODEL_ON on 2026-10-18, and the first timestep then turns the fits on
+    for radfieldoptions, hasfits in (
+        ({"MULTIBIN_RADFIELD_FIRST_TIMESTEP": "12"}, True),
+        ({"MULTIBIN_RADFIELD_FIRST_TIMESTEP": "std::nullopt"}, False),
+        ({"MULTIBIN_RADFIELD_MODEL_ON": "false", "FIRST_NLTE_RADFIELD_TIMESTEP": "12"}, False),
+        ({"MULTIBIN_RADFIELD_MODEL_ON": "false", "MULTIBIN_RADFIELD_FIRST_TIMESTEP": "12"}, False),
+    ):
+        assert any("each frequency bin" in text for text in get_option_effects("radiation field", radfieldoptions)) == (
+            hasfits
+        )
+
 
 def test_describe_names_the_packets_files_of_an_earlier_run_with_more_ranks(tmp_path: Path) -> None:
     """The count took the ranks of input.txt alone, thus it said nothing of the packets of an earlier run with more."""
@@ -171,6 +182,74 @@ def test_describe_finds_the_light_curve_in_a_run_folder(tmp_path: Path) -> None:
         line.startswith("estimators: 0 rank files, 1 files of all ranks (estimators_allranks.out) (read with:")
         for line in lines
     )
+
+
+def test_commands_find_the_estimators_of_a_classic_model(tmp_path: Path) -> None:
+    """The commands reported no estimators for a classic model, and they took an input check as a job folder.
+
+    check_restarts said that a classic model with a log in one of its two job folders has no restart.
+    """
+    from artistools.cache import make_estimator_caches
+    from artistools.check import check_restarts
+    from artistools.check import check_temperature_limits
+    from artistools.describemodel import get_model_summary
+
+    sourcefolder = at.get_path("testdata") / "test-classicmode_1d"
+    shutil.copytree(sourcefolder, tmp_path, dirs_exist_ok=True)
+    (tmp_path / "artisoptions.h").write_text(
+        "constexpr double MINTEMP = 3500.;\nconstexpr double MAXTEMP = 140000.;\n", encoding="utf-8"
+    )
+    (tmp_path / "inputcheck").mkdir()
+    (tmp_path / "inputcheck" / "output_0-0.txt").write_text("git version: v2026.12\n", encoding="utf-8")
+
+    summary = "\n".join(get_model_summary(tmp_path))
+    assert "job folders with estimators: 32086771.slurm\n" in summary
+    assert "estimators: 3 rank files in the format of the classic ARTIS code (read with: artistools plot" in summary
+    assert "deposition; check" not in summary
+    assert "estimator variables: plotestimators --listvariables" in summary
+    assert "inputcheck" not in summary + check_restarts(tmp_path)[1]
+    assert "are at MINTEMP = 3500 K" in check_temperature_limits(tmp_path)[1]
+    assert "classic ARTIS code have no cache" in (make_estimator_caches(tmp_path) or "")
+
+    (tmp_path / "99999999.slurm").mkdir()
+    (tmp_path / "99999999.slurm" / "estimators_0000.out").write_text("0 1.0\n", encoding="utf-8")
+    assert "32086771.slurm, 99999999.slurm" in check_restarts(tmp_path)[1]
+
+
+def test_describe_continues_after_a_damaged_estimator_file(tmp_path: Path) -> None:
+    """A job that stopped in its first timestep can leave an empty compressed file, and describe gave no summary."""
+    from artistools.check import check_restarts
+    from artistools.describemodel import get_model_summary
+
+    sourcefolder = at.get_path("testdata") / "test-classicmode_1d"
+    shutil.copytree(sourcefolder, tmp_path, ignore=shutil.ignore_patterns("*.slurm"), dirs_exist_ok=True)
+    (tmp_path / "job_from_ts0000").mkdir()
+    (tmp_path / "job_from_ts0000" / "output_0-0.txt").write_text("git version: v2026.12\n", encoding="utf-8")
+    # an empty .zst file gives no error with the zstandard package of Python 3.13, thus the test uses .xz
+    (tmp_path / "job_from_ts0000" / "estimators_0000.out.xz").touch()
+
+    summary = "\n".join(get_model_summary(tmp_path))
+    assert "artistools cannot read an estimator file: " in summary
+    assert "estimators_0000.out.xz ends before the end" in summary
+    assert "packets: " in summary
+    assert "estimator variables" not in summary
+    assert "job_from_ts0000" in check_restarts(tmp_path)[1]
+
+
+def test_commands_leave_out_the_classic_estimators_of_a_nested_model(tmp_path: Path) -> None:
+    """The check of the temperature limits gave Te of a classic model in a subfolder as the result of its parent."""
+    from artistools.check import check_temperature_limits
+    from artistools.estimators.estimators_classic import get_classic_estimator_files
+
+    sourcefolder = at.get_path("testdata") / "test-classicmode_1d"
+    nestedmodelfolder = tmp_path / "lowres_test"
+    shutil.copytree(sourcefolder, tmp_path, ignore=shutil.ignore_patterns("*.slurm"), dirs_exist_ok=True)
+    shutil.copytree(sourcefolder, nestedmodelfolder, ignore=shutil.ignore_patterns("*.slurm"))
+    shutil.copytree(sourcefolder / "32086771.slurm", nestedmodelfolder, dirs_exist_ok=True)
+    (tmp_path / "artisoptions.h").write_text("constexpr double MINTEMP = 3500.;\n", encoding="utf-8")
+
+    assert get_classic_estimator_files(nestedmodelfolder)
+    assert check_temperature_limits(tmp_path) == ("not checked", "the model has no estimator files")
 
 
 def test_describe_compares_the_settings_of_two_models(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

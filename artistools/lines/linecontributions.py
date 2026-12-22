@@ -512,7 +512,7 @@ def get_num_lte_timesteps(modelpath: Path) -> int:
     """Return the number of LTE timesteps at the start of a run, which is the 19th value line of input.txt."""
     lines = get_inputfilepath(modelpath).read_text(encoding="utf-8").splitlines()
     valuelines = [line for line in lines if line.strip() and not line.lstrip().startswith("#")]
-    return int(valuelines[18].split("#")[0])
+    return int(valuelines[18].split("#")[0].split()[0])
 
 
 class CellLineInputs(t.NamedTuple):
