@@ -77,6 +77,11 @@ def test_describe_gives_the_effect_of_the_physics_options() -> None:
             hasfits
         )
 
+    detailedestimators = {"DETAILED_BF_ESTIMATORS_FIRST_TIMESTEP": "13"}
+    assert "in place of the radiation field" in get_option_effects("estimators", detailedestimators)[0]
+    assert not get_option_effects("estimators", detailedestimators | {"DETAILED_BF_ESTIMATORS_ON": "false"})
+    assert get_option_effects("estimators", {"DETAILED_BF_ESTIMATORS_ON": "true"})
+
 
 def test_describe_names_the_packets_files_of_an_earlier_run_with_more_ranks(tmp_path: Path) -> None:
     """The count took the ranks of input.txt alone, thus it said nothing of the packets of an earlier run with more."""

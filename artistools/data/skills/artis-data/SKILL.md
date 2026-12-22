@@ -387,8 +387,10 @@ The estimators give the ionisation state of each element in each cell:
 - The ion fraction is `nnion_<El>_<ion stage> / nnelement_<El>`.
 - The mean charge of an element is the sum of the charge times the ion fraction, over the ions of the element.
 - `gamma_R_<ion>` (photoionisation, s^-1) and `gamma_NT_<ion>` (non-thermal ionisation, s^-1) are the rates of
-  ionisation from that ion. Thus the top ion has no such column. `Alpha_R_<ion>` (cm^3/s) is the coefficient of
-  recombination from that ion to the ion below it. `Alpha_R*nne_<ion>` (s^-1) is that coefficient times `nne`.
+  ionisation from that ion. Thus the top ion has no such column.
+- `Alpha_R*nne_<ion>` (s^-1) is the rate of recombination from that ion to the ion below it. `Alpha_R_<ion>` (cm^3/s)
+  is the coefficient, which is that rate divided by `nne`. For an ARTIS from August 2019 to June 2022, the names start
+  with `AlphaR` in place of `Alpha_R`. The output of a later ARTIS has neither column.
 
 Possible errors:
 
