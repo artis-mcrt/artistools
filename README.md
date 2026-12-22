@@ -117,13 +117,30 @@ Give `-h` to a command for a summary of its arguments, or `--help` for the full 
 
 ### The plotted data as text
 
-Each plot command gives the plotted data as a table with a header row and a space between the values. `--print-data` prints the table to the standard output. The progress messages go to the standard error, thus a pipe or a redirect gets the table alone. `--output-format json` or `--output-format csv` gives the table in that format. `--write-data` writes the same table to a .txt file beside the figure. A value that is not available is `nan`, and a value or a column name that contains a space has quotes. A written file starts with comment lines that give the artistools version, the time, the working folder, and the command. Thus the file tells how the command made each value. Read it with `pl.read_csv(path, separator=" ", comment_prefix="#", null_values="nan")`, or with `comment="#"` in pandas. For example, this command writes the electron temperature against the velocity at 300 days to `te.txt`, and a summary of each series to `te_summary.txt`:
+`--print-data` prints the tables of the plotted data to the standard output, and the progress messages go to the standard error. `--write-data` writes each table to a file beside the figure, and replaces an existing file with no prompt. `--output-format` sets the format of both:
+
+| Format | Standard output | Files | Missing value |
+| --- | --- | --- | --- |
+| `text` (default) | each table, with an empty line between the tables of one figure | `.txt` | `nan` |
+| `csv` | the main table alone | `.csv` | an empty field |
+| `json` | one object with a key for each table | `.json`, with the keys `comments` and `rows` | `null`, also for NaN and infinity |
+
+In the text format, a space separates the values, and a value or a column name that contains a space has quotes. The comments of a file give the artistools version, the time, the working folder, the command, and the meaning of each usual column. In a text or CSV file, each comment line starts with `#`.
+
+For example, this command writes the electron temperature against the velocity at 300 days to `te.txt`, and a summary of each series to `te_summary.txt`:
 
 ```sh
 artistools plotestimators Te -t 300 mymodel --write-data -o te.pdf
 ```
 
-A plot can give more than one table. Examples are the summary of each series in `<figure>_summary.txt`, a reference spectrum in `<figure>_references.txt`, a model with a different wavelength grid in `<figure>_grid2.txt`, and the statistics and the curves of a residual panel in `<figure>_residuals.txt` and `<figure>_residualcurves.txt`. On the standard output, an empty line separates two tables. Thus `pl.read_csv` cannot read a redirect of `--print-data` that holds two tables. With `--output-format csv`, the standard output holds the main table alone. With `--output-format json`, the standard output holds one JSON object, with the rows of each table under its name, e.g. `data` and `residuals`. With `--write-data`, `--output-format` also gives the format and the suffix of each file, e.g. `<figure>.json`.
+Read a text file with `pl.read_csv(path, separator=" ", comment_prefix="#", null_values="nan")`, or with `sep=" "` and `comment="#"` in pandas. These readers take one table, thus use `--write-data` or `json` for a command that gives more than one table or figure.
+
+The main table has the name of the figure, and the key `data` in JSON. Each other table adds its own name, e.g. the key `summary` and the file `<figure>_summary.txt`. For example, `plotspectra` can give these tables:
+
+- `summary`: the summary of each series;
+- `references`: the reference spectra;
+- `grid2`: the models with a second wavelength grid;
+- `residuals` and `residualcurves`: the statistics and the curves of the residual panel.
 
 The window of `plotspectra --interactive` shows the luminosity of each spectrum of the plot in its section Measurements. A row gives the wavelength limits, the width of any gaps, and the integration rule. **Copy Row** puts the selected row on the clipboard.
 
