@@ -14,8 +14,8 @@ const MINPARTSIZE: usize = 1 << 16;
 /// Return the count of values in each part, which does not depend on the count of threads
 ///
 /// A part makes, fills, and adds one sum for each bin of each group, thus a part holds at least one value for each
-/// such sum. With 16500 bins of 100 groups and 4 million values, this rule gives 3 parts and not 62, and the
-/// sums of the parts need 120 MB of memory and not 2.5 GB.
+/// such sum. With 16500 bins of 100 groups, 4 million values, squared weights, and 16 threads, the parts then need
+/// 120 MB of memory and not 630 MB.
 fn get_partsize(valuecount: usize, sumcount: usize) -> usize {
     valuecount
         .div_ceil(PARTCOUNT)

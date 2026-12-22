@@ -854,6 +854,8 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("-timemax", type=time_days_arg, help=f"Maximum time to plot. {TIME_UNIT_HELP}")
     # the earlier name of -timemax
     parser.add_argument("-xmax", dest="timemax", type=time_days_arg, help=argparse.SUPPRESS)
+    # --explain reads this value, because the command selects the exact days of the user
+    parser.set_defaults(clamptimerange=False)
 
     # the help named a list such as 4,5,6, and nargs="*" with the type int took "4 5 6" and refused
     # that list. One builder gives every command the same text: a number, a range 3-7, or a list 4,5,6

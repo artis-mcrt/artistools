@@ -2234,6 +2234,8 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     addarg_timestep(parser, helptext="Timestep, or a range e.g. 20-30, to plot")
 
     addarg_timedays(parser, helptext="Time in days, or a range e.g. 2.2-2.8, to plot")
+    # --explain reads this value, because resolve_plot_args keeps the bounds of the user
+    parser.set_defaults(clamptimerange=False)
 
     arggroup(parser, "Appearance").add_argument(
         "--nomodelname", action="store_true", help="Model name not added to linename in legend"
