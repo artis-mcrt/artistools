@@ -1825,3 +1825,11 @@ def test_line_with_two_rows_in_transitiondata_has_the_opacity_of_one_line(monkey
     exopac_tworows = get_exopac()
     assert exopac_onerow.max() > 0.0
     assert np.allclose(exopac_tworows, exopac_onerow, rtol=1e-6, atol=0.0)
+
+
+def test_num_lte_timesteps_accepts_text_after_the_value(tmp_path: Path) -> None:
+    """sn3d reads only the value that it needs from the line. The reader gave an error for text with no "#"."""
+    from artistools.lines.linecontributions import get_num_lte_timesteps
+
+    (tmp_path / "input.txt").write_text("placeholder\n" * 18 + "12 timesteps in LTE\n", encoding="utf-8")
+    assert get_num_lte_timesteps(tmp_path) == 12

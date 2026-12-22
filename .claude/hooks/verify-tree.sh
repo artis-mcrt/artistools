@@ -11,12 +11,6 @@
 
 set -u
 
-projectdir="${CLAUDE_PROJECT_DIR:-$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)}"
-# two sessions can work in two checkouts, e.g. a worktree, thus each checkout has its own marker and state
-checkoutid="$(printf '%s' "$projectdir" | cksum | cut -d ' ' -f 1)"
-marker="${TMPDIR:-/tmp}/artistools-claude-pyedit-$(id -u)-$checkoutid"
-statefile="${TMPDIR:-/tmp}/artistools-claude-pystate-$(id -u)-$checkoutid"
-
 hookinput="$(cat)"
 
 # Codex reads a JSON object from the stdout of a Stop hook, and Claude Code accepts one too, thus each stop with no
@@ -32,7 +26,21 @@ if printf '%s' "$hookinput" | jq -e '.stop_hook_active == true' >/dev/null 2>&1;
 fi
 
 command -v uv >/dev/null 2>&1 || allow_stop
-cd "$projectdir" || allow_stop
+
+# check one checkout in a subshell, write each problem to stderr, and return 1 if the checkout has a problem
+check_checkout() (
+projectdir="$1"
+cd "$projectdir" 2>/dev/null || exit 0
+# two sessions can work in two checkouts, e.g. a worktree, thus each checkout has its own marker and state
+checkoutid="$(printf '%s' "$projectdir" | cksum | cut -d ' ' -f 1)"
+marker="${TMPDIR:-/tmp}/artistools-claude-pyedit-$(id -u)-$checkoutid"
+statefile="${TMPDIR:-/tmp}/artistools-claude-pystate-$(id -u)-$checkoutid"
+
+# the marker makes the next stop check the tree again, also in a new session, until the errors go
+fail_check() {
+    touch "$marker" 2>/dev/null
+    exit 1
+}
 
 # The PostToolUse hook writes the marker after an Edit or a Write. A command of Bash can also change a Python file,
 # e.g. with sed or a script, and no hook sees that change. Thus the state also holds the commit and a checksum of the
@@ -48,7 +56,8 @@ lasthead="${laststate%% *}"
 printf '%s' "$state" >"$statefile" 2>/dev/null
 
 needscheck=0
-[ -f "$marker" ] && needscheck=1
+hasmarker=""
+[ -f "$marker" ] && hasmarker=1 && needscheck=1
 rm -f "$marker"
 if [ -n "$laststate" ] && [ "$state" != "$laststate" ]; then
     if [ "${laststate#* }" != "$changes" ]; then
@@ -60,7 +69,28 @@ fi
 # the first stop of a checkout has no state. A command of Bash can commit a Python change before that stop, thus
 # the first stop runs the check
 [ -z "$laststate" ] && needscheck=1
-[ "$needscheck" -eq 1 ] || allow_stop
+[ "$needscheck" -eq 1 ] || exit 0
+
+# a new worktree has no .venv. uv then takes a tool from PATH, and the type checkers report each import as an error
+envdir="${UV_PROJECT_ENVIRONMENT:-.venv}"
+case "$envdir" in
+    /*) ;;
+    *) envdir="$projectdir/$envdir" ;;
+esac
+missingtools=""
+for tool in ruff ty pyrefly; do
+    [ -x "$envdir/bin/$tool" ] || missingtools="$missingtools $tool"
+done
+if [ -n "$missingtools" ]; then
+    # a session that changed no Python file needs no check, thus it needs no .venv
+    if [ -z "$hasmarker" ] && [ -z "$(git status --porcelain -- '*.py' 2>/dev/null)" ] \
+        && branchchanges="$(git diff --name-only origin/main...HEAD -- '*.py' 2>/dev/null)" && [ -z "$branchchanges" ]; then
+        exit 0
+    fi
+    printf 'The hook did not check the Python files, because %s does not hold these tools:%s.\n' "$envdir" "$missingtools" >&2
+    printf 'Run `uv sync --all-extras --frozen` in %s. Then run ruff, ty, and pyrefly.\n' "$projectdir" >&2
+    fail_check
+fi
 
 run() { uv run --no-sync -- "$@"; }
 
@@ -81,18 +111,41 @@ pyreflycheck="$({ git ls-files -z -- '*.py' ':(exclude)* [0-9].py'; \
 pyreflycheck="$(printf '%s\n' "$pyreflycheck" | grep -v '^ *INFO ')"
 
 if [ "$lintstatus" -eq 0 ] && [ "$tystatus" -eq 0 ] && [ "$pyreflystatus" -eq 0 ]; then
-    allow_stop
+    exit 0
 fi
 
 {
-    printf 'The full tree check found errors. A change in one file can cause an error in a different file.\n\n'
+    printf 'The full tree check of %s found errors.\n' "$projectdir"
+    printf 'A change in one file can cause an error in a different file.\n\n'
     [ "$lintstatus" -ne 0 ] && printf 'ruff check:\n%s\n\n' "$lint"
     [ "$tystatus" -ne 0 ] && printf 'ty check:\n%s\n\n' "$tycheck"
     [ "$pyreflystatus" -ne 0 ] && printf 'pyrefly check:\n%s\n\n' "$pyreflycheck"
     printf 'Correct these errors. Both type checkers must give no errors.\n'
 } >&2
 
-# the state above holds this tree, thus the next stop finds no change. The marker makes it check the tree again,
-# also in a new session, until the errors go
-touch "$marker" 2>/dev/null
+fail_check
+)
+
+sessionid="$(printf '%s' "$hookinput" | jq -r '.session_id // empty' 2>/dev/null)"
+checkoutsfile="${TMPDIR:-/tmp}/artistools-claude-checkouts-$(id -u)-$(printf '%s' "$sessionid" | cksum | cut -d ' ' -f 1)"
+# the session can edit a file of one checkout and stop in a different one, thus the list holds each edited checkout
+checkouts="$({ printf '%s' "$hookinput" | "$(dirname -- "$0")/get-checkout.sh"; \
+    [ -n "$sessionid" ] && cat -- "$checkoutsfile" 2>/dev/null; } | awk '!seen[$0]++')"
+
+failedcheckouts=""
+while IFS= read -r checkout; do
+    check_checkout "$checkout" </dev/null || failedcheckouts="$failedcheckouts$checkout
+"
+done <<EOF
+$checkouts
+EOF
+
+if [ -z "$failedcheckouts" ]; then
+    rm -f "$checkoutsfile"
+    allow_stop
+fi
+[ -n "$sessionid" ] && printf '%s' "$failedcheckouts" >"$checkoutsfile"
+
+# Claude Code ignores exit code 2 if stdout is empty and stderr contains "No such file", e.g. in an error of uv
+printf 'The full tree check did not pass.\n'
 exit 2
