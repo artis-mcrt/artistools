@@ -286,6 +286,8 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     addarg_show(parser)
     addarg_data_output(parser)
     addarg_timeminmax(parser)
+    # --explain reads this value, because the command selects the exact days of the user
+    parser.set_defaults(clamptimerange=False)
     parser.add_argument(
         "-hesmafile", type=Path, nargs="+", help="HESMA spectrum file(s) to plot (plotspectrum, plotresspec)"
     )

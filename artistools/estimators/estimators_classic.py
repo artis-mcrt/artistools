@@ -18,6 +18,7 @@ from artistools.misc import get_run_subfolders
 from artistools.misc import get_runfolders
 from artistools.misc import is_remote_path
 from artistools.misc import path_is_codecomparison
+from artistools.misc import polars_error_note
 from artistools.misc import print_warning
 from artistools.misc import resolve_modelpath
 from artistools.misc import zopen
@@ -120,8 +121,8 @@ def get_classic_estimator_files(modelpath: Path) -> list[Path]:
     """
     stems = {
         path.with_suffix("") if path.suffix != ".out" else path
-        for pattern in ("estimators_????.out*", "*/estimators_????.out*")
-        for path in Path(modelpath).glob(pattern)
+        for folder in get_run_subfolders(modelpath)
+        for path in folder.glob("estimators_????.out*")
         if path.suffix == ".out" or path.suffix in COMPRESSED_EXTENSIONS
     }
 
@@ -139,7 +140,8 @@ def has_classic_estimator_format(modelpath: Path) -> bool:
     if is_remote_path(modelpath) or path_is_codecomparison(modelpath) or get_runfolders(modelpath):
         return False
     for estimfile in get_classic_estimator_files(modelpath):
-        with zopen(estimfile) as festimators:
+        # the error of a damaged file must reach a reader of the data, because the other files alone give wrong data
+        with polars_error_note(estimfile), zopen(estimfile) as festimators:
             firstrow = next((row for line in festimators if (row := line.split())), None)
         if firstrow is not None:
             isclassic = firstrow[0].isdigit()
@@ -147,6 +149,18 @@ def has_classic_estimator_format(modelpath: Path) -> bool:
                 print(f"{modelpath}: the estimator files hold the format of the classic ARTIS code")
             return isclassic
     return False
+
+
+def get_classic_job_folders(modelpath: Path) -> list[Path]:
+    """Return the job folders with estimator files of the classic ARTIS code, in the order of the runs.
+
+    get_runfolders reads the timesteps of the modern format, thus it finds none of these folders. The list is empty for
+    a model with the modern format.
+    """
+    if not has_classic_estimator_format(modelpath):
+        return []
+    estimatorfolders = {file.parent for file in get_classic_estimator_files(modelpath)}
+    return [folder for folder in get_run_subfolders(modelpath) if folder in estimatorfolders]
 
 
 def read_classic_estimators(modelpath: Path) -> dict[tuple[int, int], t.Any] | None:

@@ -129,6 +129,15 @@ def path_is_artis_model(filepath: Path | str) -> bool:
     return filepath.name.endswith((".out", *(f".out{ext}" for ext in COMPRESSED_EXTENSIONS))) or path_is_dir(filepath)
 
 
+def subfolder_belongs_to_model(subfolder: Path) -> bool:
+    """Return whether a subfolder of a model folder can hold the output of a run of that model.
+
+    A subfolder with an input.txt holds a different model, e.g. a copy in lowres_test/. `sn3d -c` writes the logs of a
+    check of the input files into inputcheck/, and it runs no timestep.
+    """
+    return subfolder.name != "inputcheck" and not folder_is_artis_model(subfolder)
+
+
 def folder_is_artis_model(folder: Path | str) -> bool:
     """Return whether this folder is a model folder.
 

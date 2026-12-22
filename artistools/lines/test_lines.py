@@ -788,7 +788,8 @@ def test_sobolev_trough_of_a_shell_agrees_with_the_analytic_depth() -> None:
     1 - exp(-tau). For u below v_ph, only the ring of the disk with an impact parameter above sqrt(v_ph^2 - u^2) is in
     front, thus the depth is (1 - exp(-tau)) u^2 / v_ph^2, as a mean over the bin. A shell gives the same depth for
     each direction. On a coarse grid with bins narrower than a cell, a cell covers each bin that it crosses. The
-    earlier code put the whole volume of a cell in the bin of its centre, and the depths then went from 0.24 to 1.11.
+    earlier code put the whole volume of a cell in the bin of its centre. At tau = 2, the depths then went from 0.24
+    to 1.11.
 
     Bins that end below the photosphere, e.g. with -velocitymax, gave no plateau. One bin gave a blend above zero at
     only one wavelength, because the blend went to zero at the centre of the outer bins. The wavelength grid of the
@@ -798,7 +799,7 @@ def test_sobolev_trough_of_a_shell_agrees_with_the_analytic_depth() -> None:
     from artistools.lines.linecontributions import get_sobolev_trough
     from artistools.lines.linecontributions import LineVelocityProfiles
 
-    vmax_kmps, vph_kmps, tau, time_days = 1.0e4, 4000.0, 2.0, 1.0
+    vmax_kmps, vph_kmps, tau, time_days = 1.0e4, 4000.0, 0.5, 1.0
     line = {"ion": "X I", "lambda_angstroms": 5000.0, "lower": 0, "upper": 1, "A_per_s": 1.0}
     absorbed = -math.expm1(-tau)
 
@@ -1825,3 +1826,11 @@ def test_line_with_two_rows_in_transitiondata_has_the_opacity_of_one_line(monkey
     exopac_tworows = get_exopac()
     assert exopac_onerow.max() > 0.0
     assert np.allclose(exopac_tworows, exopac_onerow, rtol=1e-6, atol=0.0)
+
+
+def test_num_lte_timesteps_accepts_text_after_the_value(tmp_path: Path) -> None:
+    """sn3d reads only the value that it needs from the line. The reader gave an error for text with no "#"."""
+    from artistools.lines.linecontributions import get_num_lte_timesteps
+
+    (tmp_path / "input.txt").write_text("placeholder\n" * 18 + "12 timesteps in LTE\n", encoding="utf-8")
+    assert get_num_lte_timesteps(tmp_path) == 12

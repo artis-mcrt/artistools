@@ -287,3 +287,23 @@ def test_artis_data_skill_balances_ionisation_and_recombination_on_a_model_with_
     ratios = {line.split()[1]: float(line.split()[-2]) for line in output.splitlines() if line.startswith("│ Fe_")}
     assert set(ratios) == {"Fe_I", "Fe_II", "Fe_III", "Fe_IV"}
     assert all(ratio == pytest.approx(1.0, rel=0.05) for ratio in ratios.values())
+
+
+def test_packet_energy_example_divides_by_the_number_of_ranks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check the energy of the strongest line in the example with two ranks."""
+    import runpy
+
+    from artistools.installskill import get_skill_folder
+
+    text = (get_skill_folder() / "recipes.md").read_text(encoding="utf-8")
+    example = next(block for block in re.findall(r"```python\n(.*?)```", text, re.DOTALL) if "scan_packets(" in block)
+    script = tmp_path / "packetenergy.py"
+    script.write_text(example.replace("timemin=10, timemax=12", "timemin=5, timemax=6"), encoding="utf-8")
+    monkeypatch.chdir(modelpath_classic_3d)
+    result = runpy.run_path(str(script))
+    assert result["nranks"] == 2
+    line = result["dfgroups"].row(0, named=True)
+    assert line["packetcount"] == 22
+    assert line["energy_erg"] == pytest.approx(8.0191705e45)
+    assert line["fraction"] == pytest.approx(0.07302638)
+    assert line["relative_error"] == pytest.approx(0.25999011)
