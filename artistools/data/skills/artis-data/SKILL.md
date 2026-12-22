@@ -84,7 +84,7 @@ The physics options change the meaning of many outputs. More commands help befor
 
 Each plot command prints the plotted data with `--print-data --quiet`, e.g. `artistools plotestimators Te -t 300
 <modelpath> --print-data --quiet`. Use it to check a result, or for a quick answer with no Python. An empty line separates
-the tables of one figure, but not the tables of two figures. A value or a column name that contains a space has quotes.
+two tables. A value or a column name that contains a space has quotes.
 `--output-format json` prints one object, with the main table in the key `data` and each other table in its own key, e.g.
 `summary`. By default, `--write-data` writes each table to a text file, which starts with "# " lines that give the
 command. Read such a file with `pl.read_csv(path, separator=" ", comment_prefix="#", null_values="nan")`.

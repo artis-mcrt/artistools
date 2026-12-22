@@ -204,7 +204,11 @@ def get_provenance_lines(args: argparse.Namespace) -> list[str]:
     commandline = getattr(args, "commandline", None)
     if commandline is None:
         plainvalues = (str, int, float, bool, Path, list, tuple, type(None))
-        argtexts = [f"{key}={value!r}" for key, value in sorted(vars(args).items()) if isinstance(value, plainvalues)]
+        argtexts = [
+            f"{key}={value!r}"
+            for key, value in sorted(vars(args).items())
+            if isinstance(value, plainvalues) and key != "hasprintedtable"
+        ]
         commandline = f"a Python call with the arguments {', '.join(argtexts)}"
     return [
         f"artistools {version('artistools')}, {timetext}",
@@ -223,9 +227,10 @@ def output_data(args: argparse.Namespace, tables: "Mapping[str, pl.DataFrame]", 
 
     Each key of tables is the end of a file name, e.g. "_residuals" gives myplot_residuals.txt for myplot.pdf, and an
     empty key gives myplot.txt. The standard output gives the tables in the same order, with an empty line between two
-    tables. --output-format json prints one JSON object, with the rows of each table under its key without the "_",
-    e.g. "residuals", and "data" for the empty key. A parser of JSON reads one document alone. --output-format csv
-    prints the main table alone, with a warning that names the other tables. A reader of CSV takes one header.
+    tables, also of two figures. --output-format json prints one JSON object, with the rows of each table under its key
+    without the "_", e.g. "residuals", and "data" for the empty key. A parser of JSON reads one document alone.
+    --output-format csv prints the main table alone, with a warning that names the other tables. A reader of CSV takes
+    one header.
 
     --output-format also gives the format and the suffix of each file, e.g. myplot.json. The function skips an empty
     table. A file starts with comment lines that tell how the command made the data and what each column holds. A pipe
@@ -253,10 +258,12 @@ def output_data(args: argparse.Namespace, tables: "Mapping[str, pl.DataFrame]", 
             " --output-format json prints each table, and --write-data writes one file for each table"
         )
     elif getattr(args, "print_data", False):
-        for tableindex, dfdata in enumerate(printedtables.values()):
-            if tableindex > 0:
+        for dfdata in printedtables.values():
+            # a command calls this function for each figure, thus args remembers the tables of the earlier figures
+            if getattr(args, "hasprintedtable", False):
                 print_product(args, "")
             print_product(args, dfdata)
+            args.hasprintedtable = True
     if getattr(args, "write_data", False):
         filesuffix = get_data_file_suffix(outputformat)
         for suffix, dfdata in tables.items():

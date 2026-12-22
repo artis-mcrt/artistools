@@ -130,6 +130,11 @@ def test_figures_of_one_command_print_one_document(tmp_path: Path, capsys: pytes
     assert {row["ion"].split()[0] for row in jsonrows} == {"Fe", "Co"}
     assert all(row["figure"].startswith(f"plotnltepops_{row['ion'].split()[0]}_") for row in jsonrows)
 
+    # the text format gives one table for each figure, and the second header had no empty line in front of it
+    artistools.__main__.main(argsraw=argsraw)
+    tables = capsys.readouterr().out.split("\n\n")
+    assert [{line.split('"')[1].split()[0] for line in table.splitlines()[1:]} for table in tables] == [{"Fe"}, {"Co"}]
+
 
 def test_default_output_names_follow_one_scheme(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Each command names its file <command>[_series][_cell.....][_ts...][_days] with one field width.
