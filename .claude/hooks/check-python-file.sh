@@ -23,11 +23,16 @@ get_checkouts() {
     done
 }
 
-# print each path of stdin that names a Python file of the repository. A file outside it uses different settings
+# print each path of stdin that names a Python file of the checkout. A file outside it uses different settings, and a
+# worktree can be below the main checkout, thus the prefix of the path is not sufficient
 keep_python_files() {
     while IFS= read -r filepath; do
         case "$filepath" in
-            "$projectdir"/*.py) [ -f "$filepath" ] && printf '%s\n' "$filepath" ;;
+            "$projectdir"/*.py)
+                [ -f "$filepath" ] \
+                    && [ "$("$(dirname -- "$0")/get-checkout.sh" "$(dirname -- "$filepath")")" = "$projectdir" ] \
+                    && printf '%s\n' "$filepath"
+                ;;
         esac
     done
 }

@@ -353,7 +353,8 @@ def test_hooks_check_the_checkout_of_the_session(tmp_path: Path) -> None:
         pytest.skip("the hook needs git and jq")
     repo = Path(at.__file__).resolve().parent.parent
     checkout = tmp_path.resolve() / "checkout"
-    worktree = tmp_path.resolve() / "worktree"
+    # Claude Code puts a worktree below the main checkout, thus the path of the checkout is a prefix of its files
+    worktree = checkout / ".claude" / "worktrees" / "worktree"
     checkout.mkdir()
     (checkout / "module.py").write_text("x = 1\n", encoding="utf-8")
     # the stand-in for uv makes each check fail fast, and it changes no file
@@ -416,7 +417,7 @@ def test_hooks_check_the_checkout_of_the_session(tmp_path: Path) -> None:
         returncode, stderr = run_stop_hook(worktree)
         assert returncode == 2
         assert f"an error in {worktree}\n" in stderr
-        assert str(checkout) not in stderr
+        assert f"an error in {checkout}\n" not in stderr
     # a cwd outside the repository selects the project folder
     assert f"an error in {checkout}\n" in run_stop_hook(tmp_path)[1]
 
@@ -429,8 +430,9 @@ def test_hooks_check_the_checkout_of_the_session(tmp_path: Path) -> None:
     patchinput = {"command": f"*** Update File: module.py\n*** Update File: {worktree}/module.py\n"}
     returncode, stderr = run_hook("check-python-file.sh", checkout, patchinput)
     assert returncode == 2
-    assert f"an error in {checkout}\n" in stderr
-    assert f"an error in {worktree}\n" in stderr
+    # ruff and pyrefly each check one file in each checkout
+    assert stderr.count(f"an error in {checkout}\n") == 2
+    assert stderr.count(f"an error in {worktree}\n") == 2
     # the stop then checks both checkouts
     stderr = run_stop_hook(tmp_path)[1]
     assert f"an error in {worktree}\n" in stderr
