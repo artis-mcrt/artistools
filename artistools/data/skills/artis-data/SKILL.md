@@ -74,18 +74,20 @@ The physics options change the meaning of many outputs. More commands help befor
 - `artistools values Te nne -t 300 --modelgridindex 12 <modelpath>` prints the raw estimators of cells and timesteps,
   with no average and the unit in each column name. Use it for the value of one cell, in place of Python.
 - `--dirbin 93` selects the cells whose centre is in one direction bin: the cos θ range and the ϕ range of the bin.
-  `--average-over-phi-angle` selects the whole cos θ range at each ϕ, e.g. `--dirbin 90 --average-over-phi-angle` for
-  the cells near the pole. `--average-over-theta-angle` selects the ϕ range at each cos θ, e.g. `--dirbin 3
-  --average-over-theta-angle`. `values`, `plotestimators`, `plotopacity`, and `plotlinecontributions` take these options.
+  `--average-over-phi-angle` keeps the cos θ range and takes each ϕ, e.g. bins 90 to 99 near the pole for
+  `--dirbin 90`. Then the bin must be a multiple of 10. `--average-over-theta-angle` keeps the ϕ range and takes each
+  cos θ, e.g. bins 3, 13, …, 93 for `--dirbin 3`. Then the bin must be from 0 to 9, and a 2D model refuses the option.
+  `values`, `plotestimators`, `plotopacity`, and `plotlinecontributions` take these options.
   Use them to compare two directions, e.g. `artistools plotestimators init_X_lanthanides Ye -t 10 --dirbin 50
   --average-over-phi-angle <modelpath> --print-data --quiet`. The summary table gives the mean with the mass of each
   cell as the weight for a mass fraction and for Ye.
 
-Each plot command prints the plotted data as a table with `--print-data --quiet`, e.g. `artistools plotestimators Te
--t 300 <modelpath> --print-data --quiet`. Use it to check a result, or for a quick answer with no Python. A value or a
-column name that contains a space has quotes. `--write-data` writes the table to a file, and the file starts with "# "
-lines that give the command. Read such a file with `pl.read_csv(path, separator=" ", comment_prefix="#",
-null_values="nan")`.
+Each plot command prints the plotted data with `--print-data --quiet`, e.g. `artistools plotestimators Te -t 300
+<modelpath> --print-data --quiet`. Use it to check a result, or for a quick answer with no Python. An empty line separates
+the tables of one figure, but not the tables of two figures. A value or a column name that contains a space has quotes.
+`--output-format json` prints one object, with the main table in the key `data` and each other table in its own key, e.g.
+`summary`. By default, `--write-data` writes each table to a text file, which starts with "# " lines that give the
+command. Read such a file with `pl.read_csv(path, separator=" ", comment_prefix="#", null_values="nan")`.
 
 `--explain` prints the time steps, the direction bins, and the output file that the arguments select. Then it stops
 before it reads the data. A time or a wavelength can have a unit, e.g. `-t 12h` or `--lambdamin 600nm`. A value with no unit
@@ -146,6 +148,8 @@ The other readers stop with an error. For these readers, run the script on the h
 
 - Some readers take a time in days, and other readers take a time step. Give the time step and its mid time with
   the answer. The mid time can be different from the time that the user gave.
+- The Python examples use times from 10 to 50 days. Replace them with times in the range of the model, which
+  `artistools describe` gives.
 - Most columns use cgs units (centimetre, gram, and second). Some columns give the unit at the end of the name, e.g.
   `_Lsun` (solar luminosity), `_days`, and `_angstroms`. Use the constants in `artistools.constants` to change a unit.
 - Call `.collect()` one time at the end of a query. Do not collect inside a loop over the cells or the time steps.
@@ -255,7 +259,7 @@ Possible errors:
 
 - `scan_spectra` takes time steps and not days. Change a range of days to time steps with
   `at.misc.get_time_range(modelpath, timemin=..., timemax=...)`. It keeps the time steps whose mid time is in the range,
-  as `artistools plotspectra --timedays` does. For a range after the end of the model, it gives the time step -1.
+  as `artistools plotspectra --timedays` does. For a range outside the model, it gives the time step -1.
 - A maximum in a range of wavelengths can be at an edge of that range. Compare it with the maximum of the full spectrum.
 - Multiply the flux by `4 * math.pi * megaparsec_to_cm**2` to get a luminosity density. Integrate it over the
   wavelength or the frequency to get a luminosity. `megaparsec_to_cm` is in `artistools.constants`.
@@ -320,8 +324,12 @@ Possible errors:
   not a physical value. Get the limits with `at.misc.get_artis_option(modelpath, "MINTEMP")`. It reads `artisoptions.h`
   in the model folder. If that file does not exist, it reads `artis/artisoptions.h`. Give the number of cells at each
   limit.
-- If a rate column of `heating_`, `cooling_`, or `deposition_` has no value, the rate is 0. ARTIS writes no value
-  for a rate of 0. Do not include a ratio column in a sum of the rates.
+- If a rate column of `heating_`, `cooling_`, or `deposition_` has no value, the rate is 0. Do not include a ratio
+  column in a sum of the rates.
+- If each `cooling_` rate of a cell is 0, ARTIS solved no thermal balance there. Report the heating and cooling rates of
+  the cell as unavailable, and not as 0. Such a cell is in LTE (see `physics.md`), or its row is from the first time
+  step of a restarted run. The second case occurs only if the model has no row of the run before it for the same
+  cell and time step.
 - ARTIS writes the Monte Carlo deposition rate of time step n into the row of time step n + 1. It divides the rate by
   the volume of time step n. Thus the row of n + 1 gives the rate of time step n in erg/s/cm^3. For the rate of the
   cell in erg/s, multiply that value by `volume_prevtimestep`. The last time step has no Monte Carlo rate.
@@ -620,7 +628,8 @@ Possible errors:
   `artistools.constants`.
 - `deposition.out` gives the sum over the ejecta. For the deposition rate of each cell, use the `deposition_`
   columns of the estimators. A `deposition_` column with a Monte Carlo rate holds the rate of the time step before its
-  row. See "Estimators".
+  row. See "Estimators". `artistools deposition <modelpath> --listchannels` names the channels of a model. An older
+  version of ARTIS writes no `deposition_` column.
 
 Example: the deposition at a time, and the fraction of the gamma-ray energy that the ejecta absorb.
 

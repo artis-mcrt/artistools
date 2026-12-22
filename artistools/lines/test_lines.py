@@ -788,7 +788,8 @@ def test_sobolev_trough_of_a_shell_agrees_with_the_analytic_depth() -> None:
     1 - exp(-tau). For u below v_ph, only the ring of the disk with an impact parameter above sqrt(v_ph^2 - u^2) is in
     front, thus the depth is (1 - exp(-tau)) u^2 / v_ph^2, as a mean over the bin. A shell gives the same depth for
     each direction. On a coarse grid with bins narrower than a cell, a cell covers each bin that it crosses. The
-    earlier code put the whole volume of a cell in the bin of its centre, and the depths then went from 0.24 to 1.11.
+    earlier code put the whole volume of a cell in the bin of its centre. At tau = 2, the depths then went from 0.24
+    to 1.11.
 
     Bins that end below the photosphere, e.g. with -velocitymax, gave no plateau. One bin gave a blend above zero at
     only one wavelength, because the blend went to zero at the centre of the outer bins. The wavelength grid of the
@@ -798,7 +799,7 @@ def test_sobolev_trough_of_a_shell_agrees_with_the_analytic_depth() -> None:
     from artistools.lines.linecontributions import get_sobolev_trough
     from artistools.lines.linecontributions import LineVelocityProfiles
 
-    vmax_kmps, vph_kmps, tau, time_days = 1.0e4, 4000.0, 2.0, 1.0
+    vmax_kmps, vph_kmps, tau, time_days = 1.0e4, 4000.0, 0.5, 1.0
     line = {"ion": "X I", "lambda_angstroms": 5000.0, "lower": 0, "upper": 1, "A_per_s": 1.0}
     absorbed = -math.expm1(-tau)
 
