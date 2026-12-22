@@ -2102,7 +2102,10 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         type=str,
         nargs="+",
         dest="reflightcurves",
-        help="Also plot reference lightcurves from these files",
+        help=(
+            "Also plot the reference light curves in these files. A file gives the time in days and the luminosity in"
+            " erg/s. With --band, it gives the columns time, magnitude, and band"
+        ),
     )
 
     arggroup(parser, "Bands and reference data").add_argument(
@@ -2231,6 +2234,8 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     addarg_timestep(parser, helptext="Timestep, or a range e.g. 20-30, to plot")
 
     addarg_timedays(parser, helptext="Time in days, or a range e.g. 2.2-2.8, to plot")
+    # --explain reads this value, because resolve_plot_args keeps the bounds of the user
+    parser.set_defaults(clamptimerange=False)
 
     arggroup(parser, "Appearance").add_argument(
         "--nomodelname", action="store_true", help="Model name not added to linename in legend"

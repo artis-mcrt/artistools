@@ -624,17 +624,16 @@ def firstexisting(
 
     def search_folders() -> Generator[Path]:
         # modelpaths imports this module, thus the import runs at call time
-        from artistools.misc.modelpaths import folder_is_artis_model
+        from artistools.misc.modelpaths import subfolder_belongs_to_model
 
         yield folder
         if search_subfolders:
             for filename in filenames:
                 # a glob gives the names in the order of the file system, thus the result would
                 # differ between two machines. The natural order of the folders gives the order of the
-                # runs, and get_run_subfolders and the cache checks take the same order. A subfolder
-                # with an input.txt holds a different model, thus the search does not include it
+                # runs, and get_run_subfolders and the cache checks take the same folders in the same order
                 yield from sorted(
-                    {p.parent for p in folder.glob(f"*/{filename}*") if not folder_is_artis_model(p.parent)},
+                    {p.parent for p in folder.glob(f"*/{filename}*") if subfolder_belongs_to_model(p.parent)},
                     key=natural_sort_key,
                 )
 

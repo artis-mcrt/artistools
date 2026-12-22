@@ -21,7 +21,6 @@ import numpy as np
 import numpy.typing as npt
 import polars as pl
 
-from artistools.constants import h_ev_s
 from artistools.constants import km_to_cm
 from artistools.misc.console import add_help_note
 from artistools.misc.console import print_detail
@@ -45,6 +44,7 @@ from artistools.misc.modelpaths import folder_is_artis_model
 from artistools.misc.modelpaths import modelpath_cache
 from artistools.misc.modelpaths import path_is_codecomparison
 from artistools.misc.modelpaths import resolve_modelpath
+from artistools.misc.modelpaths import subfolder_belongs_to_model
 from artistools.misc.parquetcache import get_file_identity
 from artistools.misc.parquetcache import get_file_state
 from artistools.misc.parquetcache import MTIME_TOLERANCE_S
@@ -905,7 +905,7 @@ def get_nprocs(modelpath: Path) -> int:
     """
     lines = get_inputfilepath(modelpath).read_text(encoding="utf-8").splitlines()
     valuelines = [line for line in lines if line.strip() and not line.lstrip().startswith("#")]
-    return int(valuelines[21].split("#")[0])
+    return int(valuelines[21].split("#")[0].split()[0])
 
 
 @modelpath_cache(maxsize=8)
@@ -918,41 +918,29 @@ def get_inputparams(modelpath: Path) -> dict[str, t.Any]:
     - pre_zseed, the seed of the random numbers if it is above 0. ARTIS makes a random seed for a different value;
     - ntstep, the number of timesteps;
     - itstep and ftstep, the first timestep of the run and the timestep after its last timestep;
-    - tmin and tmax (days), the start time and the end time of the timesteps;
-    - nusyn_min, nusyn_max (Hz), nsyn_time, nsyn_time_start, and nsyn_time_end, which the current ARTIS does not use;
-    - n_dimensions, the number of dimensions of model.txt. The current ARTIS reads that number from model.txt.
+    - tmin and tmax (days), the start time and the end time of the timesteps.
+
+    The function does not read the later lines. sn3d ignores the twelve value lines after tmax.
 
     artistools keeps the dict of the last eight models in memory, and the call writes no cache to the disk. Do not
     change the dict that this function returns. The next caller gets the same object. docs/data.md gives the readers.
     """
     params: dict[str, t.Any] = {}
     with get_inputfilepath(modelpath).open("r", encoding="utf-8") as inputfile:
-        params["pre_zseed"] = int(readnoncommentline(inputfile).split("#")[0])
+
+        def read_values(count: int) -> list[str]:
+            # sn3d reads only the values that it needs, thus text can follow them with no "#"
+            return readnoncommentline(inputfile).split("#")[0].split()[:count]
+
+        params["pre_zseed"] = int(read_values(1)[0])
 
         # number of timesteps
-        params["ntstep"] = int(readnoncommentline(inputfile).split("#")[0])
+        params["ntstep"] = int(read_values(1)[0])
 
         # the first timestep and the last timestep
-        params["itstep"], params["ftstep"] = (int(x) for x in readnoncommentline(inputfile).split("#")[0].split())
+        params["itstep"], params["ftstep"] = (int(x) for x in read_values(2))
 
-        params["tmin"], params["tmax"] = (float(x) for x in readnoncommentline(inputfile).split("#")[0].split())
-
-        MeV_in_Hz = 1e6 / h_ev_s
-        params["nusyn_min"], params["nusyn_max"] = (
-            float(x) * MeV_in_Hz for x in readnoncommentline(inputfile).split("#")[0].split()
-        )
-
-        # number of times for synthesis
-        params["nsyn_time"] = int(readnoncommentline(inputfile).split("#")[0])
-
-        # start and end times for synthesis
-        params["nsyn_time_start"], params["nsyn_time_end"] = (
-            float(x) for x in readnoncommentline(inputfile).split("#")[0].split()
-        )
-
-        params["n_dimensions"] = int(readnoncommentline(inputfile).split("#")[0])
-
-        # there are more parameters in the file that are not read yet...
+        params["tmin"], params["tmax"] = (float(x) for x in read_values(2))
 
     return params
 
@@ -1081,12 +1069,12 @@ def get_run_subfolders(modelpath: Path | str) -> tuple[Path, ...]:
     """Return the subfolders of a model folder in the order of the runs, and then the model folder.
 
     A job folder carries the number of the job, thus a lexical order puts a run of 10000001 in front
-    of a run of 9876543. The natural order gives the folders in the order of the runs. A subfolder with
-    an input.txt holds a different model, e.g. a copy in lowres_test/, thus the result does not include it.
+    of a run of 9876543. The natural order gives the folders in the order of the runs. The result leaves out a
+    subfolder that holds a different model or a check of the input files (see subfolder_belongs_to_model).
     """
     return (
         *sorted(
-            (child for child in Path(modelpath).iterdir() if child.is_dir() and not folder_is_artis_model(child)),
+            (child for child in Path(modelpath).iterdir() if child.is_dir() and subfolder_belongs_to_model(child)),
             key=natural_sort_key,
         ),
         Path(modelpath),
