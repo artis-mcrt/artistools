@@ -99,8 +99,9 @@ Question: which process cools each region of the ejecta, and why is Te high or l
   gives its position.
 - A cell with no thermal balance has rates that do not explain its Te. The recipe does not include these cells:
   a cell in LTE, a cell at a temperature limit, and a cell with heating and cooling that differ by more than 1 %.
-  In a time-dependent time step, it keeps the cells with a difference, because their Te can be correct. See "The
-  energy budget at a time".
+  In a time-dependent time step, it keeps the cells with a difference, because their Te can be correct. These cells
+  can include cells at the limit of a factor of 2, whose Te is not correct. See "The energy budget at a time".
+- ARTIS writes no rates in the first time step of a resumed job. The recipe does not include a cell with no rates.
 - A region can have a high Te because its cooling is weak, e.g. because of a low density or few ions with strong
   lines. Compare the cooling of a region with its heating.
 
@@ -129,9 +130,10 @@ isunbalanced = ((pl.sum_horizontal(heatingcols) / pl.sum_horizontal(coolingcols)
 firsttimedependent = at.misc.get_artis_option(modelpath, "NLTE_TIME_DEPENDENT_FIRST_TIMESTEP")
 istimedependent = firsttimedependent not in {None, "std::nullopt"} and timestep >= int(firsttimedependent)
 print(f"time-dependent: {istimedependent} (NLTE_TIME_DEPENDENT_FIRST_TIMESTEP is {firsttimedependent})")
-isleftout = islte | pl.col("Te").is_in(temperaturelimits) | (isunbalanced & (not istimedependent))
+hasnorates = pl.sum_horizontal(coolingcols) == 0.0
+isleftout = islte | pl.col("Te").is_in(temperaturelimits) | hasnorates | (isunbalanced & (not istimedependent))
 leftoutcount = lfcells.select(isleftout.sum()).collect().item()
-print(f"removed {leftoutcount} cells in LTE, at a temperature limit, or with no thermal balance")
+print(f"removed {leftoutcount} cells in LTE, at a temperature limit, with no rates, or with no thermal balance")
 vmax = lfcells.select(pl.col("vel_r_mid").max()).collect().item()
 dfregions = (
     lfcells
