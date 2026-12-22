@@ -1,8 +1,11 @@
 # Example outputs
 
-This page shows the output of some common commands. Each command runs in the model folder of the test model, which is a 1D
-model with one cell. Each build of this site runs the script `docs/make_examples.py`, which makes these outputs. The [commands page](commands.md) gives
-the arguments of each command.
+This page shows the output of some common commands. Each command runs in the model folder `tests/data/testmodel`. This
+folder holds a 1D model with one cell. The model covers 250 to 350 days. The [Python examples](data.md) use a different
+test model.
+
+Each build of this site runs the script `docs/make_examples.py`, which makes these outputs. The
+[commands page](commands.md) gives the arguments of each command.
 
 ## Plots
 
