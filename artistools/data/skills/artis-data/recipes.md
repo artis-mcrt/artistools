@@ -319,9 +319,10 @@ Do these steps in this sequence, for each direction bin:
    direction. The quartiles show the width of the region.
 3. Compare the optical depth of the lines in the cells of each direction: `artistools plotlinecontributions <modelpath>
    -t <days> --lambdamin <Å> --lambdamax <Å> --dirbin 90 --average-over-phi-angle`. These are the cells in the costheta
-   bin of direction bin 90, at each ϕ. For the cells near the equator, give `--dirbin 50 --average-over-phi-angle`. A
-   line makes an absorption trough only with tau_sobolev above 1 in front of the photosphere, i.e. at a velocity above
-   the median of step 2.
+   bin of direction bin 90, at each ϕ. For the cells near the equator, give `--dirbin 50 --average-over-phi-angle`.
+   Use only the cells in front of the photosphere, i.e. at a radial velocity above the median of step 2. There, a line
+   absorbs the fraction `1 - exp(-tau_sobolev)` of the light of each ray that crosses it, e.g. 39 % at 0.5. Thus an
+   optically thin line can also make a trough. Step 4 includes the fraction of the photosphere that the line covers.
 4. Estimate the trough: `artistools plotlinecontributions ... --troughdirbin 90 --average-over-phi-angle
    --photospherevelocity <v>`, with the median of step 2 and its unit, e.g. `0.157c` or `47000km/s`. The estimate has no
    emission of the lines, no limb darkening, and only the ranked lines. If the estimate gives a deep trough and the
