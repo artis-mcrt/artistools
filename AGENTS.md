@@ -223,7 +223,8 @@ A command that takes only paths as positional arguments reads them first, e.g. `
 Use the conventions of common Linux tools for CLI behaviour. A user then knows the behaviour already. For example, a command
 that writes a file that exists asks `(y/n)` before the work starts, as `gzip` does. The flag `-f` or `--force` permits a
 destructive action with no prompt, as `rm -f` does. Use `addarg_force` and `confirm_overwrite` from `artistools.misc` for
-this behaviour. Do not keep an old file as a `.bak` copy.
+this behaviour. A plot command is the exception. It replaces its figure and its `--write-data` files with no prompt,
+thus it needs no `--force`. Do not keep an old file as a `.bak` copy.
 
 ## Viewers of `--interactive`
 

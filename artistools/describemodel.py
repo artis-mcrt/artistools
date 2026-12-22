@@ -24,6 +24,7 @@ import polars as pl
 from artistools.atomic import get_composition_data
 from artistools.atomic import get_elsymbol
 from artistools.atomic import get_ionstring
+from artistools.estimators.estimators_classic import get_classic_job_folders
 from artistools.inputmodel import add_derived_cols_to_modeldata
 from artistools.inputmodel import scan_modeldata
 from artistools.lightcurve import scan_lightcurve
@@ -35,6 +36,7 @@ from artistools.misc import exit_with_error
 from artistools.misc import firstexisting_or_none
 from artistools.misc import folder_is_artis_model
 from artistools.misc import get_artis_options
+from artistools.misc import get_decompress_errors
 from artistools.misc import get_inputfilepath
 from artistools.misc import get_model_folder
 from artistools.misc import get_model_name
@@ -72,6 +74,7 @@ SINGLEOUTPUTFILES = (
 # direction bin, and <cell> is a cell
 READERCOMMANDS: Mapping[str, str] = MappingProxyType({
     "estimators": "plotestimators <variable> -t <days>; deposition; check",
+    "classic estimators": "plotestimators <variable> -t <days>",
     "nlte": "plotnltepops -t <days> --modelgridindex <cell>",
     "packets": "plotspectra --frompackets; plotlightcurves --frompackets; plotlastpacketinteraction; plotspherical",
     "light_curve.out": "plotlightcurves",
@@ -84,13 +87,17 @@ READERCOMMANDS: Mapping[str, str] = MappingProxyType({
 })
 
 
+CLASSICFORMATTEXT = " in the format of the classic ARTIS code"
+
+
 def get_reader_text(outputname: str) -> str:
     """Return the text that names the artistools command that reads an output."""
     return f" (read with: artistools {READERCOMMANDS[outputname]})" if outputname in READERCOMMANDS else ""
 
 
 # the options of artisoptions.h that change the physics of a run or the meaning of an output, by topic. ARTIS renamed
-# some options, thus each entry gives the names of one option, the newest name first
+# some options, thus each entry gives the names of one option, the newest name first. An option of an older ARTIS alone,
+# e.g. MULTIBIN_RADFIELD_MODEL_ON before 2026-10-18, has its own entry
 PHYSICSOPTIONS: tuple[tuple[str, tuple[tuple[str, ...], ...]], ...] = (
     (
         "NLTE",
@@ -118,6 +125,7 @@ PHYSICSOPTIONS: tuple[tuple[str, tuple[tuple[str, ...], ...]], ...] = (
         "estimators",
         (
             ("DETAILED_BF_ESTIMATORS_ON",),
+            ("DETAILED_BF_ESTIMATORS_FIRST_TIMESTEP", "DETAILED_BF_ESTIMATORS_USEFROMTIMESTEP"),
             ("DETAILED_LINE_ESTIMATORS_ON",),
             ("USE_LUT_PHOTOION",),
             ("WRITE_ION_HEATING_COOLING_RATES",),
@@ -152,9 +160,26 @@ def get_timestep_lines(modelpath: Path) -> list[str]:
     ]
 
 
+def get_estimator_folders(modelpath: Path) -> tuple[Sequence[Path], str]:
+    """Return the job folders with estimators, and a text about the classic format or about a damaged file.
+
+    A job that stopped in its first timestep can leave an empty or cut file, which must not stop the summary.
+    """
+    if runfolders := get_runfolders(modelpath):
+        return runfolders, ""
+    try:
+        classicfolders = get_classic_job_folders(modelpath)
+    except (OSError, *get_decompress_errors()) as exc:
+        return (
+            [],
+            f". artistools cannot read an estimator file: {'; '.join([str(exc), *getattr(exc, '__notes__', [])])}",
+        )
+    return classicfolders, CLASSICFORMATTEXT if classicfolders else ""
+
+
 def get_output_lines(modelpath: Path) -> list[str]:
     """Return the lines that name the output files of the model and of its job folders."""
-    runfolders = get_runfolders(modelpath)
+    runfolders, estimatortext = get_estimator_folders(modelpath)
     runfoldernames = [str(folder.relative_to(modelpath)) if folder != modelpath else "." for folder in runfolders]
     lines = [f"job folders with estimators: {', '.join(runfoldernames) or 'none'}"]
     for kind, filenameformat in (("estimators", "estimators_{mpirank:04d}.out"), ("nlte", "nlte_{mpirank:04d}.out")):
@@ -165,7 +190,11 @@ def get_output_lines(modelpath: Path) -> list[str]:
             for folder in runfolders
         )
         alltext = f", {allrankscount} files of all ranks ({kind}_allranks.out)" if allrankscount else ""
-        lines.append(f"{kind}: {rankcount} rank files{alltext}{get_reader_text(kind) if rankcount or alltext else ''}")
+        formattext = estimatortext if kind == "estimators" else ""
+        # the other readers of the estimators need a column that the classic format does not have
+        readername = "classic estimators" if formattext == CLASSICFORMATTEXT else kind
+        readertext = get_reader_text(readername) if rankcount or alltext else ""
+        lines.append(f"{kind}: {rankcount} rank files{formattext}{alltext}{readertext}")
 
     packetcount, otherrankcount = count_packets_textfiles(modelpath)
     if packetcount == 0 and has_packets_files(modelpath):
@@ -227,7 +256,7 @@ def get_selection_lines(modelpath: Path) -> list[str]:
             f" {vpktconfig['nspectraperobs']} opacity choices{timetext}. --plotvspecpol N selects spectrum N of 0 to"
             f" {spectrumcount - 1}"
         )
-    if get_runfolders(modelpath):
+    if get_estimator_folders(modelpath)[0]:
         lines.append(
             "  estimator variables: plotestimators --listvariables lists them, and --listnuclides lists the nuclides"
         )
@@ -298,6 +327,17 @@ def returns_only(value: str | None, result: str) -> bool:
     return bool(results) and all(found.strip() == result for found in results)
 
 
+def is_turned_on(options: Mapping[str, str], switchname: str, firsttimestepname: str) -> bool:
+    """Return True if the options turn on a method that starts at a first timestep.
+
+    ARTIS removed the switches on 2026-10-18 (artis-mcrt/artis#705). A value of the first timestep then turns the
+    method on. An older model has a value of the first timestep even when the switch is false.
+    """
+    if switchname in options:
+        return options[switchname] == "true"
+    return options.get(firsttimestepname, "std::nullopt") != "std::nullopt"
+
+
 def get_option_effects(topic: str, options: Mapping[str, str]) -> list[str]:
     """Return what the options of a topic mean for the outputs, from the physics notes of the artis-data skill.
 
@@ -362,7 +402,7 @@ def get_option_effects(topic: str, options: Mapping[str, str]) -> list[str]:
                     if scheme is not None and scheme.endswith(f"::{schemename}"):
                         effects.append(method)
         case "radiation field":
-            if options.get("MULTIBIN_RADFIELD_MODEL_ON") == "true":
+            if is_turned_on(options, "MULTIBIN_RADFIELD_MODEL_ON", "MULTIBIN_RADFIELD_FIRST_TIMESTEP"):
                 effects.append(
                     "from the first time step of the binned radiation field (the option above), the photoionisation"
                     " rates use a fit of TR and W to each frequency bin of J"
@@ -376,8 +416,14 @@ def get_option_effects(topic: str, options: Mapping[str, str]) -> list[str]:
                 effects.append("the virtual packets give a spectrum for each direction of vpkt.txt, with less noise")
             if options.get("POL_ON") == "true":
                 effects.append("specpol.out and specpol_res.out give the Stokes parameters of the spectra")
+        case "estimators":
+            if is_turned_on(options, "DETAILED_BF_ESTIMATORS_ON", "DETAILED_BF_ESTIMATORS_FIRST_TIMESTEP"):
+                effects.append(
+                    "from the first time step above, the detailed bound-free estimators give the photoionisation rates"
+                    " of the selected levels, in place of the radiation field"
+                )
         case _:
-            # the estimators topic names the columns that ARTIS writes, and it changes no physics
+            # each topic of PHYSICSOPTIONS has a case above
             pass
     return effects
 

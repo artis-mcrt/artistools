@@ -1053,6 +1053,31 @@ def test_lightcurve_plot_colors_survive_a_skipped_model(
     assert modelcolors == ["C1"]
 
 
+@pytest.mark.parametrize(
+    "datatext",
+    [
+        "time,magnitude,band\n270,13,B\n",
+        "#MJD mag band\n270 13 B\n",
+        "#time magnitude band\n270 13 400\n",
+        "270, 4.5e40\n280, 4.0e40\n",
+    ],
+)
+def test_bolometric_reader_refuses_a_table_in_a_different_format(tmp_path: Path, datatext: str) -> None:
+    """The reader gave a traceback for these tables, or it read the magnitudes as luminosities."""
+    datafile = tmp_path / "obs.csv"
+    datafile.write_text(datatext, encoding="utf-8")
+    with pytest.raises(ValueError, match="is not a bolometric light curve"):
+        at.lightcurve.read_bol_reflightcurve_data(datafile)
+
+
+def test_bolometric_reader_accepts_a_comment_with_the_word_band(tmp_path: Path) -> None:
+    """The words of a comment become the column names, thus the name "band" alone does not show a band table."""
+    datafile = tmp_path / "bol.txt"
+    datafile.write_text("# optical band\n270 4.5e40\n", encoding="utf-8")
+    dflightcurve, _ = at.lightcurve.read_bol_reflightcurve_data(datafile)
+    assert dflightcurve.columns == ["time_days", "luminosity_erg/s"]
+
+
 def test_find_bol_reflightcurve_file_reads_a_compressed_file(tmp_path: Path) -> None:
     """A reference light curve that is compressed must be found under the name of the plain file."""
     import lzma
