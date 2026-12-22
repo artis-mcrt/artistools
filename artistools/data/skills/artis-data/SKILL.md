@@ -323,8 +323,12 @@ Possible errors:
   not a physical value. Get the limits with `at.misc.get_artis_option(modelpath, "MINTEMP")`. It reads `artisoptions.h`
   in the model folder. If that file does not exist, it reads `artis/artisoptions.h`. Give the number of cells at each
   limit.
-- If a rate column of `heating_`, `cooling_`, or `deposition_` has no value, the rate is 0. ARTIS writes no value
-  for a rate of 0. Do not include a ratio column in a sum of the rates.
+- If a rate column of `heating_`, `cooling_`, or `deposition_` has no value, the rate is 0. Do not include a ratio
+  column in a sum of the rates.
+- If each `cooling_` rate of a cell is 0, ARTIS solved no thermal balance there. Report the heating and cooling rates of
+  the cell as unavailable, and not as 0. Such a cell is in LTE (see `physics.md`), or its row is from the first time
+  step of a restarted run. The second case occurs only if the model has no row of the run before it for the same
+  cell and time step.
 - ARTIS writes the Monte Carlo deposition rate of time step n into the row of time step n + 1. It divides the rate by
   the volume of time step n. Thus the row of n + 1 gives the rate of time step n in erg/s/cm^3. For the rate of the
   cell in erg/s, multiply that value by `volume_prevtimestep`. The last time step has no Monte Carlo rate.
