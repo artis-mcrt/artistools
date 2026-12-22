@@ -79,6 +79,18 @@ pip install --group dev --editable '.[extras]'
 prek install
 ```
 
+### Build the documentation
+
+Run these commands in the root of the clone. The setup script replaces `tests/data/testmodel`, thus keep no files of your own there.
+
+```sh
+(cd tests/data && bash setuptestdata.sh)
+uv run --group docs -- python docs/make_examples.py
+uv run --group docs -- sphinx-build -W docs docs/_build
+```
+
+Then open `docs/_build/index.html`. After you change a page, run only the last command again.
+
 ## Citing artistools
 
 If you use artistools for a paper or a presentation, please cite it with the DOI [10.5281/zenodo.6418832](https://doi.org/10.5281/zenodo.6418832). This DOI names all the versions of artistools, and it always resolves to the latest version. `CITATION.cff` gives the authors.
