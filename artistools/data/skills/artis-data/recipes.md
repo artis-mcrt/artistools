@@ -226,7 +226,8 @@ Question: at which velocities do the packets of a spectral feature last interact
   away. The blue absorption comes from the gas that moves towards the observer.
   `--print-data` gives the values and the number of packets in each bin. Its `_summary` table gives one row for each
   group, with the luminosity, the number of packets, the relative error `luminosity_relative_error`, and the
-  quartiles of the velocity. The command warns for a group with a relative error above 10 %.
+  quartiles of the velocity. The energy `e_rf` of each packet is the weight of the quartiles. The command warns for a
+  group with a relative error above 10 %.
 - `artistools plotlinecontributions -t <days> --lambdamin <Å> --lambdamax <Å> <modelpath>` plots the Sobolev emission
   and the median tau_sobolev of the strongest lines against velocity, from the level populations. `--rankby tau`
   selects the lines with the largest tau_sobolev, e.g. for an absorption trough. The `_summary` table of
@@ -236,6 +237,10 @@ Question: at which velocities do the packets of a spectral feature last interact
   packet. `at.packets.get_emission_velocity_expr("em")` gives its radial velocity.
 - An `emissiontype` of 0 or more is the row of the line in `linelist.out`. Thus the packets of a line feature show
   the lines that emit in the wavelength range.
+- Divide the sum of `e_rf` by the number of ranks that the reader used. The result is the energy in ergs that
+  escapes in all directions and arrives in the selected time range. It is not a luminosity.
+  The fraction for each line uses the energy of all packets with a line identifier in the selected range.
+  The relative Monte Carlo error of the energy is `sqrt(sum(e_rf²)) / sum(e_rf)`.
 - The packets give the region where the radiation last interacts. This region can be different from the region where
   the line absorbs, e.g. for a P Cygni absorption trough.
 - If the range has few packets, the answer has much Monte Carlo noise. Give the number of packets and the relative
@@ -258,7 +263,10 @@ from artistools.constants import km_to_cm
 modelpath = "."
 lambdamin, lambdamax = 3500.0, 4500.0
 timestepmin, timestepmax, daysmin, daysmax = at.misc.get_time_range(modelpath, timemin=10, timemax=12)
-_, lfpackets = at.packets.scan_packets(modelpath, escape_type="TYPE_RPKT")
+if timestepmin < 0:
+    msg = "The time range is outside the model"
+    raise ValueError(msg)
+nranks, lfpackets = at.packets.scan_packets(modelpath, escape_type="TYPE_RPKT")
 dfpackets = (
     lfpackets
     .filter(pl.col("t_arrive_d").is_between(daysmin, daysmax, closed="left"))
@@ -270,23 +278,29 @@ dfpackets = (
 )
 print(f"{dfpackets.height} packets from {lambdamin} to {lambdamax} Å, from {daysmin:.2f} to {daysmax:.2f} days")
 if dfpackets.height > 0:
+    # the packet energy is the weight, as in plotlastpacketinteraction
     print(
         dfpackets.select(
-            pl.col("emission_velocity_km_s").quantile(quantile).alias(f"q{quantile:.2f}")
+            at.misc.get_weighted_quantile_expr("emission_velocity_km_s", "e_rf", quantile).alias(f"q{quantile:.2f}")
             for quantile in (0.1, 0.5, 0.9)
         )
     )
     dflines = at.atomic.scan_linelist(modelpath).collect()
-    print(
+    energy = pl.col("e_rf").cast(pl.Float64)
+    dfgroups = (
         dfpackets
         .filter(pl.col("emissiontype") >= 0)
         .join(dflines, left_on="emissiontype", right_on="lineindex", how="left")
         .group_by("atomic_number", "ion_stage", "lambda_angstroms")
-        .agg(pl.col("e_rf").sum().alias("energy_erg"), pl.len().alias("packetcount"))
+        .agg(
+            energy_erg=energy.sum() / nranks,
+            relative_error=energy.pow(2).sum().sqrt() / energy.sum(),
+            packetcount=pl.len(),
+        )
         .with_columns(fraction=pl.col("energy_erg") / pl.col("energy_erg").sum())
         .sort("energy_erg", descending=True)
-        .head(10)
     )
+    print(dfgroups.head(10))
 ```
 
 ## A spectral feature in one direction and not in a different direction
@@ -299,10 +313,10 @@ Do these steps in this sequence, for each direction bin:
 1. Compare the spectra: `artistools plotspectra <modelpath> --frompackets -t <days> --dirbin 50 90
    --average-over-phi-angle`. Give the wavelength of the trough and the velocity that it gives for each line.
 2. Find the velocity where the continuum forms: `artistools plotlastinteractionvelocity <modelpath> --lambdamin <Å>
-   --lambdamax <Å> --dirbin 50 90 --average-over-phi-angle`. Give the model path first. `--dirbin` takes a list, thus it
-   takes a model path after it as a direction bin. Use a wavelength range with no strong line, e.g. a range at a shorter
-   wavelength than the trough. The median is an estimate of the velocity of the photosphere in that direction. The
-   quartiles show the width of the region.
+   --lambdamax <Å> --dirbin 50 90 --average-over-phi-angle`. Give the model path first. `--dirbin` takes a list, thus a
+   model path between the bins and a different option gives an error. Use a wavelength range with no strong line, e.g. a
+   range at a shorter wavelength than the trough. The median is an estimate of the velocity of the photosphere in that
+   direction. The quartiles show the width of the region.
 3. Compare the optical depth of the lines in the cells of each direction: `artistools plotlinecontributions <modelpath>
    -t <days> --lambdamin <Å> --lambdamax <Å> --dirbin 90 --average-over-phi-angle`. These are the cells in the costheta
    bin of direction bin 90, at each ϕ. For the cells near the equator, give `--dirbin 50 --average-over-phi-angle`. A

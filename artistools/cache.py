@@ -23,6 +23,7 @@ import polars as pl
 from artistools.atomic import scan_linelist
 from artistools.estimators import get_estimator_cache_only_copy_state
 from artistools.estimators import scan_estimators
+from artistools.estimators.estimators_classic import has_classic_estimator_format
 from artistools.inputmodel import find_abundance_file
 from artistools.inputmodel import get_model_file_path
 from artistools.inputmodel import scan_initelemabundances
@@ -178,7 +179,12 @@ def make_estimator_caches(modelfolder: Path) -> str | None:
     Return None for a model with no estimator files.
     """
     if not get_runfolders(modelfolder):
-        return None
+        # a scan of the classic files writes no cache, thus this function does not read them
+        return (
+            "the estimators of the classic ARTIS code have no cache. Each command reads their text files"
+            if has_classic_estimator_format(modelfolder)
+            else None
+        )
     scan_estimators(modelfolder)
     return "one cache for each batch of ranks in each job folder"
 
