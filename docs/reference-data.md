@@ -40,7 +40,8 @@ Give one or more files with `--reflightcurves` of `plotlightcurves`. The format 
 ### Bolometric luminosity
 
 The first two columns are the time since the explosion in rest-frame days and the luminosity in erg/s, with spaces
-between them. The columns of the error sizes and the header line are optional. A header line must start with `#`:
+between them. The header line is optional, and it must start with `#`. To draw error bars, give the two columns of the
+error sizes and a header line with the names in this example:
 
 ```text
 #time_days luminosity_erg/s luminosity_errminus_erg/s luminosity_errplus_erg/s

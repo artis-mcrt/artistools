@@ -1064,6 +1064,14 @@ def test_bolometric_reader_refuses_a_table_in_a_different_format(tmp_path: Path,
         at.lightcurve.read_bol_reflightcurve_data(datafile)
 
 
+def test_bolometric_reader_accepts_a_comment_with_the_word_band(tmp_path: Path) -> None:
+    """The words of a comment become the column names, thus the name "band" alone does not show a band table."""
+    datafile = tmp_path / "bol.txt"
+    datafile.write_text("# optical band\n270 4.5e40\n", encoding="utf-8")
+    dflightcurve, _ = at.lightcurve.read_bol_reflightcurve_data(datafile)
+    assert dflightcurve.columns == ["time_days", "luminosity_erg/s"]
+
+
 def test_find_bol_reflightcurve_file_reads_a_compressed_file(tmp_path: Path) -> None:
     """A reference light curve that is compressed must be found under the name of the plain file."""
     import lzma
