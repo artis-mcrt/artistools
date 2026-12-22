@@ -1604,7 +1604,7 @@ def test_save_load_3d_model(tmp_path: Path, capsys: pytest.CaptureFixture[str]) 
         pltest.assert_frame_equal(
             dfmodel, dfmodel_loaded.collect(), check_column_order=False, check_dtypes=False, rel_tol=1e-4, abs_tol=1e-4
         )
-        assert modelmeta == modelmeta_loaded
+        assert modelmeta_loaded == modelmeta | {"coordinates": "cartesian3d", "formatversion": 1}
 
         dfelemabundances_loaded = at.inputmodel.scan_initelemabundances(outpath)
         pltest.assert_frame_equal(
@@ -4706,6 +4706,22 @@ def test_save_modeldata_1d_writes_zero_for_a_null(tmp_path: Path) -> None:
     dfwritten = at.inputmodel.scan_modeldata(tmp_path, printwarningsonly=True)[0].collect()
 
     assert dfwritten["X_Ni56"].to_list() == pytest.approx([0.5, 0.0])
+
+
+def test_save_modeldata_does_not_change_the_metadata_of_the_caller(tmp_path: Path) -> None:
+    """One dictionary must serve two models with different cell counts.
+
+    The function added npts_model to the dictionary, and the write of the second model then failed.
+    """
+    modelmeta = {"t_model_init_days": 1.0}
+    for npts_model in (2, 3):
+        dfmodel = pl.DataFrame({"inputcellid": range(1, npts_model + 1)}).with_columns(
+            vel_r_max_kmps=pl.col("inputcellid") * 1000.0, logrho=pl.lit(-10.0)
+        )
+        at.inputmodel.save_modeldata(dfmodel, outpath=tmp_path, modelmeta=modelmeta)
+        assert at.inputmodel.scan_modeldata(tmp_path, printwarningsonly=True)[1]["npts_model"] == npts_model
+
+    assert modelmeta == {"t_model_init_days": 1.0}
 
 
 def test_describeinputmodel_empty_cell_and_cell_outside_the_model(capsys: pytest.CaptureFixture[str]) -> None:
