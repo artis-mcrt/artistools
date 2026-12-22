@@ -1,4 +1,5 @@
 import importlib.util
+import json
 import os
 import re
 import shutil
@@ -296,9 +297,6 @@ def test_codex_finds_the_claude_setup() -> None:
     Codex rejects a key of hooks.json other than description and hooks, e.g. the attribution of Claude Code, and it
     then runs no hook.
     """
-    import json
-    import shutil
-    import subprocess
     import tomllib
 
     repo = Path(at.__file__).resolve().parent.parent
@@ -348,19 +346,21 @@ def test_codex_finds_the_claude_setup() -> None:
     assert json.loads(completed.stdout) == {}
 
 
-def test_stop_hook_checks_a_failed_tree_again(tmp_path: Path) -> None:
-    """The hook wrote the state of a tree before a failed check, thus the next stop found no change and passed."""
+def test_hooks_check_the_checkout_of_the_session(tmp_path: Path) -> None:
+    """The hooks checked the main checkout during a session in a worktree, thus nothing checked the worktree."""
     gitpath = shutil.which("git")
-    if gitpath is None:
-        pytest.skip("the hook needs git")
+    if gitpath is None or shutil.which("jq") is None:
+        pytest.skip("the hook needs git and jq")
     repo = Path(at.__file__).resolve().parent.parent
-    checkout = tmp_path / "checkout"
+    checkout = tmp_path.resolve() / "checkout"
+    # Claude Code puts a worktree below the main checkout, thus the path of the checkout is a prefix of its files
+    worktree = checkout / ".claude" / "worktrees" / "worktree"
     checkout.mkdir()
     (checkout / "module.py").write_text("x = 1\n", encoding="utf-8")
     # the stand-in for uv makes each check fail fast, and it changes no file
     bindir = tmp_path / "bin"
     bindir.mkdir()
-    (bindir / "uv").write_text("#!/bin/sh\necho 'an error'\nexit 1\n", encoding="utf-8")
+    (bindir / "uv").write_text('#!/bin/sh\necho "an error in $PWD"\nexit 1\n', encoding="utf-8")
     (bindir / "uv").chmod(0o755)
     # git reads no configuration of the user, e.g. a signature requirement that needs an agent
     env = {
@@ -376,22 +376,67 @@ def test_stop_hook_checks_a_failed_tree_again(tmp_path: Path) -> None:
         ["init", "-q"],
         ["add", "module.py"],
         ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-qm", "a"],
+        ["update-ref", "refs/remotes/origin/main", "HEAD"],
+        ["worktree", "add", "-q", "--detach", str(worktree)],
     ):
         subprocess.run([gitpath, *gitargs], cwd=checkout, check=True, env=env)  # ruff:ignore[subprocess-without-shell-equals-true]
 
-    def run_stop_hook() -> int:
+    def run_hook(name: str, cwd: Path, toolinput: dict[str, str], **extraenv: str) -> tuple[int, str]:
         completed = subprocess.run(  # ruff:ignore[subprocess-without-shell-equals-true]
-            [repo / ".claude" / "hooks" / "verify-tree.sh"],
-            input="{}",
+            [repo / ".claude" / "hooks" / name],
+            input=json.dumps({"cwd": str(cwd), "session_id": "s", "tool_input": toolinput}),
             capture_output=True,
             text=True,
-            env=env,
+            env=env | extraenv,
             check=False,
         )
-        return completed.returncode
+        # Claude Code can ignore exit code 2 if stdout is empty
+        assert completed.stdout
+        return completed.returncode, completed.stderr
 
-    assert run_stop_hook() == 2
-    assert run_stop_hook() == 2
+    def run_stop_hook(cwd: Path, **extraenv: str) -> tuple[int, str]:
+        return run_hook("verify-tree.sh", cwd, {}, **extraenv)
+
+    # a session that changed no Python file needs no .venv
+    assert run_stop_hook(worktree) == (0, "")
+    (worktree / "module.py").write_text("x = 2\n", encoding="utf-8")
+    returncode, stderr = run_stop_hook(worktree)
+    assert returncode == 2
+    assert f"{worktree}/.venv does not hold these tools: ruff ty pyrefly" in stderr
+
+    for environment in (tmp_path / "env", checkout / ".venv", worktree / ".venv"):
+        toolsdir = environment / "bin"
+        toolsdir.mkdir(parents=True)
+        for tool in ("ruff", "ty", "pyrefly"):
+            (toolsdir / tool).touch(mode=0o755)
+        if environment.name == "env":
+            # uv can keep the environment outside the checkout
+            assert f"an error in {worktree}\n" in run_stop_hook(worktree, UV_PROJECT_ENVIRONMENT=str(environment))[1]
+    # a failed tree gets a second check, although no file changed
+    for _ in range(2):
+        returncode, stderr = run_stop_hook(worktree)
+        assert returncode == 2
+        assert f"an error in {worktree}\n" in stderr
+        assert f"an error in {checkout}\n" not in stderr
+    # a cwd outside the repository selects the project folder
+    assert f"an error in {checkout}\n" in run_stop_hook(tmp_path)[1]
+
+    # the edited file selects the checkout, also through a symbolic link and with a cwd in a different checkout
+    (tmp_path / "link").symlink_to(worktree)
+    returncode, stderr = run_hook("check-python-file.sh", checkout, {"file_path": str(tmp_path / "link" / "module.py")})
+    assert returncode == 2
+    assert f"an error in {worktree}\n" in stderr
+    # one patch of Codex can change files in two checkouts
+    patchinput = {"command": f"*** Update File: module.py\n*** Update File: {worktree}/module.py\n"}
+    returncode, stderr = run_hook("check-python-file.sh", checkout, patchinput)
+    assert returncode == 2
+    # ruff and pyrefly each check one file in each checkout
+    assert stderr.count(f"an error in {checkout}\n") == 2
+    assert stderr.count(f"an error in {worktree}\n") == 2
+    # the stop then checks both checkouts
+    stderr = run_stop_hook(tmp_path)[1]
+    assert f"an error in {worktree}\n" in stderr
+    assert f"an error in {checkout}\n" in stderr
 
 
 # the code of each order of import, which checks the names that broke after PySide6 loaded
