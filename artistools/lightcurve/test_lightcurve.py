@@ -1054,7 +1054,13 @@ def test_lightcurve_plot_colors_survive_a_skipped_model(
 
 
 @pytest.mark.parametrize(
-    "datatext", ["time,magnitude,band\n270,13,B\n", "#time magnitude band\n270 13 B\n", "270, 4.5e40\n280, 4.0e40\n"]
+    "datatext",
+    [
+        "time,magnitude,band\n270,13,B\n",
+        "#MJD mag band\n270 13 B\n",
+        "#time magnitude band\n270 13 400\n",
+        "270, 4.5e40\n280, 4.0e40\n",
+    ],
 )
 def test_bolometric_reader_refuses_a_table_in_a_different_format(tmp_path: Path, datatext: str) -> None:
     """The reader gave a traceback for these tables, or it read the magnitudes as luminosities."""
