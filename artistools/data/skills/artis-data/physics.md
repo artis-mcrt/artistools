@@ -49,7 +49,8 @@ cell:
 - `Te`, the electron temperature. ARTIS finds the Te at which the heating rate equals the cooling rate. If no Te from
   `MINTEMP` to `MAXTEMP` gives this balance, ARTIS sets Te to one of the two limits. Each step of the solver changes
   Te by a factor of 2 or less. From the time step `NLTE_TIME_DEPENDENT_FIRST_TIMESTEP`, the balance also includes the
-  rate at which the gas stores thermal energy. The estimators do not give this rate.
+  rate at which the gas stores thermal energy, if the cell has an NLTE solution in the previous time step. The
+  estimators do not give this rate.
 
 ARTIS uses LTE in the first time steps. `input.txt` gives the number of these time steps. It also gives the time steps
 of the grey approximation. In a time step of the grey approximation, ARTIS uses LTE in a cell that is optically

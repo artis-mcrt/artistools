@@ -8,7 +8,8 @@ Each recipe answers one type of question with a tested example. SKILL.md gives t
 Question: where does the deposited energy go, and does the luminosity agree with the deposition?
 
 - ARTIS finds the Te at which the heating equals the cooling. A cell in LTE (see `physics.md`) and a cell at `MINTEMP`
-  or `MAXTEMP` have no such balance. The first table counts these cells, and the second table does not include them.
+  or `MAXTEMP` have no such balance. ARTIS writes no rates in the first time step of a resumed job. The first table
+  counts these cells, and the second table does not include them.
 - In each other cell, the heating and the cooling can differ by more than 1 % for these reasons:
   - One step of the solver changes Te by a factor of 2 or less. A cell at this limit has no balance, and its Te
     often has few significant digits, e.g. 7000 K. The logs `output_*.txt` name such a cell with `T_e damping`.
@@ -51,11 +52,14 @@ cellstate = (
     .then(pl.lit("LTE"))
     .when(pl.col("Te").is_in(temperaturelimits))
     .then(pl.lit("at a temperature limit"))
+    .when(cooling == 0.0)
+    .then(pl.lit("no rates"))
     .when(((heating / cooling) - 1.0).abs() > 0.01)
     .then(pl.lit("rates differ by more than 1 %"))
     .otherwise(pl.lit("rates agree within 1 %"))
 )
 lfcells = lfcells.with_columns(cellstate=cellstate)
+pl.Config.set_tbl_rows(-1)
 print(f"time step {timestep}, mid time {tmid_days:.2f} days")
 print(
     lfcells
@@ -97,11 +101,11 @@ Question: which process cools each region of the ejecta, and why is Te high or l
   radiation, e.g. `cooling_coll` for the collisional excitation of lines.
 - Use the velocity of each cell to make the regions. The ejecta expand homologously, thus the velocity of a cell
   gives its position.
-- A cell with no thermal balance has rates that do not explain its Te. The recipe does not include these cells:
-  a cell in LTE, a cell at a temperature limit, and a cell with heating and cooling that differ by more than 1 %.
-  In a time-dependent time step, it keeps the cells with a difference, because their Te can be correct. These cells
-  can include cells at the limit of a factor of 2, whose Te is not correct. See "The energy budget at a time".
-- ARTIS writes no rates in the first time step of a resumed job. The recipe does not include a cell with no rates.
+- The rates of a cell with no thermal balance do not explain its Te. Thus the recipe does not include a cell in LTE, a
+  cell at a temperature limit, or a cell with no rates. In steady state, it also removes each cell with heating and
+  cooling that differ by more than 1 %. In a time-dependent time step, it keeps these cells, because their Te can be
+  correct. Some of them can be at the limit of a factor of 2, and their Te is not correct. See "The energy budget at a
+  time".
 - A region can have a high Te because its cooling is weak, e.g. because of a low density or few ions with strong
   lines. Compare the cooling of a region with its heating.
 
