@@ -147,6 +147,8 @@ The other readers stop with an error. For these readers, run the script on the h
 
 - Some readers take a time in days, and other readers take a time step. Give the time step and its mid time with
   the answer. The mid time can be different from the time that the user gave.
+- The Python examples use times from 10 to 50 days. Replace them with times in the range of the model, which
+  `artistools describe` gives.
 - Most columns use cgs units (centimetre, gram, and second). Some columns give the unit at the end of the name, e.g.
   `_Lsun` (solar luminosity), `_days`, and `_angstroms`. Use the constants in `artistools.constants` to change a unit.
 - Call `.collect()` one time at the end of a query. Do not collect inside a loop over the cells or the time steps.
@@ -256,7 +258,7 @@ Possible errors:
 
 - `scan_spectra` takes time steps and not days. Change a range of days to time steps with
   `at.misc.get_time_range(modelpath, timemin=..., timemax=...)`. It keeps the time steps whose mid time is in the range,
-  as `artistools plotspectra --timedays` does. For a range after the end of the model, it gives the time step -1.
+  as `artistools plotspectra --timedays` does. For a range outside the model, it gives the time step -1.
 - A maximum in a range of wavelengths can be at an edge of that range. Compare it with the maximum of the full spectrum.
 - Multiply the flux by `4 * math.pi * megaparsec_to_cm**2` to get a luminosity density. Integrate it over the
   wavelength or the frequency to get a luminosity. `megaparsec_to_cm` is in `artistools.constants`.
@@ -619,7 +621,8 @@ Possible errors:
   `artistools.constants`.
 - `deposition.out` gives the sum over the ejecta. For the deposition rate of each cell, use the `deposition_`
   columns of the estimators. A `deposition_` column with a Monte Carlo rate holds the rate of the time step before its
-  row. See "Estimators".
+  row. See "Estimators". `artistools deposition <modelpath> --listchannels` names the channels of a model. An older
+  version of ARTIS writes no `deposition_` column.
 
 Example: the deposition at a time, and the fraction of the gamma-ray energy that the ejecta absorb.
 

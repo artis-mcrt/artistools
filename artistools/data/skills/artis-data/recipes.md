@@ -237,6 +237,10 @@ Question: at which velocities do the packets of a spectral feature last interact
   packet. `at.packets.get_emission_velocity_expr("em")` gives its radial velocity.
 - An `emissiontype` of 0 or more is the row of the line in `linelist.out`. Thus the packets of a line feature show
   the lines that emit in the wavelength range.
+- Divide the sum of `e_rf` by the number of ranks that the reader used. The result is the energy in ergs that
+  escapes in all directions and arrives in the selected time range. It is not a luminosity.
+  The fraction for each line uses the energy of all packets with a line identifier in the selected range.
+  The relative Monte Carlo error of the energy is `sqrt(sum(e_rf²)) / sum(e_rf)`.
 - The packets give the region where the radiation last interacts. This region can be different from the region where
   the line absorbs, e.g. for a P Cygni absorption trough.
 - If the range has few packets, the answer has much Monte Carlo noise. Give the number of packets and the relative
@@ -259,7 +263,10 @@ from artistools.constants import km_to_cm
 modelpath = "."
 lambdamin, lambdamax = 3500.0, 4500.0
 timestepmin, timestepmax, daysmin, daysmax = at.misc.get_time_range(modelpath, timemin=10, timemax=12)
-_, lfpackets = at.packets.scan_packets(modelpath, escape_type="TYPE_RPKT")
+if timestepmin < 0:
+    msg = "The time range is outside the model"
+    raise ValueError(msg)
+nranks, lfpackets = at.packets.scan_packets(modelpath, escape_type="TYPE_RPKT")
 dfpackets = (
     lfpackets
     .filter(pl.col("t_arrive_d").is_between(daysmin, daysmax, closed="left"))
@@ -279,16 +286,21 @@ if dfpackets.height > 0:
         )
     )
     dflines = at.atomic.scan_linelist(modelpath).collect()
-    print(
+    energy = pl.col("e_rf").cast(pl.Float64)
+    dfgroups = (
         dfpackets
         .filter(pl.col("emissiontype") >= 0)
         .join(dflines, left_on="emissiontype", right_on="lineindex", how="left")
         .group_by("atomic_number", "ion_stage", "lambda_angstroms")
-        .agg(pl.col("e_rf").sum().alias("energy_erg"), pl.len().alias("packetcount"))
+        .agg(
+            energy_erg=energy.sum() / nranks,
+            relative_error=energy.pow(2).sum().sqrt() / energy.sum(),
+            packetcount=pl.len(),
+        )
         .with_columns(fraction=pl.col("energy_erg") / pl.col("energy_erg").sum())
         .sort("energy_erg", descending=True)
-        .head(10)
     )
+    print(dfgroups.head(10))
 ```
 
 ## A spectral feature in one direction and not in a different direction
