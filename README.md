@@ -105,7 +105,7 @@ Give `-h` to a command for a summary of its arguments, or `--help` for the full 
 
 ### The plotted data as text
 
-`--print-data` prints the tables of the plotted data to the standard output, and the progress messages go to the standard error. `--write-data` writes each table to a file beside the figure. `--output-format` sets the format of both:
+`--print-data` prints the tables of the plotted data to the standard output, and the progress messages go to the standard error. `--write-data` writes each table to a file beside the figure, and replaces an existing file with no prompt. `--output-format` sets the format of both:
 
 | Format | Standard output | Files | Missing value |
 | --- | --- | --- | --- |
