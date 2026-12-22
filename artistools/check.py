@@ -34,6 +34,8 @@ from artistools.constants import Lsun_to_erg_per_s
 from artistools.describemodel import get_run_versions
 from artistools.estimators import get_temperature_limits
 from artistools.estimators import scan_estimators
+from artistools.estimators.estimators_classic import get_classic_job_folders
+from artistools.estimators.estimators_classic import has_classic_estimator_format
 from artistools.inputmodel import find_abundance_file
 from artistools.inputmodel import get_model_file_path
 from artistools.lightcurve import find_lightcurve_file
@@ -160,7 +162,7 @@ def check_temperature_limits(modelpath: Path) -> tuple[str, str]:
     limits = get_temperature_limits(modelpath)
     if not limits:
         return "not checked", "artisoptions.h gives no MINTEMP and no MAXTEMP"
-    if not get_runfolders(modelpath):
+    if not get_runfolders(modelpath) and not has_classic_estimator_format(modelpath):
         return "not checked", "the model has no estimator files"
 
     print_detail(
@@ -288,7 +290,11 @@ def check_restarts(modelpath: Path) -> tuple[str, str]:
     """
     # a run that stops before it writes an estimator file has a log and no estimators, and it is still a restart. A
     # copy of a log, e.g. in the model folder, is not a run, thus get_logfiles gives the folders of the logs
-    estimatorfolders = {folder.resolve() for folder in get_runfolders(modelpath)}
+    classicfolders: list[Path] = []
+    # a damaged estimator file must not hide the comparison of the logs, and describe names that file
+    with contextlib.suppress(OSError, *get_decompress_errors()):
+        classicfolders = get_classic_job_folders(modelpath)
+    estimatorfolders = {folder.resolve() for folder in (*get_runfolders(modelpath), *classicfolders)}
     logfolders = {logfile.parent.resolve() for logfile in get_logfiles(modelpath, None)}
     runfolders = [
         folder
