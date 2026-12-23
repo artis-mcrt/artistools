@@ -42,7 +42,7 @@ Write all English in ASD-STE100 (Simplified Technical English). This applies to 
 
 - Use the active voice. Write "the Makefile writes `version.h`" and not "`version.h` is written by the Makefile".
 - Use the simple tenses. Do not use the -ing form as a noun or as an adjective if a simple form is possible.
-- Use one term for one thing. Do not change between "cell" and "grid cell", or between "time step" and "timestep".
+- Use one term for one thing. Write "cell" and not "grid cell". Write "timestep" and not "time step".
 - Write short sentences. Use a maximum of 20 words in an instruction and a maximum of 25 words in descriptive text.
 - Give one instruction in one sentence. Write the reason in a different sentence.
 - Keep the articles "a", "an", and "the".
@@ -71,6 +71,8 @@ cd tests/data && source ./setuptestdata.sh # get the simulation data for most te
 
 Most tests read data that the repository does not contain. Run the setup script above if a test fails because a path below `tests/data/testmodel` does not exist.
 
+The value `required-version` in `[tool.uv]` gives the minimum version of uv. An older uv stops each `uv` command of the repository with an error. Update uv in that case.
+
 ## Verify before you commit
 
 Run every check that applies to the files that you changed. Run each check from the repository root.
@@ -80,9 +82,10 @@ uv run -- ruff format
 uv run -- ruff check --no-fix     # --no-fix shows the same errors as CI (the config sets fix = true)
 uv run -- pyrefly check
 uv run -- ty check
-uv run -- vulture                                      # informational, see below
-uv run -- python -m pytest artistools/<area> -n auto   # e.g. artistools/spectra
-cargo clippy --all-features -- -D warnings             # in rust/, for a Rust change
+uv run -- vulture                               # informational, see below
+uv run -- python -m pytest artistools/<area>    # e.g. artistools/spectra
+cargo fmt --check                               # in rust/, for a Rust change
+cargo clippy --all-features -- -D warnings      # in rust/, for a Rust change
 ```
 
 The type checkers pyrefly and ty must both give no errors. A change that satisfies one checker must not cause an error in a different checker. The file `.github/workflows/pytest.yml` defines what CI runs. CI also runs the `prek` hooks from `.pre-commit-config.yaml`. The vulture check gives information only. It reports code that possibly has no callers, but some of these reports are incorrect, thus CI does not fail on them.
@@ -101,7 +104,7 @@ Do not report that a check passed if you did not run it. Tell the user which che
 - Do not add a class unless it makes the code much simpler or much more robust. Three fields is the minimum for a `NamedTuple` or a dataclass. For two values, use a plain tuple or separate variables.
 - A type alias takes the same minimum of three items. Below that, write the type itself: `tuple[float, float]` needs no name. A shorter alias is permitted only when its parts are long and many signatures repeat them, e.g. `type SubplotItem = tuple[list[SeriesPlan], Callable[[], None] | None]`.
 - Use the modern generics: `list[str]`, `X | None`, and PEP 695 (`def f[T](...)`, `type Alias = ...`). Do not use `typing.List` or `typing.Optional`. Use `Any` only if no more accurate type is possible.
-- Pyrefly must infer the parameter types of a lambda from the call site (`implicit-any-lambda`). A lambda accepts no annotations. Thus, if pyrefly cannot infer the types of a `sorted`, `min`, or `filter` key, write an annotated `def`. Use a comprehension in place of `filter(lambda ...)`.
+- Pyrefly must infer the parameter types of a lambda from the call site (`implicit-any-lambda`). A lambda accepts no annotations. Thus, if pyrefly cannot infer the types of the key of `sorted`, `min`, or `max`, write an annotated `def`. Use a comprehension in place of `filter(lambda ...)`.
 - Put the message of an exception in a variable. Do not use a literal:
   ```python
   msg = f"Unknown path key: {key}"
@@ -131,7 +134,7 @@ The configuration gives each ruff rule by **name** and not by code (`"any-type"`
 - Use only absolute imports. A relative import is not permitted.
 - Write one import on each line (`force-single-line`). Do not write `from x import a, b`.
 - Use the aliases in `[tool.ruff.lint.flake8-import-conventions.extend-aliases]`, e.g. `artistools as at`, `polars as pl`, and `typing as t`. Ruff rejects a different alias.
-- Each package holds its shared functions in `core.py`, e.g. `artistools/lightcurve/core.py`. From a different package, import a name from the package, e.g. `from artistools.inputmodel import scan_modeldata`. Inside the package, import it from the core module, e.g. `from artistools.inputmodel.core import scan_modeldata`, because the package is not complete at that moment.
+- A package that has shared functions holds them in `core.py`, e.g. `artistools/lightcurve/core.py`. From a different package, import a name from the package, e.g. `from artistools.inputmodel import scan_modeldata`. Inside the package, import it from the core module, e.g. `from artistools.inputmodel.core import scan_modeldata`, because the package is not complete at that moment.
 - For a name that no core module holds, import it from the module that defines it, e.g. `from artistools.plottools import make_colorbar_viewingangles`.
 - `artistools/misc` has no `core.py`, because other packages use each of its modules. Outside `misc`, import a `misc` name from the package, e.g. `from artistools.misc import zopen`. `misc/__init__.py` re-exports each name that a different package uses. Inside `misc`, import the name from the module that defines it, e.g. `from artistools.misc.console import print_warning`.
 - The `__init__.py` of a package re-exports the core names first and imports its other modules after an `# isort: split` line. A plot module can import a module of a different package that imports from this package, thus a name must exist before that cycle comes back.
@@ -139,7 +142,7 @@ The configuration gives each ruff rule by **name** and not by code (`"any-type"`
 - If two modules need a name from each other, import the name in the function that uses it. First try to move the shared functions to a module that both can import, e.g. `artistools/plottools.py`.
 - Import a large or optional dependency in the function that uses it. Examples are pyvista, plotly, imageio, pynonthermal, and argcomplete. The rule `import-outside-top-level` is off for this reason, because the CLI must start quickly.
 - flake8-type-checking runs in `strict` mode. Put an import that only the annotations use in an `if t.TYPE_CHECKING:` block after the usual imports. This also decreases the start time. If the code then uses that name at run time, move the import out of the block.
-- Pyrefly reports `missing-import` as an error, and ty reports `unresolved-import`. Thus CI fails if you rename a module or make an error in its name. A plain `uv sync` does not install an optional dependency. Put such a dependency in `ignore-missing-imports` in `[tool.pyrefly]` and in `allowed-unresolved-imports` in `[tool.ty.analysis]`.
+- Pyrefly reports `missing-import` as an error, and ty reports `unresolved-import`. Thus CI fails if you rename a module or make an error in its name. A plain `uv sync` does not install an optional dependency. If the code imports such a dependency with an `import` statement, put it in `ignore-missing-imports` in `[tool.pyrefly]` and in `allowed-unresolved-imports` in `[tool.ty.analysis]`. A dependency that `import_optional` loads needs no entry.
 - Re-export a name in the parent `__init__.py` only when a test or a top-level script reads it through the package, e.g. `at.spectra.scan_spectra`. Use the form `from module import name as name`. The ruff rule `unused-import` reports a plain import in an `__init__.py`. Keep the alphabetical order of the other lines. A package module does not need a re-export, because it imports the name from the module that defines it.
 - The top level holds only the names that a user types in a script, e.g. `at.scan_modeldata` and `at.scan_estimators`. The test `test_top_level_api_is_the_documented_list` holds that list, and the README gives a table of it. A different name stays in its package, e.g. `at.misc.addarg_modelpath`.
 
@@ -209,14 +212,14 @@ Put the code that reads the data in functions that are separate from the plot co
 
 A `main` function can already contain the data code, the physics code, and the plot code. Move the part that you change into a new function. Do not add more code to `main`.
 
-Use the shared functions to build a parser and to find a path. Import them from `artistools.misc`, e.g. `from artistools.misc import addarg_modelpath`. Do not write this code again:
+Use the shared functions to build a parser, to find a path, to get the times, and to set the axes. Import them from `artistools.misc`, e.g. `from artistools.misc import addarg_modelpath`. The functions for the axes are in `artistools.plottools`. Do not write this code again:
 
 - `addarg_modelpath(parser)` adds a `--modelpath` argument or a positional model path.
 - `addarg_positional_items(parser, ...)` adds the positional arguments of a command that names its items on the command line, e.g. the estimator variables of `plotestimators`. `resolve_positional_modelpath(args, dest)` then removes the model path from the end. Such a command adds `--modelpath` with the default of `addarg_modelpath`, which is `None`. A value that is not `None` then shows that the user gave `--modelpath`.
 - `normalize_path_list(args.modelpath)` applies the default and returns a `list[Path]`. Do not write `if not args.modelpath: args.modelpath = Path()`.
 - `addarg_data_output(parser)` adds `--print-data` and `--write-data` to a plot command. `output_data(args, tables, outputfile)` then prints or writes the plotted data. Give each plot command these two flags. Use `output_data` for each data output of a plot command.
-- `at.get_timestep_times(modelpath, loc="mid")` gives the mid-point times. Do not calculate the mean of the `start` array and the `end` array.
-- `at.plottools.set_axis_properties` and `at.plottools.set_axis_labels` set the usual axis and tick properties. You can use `artistools/plottools.py` only as `at.plottools.*`, because the top level re-exports none of its names. Read that module before you write new plot code.
+- `get_timestep_times(modelpath, loc="mid")` gives the mid-point times. Do not calculate the mean of the `start` array and the `end` array.
+- `set_axis_properties` and `set_axis_labels` set the usual axis and tick properties. In a package module, import them from `artistools.plottools`. In a test or a top-level script, use `at.plottools.*`. The top level re-exports none of the names of this module. Read that module before you write new plot code.
 
 A command that takes only paths as positional arguments reads them first, e.g. `artistools plotlightcurves mymodel`. A command that also names its items reads the model path as the **last** positional argument, e.g. `artistools plotestimators Te TR mymodel`. Only the last argument can name a folder. A folder in an earlier place gives an error. Keep this order for each new command.
 
@@ -232,7 +235,7 @@ The commands plotspectra, plotlightcurves, and plotestimators each have a viewer
 
 - Put a new plot feature in the command first, with an option. Then give the viewer a control for that option. Do not give a viewer a feature that the command does not have.
 - A viewer calls the functions of its command in this sequence: `resolve_plot_args`, `make_plot_figure`, and `draw_plot`. Do not copy their code into the viewer. plotestimators has no `make_plot_figure`, because the data sets the number of its subplots. Thus its `draw_plot` takes an empty figure and calls `resolve_plot_args` itself.
-- Put the code that two viewers need in the package `artistools/viewertools/`. Use it in each viewer that has the feature. Before you write a control, search that package for one that exists. Each module imports only from the modules above it in this list:
+- Put the code that two viewers need in the package `artistools/viewertools/`. Use it in each viewer that has the feature. Before you write a control, search that package for one that exists. An import in an `if t.TYPE_CHECKING:` block does not run, thus it can name each module. Each other import names only a module above it in this list:
   1. `core.py` makes, parses, and changes the command tokens;
   2. `application.py` starts the Qt application, and it opens and remembers the windows;
   3. `widgets.py` makes the widgets, e.g. the sections, the option table, and the status bar;
@@ -296,10 +299,11 @@ The commands plotspectra, plotlightcurves, and plotestimators each have a viewer
 ## Repository rules
 
 - The file `pyproject.toml` holds all the tool configuration. Do not add a configuration file for one tool. Do not add an inline setting that repeats a value from `pyproject.toml`.
-- Claude Code and Codex use one set of agent files in `.claude`: the hooks, the skill link, and the reviewer. `.codex/hooks.json` and `.agents/skills/artis-data` are links to these files, and `.codex/agents/ste-style-reviewer.toml` points to the reviewer. Change the files in `.claude` only. Keep `.claude/settings.json` to the keys `hooks` and `description`, because Codex rejects a different key and then runs no hook. A hook reads the edited files with `.claude/hooks/get-edited-files.sh`, because Codex gives the text of a patch and not a file path. Codex runs the project hooks only after the user trusts them.
+- Claude Code and Codex use one set of agent files in `.claude`: the hooks, the skill link, and the reviewer. `.codex/hooks.json` is a link to `.claude/settings.json`, and `.codex/agents/ste-style-reviewer.toml` points to the reviewer. Change the hooks and the reviewer in `.claude` only. Keep `.claude/settings.json` to the keys `hooks` and `description`, because Codex rejects a different key and then runs no hook. A hook reads the edited files with `.claude/hooks/get-edited-files.sh`, because Codex gives the text of a patch and not a file path. Codex runs the project hooks only after the user trusts them.
+- The skill is in `artistools/data/skills/artis-data`, because the wheel contains it. `.claude/skills/artis-data` and `.agents/skills/artis-data` are links to that folder. Change the skill in that folder only.
 - Run each GitHub Actions job on an arm64 runner, e.g. `ubuntu-26.04-arm`. An arm64 runner costs less and is faster than an x86 runner. Use an x86 runner only for a job that needs one, e.g. the x86_64 wheel or a container image that exists for x86_64 alone. Give the reason in a comment beside `runs-on`.
 - Add a dependency only if it is necessary. Put a run-time dependency in `[project.dependencies]`. Put a large optional dependency in `[project.optional-dependencies].extras`. Put a tool in `[dependency-groups].dev`. Then run `uv lock` and commit `uv.lock`.
-- Do not commit a plot file or a file larger than 1 MB. The pre-commit hook rejects a larger
-  file. Simulation output below that limit is permitted, e.g. the small test models in `tests/data`.
+- Do not commit a plot file. The PNG files in `images` are the only exception, because the README shows them.
+- Do not commit a file larger than 1 MB, because the pre-commit hook rejects it. Simulation output below that limit is permitted, e.g. the small test models in `tests/data`.
 - Before you rename or delete a name, search the full repository for it. Examine `artistools/commands.py`, the re-exports in each `__init__.py`, and the tests. Change all the occurrences in one commit.
 - Delete the old code when you replace it or make it inactive. Do not keep it as a comment, because git holds the old version. The ruff rule `commented-out-code` is off and it has no fix, thus no tool finds such code for you. A comment block that is documentation is different: an example that shows the permitted values of a setting, or a published benchmark configuration that a user can run again. Keep such an example, but delete code that a new version replaced. If you are not sure which type a block is, keep it and ask the user.

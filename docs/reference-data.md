@@ -30,7 +30,7 @@ file has no compression extension, e.g. `spectrum.txt.meta.yml` for `spectrum.tx
 | --- | --- |
 | `label` | The label of the spectrum in the legend. |
 | `dist_mpc` | The distance in Mpc. The command scales the flux to the distance of the plot. Without `--distmpc`, the plot takes the `dist_mpc` of the first reference spectrum, or 1 Mpc. Without this key, the command takes the flux to be at the distance of the plot, and it gives a warning. |
-| `t` | The time of the spectrum in days. `--scaletoreftime` uses it. |
+| `t` | The time of the spectrum in days. The metadata file can count this time from the explosion or from the maximum. `--scaletoreftime` takes a time in days, and it scales the flux from `t` to that time with the decay law of Co56. Count both times from the same origin. The command stops with an error if `t` is 150 days or less. |
 | `z` | The redshift. The command changes the spectrum to the rest frame. Without this key, the command takes z = 0 and gives a warning. |
 | `a_v`, `r_v`, `e_bminusv` | The extinction. Two of these keys give the third. The command removes the reddening with the law of Cardelli, Clayton & Mathis (1989, "The relationship between infrared, optical, and ultraviolet extinction", ApJ, 345, 245-256, <https://doi.org/10.1086/167900>). |
 | `mask_telluric` | `true` removes the telluric bands at 13500 to 14400 Å and 18000 to 19400 Å. |

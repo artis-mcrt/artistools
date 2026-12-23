@@ -52,7 +52,7 @@ the model path in the script. Call `help()` on a function to get all its argumen
 
 Run `artistools describe <modelpath>` first. It gives these items:
 
-- the cells, the time steps, and the output files, with the command that reads each file;
+- the cells, the timesteps, and the output files, with the command that reads each file;
 - the plot selections, e.g. the direction bins for `--plotviewingangle` and the virtual packet spectra for
   `--plotvspecpol`;
 - the ions and the ARTIS version;
@@ -62,7 +62,7 @@ Run `artistools describe <modelpath>` first. It gives these items:
 The physics options change the meaning of many outputs. More commands help before an answer:
 
 - `artistools check <modelpath>` gives one row for each check of trust, e.g. the cells at a temperature limit, the
-  complete time steps, a restart with a different build, and the Katz energy test. `--frompackets` adds the packet
+  complete timesteps, a restart with a different build, and the Katz energy test. `--frompackets` adds the packet
   noise. Read its warnings before you trust a number of the model;
 - `artistools describe <modelA> <modelB>` gives one row for each setting that differs between two models, e.g. an option
   of `artisoptions.h`, the ion stages, or the ARTIS version. Use it to explain why two spectra differ. `unknown` means
@@ -89,7 +89,7 @@ the tables of one figure, but not the tables of two figures. A value or a column
 `summary`. By default, `--write-data` writes each table to a text file, which starts with "# " lines that give the
 command. Read such a file with `pl.read_csv(path, separator=" ", comment_prefix="#", null_values="nan")`.
 
-`--explain` prints the time steps, the direction bins, and the output file that the arguments select. Then it stops
+`--explain` prints the timesteps, the direction bins, and the output file that the arguments select. Then it stops
 before it reads the data. A time or a wavelength can have a unit, e.g. `-t 12h` or `--lambdamin 600nm`. A value with no unit
 is in days or in Angstroms. The x range of plotspectra takes a number in the unit of `--xunit`.
 
@@ -99,7 +99,7 @@ as a table named _summary, with one row for each series and the unit in each col
 line when you need a number. Examples of the lines are:
 
 - `Te: subplot 0, 540 points, x 5009 to 2.878e+04 km/s, min 3500 K at x = 1.711e+04, ..., mean 8.394e+04 K, weight of
-  the mean: cell volume times time step duration`. A point is a cell at a time step, and the line names the weight;
+  the mean: cell volume times time step duration`. A point is a cell at a timestep, and the line names the weight;
 - `B mymodel: 41 points from 261.6 to 299.3 d, peak -13.12 mag at 267.9 d (brightest point in the time range), Δm15 0.248 mag
   (linear interpolation of the magnitude at the peak time + 15 d)`;
 - `mymodel: 518 points from 2500 to 1.9e+04 angstrom, largest drawn flux 5.121e-16 at 4648 angstrom, luminosity
@@ -128,9 +128,13 @@ computer and not on the host. These readers read a remote model on its host:
 - `at.nltepops.read_nltepops`, which needs a `timestep` or a `modelgridindex` for a remote model;
 - `at.spectra.scan_spectra` and `at.spectra.scan_spectra_from_packets`;
 - `at.lightcurve.find_lightcurve_file`, `at.lightcurve.scan_lightcurve`, and `at.lightcurve.scan_lightcurve_from_packets`;
-- `at.packets.get_packets_column_names`, `at.misc.get_artis_options`, and `at.misc.get_artis_option`.
+- `at.packets.get_packets_column_names`, `at.misc.get_artis_options`, and `at.misc.get_artis_option`;
+- `at.get_model_name`, `at.get_nprocs`, `at.misc.scan_timesteps`, `at.misc.get_grid_mapping`, and
+  `at.misc.get_vpkt_config`;
+- `at.spectra.scan_specpol_data`, `at.spectra.get_flux_contributions`, and `at.logs.get_logfiles`.
 
-The other readers stop with an error. For these readers, run the script on the host.
+A reader with no support for a remote model stops with an error, e.g. `at.packets.scan_packets` and
+`at.atomic.get_levels`. For such a reader, run the script on the host.
 
 ## Terms
 
@@ -138,27 +142,27 @@ The other readers stop with an error. For these readers, run the script on the h
 - A **run** is one job of ARTIS. A run on a cluster writes its files into a job folder, e.g.
   `12411848.slurm/`. artistools finds and joins the job folders. Give the model path. Do not give a job folder.
 - A **cell** has the index `modelgridindex`.
-- A **time step** is an index. `at.get_timestep_times(modelpath, loc="mid")` gives the mid time of each time step
+- A **timestep** is an index. `at.get_timestep_times(modelpath, loc="mid")` gives the mid time of each timestep
   in days. `loc` can also be `"start"`, `"end"`, or `"delta"`. `at.get_timestep_of_timedays(modelpath, 10)` gives
-  the time step that holds 10 days.
+  the timestep that holds 10 days.
 - A **direction bin** is a range of viewing directions. A reader that gives a dict of LazyFrames uses the direction bin
   as the key. The key -1 gives the average over all directions.
 
 ## Rules for all data
 
-- Some readers take a time in days, and other readers take a time step. Give the time step and its mid time with
+- Some readers take a time in days, and other readers take a timestep. Give the timestep and its mid time with
   the answer. The mid time can be different from the time that the user gave.
 - The Python examples use times from 10 to 50 days. Replace them with times in the range of the model, which
   `artistools describe` gives.
 - Most columns use cgs units (centimetre, gram, and second). Some columns give the unit at the end of the name, e.g.
   `_Lsun` (solar luminosity), `_days`, and `_angstroms`. Use the constants in `artistools.constants` to change a unit.
-- Call `.collect()` one time at the end of a query. Do not collect inside a loop over the cells or the time steps.
+- Call `.collect()` one time at the end of a query. Do not collect inside a loop over the cells or the timesteps.
 - Use polars expressions. Give each result of an aggregation its own name with `.alias()`.
 - Print the column names of a LazyFrame with `.collect_schema().names()` before you select a column. The columns can
   change with the version of ARTIS.
 - ARTIS calculates its values with Monte Carlo packets, thus each value has noise. A value has more noise if the model
   has few packets, if the cell is small, or if the value is for one direction bin. Before you report a change as real,
-  compare the value with the values of the time steps and the cells near it.
+  compare the value with the values of the timesteps and the cells near it.
 - To compare two processes, e.g. two heating processes or two ionisation processes, change each one to a rate per unit
   volume. Multiply that rate by `volume`, then add the values of all the cells. A rate per ion or per atom does not show
   which process is more important.
@@ -172,7 +176,7 @@ The other readers stop with an error. For these readers, run the script on the h
 reads the file. Give the same `directionresolved` value to both functions. The result is a dict with one LazyFrame for
 each direction bin, with these columns:
 
-- `time_days` (the mid time of the time step);
+- `time_days` (the mid time of the timestep);
 - `luminosity_erg/s` and `luminosity_Lsun` (the bolometric luminosity in the observer frame);
 - `luminosity_cmf_erg/s` and `luminosity_cmf_Lsun` (the luminosity in the comoving frame);
 - `mag` (the absolute bolometric magnitude).
@@ -183,19 +187,19 @@ slower than `scan_lightcurve`.
 
 Possible errors:
 
-- The luminosity is 0 at the early time steps, before packets escape. The magnitude of such a row is `inf`.
+- The luminosity is 0 at the early timesteps, before packets escape. The magnitude of such a row is `inf`.
 - The light curve of a direction bin has more Monte Carlo noise than the average over all directions.
-- The light curve has values only for the time steps of the model. The true peak can be outside the time range of
+- The light curve has values only for the timesteps of the model. The true peak can be outside the time range of
   the model in these cases:
-  - the maximum of the observer-frame luminosity is in the first two or the last two time steps;
-  - the first time step is almost as bright as the maximum;
-  - the maximum of the comoving-frame luminosity is in the last two time steps, thus the light curve still rises at
+  - the maximum of the observer-frame luminosity is in the first two or the last two timesteps;
+  - the first timestep is almost as bright as the maximum;
+  - the maximum of the comoving-frame luminosity is in the last two timesteps, thus the light curve still rises at
     the end.
 
   Give this warning with the answer.
-- In the last time steps, the luminosity in the observer frame falls, e.g. to 0, but the luminosity in the comoving
+- In the last timesteps, the luminosity in the observer frame falls, e.g. to 0, but the luminosity in the comoving
   frame does not. The observer-frame time of a packet includes the travel time of the light across the ejecta. Thus
-  the last time steps do not get the packets that escape after the last time step of the model. Do not report this
+  the last timesteps do not get the packets that escape after the last timestep of the model. Do not report this
   fall as the decline of the light curve.
 
 Example: the time and the luminosity of the peak, the rows near it, and a test of the edges of the time range.
@@ -232,8 +236,8 @@ elif firstluminosity > 0.9 * peakluminosity:
 ## Spectra
 
 `at.spectra.scan_spectra(Path(modelpath), timestepmin, timestepmax, directionbins=[-1])` reads `spec.out`. It gives a
-dict with one LazyFrame for each direction bin. Each spectrum is the mean over the time steps from `timestepmin` to
-`timestepmax`, with the width of each time step as the weight. The columns are:
+dict with one LazyFrame for each direction bin. Each spectrum is the mean over the timesteps from `timestepmin` to
+`timestepmax`, with the width of each timestep as the weight. The columns are:
 
 - `lambda_angstroms` (Å), the wavelength of the bin;
 - `f_lambda` (erg/s/cm^2/Å), the flux per unit wavelength at a distance of 1 Mpc;
@@ -257,9 +261,9 @@ is not `c / lambda_angstroms`. `f_lambda * delta_lambda` and `f_nu * delta_nu` b
 
 Possible errors:
 
-- `scan_spectra` takes time steps and not days. Change a range of days to time steps with
-  `at.misc.get_time_range(modelpath, timemin=..., timemax=...)`. It keeps the time steps whose mid time is in the range,
-  as `artistools plotspectra --timedays` does. For a range outside the model, it gives the time step -1.
+- `scan_spectra` takes timesteps and not days. Change a range of days to timesteps with
+  `at.misc.get_time_range(modelpath, timemin=..., timemax=...)`. It keeps the timesteps whose mid time is in the range,
+  as `artistools plotspectra --timedays` does. For a range outside the model, it gives the timestep -1.
 - A maximum in a range of wavelengths can be at an edge of that range. Compare it with the maximum of the full spectrum.
 - Multiply the flux by `4 * math.pi * megaparsec_to_cm**2` to get a luminosity density. Integrate it over the
   wavelength or the frequency to get a luminosity. `megaparsec_to_cm` is in `artistools.constants`.
@@ -282,7 +286,7 @@ from artistools.constants import megaparsec_to_cm
 modelpath = "."
 timestepmin, timestepmax, daysmin, daysmax = at.misc.get_time_range(modelpath, timemin=10, timemax=12)
 dfspec = at.spectra.scan_spectra(Path(modelpath), timestepmin, timestepmax, directionbins=[-1])[-1].collect()
-print(f"time steps {timestepmin} to {timestepmax}, {daysmin:.2f} to {daysmax:.2f} days")
+print(f"timesteps {timestepmin} to {timestepmax}, {daysmin:.2f} to {daysmax:.2f} days")
 print(dfspec.filter(pl.col("lambda_angstroms").is_between(3000, 10000)).top_k(1, by="f_lambda"))
 lambdapeak = dfspec.top_k(1, by="f_lambda")["lambda_angstroms"].item()
 if not 3000 <= lambdapeak <= 10000:
@@ -293,10 +297,10 @@ luminosity = flux * 4 * math.pi * megaparsec_to_cm**2
 print(f"luminosity in the spectrum: {luminosity:.3e} erg/s")
 ```
 
-## Estimators: the values of each cell at each time step
+## Estimators: the values of each cell at each timestep
 
 `at.scan_estimators(modelpath, timestep=..., modelgridindex=..., join_modeldata=False)` gives a LazyFrame with one row
-for each time step and cell. If you give `timestep` or `modelgridindex`, artistools reads less data and is faster. The
+for each timestep and cell. If you give `timestep` or `modelgridindex`, artistools reads less data and is faster. The
 main columns are:
 
 - `Te` (electron temperature, K), `TR` (radiation temperature, K), `TJ` (J temperature, K), and `W` (dilution factor);
@@ -310,8 +314,8 @@ To get a table of each column of a model with its units and a description, run
 put a term first, e.g. `artistools plotestimators 'electron temperature' --listvariables --print-data --quiet <modelpath>`.
 `join_modeldata=True` adds these columns:
 
-- `tmid_days` (the mid time of the time step);
-- `rho` (density at that time, g/cm^3), `volume` (cm^3), and `volume_prevtimestep` (the volume at the time step
+- `tmid_days` (the mid time of the timestep);
+- `rho` (density at that time, g/cm^3), `volume` (cm^3), and `volume_prevtimestep` (the volume at the timestep
   before, cm^3);
 - `mass_g` (the mass of the cell);
 - `init_<column>` (a value of `model.txt` at the start time of the model).
@@ -327,14 +331,14 @@ Possible errors:
 - If a rate column of `heating_`, `cooling_`, or `deposition_` has no value, the rate is 0. Do not include a ratio
   column in a sum of the rates.
 - If each `cooling_` rate of a cell is 0, ARTIS solved no thermal balance there. Report the heating and cooling rates of
-  the cell as unavailable, and not as 0. Such a cell is in LTE (see `physics.md`), or its row is from the first time
-  step of a restarted run. The second case occurs only if the model has no row of the run before it for the same
-  cell and time step.
-- ARTIS writes the Monte Carlo deposition rate of time step n into the row of time step n + 1. It divides the rate by
-  the volume of time step n. Thus the row of n + 1 gives the rate of time step n in erg/s/cm^3. For the rate of the
-  cell in erg/s, multiply that value by `volume_prevtimestep`. The last time step has no Monte Carlo rate.
+  the cell as unavailable, and not as 0. Such a cell is in LTE (see `physics.md`), or its row is from the first timestep
+  of a restarted run. The second case occurs only if the model has no row of the run before it for the same
+  cell and timestep.
+- ARTIS writes the Monte Carlo deposition rate of timestep n into the row of timestep n + 1. It divides the rate by
+  the volume of timestep n. Thus the row of n + 1 gives the rate of timestep n in erg/s/cm^3. For the rate of the
+  cell in erg/s, multiply that value by `volume_prevtimestep`. The last timestep has no Monte Carlo rate.
 - `deposition_gamma` always holds a Monte Carlo rate, and `deposition_spfission` always holds an analytic rate. An
-  analytic rate is for the time step of its own row. The positrons, the electrons, and the alpha particles have an
+  analytic rate is for the timestep of its own row. The positrons, the electrons, and the alpha particles have an
   analytic rate if `PARTICLE_THERMALISATION_SCHEME` is `INSTANTFULLDEPOSITION`, or if `INSTANT_PARTICLE_DEPOSITION`
   is true in an older ARTIS. `at.estimators.deposition.get_configured_analytic_channels(modelpath)` gives these
   channels.
@@ -507,7 +511,7 @@ else:
         nonthermal_fraction=pl.col("nonthermal_ionisations_per_s")
         / (pl.col("photoionisations_per_s") + pl.col("nonthermal_ionisations_per_s"))
     )
-    print(f"time step {timestep}, mid time {dftotals['tmid_days'].item():.1f} days")
+    print(f"timestep {timestep}, mid time {dftotals['tmid_days'].item():.1f} days")
     with pl.Config(tbl_rows=-1):
         print(dfions)
 ```
@@ -523,7 +527,7 @@ is 1 at the ground level, and it gives the departure from a Boltzmann distributi
 Possible errors:
 
 - Only a model that wrote the files `nlte_*.out` has these data. artistools needs minutes to read a large model. Thus
-  give a time step and the cells.
+  give a timestep and the cells.
 - A row with `level` = -1 is a superlevel. It holds the levels above the highest NLTE level of its ion, up to the last
   level that ARTIS keeps. With the option `SINGLE_LEVEL_TOP_ION`, the top ion has only its ground level.
 - The sum of `n_NLTE` over the levels of an ion can be different from `nnion_`. Use `nnion_` for the ion fraction.
@@ -588,7 +592,7 @@ Possible errors:
 - A cell with `rho` = 0 is empty. It has no estimators. Do not include it in a statistic of the cells that contain
   matter.
 - The density at a time t is `rho * (t_model_init_days / t) ** 3`, because the ejecta expand homologously.
-  `scan_estimators` with `join_modeldata=True` gives this density as `rho` at each time step.
+  `scan_estimators` with `join_modeldata=True` gives this density as `rho` at each timestep.
 
 Example: the total mass and the mass of Ni56.
 
@@ -612,7 +616,7 @@ print("t_model_init_days:", modelmeta["t_model_init_days"], "dimensions:", model
 
 ## Deposition: the energy that the ejecta absorb
 
-`at.scan_deposition(modelpath)` reads `deposition.out`. It gives a LazyFrame with one row for each time step. The
+`at.scan_deposition(modelpath)` reads `deposition.out`. It gives a LazyFrame with one row for each timestep. The
 LazyFrame always has the columns `timestep` and `tmid_days`. The other columns come from the header of the file, and
 they change with the version of ARTIS. Examples are:
 
@@ -627,7 +631,7 @@ Possible errors:
 - The deposition rates are in solar luminosities and not in erg/s. Multiply by `Lsun_to_erg_per_s` from
   `artistools.constants`.
 - `deposition.out` gives the sum over the ejecta. For the deposition rate of each cell, use the `deposition_`
-  columns of the estimators. A `deposition_` column with a Monte Carlo rate holds the rate of the time step before its
+  columns of the estimators. A `deposition_` column with a Monte Carlo rate holds the rate of the timestep before its
   row. See "Estimators". `artistools deposition <modelpath> --listchannels` names the channels of a model. An older
   version of ARTIS writes no `deposition_` column.
 
@@ -675,8 +679,8 @@ print(
 Give these items with the answer:
 
 - the model path;
-- the time step or the range of time steps, and the mid time of each time step in days;
+- the timestep or the range of timesteps, and the mid time of each timestep in days;
 - the reader and the columns that you used;
 - the units of each value;
 - for the cells, the number that you used and the cells that you did not use, with a reason for each;
-- each assumption that you made, e.g. the choice of a time step, a direction bin, or a weight.
+- each assumption that you made, e.g. the choice of a timestep, a direction bin, or a weight.

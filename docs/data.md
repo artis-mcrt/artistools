@@ -8,6 +8,9 @@ this page, on the test model `tests/data/test-classicmode_3d`. That model covers
 times of the examples with times from 5 to 6 days. For a different model, use times in
 the range that `artistools timesteps` gives.
 
+The text also names the file `physics.md`. This file is a part of the skill, and
+[GitHub shows it](https://github.com/artis-mcrt/artistools/blob/main/artistools/data/skills/artis-data/physics.md).
+
 Most columns use cgs units. Some columns give their unit at the end of the name, e.g. `_Lsun` or `_kmps`. Each section
 below gives the unit of each column, e.g. `f_lambda` is per Å and not per cm.
 

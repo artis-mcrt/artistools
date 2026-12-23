@@ -18,7 +18,7 @@ The documentation is at [artistools.readthedocs.io](https://artistools.readthedo
 - [the caches and the common problems](https://artistools.readthedocs.io/en/latest/troubleshooting.html).
 
 ## Installation
-Requires Python >= 3.13. A free-threaded Python requires version 3.15 or later, e.g. Python 3.15t.
+artistools requires Python 3.13 or a later version. A free-threaded Python requires version 3.15 or later, e.g. Python 3.15t.
 
 Use one of these ways to get the artistools command:
 
@@ -59,13 +59,13 @@ These steps use a model folder `mymodel`, which holds `input.txt` and the output
 7. Give `--explain` to see what the arguments select, e.g. the timesteps of a time range. The command then stops and reads no data.
 
 ## Development (editable installation)
-For development, you will need [a rust compiler](https://www.rust-lang.org/tools/install) and a clone of the repository:
+For development, install [a Rust compiler](https://www.rust-lang.org/tools/install) and [uv](https://docs.astral.sh/uv/getting-started/installation/). The value `required-version` in `pyproject.toml` gives the minimum version of uv. Then make a clone of the repository:
 ```sh
 git clone https://github.com/artis-mcrt/artistools.git
 cd artistools
 ```
 
-To make a [uv](https://docs.astral.sh/uv/getting-started/installation/) virtual environment in the clone, with the development tools, run:
+To make a virtual environment in the clone, with the development tools, run:
 ```sh
 uv sync --all-extras
 uv run -- prek install
@@ -73,7 +73,7 @@ uv run -- prek install
 
 `uv run -- artistools` then runs the command of the clone. To make the artistools command available outside the clone, also run `uv tool install --editable '.[extras]'`.
 
-Alternatively, to avoid uv and install into the system environment with pip:
+As an alternative, use pip in place of uv. These commands install artistools and the development tools into the active Python environment:
 ```sh
 pip install --group dev --editable '.[extras]'
 prek install
@@ -105,13 +105,14 @@ curl -LH "Accept: application/x-bibtex" https://doi.org/10.5281/zenodo.6418832
 ```
 
 ## Usage
-Run "artistools" (or the short alias "at") at the command-line to get a full list of subcommands, and "artistools --version" to check the installed version. Some common commands are:
-- artistools plotspectra (alias: at spec)
-- artistools plotlightcurves (alias: at lc)
-- artistools plotestimators (alias: at estimators)
-- artistools plotnltepops
-- artistools describe (a summary of a model: its cells, timesteps, output files, and ions, or the settings that differ between two models)
-- artistools inputmodel describe
+Run `artistools` to get the list of the subcommands. Run `artistools --version` to get the installed version. The command `at` is a short name for `artistools`. Some common commands are:
+
+- `artistools plotspectra` (short name: `at spec`);
+- `artistools plotlightcurves` (short name: `at lc`);
+- `artistools plotestimators` (short name: `at estimators`);
+- `artistools plotnltepops`;
+- `artistools describe`, which gives a summary of a model or the settings that differ between two models;
+- `artistools inputmodel describe`, which gives a summary of an input model.
 
 Give `-h` to a command for a summary of its arguments, or `--help` for the full help and the examples. Set `ARTISTOOLS_TRACEBACK=1` to get the full traceback of an error. Run a command in a model folder, or give the path of the model folder. A command that reads a model takes the model path with `--modelpath`, e.g. `artistools timesteps --modelpath mymodel`. Most of these commands also take the model path as the last positional argument, e.g. `artistools plotspectra -t 300 mymodel`.
 
@@ -148,9 +149,27 @@ The window of `plotspectra --interactive` shows the luminosity of each spectrum 
 
 These commands accept a model path of the form `host:path`, where `host` is a name that ssh knows:
 
-- plotestimators and its `--interactive` viewer;
-- plotlightcurves and its `--interactive` viewer;
-- plotspectra and its `--interactive` viewer.
+- the plot commands with an `--interactive` viewer, also with that viewer:
+  - `plotestimators`;
+  - `plotlightcurves`;
+  - `plotspectra`;
+- the other plot commands:
+  - `plotdensity`;
+  - `plotinitialcomposition`;
+  - `plotviewingangles`;
+  - `inputmodel plotinitialabundances`;
+- the commands that describe a model:
+  - `describe`;
+  - `inputmodel describe`;
+  - `check`;
+  - `report`;
+  - `timesteps`;
+- the commands that read the logs, `corehours` and `logsummary`;
+- the commands that print or write data:
+  - `values`;
+  - `exportmassfractions`;
+  - `writebollightcurvedata`;
+  - `writespectra`.
 
 In a Python script, give such a path as `Path("host:path")`. Many readers then read the model on its host, e.g.:
 
@@ -169,7 +188,7 @@ In a Python script, give such a path as `Path("host:path")`. Many readers then r
 - `at.lightcurve.find_lightcurve_file`, `at.lightcurve.scan_lightcurve`, and `at.lightcurve.scan_lightcurve_from_packets`;
 - `at.packets.get_packets_column_names`, `at.misc.get_artis_options`, and `at.misc.get_artis_option`.
 
-A reader with no support for a remote model stops with an error.
+A command or a reader with no support for a remote model stops with an error.
 
 ```sh
 artistools plotspectra -t 300 vae26:~/scratch/mymodel
@@ -252,7 +271,7 @@ Some of these functions had an older name, e.g. `get_modeldata` in place of `sca
 | `at.firstexisting` | Return the first file of a list that exists, with a compressed copy as an alternative. |
 | `at.zopen` | Open a file, or its `.zst`, `.gz`, or `.xz` copy. |
 
-### Main readers in the packages
+### Main functions in the packages
 
 | Name | Purpose |
 | --- | --- |
@@ -303,11 +322,21 @@ Start a new session of the agent after the installation. Then ask a question abo
 
 ## Example output
 
+These figures show three types of plot. The [examples page](https://artistools.readthedocs.io/en/latest/examples.html) gives more outputs, with the command of each one.
+
+The emission of each ion in a spectrum, from `artistools plotspectra --showemission`:
+
 ![Emission plot](https://github.com/artis-mcrt/artistools/raw/main/images/fig-emission.png)
+
+The departure coefficients of the levels of Ni II, from `artistools plotnltepops --departuremode`. The triangles show an NLTE calculation with the atomic data of CHIANTI, which artistools does not contain:
+
 ![NLTE plot](https://github.com/artis-mcrt/artistools/raw/main/images/fig-nlte-Ni.png)
+
+The initial composition, the temperatures, and the ion fractions against the velocity, from `artistools plotestimators`:
+
 ![Estimator plot](https://github.com/artis-mcrt/artistools/raw/main/images/fig-estimators.png)
 
 ## License
-Distributed under the MIT license. See [LICENSE](https://github.com/artis-mcrt/artistools/blob/main/LICENSE.txt) for more information.
+artistools has the MIT license. [LICENSE.txt](https://github.com/artis-mcrt/artistools/blob/main/LICENSE.txt) gives the full text.
 
 [https://github.com/artis-mcrt/artistools](https://github.com/artis-mcrt/artistools)
