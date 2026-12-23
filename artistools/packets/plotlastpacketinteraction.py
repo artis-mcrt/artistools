@@ -202,6 +202,11 @@ def get_ion_label(ion: tuple[int | None, int | None]) -> str:
     return get_elsymbol(Z) if ion_stage is None else get_ionstring(Z, ion_stage)
 
 
+def get_dirbin_filename_part(dirbin: int, *, averageoverphi: bool) -> str:
+    """Return the part of a file name that gives the direction bin, thus an average does not replace one bin."""
+    return f"into_dirbin{dirbin}" + ("_phiaverage" if averageoverphi and dirbin != -1 else "")
+
+
 def packets_2d_hist_bin_and_ejecta_vel(
     modelpath: Path,
     tdays: float,
@@ -227,6 +232,7 @@ def packets_2d_hist_bin_and_ejecta_vel(
     interactions. unit is the unit of the axes. An outputfile of None or of a folder gives the file a name from the
     selection of the packets. With absorption, the wavelength range applies to the wavelength of the last absorption.
     """
+    averageoverphi: bool = getattr(args, "average_over_phi_angle", False)
     start_of_filename = "" if modelpath == Path() else f"{modelpath.name}_"
     if lambdarange is not None:
         # the slice of absorption selects different packets, thus its files must not replace the files of the escape
@@ -247,7 +253,7 @@ def packets_2d_hist_bin_and_ejecta_vel(
         lambdarange=lambdarange,
         srII_triplet=srIItriplet,
         absorption=absorption,
-        averageoverphi=getattr(args, "average_over_phi_angle", False),
+        averageoverphi=averageoverphi,
         maxpacketfiles=getattr(args, "maxpacketfiles", None),
     )
 
@@ -362,7 +368,8 @@ def packets_2d_hist_bin_and_ejecta_vel(
     if dirbin != -1:
         draw_observer_direction(ax, dirbin, 0.8 * velocitymax_kmps / kmpsperunit)
 
-    outfilename = resolve_outputfile(outputfile, start_of_filename + f"ts{timestep}_into_dirbin{dirbin}.pdf")
+    dirbinpart = get_dirbin_filename_part(dirbin, averageoverphi=averageoverphi)
+    outfilename = resolve_outputfile(outputfile, f"{start_of_filename}ts{timestep}_{dirbinpart}.pdf")
     if getattr(args, "print_data", False) or getattr(args, "write_data", False):
         assert args is not None
         valuecolumn = (
@@ -621,9 +628,8 @@ def plot_velocity_profiles_by_group(
     kind = "absorption" if absorption else ("thermalemission" if trueem else "emission")
     if velocitykind == "lineofsight":
         kind += "_lineofsight"
-    outfilename = resolve_outputfile(
-        outputfile, f"{start_of_filename}{kind}_by{groupby}_ts{timestep}_into_dirbin{dirbin}.pdf"
-    )
+    dirbinpart = get_dirbin_filename_part(dirbin, averageoverphi=args.average_over_phi_angle)
+    outfilename = resolve_outputfile(outputfile, f"{start_of_filename}{kind}_by{groupby}_ts{timestep}_{dirbinpart}.pdf")
     output_data(
         args,
         {"": convert_velocity_columns(dftable, unit), "_summary": convert_velocity_columns(dfgroupsummary, unit)},

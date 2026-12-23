@@ -69,6 +69,20 @@ def test_catalog_gives_one_row_for_each_model_and_warns_about_a_broken_model(
         assert np.isclose(row["peak_time_days"], times[lums_lsun.argmax()], rtol=1e-6)
 
 
+def test_catalog_gives_no_nlte_for_a_model_with_nlte_pops_on_false(tmp_path: Path) -> None:
+    """An ARTIS of 2023 ignores LEVEL_IS_NLTE if NLTE_POPS_ON is false."""
+    from artistools.catalog import get_option_columns
+
+    leveloption = "constexpr bool LEVEL_IS_NLTE(int element_z, int ionstage, int level) { return level <= 80; }\n"
+    for switch in ("false", "true"):
+        modelfolder = tmp_path / switch
+        modelfolder.mkdir()
+        (modelfolder / "artisoptions.h").write_text(
+            f"constexpr bool NLTE_POPS_ON = {switch};\n{leveloption}", encoding="utf-8"
+        )
+        assert get_option_columns(modelfolder)["nlte"] is (switch == "true")
+
+
 def test_catalog_prints_the_methods_and_the_table_and_asks_before_it_overwrites_a_file(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

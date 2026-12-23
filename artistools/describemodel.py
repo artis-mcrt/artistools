@@ -102,6 +102,7 @@ PHYSICSOPTIONS: tuple[tuple[str, tuple[tuple[str, ...], ...]], ...] = (
     (
         "NLTE",
         (
+            ("NLTE_POPS_ON",),
             ("ION_NLEVELS_EXCITED_NLTE", "LEVEL_IS_NLTE"),
             ("FORCE_SAHA_ION_BALANCE",),
             ("NLTE_TIME_DEPENDENT_FIRST_TIMESTEP",),
@@ -327,6 +328,19 @@ def returns_only(value: str | None, result: str) -> bool:
     return bool(results) and all(found.strip() == result for found in results)
 
 
+def has_nlte_level(options: Mapping[str, str]) -> bool | None:
+    """Return whether the options can give an NLTE level to an ion, or None if they hold no option of the levels.
+
+    An ARTIS of 2023 ignores LEVEL_IS_NLTE if NLTE_POPS_ON is false.
+    """
+    if options.get("NLTE_POPS_ON") == "false":
+        return False
+    leveloption = options.get("ION_NLEVELS_EXCITED_NLTE", options.get("LEVEL_IS_NLTE"))
+    if leveloption is None:
+        return None
+    return not (returns_only(leveloption, "false") or returns_only(leveloption, "0"))
+
+
 def is_turned_on(options: Mapping[str, str], switchname: str, firsttimestepname: str) -> bool:
     """Return True if the options turn on a method that starts at a first timestep.
 
@@ -347,13 +361,12 @@ def get_option_effects(topic: str, options: Mapping[str, str]) -> list[str]:
     effects: list[str] = []
     match topic:
         case "NLTE":
-            nlteoption = options.get("ION_NLEVELS_EXCITED_NLTE", options.get("LEVEL_IS_NLTE"))
-            hasnonltelevel = returns_only(nlteoption, "false") or returns_only(nlteoption, "0")
+            hasnltelevel = has_nlte_level(options)
             sahaoption = options.get("FORCE_SAHA_ION_BALANCE")
             # phi_saha of ltepop.cc of ARTIS evaluates the Saha equation at Te
             if returns_only(sahaoption, "true"):
                 effects.append("the ion balance of each element is the Saha equation at Te")
-            elif hasnonltelevel:
+            elif hasnltelevel is False:
                 effects.append("the ratio of two ions comes from the balance of the ionisation and the recombination")
             if (
                 sahaoption is not None
@@ -363,9 +376,9 @@ def get_option_effects(topic: str, options: Mapping[str, str]) -> list[str]:
                 effects.append(
                     "FORCE_SAHA_ION_BALANCE gives the Saha equation at Te to the ion balance of some elements"
                 )
-            if hasnonltelevel:
+            if hasnltelevel is False:
                 effects.append("no level is NLTE, thus the levels of an ion follow the Boltzmann distribution")
-            elif nlteoption is not None:
+            elif hasnltelevel:
                 effects.append(
                     "ARTIS solves the rate equations of the NLTE levels and of a superlevel of each ion, as section 2.3"
                     " of Shingles et al. (2020), MNRAS, 492, 2029-2043, doi:10.1093/mnras/stz3412, describes"

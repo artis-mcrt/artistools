@@ -2980,10 +2980,15 @@ def save_modeldata(
                 for col in dfcells.columns
                 if not col.startswith("pos") and col != "inputcellid" and dfcells.schema[col].is_float()
             )
+            # sn3d stops for a NaN, e.g. from an interpolation. Version 1 follows the rules of its 1D writer: a NaN
+            # and a negative mass fraction become zero. The checks above refuse the other bad values for version 2
+            massfractions = cs.starts_with("X_") & cs.float()
             if formatversion == 2:
-                # a NaN mass fraction, e.g. from an interpolation, becomes zero, as in the 1D writer of version 1.
-                # sn3d stops for a NaN
-                dfcells = dfcells.with_columns(cs.starts_with("X_").fill_nan(0.0))
+                dfcells = dfcells.with_columns(massfractions.fill_nan(0.0))
+            else:
+                dfcells = dfcells.with_columns(
+                    (cs.by_name(abundandcustomcols) & cs.float()).fill_nan(0.0)
+                ).with_columns(massfractions.clip(lower_bound=0.0))
             write_zstd_lines(fmodel, headertextlines)
             write_artis_csv(dfcells, fmodel, significantfigures=9 if formatversion == 2 else 8)
 

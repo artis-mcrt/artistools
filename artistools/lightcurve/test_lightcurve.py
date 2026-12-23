@@ -642,6 +642,20 @@ def test_viewing_angle_peakmag_risetime_scatter_plot(
     # the data file of a run with no -plotviewingangle holds the angle average, which is the direction bin -1
     assert dftable["dirbin"].to_list() == [-1, -1]
 
+    # the two scatter plots of one command each give a figure, and the command dropped the decline rate before
+    for filepath in tmp_path.glob("*_peakmag.*"):
+        filepath.unlink()
+    at.lightcurve.plot(
+        argsraw=[],
+        make_viewing_angle_peakmag_risetime_scatter_plot=True,
+        make_viewing_angle_peakmag_delta_m15_scatter_plot=True,
+        write_data=True,
+        **commonargs,
+    )
+    assert len(list(tmp_path.glob("*_risetime_peakmag.pdf"))) == 1
+    (dm15tablepath,) = tmp_path.glob("*_dm15_peakmag.txt")
+    assert "deltam15" in read_data_file(dm15tablepath).columns
+
     # --noangleaveraged hides the point of the angle average, and its error bars keep it as their centre
     at.lightcurve.plot(
         argsraw=[],

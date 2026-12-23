@@ -2692,6 +2692,12 @@ def get_flux_contributions_from_packets(
 
     if getemission:
         cols |= {emtypecolumn, dirbin_nu_column}
+        if emtypecolumn == "pellet_nucindex" and emtypecolumn not in lzdfpackets.collect_schema().names():
+            msg = (
+                f"The packets of {modelpath} hold no column pellet_nucindex, thus --groupby {groupby} cannot find the"
+                " nuclide of a packet"
+            )
+            raise add_help_note(ValueError(msg), "An older ARTIS wrote no such column. Use a different --groupby")
 
     if getabsorption:
         cols |= {"absorption_type", "absorption_freq"}

@@ -43,6 +43,7 @@ from artistools.inputmodel.maptogrid import NCOORDGRID_DEFAULTS
 from artistools.inputmodel.rprocess_from_trajectory import delete_gridparticlecontributions
 from artistools.inputmodel.rprocess_from_trajectory import get_gridparticlecontributions_or_none
 from artistools.inputmodel.rprocess_from_trajectory import save_gridparticlecontributions
+from artistools.misc import add_help_note
 from artistools.misc import addarg_force
 from artistools.misc import addarg_output
 from artistools.misc import confirm_overwrite
@@ -1590,6 +1591,29 @@ def merge_neighbour_cells(
     return dfmodel_out, dfelabundances, modelmeta_out, dfgridcontributions_out
 
 
+def get_perturbation_parameters(pert_model: Sequence[float | str]) -> tuple[float, float | None]:
+    """Return the amplitude and the half period [c] of a density perturbation, or stop with an error.
+
+    The random mode has no period, thus its half period is None.
+    """
+    mode, *parameters = pert_model
+    numbers = [float(parameter) for parameter in parameters if not isinstance(parameter, str)]
+    parametercount = {"sinusoidal": 2, "random": 1}.get(str(mode))
+    if not len(parameters) == len(numbers) == parametercount:
+        msg = f"--perturb3Dmodel cannot read {' '.join(map(str, pert_model))}"
+        raise add_help_note(
+            ValueError(msg), "Give sinusoidal A d, or random A, e.g. --perturb3Dmodel sinusoidal 0.3 0.1"
+        )
+    amplitude, halfperiod = numbers[0], (numbers[1] if mode == "sinusoidal" else None)
+    if not abs(amplitude) <= 1.0:
+        msg = f"The amplitude A of --perturb3Dmodel is {amplitude:g}, and an amplitude above 1 gives negative densities"
+        raise add_help_note(ValueError(msg), "Give an amplitude of 1 or less")
+    if halfperiod is not None and (halfperiod == 0.0 or not math.isfinite(halfperiod)):
+        msg = f"The half period d of --perturb3Dmodel is {halfperiod:g}, and it must be a finite number other than 0"
+        raise add_help_note(ValueError(msg), "Give the half period in units of c, e.g. 0.1")
+    return amplitude, halfperiod
+
+
 def apply_density_perturbations(
     df_model: pl.DataFrame, vmax: float, pert_model: tuple[float | str, ...]
 ) -> pl.DataFrame:
@@ -1601,13 +1625,9 @@ def apply_density_perturbations(
     assert N_x**3 == n_cells, f"got {n_cells} cells, which is not a perfect cube"
     # current perturbation pattern assumes an even number of cells per dimension
     assert N_x % 2 == 0, "apply_density_perturbations requires an even N_x for the current perturbation pattern"
-    pert_array = np.ones(n_cells)
+    amplitude, halfperiod = get_perturbation_parameters(pert_model)
     Delta_v = 2 * vmax / N_x
-    if pert_model[0] == "sinusoidal":
-        assert len(pert_model) == 3, "Incomplete data provided for sinusoidal perturbations"
-        A = float(pert_model[1])  # relative amplitude
-        d = float(pert_model[2])  # half the period, in units of c
-
+    if halfperiod is not None:
         # apply sinusoidal density perturbations
         x = np.linspace(-vmax + Delta_v / 2, vmax - Delta_v / 2, N_x)
         y = np.linspace(-vmax + Delta_v / 2, vmax - Delta_v / 2, N_x)
@@ -1623,18 +1643,16 @@ def apply_density_perturbations(
         r = np.sqrt(X**2 + Y**2 + Zcoord**2)
 
         # Perturbation function, with a phase factor for z-coordinate (to avoid "sausages")
-        pert_array = 1 + A * np.sin(np.pi * X / d) * np.sin(np.pi * Y / d) * (-1) ** (Z)
+        pert_array = 1 + amplitude * np.sin(np.pi * X / halfperiod) * np.sin(np.pi * Y / halfperiod) * (-1) ** (Z)
 
         # a cell outside the sphere of radius vmax keeps its density. The coordinates are in units of c
         pert_array[r > vmax] = 1
 
-    elif pert_model[0] == "random":
+    else:
         # apply a random perturbation to every 2D x-y slice. The default applies it to each cell,
         # thus this mode takes no d parameter, which the sinusoidal mode does take
-        assert len(pert_model) == 2, "Incomplete data provided for random perturbations"
-        delta_max = float(pert_model[1])
         rng = np.random.default_rng()
-        epsilon = rng.uniform(-delta_max, delta_max, size=pert_array.shape)
+        epsilon = rng.uniform(-abs(amplitude), abs(amplitude), size=n_cells)
         pert_array = 1 + epsilon
 
         # Equal cell volumes make the density sum proportional to the mass of each slice.
@@ -1765,7 +1783,7 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         help=(
             "Apply density perturbations to the 3D model. Give the mode and its parameters as separate values:"
             " sinusoidal A d, or random A. For sinusoidal, A is the relative amplitude, and the period is 2d, with d"
-            " in units of c. For random, A is the maximum relative change"
+            " in units of c. For random, A is the maximum relative change. The largest A is 1"
         ),
     )
 
@@ -1804,7 +1822,7 @@ def resolve_grid_arguments(args: argparse.Namespace) -> None:
 
 
 def stop_at_unusable_options(args: argparse.Namespace) -> None:
-    """Stop for an option that the other options make inactive, and for a mass of --interpolrescale that is not above 0.
+    """Stop for an option that the other options make inactive, and for a value that gives no useful model.
 
     Such an option gives a model that is different from the requested model. map_to_artis applies the options of
     --replacedyn to a cartesian3d grid only. It reads --replacethr, --globaldynscale, and --localdynscale only if it
@@ -1848,6 +1866,9 @@ def stop_at_unusable_options(args: argparse.Namespace) -> None:
     ):
         if isgiven and not hasaneffect:
             exit_with_error(f"{flag} has an effect only with {requirement}", f"Remove {flag}, or change the options")
+    # the map of the tracers takes a long time, thus the check comes before it
+    if args.perturb3Dmodel:
+        get_perturbation_parameters(args.perturb3Dmodel)
     # an argparse type does not examine the number of a Python keyword, and a mass of 0 removes the dynamical ejecta
     if args.interpolrescale is not None and not 0.0 < args.interpolrescale < math.inf:
         exit_with_error(

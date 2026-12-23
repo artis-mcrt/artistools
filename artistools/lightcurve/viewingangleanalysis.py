@@ -611,12 +611,14 @@ def make_viewing_angle_risetime_peakmag_delta_m15_scatter_plot(
     key: str,
     angleaveragedfits: Sequence[Mapping[str, float]],
     args: argparse.Namespace,
+    *,
+    xquantity: t.Literal["risetime", "deltam15"],
 ) -> None:
     """Scatter plot peak magnitude against rise time or decline rate, one point per direction bin per model.
 
     angleaveragedfits gives the fit of the angle-averaged light curve of each model.
     """
-    if args.make_viewing_angle_peakmag_risetime_scatter_plot:
+    if xquantity == "risetime":
         fitkey, xcolumn, xlabel, filesuffix = "risetime_polyfit", "risetime_days", "Rise Time [days]", "risetime"
     else:
         fitkey, xcolumn, xlabel, filesuffix = "deltam15_polyfit", "deltam15", rf"$\Delta$m$_{{15}}$({key})", "dm15"
@@ -624,10 +626,6 @@ def make_viewing_angle_risetime_peakmag_delta_m15_scatter_plot(
     ax = axesgrid[0][0]
 
     datafolder = get_viewing_angle_data_folder(args)
-    print_detail(
-        "The points of the direction bins come from the data files of an earlier fit. That fit can have a different"
-        " method. The method above gives the angle-averaged point"
-    )
     dfplotted: list[pl.DataFrame] = []
     # each model gives a tuple of its direction bin points and its angle-averaged point for the legend
     legendhandles: list[tuple[t.Any, t.Any]] = []
@@ -986,8 +984,20 @@ def peakmag_risetime_declinerate_init(
     # the fits of all the viewing angles take a long time, thus a file keeps them for a later plot
     write_viewing_angle_data(plottinglist[0], datanames, angleaveragedfits, args)
 
-    if args.make_viewing_angle_peakmag_delta_m15_scatter_plot or args.make_viewing_angle_peakmag_risetime_scatter_plot:
-        make_viewing_angle_risetime_peakmag_delta_m15_scatter_plot(modelpaths, plottinglist[0], angleaveragedfits, args)
+    scatterplots: dict[t.Literal["risetime", "deltam15"], bool] = {
+        "risetime": args.make_viewing_angle_peakmag_risetime_scatter_plot,
+        "deltam15": args.make_viewing_angle_peakmag_delta_m15_scatter_plot,
+    }
+    if any(scatterplots.values()):
+        print_detail(
+            "The points of the direction bins come from the data files of an earlier fit. That fit can have a different"
+            " method. The method above gives the angle-averaged point"
+        )
+    for xquantity, isrequested in scatterplots.items():
+        if isrequested:
+            make_viewing_angle_risetime_peakmag_delta_m15_scatter_plot(
+                modelpaths, plottinglist[0], angleaveragedfits, args, xquantity=xquantity
+            )
 
 
 def plot_viewanglebrightness_at_fixed_time(modelpath: Path, args: argparse.Namespace) -> None:

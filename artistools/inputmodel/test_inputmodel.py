@@ -4292,6 +4292,26 @@ def test_save_modeldata_1d_keeps_a_negative_custom_value(tmp_path: Path) -> None
     assert dfwritten["X_Ni56"].to_list() == pytest.approx([0.5, 0.0, 0.3])
 
 
+def test_save_modeldata_3d_gives_zero_for_a_nan_and_for_a_negative_mass_fraction(tmp_path: Path) -> None:
+    """A 3D model of format version 1 follows the rules of the 1D writer, because sn3d stops for a NaN."""
+    dfmodel, modelmeta = get_empty_3d_model(ncoordgrid=2, vmax=1e9, t_model_init_days=1.0)
+    values = [0.5, *[0.25] * 6, 0.5]
+    dfmodel = dfmodel.with_columns(
+        rho=pl.lit(1e-12),
+        X_Ni56=pl.Series([math.nan, *values[1:]]),
+        X_Co56=pl.Series([-1e-3, *values[1:]]),
+        mycolumn=pl.Series([math.nan, -2.0, *values[2:]]),
+    )
+    at.inputmodel.save_modeldata(dfmodel, outpath=tmp_path, modelmeta=modelmeta, extracols=["mycolumn"])
+
+    with at.zopen(tmp_path / "model.txt") as fmodel:
+        assert "nan" not in fmodel.read().lower()
+    dfwritten = at.inputmodel.scan_modeldata(tmp_path, printwarningsonly=True)[0].collect()
+    assert dfwritten["X_Ni56"].to_list() == pytest.approx([0.0, *values[1:]])
+    assert dfwritten["X_Co56"].to_list() == pytest.approx([0.0, *values[1:]])
+    assert dfwritten["mycolumn"].to_list() == pytest.approx([0.0, -2.0, *values[2:]])
+
+
 def test_add_mass_to_center_fills_a_sphere_symmetric_about_the_origin() -> None:
     """The hole takes each cell whose centre lies inside 0.1 c, and the filled set is mirror-symmetric.
 
@@ -5603,6 +5623,26 @@ def test_model_write_failure_keeps_the_previous_file(tmp_path: Path, extension: 
         )
     assert output.read_bytes() == original
     assert sorted(tmp_path.iterdir()) == [output]
+
+
+@pytest.mark.parametrize(
+    ("perturbation", "message"),
+    [
+        (("sinusoid", 0.5, 0.2), "cannot read sinusoid 0.5 0.2"),
+        ((0.5, 0.2), "cannot read 0.5 0.2"),
+        (("sinusoidal", 0.5), "cannot read sinusoidal 0.5"),
+        (("random", 2.0), "gives negative densities"),
+        (("sinusoidal", 0.5, 0.0), "must be a finite number other than 0"),
+    ],
+)
+def test_density_perturbations_stop_for_values_that_give_no_perturbation(
+    perturbation: tuple[float | str, ...], message: str
+) -> None:
+    """An unknown mode gave the model with no perturbation, and the other values gave negative or NaN densities."""
+    from artistools.inputmodel.from_e2e_model import apply_density_perturbations
+
+    with pytest.raises(ValueError, match=message):
+        apply_density_perturbations(pl.DataFrame({"rho": np.ones(64)}), 0.5, perturbation)
 
 
 @pytest.mark.parametrize("empty_slice", [False, True])
