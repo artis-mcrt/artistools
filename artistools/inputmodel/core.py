@@ -2331,18 +2331,30 @@ def with_otherstable_columns(dfmodel: pl.DataFrame, dfelabundances: pl.DataFrame
     return dfmodel.with_columns(dfremainders.select(pl.col(otherstablecols).clip(lower_bound=0.0).cast(pl.Float32)))
 
 
-def warn_about_values_written_as_zero(dfvalues: pl.LazyFrame, filename: str) -> None:
-    """Print a warning if the writer of filename changes a NaN or a negative mass fraction of dfvalues to zero.
+def warn_about_values_written_as_zero(
+    dfvalues: pl.LazyFrame, valuecols: Sequence[str], filename: str, iscountedcell: pl.Expr | None = None
+) -> None:
+    """Print a warning if the writer of filename changes a NaN or a negative mass fraction of valuecols to zero.
 
     A negative mass fraction above MIN_INPUT_MASSFRAC is noise, e.g. from an interpolation, and it gets no warning.
-    sn3d also changes such a value to zero.
+    sn3d also changes such a value to zero. iscountedcell selects the cells that the writer gives values to. It is a
+    part of each count, because a filter makes a copy of the selected rows of all the columns.
     """
+    schema = dfvalues.collect_schema()
+    iscounted = pl.lit(value=True) if iscountedcell is None else iscountedcell
     countexprs = [
-        (pl.col(col).is_nan() | (pl.col(col) <= MIN_INPUT_MASSFRAC) if col.startswith("X_") else pl.col(col).is_nan())
+        (
+            (
+                pl.col(col).is_nan() | (pl.col(col) <= MIN_INPUT_MASSFRAC)
+                if col.startswith("X_")
+                else pl.col(col).is_nan()
+            )
+            & iscounted
+        )
         .sum()
         .alias(col)
-        for col, dtype in dfvalues.collect_schema().items()
-        if dtype.is_float()
+        for col in valuecols
+        if schema[col].is_float()
     ]
     if not countexprs:
         return
@@ -2956,11 +2968,10 @@ def save_modeldata(
             raise ValueError(msg)
     # the writer gives no value of a cell with no density, thus only a cell with density counts
     warn_about_values_written_as_zero(
-        dfmodel
-        .lazy()
-        .filter((pl.col("logrho") > -99.0) if is1dversion1 else hasdensity)
-        .select(*(col for col in standardcols if col.startswith("X_")), *customcols),
+        dfmodel.lazy(),
+        [*(col for col in standardcols if col.startswith("X_")), *customcols],
         "model.txt",
+        iscountedcell=(pl.col("logrho") > -99.0) if is1dversion1 else hasdensity,
     )
 
     modelfilepath = with_compressed_extension(
@@ -3242,7 +3253,7 @@ def save_initelemabundances(
 
     dfelabundances = dfelabundances.select(["inputcellid", *elcolnames])
     # sn3d stops for a NaN and for a negative mass fraction of an element, and model.txt gets the same rule
-    warn_about_values_written_as_zero(dfelabundances.lazy().select(elcolnames), "abundances.txt")
+    warn_about_values_written_as_zero(dfelabundances.lazy(), elcolnames, "abundances.txt")
     dfelabundances = dfelabundances.with_columns(
         (cs.starts_with("X_") & cs.float()).fill_nan(0.0).clip(lower_bound=0.0)
     )

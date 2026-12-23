@@ -658,6 +658,12 @@ def test_viewing_angle_peakmag_risetime_scatter_plot(
 
     # each band gets its scatter plots, and the command drew the first band alone before
     bandargs: dict[str, t.Any] = {**commonargs, "filter": ["B", "V"]}
+    # V has no data file at this time. The command must stop before the fits and before the plot of B
+    for filepath in tmp_path.glob("*_peakmag.*"):
+        filepath.unlink()
+    with pytest.raises(SystemExit):
+        at.lightcurve.plot(argsraw=[], make_viewing_angle_peakmag_risetime_scatter_plot=True, **bandargs)
+    assert not list(tmp_path.glob("*_peakmag.pdf"))
     at.lightcurve.plot(argsraw=[], save_viewing_angle_peakmag_risetime_delta_m15_to_file=True, **bandargs)
     at.lightcurve.plot(
         argsraw=[],

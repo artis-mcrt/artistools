@@ -908,6 +908,17 @@ def peakmag_risetime_declinerate_init(
     # a band light curve comes from the spectra, and the bolometric light curve from light_curve.out
     # a band that the user gives two times gets one fit, one file, and one plot
     plottinglist: list[str] = list(dict.fromkeys(args.filter)) if args.filter else ["lightcurve"]
+    if args.make_viewing_angle_peakmag_risetime_scatter_plot or args.make_viewing_angle_peakmag_delta_m15_scatter_plot:
+        # the fits below take a long time, thus a missing data file of a scatter plot stops the command before them
+        datafolder = get_viewing_angle_data_folder(args)
+        for band_name, dataname in itertools.product(plottinglist, datanames):
+            datafile = datafolder / get_viewing_angle_data_filename(band_name, dataname, args)
+            if not datafile.is_file():
+                exit_with_error(
+                    f"The scatter plot needs the fits of the direction bins in {datafile}, and no such file exists",
+                    "First run the command with --save-viewing-angle-peakmag-risetime-delta-m15-to-file and the same"
+                    " models, bands, and average options",
+                )
     if args.filter:
         print_band_integration_method(args.filter)
     print_lightcurve_fit_method(args.fit_white_noise)
