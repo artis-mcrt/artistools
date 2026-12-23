@@ -2362,6 +2362,19 @@ def resolve_brightnessattime_args(args: argparse.Namespace) -> None:
     main draws one plot only, and a plot of the peak magnitudes comes before this plot. Thus main calls this function
     only for the plot of --brightnessattime, and a different plot does not need one time.
     """
+    if len(args.modelpath) > 1:
+        exit_with_error(
+            f"--brightnessattime plots one model, and the command gives {len(args.modelpath)} models",
+            "Give one model in each command",
+        )
+    for flag, isgiven in (
+        ("--average-over-phi-angle", args.average_over_phi_angle),
+        ("--average-over-theta-angle", args.average_over_theta_angle),
+    ):
+        if isgiven:
+            exit_with_error(
+                f"--brightnessattime plots each direction bin, and it does not read {flag}", f"Remove {flag}"
+            )
     if args.timedays is None:
         exit_with_error("Specify a single time with --timedays")
     # this plot takes one time rather than a range
@@ -2503,6 +2516,15 @@ def get_refused_options(args: argparse.Namespace) -> list[RefusedOption]:
             )
         )
     refused.extend(get_refused_average_options(args))
+    peakmagflag = next((get_standard_flag(f"--{dest}") for dest in PEAKMAGDESTS if getattr(args, dest)), None)
+    if args.colouratpeak and peakmagflag is not None:
+        refused.append(
+            RefusedOption(
+                "--colouratpeak",
+                f"{peakmagflag} and --colouratpeak each make a different plot, and one command makes one of them",
+                f"Remove --colouratpeak or {peakmagflag}",
+            )
+        )
     if args.test_viewing_angle_fit and not any(getattr(args, dest) for dest in PEAKMAGDESTS):
         refused.append(
             RefusedOption(

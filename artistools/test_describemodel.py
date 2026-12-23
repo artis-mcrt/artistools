@@ -66,6 +66,17 @@ def test_describe_gives_the_effect_of_the_physics_options() -> None:
     assert "rate equations of the NLTE levels" in nebulareffects[1]
     assert "analytic" in get_option_effects("thermalisation", nebular)[0]
 
+    # an ARTIS of 2023 ignores LEVEL_IS_NLTE if NLTE_POPS_ON is false
+    nlteoff = {
+        "NLTE_POPS_ON": "false",
+        "LEVEL_IS_NLTE": "(int element_z, int ionstage, int level) { return level <= 80; }",
+    }
+    assert get_option_effects("NLTE", nlteoff) == [
+        "the ratio of two ions comes from the balance of the ionisation and the recombination",
+        "no level is NLTE, thus the levels of an ion follow the Boltzmann distribution",
+    ]
+    assert "rate equations" in get_option_effects("NLTE", nlteoff | {"NLTE_POPS_ON": "true"})[0]
+
     # ARTIS removed MULTIBIN_RADFIELD_MODEL_ON on 2026-10-18, and the first timestep then turns the fits on
     for radfieldoptions, hasfits in (
         ({"MULTIBIN_RADFIELD_FIRST_TIMESTEP": "12"}, True),

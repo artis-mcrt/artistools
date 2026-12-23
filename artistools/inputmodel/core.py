@@ -2331,6 +2331,49 @@ def with_otherstable_columns(dfmodel: pl.DataFrame, dfelabundances: pl.DataFrame
     return dfmodel.with_columns(dfremainders.select(pl.col(otherstablecols).clip(lower_bound=0.0).cast(pl.Float32)))
 
 
+def warn_about_values_written_as_zero(
+    dfvalues: pl.LazyFrame, valuecols: Sequence[str], filename: str, iscountedcell: pl.Expr | None = None
+) -> None:
+    """Print a warning if the writer of filename changes a NaN or a negative mass fraction of valuecols to zero.
+
+    A negative mass fraction above MIN_INPUT_MASSFRAC is noise, e.g. from an interpolation, and it gets no warning.
+    sn3d also changes such a value to zero. iscountedcell selects the cells that the writer gives values to. It is a
+    part of each count, because a filter makes a copy of the selected rows of all the columns.
+    """
+    schema = dfvalues.collect_schema()
+    iscounted = pl.lit(value=True) if iscountedcell is None else iscountedcell
+    countexprs = [
+        (
+            (
+                pl.col(col).is_nan() | (pl.col(col) <= MIN_INPUT_MASSFRAC)
+                if col.startswith("X_")
+                else pl.col(col).is_nan()
+            )
+            & iscounted
+        )
+        .sum()
+        .alias(col)
+        for col in valuecols
+        if schema[col].is_float()
+    ]
+    if not countexprs:
+        return
+    changedcounts = {
+        col: count for col, count in dfvalues.select(countexprs).collect().row(0, named=True).items() if count
+    }
+    if not changedcounts:
+        return
+    maxnamedcolumns = 5
+    strcolumns = ", ".join(f"{col} ({count})" for col, count in list(changedcounts.items())[:maxnamedcolumns])
+    if len(changedcounts) > maxnamedcolumns:
+        strcolumns += f", and {len(changedcounts) - maxnamedcolumns} more columns"
+    print_warning(
+        f"{filename} gets 0 for {sum(changedcounts.values())} values that are NaN or a negative mass fraction. The"
+        f" number of these values in each column is: {strcolumns}. Examine the source of these values, because the"
+        " true values are not known"
+    )
+
+
 def write_artis_csv(df: pl.DataFrame, fileobj: t.IO[bytes], significantfigures: int = 8) -> None:
     """Append the dataframe as one zstd frame in the ARTIS text file format: space separated and no header.
 
@@ -2912,6 +2955,25 @@ def save_modeldata(
             )
         version2keylines.append(f"cell_line_count {dfmodel.height}")
 
+    is1dversion1 = coordinates == "spherical1d" and formatversion == 1
+    if formatversion == 1 and not is1dversion1:
+        # NaN is above 0 for polars, thus the writer takes a NaN density as a cell with density. sn3d stops for it
+        dfnonfinitedensity = dfmodel.filter(~pl.col("rho").is_finite())
+        if dfnonfinitedensity.height:
+            msg = (
+                f"{dfnonfinitedensity.height} cells have a density that is not finite, e.g. the cell"
+                f" {dfnonfinitedensity['inputcellid'].item(0)} with rho = {dfnonfinitedensity['rho'].item(0)!r}."
+                " Each cell needs a finite density"
+            )
+            raise ValueError(msg)
+    # the writer gives no value of a cell with no density, thus only a cell with density counts
+    warn_about_values_written_as_zero(
+        dfmodel.lazy(),
+        [*(col for col in standardcols if col.startswith("X_")), *customcols],
+        "model.txt",
+        iscountedcell=(pl.col("logrho") > -99.0) if is1dversion1 else hasdensity,
+    )
+
     modelfilepath = with_compressed_extension(
         without_compressed_extension(resolve_outputfile(outpath, "model.txt")), ".zst"
     )
@@ -2937,7 +2999,7 @@ def save_modeldata(
         isintcol = [not dfmodel.schema[col].is_float() for col in abundandcustomcols]
         ismassfraccol = [col.startswith("X_") for col in abundandcustomcols]
         strzeroabund = " ".join(["0" if isint else "0.0" for isint in isintcol])
-        if coordinates == "spherical1d" and formatversion == 1:
+        if is1dversion1:
             celllines = []
             for inputcellid, vel_r_max_kmps, logrho, *abundandcustomcolvals in dfmodel.select([
                 "inputcellid",
@@ -2973,19 +3035,27 @@ def save_modeldata(
             # startcols are the standard ones, but excluding any abundances
             startcols = [col for col in standardcols if not col.startswith("X_")]
             dfcells = dfmodel.select([*startcols, *abundandcustomcols])
-            # fast polars writer
-            # set abundances to null for cells with zero density (so that shorter form "0.0" can be written)
-            dfcells = dfcells.with_columns(
-                pl.when(pl.col("rho") > 0).then(pl.col(col)).otherwise(pl.lit(None)).alias(col)
+            floatvaluecols = [
+                col
                 for col in dfcells.columns
                 if not col.startswith("pos") and col != "inputcellid" and dfcells.schema[col].is_float()
-            )
-            if formatversion == 2:
-                # a NaN mass fraction, e.g. from an interpolation, becomes zero, as in the 1D writer of version 1.
-                # sn3d stops for a NaN
-                dfcells = dfcells.with_columns(cs.starts_with("X_").fill_nan(0.0))
+            ]
+            massfractions = cs.starts_with("X_") & cs.float()
             write_zstd_lines(fmodel, headertextlines)
-            write_artis_csv(dfcells, fmodel, significantfigures=9 if formatversion == 2 else 8)
+            # Each step below copies its table. A full table of 40^3 cells and 950 Float64 columns (490 MB) had a
+            # peak of 1430 MB, and slices of 8192 rows have a peak of 894 MB
+            for dfslice in dfcells.iter_slices(8192):
+                # a cell with no density gets null values, which the file gives in the short form "0.0"
+                dfwritten = dfslice.with_columns(pl.when(hasdensity).then(pl.col(floatvaluecols)))
+                # sn3d stops for a NaN mass fraction, e.g. from an interpolation. Version 1 has the rules of its 1D
+                # writer: a NaN value and a negative mass fraction become zero. Version 2 has its checks above
+                if formatversion == 2:
+                    dfwritten = dfwritten.with_columns(massfractions.fill_nan(0.0))
+                else:
+                    dfwritten = dfwritten.with_columns(
+                        (cs.by_name(abundandcustomcols) & cs.float()).fill_nan(0.0)
+                    ).with_columns(massfractions.clip(lower_bound=0.0))
+                write_artis_csv(dfwritten, fmodel, significantfigures=9 if formatversion == 2 else 8)
 
     # The new file replaces the old file only after a complete write. Thus a write that stops early leaves the old
     # model. Each other copy of the old file goes after the write
@@ -3182,6 +3252,11 @@ def save_initelemabundances(
             dfelabundances = dfelabundances.with_columns(pl.lit(0.0).alias(colname))
 
     dfelabundances = dfelabundances.select(["inputcellid", *elcolnames])
+    # sn3d stops for a NaN and for a negative mass fraction of an element, and model.txt gets the same rule
+    warn_about_values_written_as_zero(dfelabundances.lazy(), elcolnames, "abundances.txt")
+    dfelabundances = dfelabundances.with_columns(
+        (cs.starts_with("X_") & cs.float()).fill_nan(0.0).clip(lower_bound=0.0)
+    )
 
     def write_abundances(fabund: t.IO[bytes]) -> None:
         # sn3d and scan_initelemabundances skip each comment line, and both read the columns by position
