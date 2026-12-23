@@ -60,7 +60,3 @@ repos:
           - id: ty
             name: ty
             args: [--all-extras]
-
-ci:
-    skip: [ty]
-    autoupdate_schedule: quarterly
