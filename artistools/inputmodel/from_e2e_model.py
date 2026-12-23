@@ -6,6 +6,7 @@ Oliver Just wrote the original script, and Gerrit Leck changed it for the map of
 import argparse
 import itertools
 import math
+import shlex
 import typing as t
 from collections.abc import Sequence
 from pathlib import Path
@@ -1597,21 +1598,26 @@ def get_perturbation_parameters(pert_model: Sequence[float | str]) -> tuple[floa
     The random mode has no period, thus its half period is None.
     """
     mode, *parameters = pert_model
-    numbers = [float(parameter) for parameter in parameters if not isinstance(parameter, str)]
+    values = [float_or_str(str(parameter)) for parameter in parameters]
+    numbers = [value for value in values if isinstance(value, float)]
     parametercount = {"sinusoidal": 2, "random": 1}.get(str(mode))
     if not len(parameters) == len(numbers) == parametercount:
-        msg = f"--perturb3Dmodel cannot read {' '.join(map(str, pert_model))}"
+        # the quotes show a value that holds a space, e.g. the mode and its numbers in one command-line argument
+        msg = f"--perturb3Dmodel cannot read {shlex.join(map(str, pert_model))}"
         raise add_help_note(
             ValueError(msg), "Give sinusoidal A d, or random A, e.g. --perturb3Dmodel sinusoidal 0.3 0.1"
         )
-    amplitude, halfperiod = numbers[0], (numbers[1] if mode == "sinusoidal" else None)
+    amplitude, halfperiod_on_c = numbers[0], (numbers[1] if mode == "sinusoidal" else None)
     if not abs(amplitude) <= 1.0:
-        msg = f"The amplitude A of --perturb3Dmodel is {amplitude:g}, and an amplitude above 1 gives negative densities"
-        raise add_help_note(ValueError(msg), "Give an amplitude of 1 or less")
-    if halfperiod is not None and (halfperiod == 0.0 or not math.isfinite(halfperiod)):
-        msg = f"The half period d of --perturb3Dmodel is {halfperiod:g}, and it must be a finite number other than 0"
+        msg = (
+            f"The amplitude A of --perturb3Dmodel is {amplitude:g}, and an amplitude outside -1 to 1 can give negative"
+            " densities"
+        )
+        raise add_help_note(ValueError(msg), "Give an amplitude from -1 to 1")
+    if halfperiod_on_c is not None and (halfperiod_on_c == 0.0 or not math.isfinite(halfperiod_on_c)):
+        msg = f"The half period d of --perturb3Dmodel is {halfperiod_on_c:g} c. It must be a finite number other than 0"
         raise add_help_note(ValueError(msg), "Give the half period in units of c, e.g. 0.1")
-    return amplitude, halfperiod
+    return amplitude, halfperiod_on_c
 
 
 def apply_density_perturbations(
@@ -1625,9 +1631,9 @@ def apply_density_perturbations(
     assert N_x**3 == n_cells, f"got {n_cells} cells, which is not a perfect cube"
     # current perturbation pattern assumes an even number of cells per dimension
     assert N_x % 2 == 0, "apply_density_perturbations requires an even N_x for the current perturbation pattern"
-    amplitude, halfperiod = get_perturbation_parameters(pert_model)
+    amplitude, halfperiod_on_c = get_perturbation_parameters(pert_model)
     Delta_v = 2 * vmax / N_x
-    if halfperiod is not None:
+    if halfperiod_on_c is not None:
         # apply sinusoidal density perturbations
         x = np.linspace(-vmax + Delta_v / 2, vmax - Delta_v / 2, N_x)
         y = np.linspace(-vmax + Delta_v / 2, vmax - Delta_v / 2, N_x)
@@ -1643,7 +1649,9 @@ def apply_density_perturbations(
         r = np.sqrt(X**2 + Y**2 + Zcoord**2)
 
         # Perturbation function, with a phase factor for z-coordinate (to avoid "sausages")
-        pert_array = 1 + amplitude * np.sin(np.pi * X / halfperiod) * np.sin(np.pi * Y / halfperiod) * (-1) ** (Z)
+        pert_array = 1 + amplitude * np.sin(np.pi * X / halfperiod_on_c) * np.sin(np.pi * Y / halfperiod_on_c) * (
+            -1
+        ) ** (Z)
 
         # a cell outside the sphere of radius vmax keeps its density. The coordinates are in units of c
         pert_array[r > vmax] = 1
@@ -1783,7 +1791,9 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         help=(
             "Apply density perturbations to the 3D model. Give the mode and its parameters as separate values:"
             " sinusoidal A d, or random A. For sinusoidal, A is the relative amplitude, and the period is 2d, with d"
-            " in units of c. For random, A is the maximum relative change. The largest A is 1"
+            " in units of c. For random, the command multiplies the density of each cell by a random factor from 1 - A"
+            " to 1 + A. It then scales each x-y slice to keep the mass of the slice, thus a density can change by more"
+            " than A. A must be from -1 to 1"
         ),
     )
 
@@ -1866,9 +1876,16 @@ def stop_at_unusable_options(args: argparse.Namespace) -> None:
     ):
         if isgiven and not hasaneffect:
             exit_with_error(f"{flag} has an effect only with {requirement}", f"Remove {flag}, or change the options")
-    # the map of the tracers takes a long time, thus the check comes before it
-    if args.perturb3Dmodel:
+    # the map of the tracers takes a long time, thus the checks come before it. Only a cartesian3d grid gets the
+    # perturbation, and the pattern needs a cubic grid. -dimensions turns off the check of the counts above
+    if args.perturb3Dmodel and args.coordinates == "cartesian3d":
         get_perturbation_parameters(args.perturb3Dmodel)
+        if len(set(args.ncoordgrid)) > 1:
+            exit_with_error(
+                "--perturb3Dmodel needs the same number of cells on each axis, but --ncoordgrid gives"
+                f" {' '.join(str(count) for count in args.ncoordgrid)}",
+                "Give one value to --ncoordgrid, or remove --perturb3Dmodel",
+            )
     # an argparse type does not examine the number of a Python keyword, and a mass of 0 removes the dynamical ejecta
     if args.interpolrescale is not None and not 0.0 < args.interpolrescale < math.inf:
         exit_with_error(

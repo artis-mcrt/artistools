@@ -4292,8 +4292,14 @@ def test_save_modeldata_1d_keeps_a_negative_custom_value(tmp_path: Path) -> None
     assert dfwritten["X_Ni56"].to_list() == pytest.approx([0.5, 0.0, 0.3])
 
 
-def test_save_modeldata_3d_gives_zero_for_a_nan_and_for_a_negative_mass_fraction(tmp_path: Path) -> None:
-    """A 3D model of format version 1 follows the rules of the 1D writer, because sn3d stops for a NaN."""
+def test_save_modeldata_3d_gives_zero_for_a_nan_and_for_a_negative_mass_fraction(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A 3D model of format version 1 follows the rules of the 1D writer, because sn3d stops for a NaN.
+
+    A warning gives the number of the changed values, because the true values are not known. abundances.txt has the
+    same rule. A NaN density gives an error, because the writer cannot tell if the cell is empty.
+    """
     dfmodel, modelmeta = get_empty_3d_model(ncoordgrid=2, vmax=1e9, t_model_init_days=1.0)
     values = [0.5, *[0.25] * 6, 0.5]
     dfmodel = dfmodel.with_columns(
@@ -4302,10 +4308,27 @@ def test_save_modeldata_3d_gives_zero_for_a_nan_and_for_a_negative_mass_fraction
         X_Co56=pl.Series([-1e-3, *values[1:]]),
         mycolumn=pl.Series([math.nan, -2.0, *values[2:]]),
     )
-    at.inputmodel.save_modeldata(dfmodel, outpath=tmp_path, modelmeta=modelmeta, extracols=["mycolumn"])
+    dfelabundances = dfmodel.select("inputcellid", X_Ni=pl.col("X_Ni56"), X_Co=pl.col("X_Co56"))
+    at.inputmodel.save_modeldata(
+        dfmodel, outpath=tmp_path, modelmeta=modelmeta, extracols=["mycolumn"], dfelabundances=dfelabundances
+    )
+    warnings = capsys.readouterr().err
+    assert "model.txt gets 0 for 3 values" in warnings
+    assert "X_Ni56 (1), X_Co56 (1), mycolumn (1)" in warnings
+    assert "abundances.txt gets 0 for 2 values" in warnings
 
-    with at.zopen(tmp_path / "model.txt") as fmodel:
-        assert "nan" not in fmodel.read().lower()
+    for filename in ("model.txt", "abundances.txt"):
+        with at.zopen(tmp_path / filename) as fwritten:
+            celllines = [line for line in fwritten.read().splitlines() if not line.startswith("#")]
+        assert "nan" not in " ".join(celllines).lower()
+    dfabundwritten = at.inputmodel.scan_initelemabundances(tmp_path).collect()
+    assert dfabundwritten["X_Ni"].to_list() == pytest.approx([0.0, *values[1:]])
+    assert dfabundwritten["X_Co"].to_list() == pytest.approx([0.0, *values[1:]])
+
+    with pytest.raises(ValueError, match="1 cells have a density that is not finite"):
+        at.inputmodel.save_modeldata(
+            dfmodel.with_columns(rho=pl.Series([math.nan, *[1e-12] * 7])), outpath=tmp_path, modelmeta=modelmeta
+        )
     dfwritten = at.inputmodel.scan_modeldata(tmp_path, printwarningsonly=True)[0].collect()
     assert dfwritten["X_Ni56"].to_list() == pytest.approx([0.0, *values[1:]])
     assert dfwritten["X_Co56"].to_list() == pytest.approx([0.0, *values[1:]])
@@ -5631,18 +5654,29 @@ def test_model_write_failure_keeps_the_previous_file(tmp_path: Path, extension: 
         (("sinusoid", 0.5, 0.2), "cannot read sinusoid 0.5 0.2"),
         ((0.5, 0.2), "cannot read 0.5 0.2"),
         (("sinusoidal", 0.5), "cannot read sinusoidal 0.5"),
-        (("random", 2.0), "gives negative densities"),
+        (("random", 2.0), "can give negative densities"),
+        (("random", math.nan), "can give negative densities"),
         (("sinusoidal", 0.5, 0.0), "must be a finite number other than 0"),
+        (("sinusoidal 0.5 0.2",), "cannot read 'sinusoidal 0.5 0.2'"),
     ],
 )
-def test_density_perturbations_stop_for_values_that_give_no_perturbation(
-    perturbation: tuple[float | str, ...], message: str
-) -> None:
-    """An unknown mode gave the model with no perturbation, and the other values gave negative or NaN densities."""
+def test_density_perturbations_stop_for_unusable_values(perturbation: tuple[float | str, ...], message: str) -> None:
+    """Each value gives an error. Before, some values gave no perturbation, negative densities, or NaN densities."""
     from artistools.inputmodel.from_e2e_model import apply_density_perturbations
 
     with pytest.raises(ValueError, match=message):
         apply_density_perturbations(pl.DataFrame({"rho": np.ones(64)}), 0.5, perturbation)
+
+
+def test_density_perturbations_take_numbers_as_text() -> None:
+    """A direct call can give the numbers as text, as the command line does before its conversion."""
+    from artistools.inputmodel.from_e2e_model import apply_density_perturbations
+
+    model = pl.DataFrame({"rho": np.ones(64)})
+    fromtext = apply_density_perturbations(model, 0.5, ("sinusoidal", "0.3", "0.3"))
+    fromnumbers = apply_density_perturbations(model, 0.5, ("sinusoidal", 0.3, 0.3))
+    assert np.allclose(fromtext["rho"], fromnumbers["rho"], rtol=1e-12, atol=0.0)
+    assert not np.allclose(fromtext["rho"], 1.0)
 
 
 @pytest.mark.parametrize("empty_slice", [False, True])
@@ -5690,6 +5724,29 @@ def test_from_e2e_model_rejects_unequal_3d_dimensions_before_a_write(tmp_path: P
     at.inputmodel.from_e2e_model.main(argsraw=[*gridargs, "-dimensions", "1", "-o", str(tmp_path / "model1d")])
     _, modelmeta1d = at.inputmodel.scan_modeldata(tmp_path / "model1d", printwarningsonly=True)
     assert modelmeta1d["dimensions"] == 1
+
+
+def test_from_e2e_model_checks_the_perturbation_only_for_a_grid_that_gets_it(tmp_path: Path) -> None:
+    """The early check of --perturb3Dmodel reads the values and the cell counts of a cartesian3d grid alone.
+
+    A cylindrical grid ignores the perturbation with a warning, thus an unusable value must not stop that command.
+    Unequal counts with -dimensions passed the early checks, and the command stopped after the map of the tracers.
+    """
+    datpath = tmp_path / "e2emodel.npz"
+    write_e2e_model(datpath, tmp_path / "iso_table.npy")
+    commonargs = ["-npz", str(datpath), "-vmax_on_c", "0.4", "--perturb3Dmodel", "random", "2"]
+
+    at.inputmodel.from_e2e_model.main(
+        argsraw=[*commonargs, "--coordinates", "cylindrical2d", "--ncoordgrid", "4", "8", "-o", str(tmp_path / "2d")]
+    )
+    assert at.inputmodel.scan_modeldata(tmp_path / "2d", printwarningsonly=True)[1]["dimensions"] == 2
+
+    cartesianargs = [*commonargs[:-1], "0.3", "--coordinates", "cartesian3d", "-dimensions", "1"]
+    with pytest.raises(SystemExit):
+        at.inputmodel.from_e2e_model.main(
+            argsraw=[*cartesianargs, "--ncoordgrid", "2", "4", "8", "-o", str(tmp_path / "unequal")]
+        )
+    assert not list((tmp_path / "unequal").iterdir())
 
 
 def get_random_spherical_model(coordinates: str) -> tuple[pl.DataFrame, dict[str, t.Any]]:

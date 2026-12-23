@@ -63,7 +63,7 @@ METHODLINES: t.Final = (
     ),
     (
         "  nlte: false if ION_NLEVELS_EXCITED_NLTE (LEVEL_IS_NLTE before June 2025) of artisoptions.h always returns 0"
-        " or false, or if NLTE_POPS_ON of an ARTIS of 2023 is false, else true"
+        " or false, else true. An ARTIS of 2023 also gives false if NLTE_POPS_ON is false"
     ),
     "  nonthermal: false if NT_SCHEME of artisoptions.h is NT_OFF (NT_ON is false before August 2026), else true",
     (
@@ -76,7 +76,10 @@ METHODLINES: t.Final = (
         "  peak_lum_erg_per_s, peak_time_days: the largest point of light_curve.out, the average over all directions,"
         " in the frame of the observer. There is no interpolation between the time steps"
     ),
-    "  nan: the file is missing, or a warning gives the reason",
+    (
+        "  nan: the file is missing, a warning gives the reason, or artistools cannot read the option, e.g. a #define"
+        " of an ARTIS before June 2023"
+    ),
 )
 
 

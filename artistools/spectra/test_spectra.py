@@ -404,8 +404,6 @@ def test_spectra_flux_contribution_labels_from_packets(
     )
 
 
-# The "ion" group makes an ion label for the absorption. The "nucmass" group makes a line label.
-# These two groups thus test the two conditions. The "line" group gives the same result as the "nucmass" group.
 @pytest.mark.parametrize("groupby", ["nuc", "nucmass"])
 def test_nuclide_groups_stop_for_packets_with_no_nuclide_column(groupby: str) -> None:
     """The packets of an older ARTIS hold no pellet_nucindex, which gave a raw ColumnNotFoundError of polars."""
@@ -415,6 +413,8 @@ def test_nuclide_groups_stop_for_packets_with_no_nuclide_column(groupby: str) ->
         )
 
 
+# The "ion" group makes an ion label for the absorption. The "nucmass" group makes a line label.
+# These two groups thus test the two conditions. The "line" group gives the same result as the "nucmass" group.
 @pytest.mark.parametrize("groupby", ["ion", "nucmass"])
 def test_spectra_absorption_contributions_from_packets(groupby: str) -> None:
     """The group of the contributions sets the shape of each absorption label.

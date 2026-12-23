@@ -897,13 +897,15 @@ def peakmag_risetime_declinerate_init(
     datanames = get_viewing_angle_data_names(modelpaths)
 
     # a band light curve comes from the spectra, and the bolometric light curve from light_curve.out
-    plottinglist: list[str] = list(args.filter) if args.filter else ["lightcurve"]
+    # a band that the user gives two times gets one fit, one file, and one plot
+    plottinglist: list[str] = list(dict.fromkeys(args.filter)) if args.filter else ["lightcurve"]
     if args.filter:
         print_band_integration_method(args.filter)
     print_lightcurve_fit_method(args.fit_white_noise)
 
     # the fit of the angle-averaged light curve of each model
-    angleaveragedfits: list[dict[str, float]] = []
+    # the fit of the angle-averaged light curve of each model, for each band
+    angleaveragedfits_of_band: dict[str, list[dict[str, float]]] = {band_name: [] for band_name in plottinglist}
     for modelpath, dataname in zip(modelpaths, datanames, strict=True):
         # check if doing viewing angle stuff, and if so define which data to use
         dirbins, _ = parse_directionbin_args(modelpath, args)
@@ -977,12 +979,13 @@ def peakmag_risetime_declinerate_init(
             if args.save_viewing_angle_peakmag_risetime_delta_m15_to_file:
                 # a later plot then reads the file in place of the slow fit
                 save_viewing_angle_data_for_plotting(band_name, dataname, dirbins, fits, args)
-            elif band_name == plottinglist[0]:
-                # the angle-averaged modes fit dirbin -1 alone, and the first band alone gives one entry for each model
-                angleaveragedfits.append(fits[0])
+            else:
+                # the angle-averaged modes fit dirbin -1 alone
+                angleaveragedfits_of_band[band_name].append(fits[0])
 
     # the fits of all the viewing angles take a long time, thus a file keeps them for a later plot
-    write_viewing_angle_data(plottinglist[0], datanames, angleaveragedfits, args)
+    for band_name, angleaveragedfits in angleaveragedfits_of_band.items():
+        write_viewing_angle_data(band_name, datanames, angleaveragedfits, args)
 
     scatterplots: dict[t.Literal["risetime", "deltam15"], bool] = {
         "risetime": args.make_viewing_angle_peakmag_risetime_scatter_plot,
@@ -995,9 +998,10 @@ def peakmag_risetime_declinerate_init(
         )
     for xquantity, isrequested in scatterplots.items():
         if isrequested:
-            make_viewing_angle_risetime_peakmag_delta_m15_scatter_plot(
-                modelpaths, plottinglist[0], angleaveragedfits, args, xquantity=xquantity
-            )
+            for band_name, angleaveragedfits in angleaveragedfits_of_band.items():
+                make_viewing_angle_risetime_peakmag_delta_m15_scatter_plot(
+                    modelpaths, band_name, angleaveragedfits, args, xquantity=xquantity
+                )
 
 
 def plot_viewanglebrightness_at_fixed_time(modelpath: Path, args: argparse.Namespace) -> None:

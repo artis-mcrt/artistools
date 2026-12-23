@@ -656,6 +656,20 @@ def test_viewing_angle_peakmag_risetime_scatter_plot(
     (dm15tablepath,) = tmp_path.glob("*_dm15_peakmag.txt")
     assert "deltam15" in read_data_file(dm15tablepath).columns
 
+    # each band gets its scatter plots, and the command drew the first band alone before
+    bandargs: dict[str, t.Any] = {**commonargs, "filter": ["B", "V"]}
+    at.lightcurve.plot(argsraw=[], save_viewing_angle_peakmag_risetime_delta_m15_to_file=True, **bandargs)
+    at.lightcurve.plot(
+        argsraw=[],
+        make_viewing_angle_peakmag_risetime_scatter_plot=True,
+        make_viewing_angle_peakmag_delta_m15_scatter_plot=True,
+        **bandargs,
+    )
+    for band in ("B", "V"):
+        assert len(list(tmp_path.glob(f"{band}_band_*_risetime_peakmag.pdf"))) == 1
+        assert len(list(tmp_path.glob(f"{band}_band_*_dm15_peakmag.pdf"))) == 1
+        assert len(list(tmp_path.glob(f"{band}band_*_angle_averaged_all_models_data.txt"))) == 1
+
     # --noangleaveraged hides the point of the angle average, and its error bars keep it as their centre
     at.lightcurve.plot(
         argsraw=[],
@@ -2093,7 +2107,11 @@ def test_viewing_angle_peakmag_without_filter_refuses_virtual_observers(
 def test_angle_averaged_export_with_two_bands_gives_one_row_for_each_model(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """The angle-averaged writers index their lists by model, thus two bands must not give two rows for one model."""
+    """Each band gets its own file with one row for each model.
+
+    The writers index their lists by model, thus two bands must not give two rows for one model. The command wrote
+    the file of the first band alone.
+    """
     monkeypatch.chdir(tmp_path)
     at.lightcurve.plot(
         argsraw=[],
@@ -2105,11 +2123,13 @@ def test_angle_averaged_export_with_two_bands_gives_one_row_for_each_model(
         outputfile=tmp_path,
     )
 
-    (datafile,) = tmp_path.glob("*angle_averaged_all_models_data.txt")
-    filelines = datafile.read_text(encoding="utf-8").splitlines()
-    assert filelines[0].startswith("# artistools ")
-    # a header line and one line for the one model
-    assert len([line for line in filelines if not line.startswith("#")]) == 2
+    datafiles = sorted(tmp_path.glob("*angle_averaged_all_models_data.txt"))
+    assert [datafile.name.split("band_")[0] for datafile in datafiles] == ["B", "bol"]
+    for datafile in datafiles:
+        filelines = datafile.read_text(encoding="utf-8").splitlines()
+        assert filelines[0].startswith("# artistools ")
+        # a header line and one line for the one model
+        assert len([line for line in filelines if not line.startswith("#")]) == 2
 
 
 @mock.patch.object(mplax.Axes, "set_ylabel", side_effect=mplax.Axes.set_ylabel, autospec=True)

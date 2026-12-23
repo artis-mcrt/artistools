@@ -203,7 +203,7 @@ def get_ion_label(ion: tuple[int | None, int | None]) -> str:
 
 
 def get_dirbin_filename_part(dirbin: int, *, averageoverphi: bool) -> str:
-    """Return the part of a file name that gives the direction bin, thus an average does not replace one bin."""
+    """Return the part of a file name that gives the direction bin. An average and a single bin get different names."""
     return f"into_dirbin{dirbin}" + ("_phiaverage" if averageoverphi and dirbin != -1 else "")
 
 

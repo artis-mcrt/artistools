@@ -329,7 +329,7 @@ def returns_only(value: str | None, result: str) -> bool:
 
 
 def has_nlte_level(options: Mapping[str, str]) -> bool | None:
-    """Return whether the options can give an NLTE level to an ion, or None if they hold no option of the levels.
+    """Return whether the options can give an NLTE level to an ion, or None if they do not tell.
 
     An ARTIS of 2023 ignores LEVEL_IS_NLTE if NLTE_POPS_ON is false.
     """
