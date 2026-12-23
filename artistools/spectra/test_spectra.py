@@ -4390,6 +4390,37 @@ def test_emission_plot_file_name_holds_the_vspecpol_observer(tmp_path: Path) -> 
     ]
 
 
+def test_plotspectra_file_name_of_an_emission_plot_shows_an_angle_average(tmp_path: Path) -> None:
+    """An average over an angle selects other packets than one direction bin, thus it gets its own file name.
+
+    The plot of the average replaced the plot of the direction bin, because both had the same default name.
+    """
+    from artistools.spectra.plotspectra import get_plot_outputfile
+
+    selection: dict[str, t.Any] = {
+        "outputfile": tmp_path,
+        "showemission": True,
+        "showabsorption": False,
+        "plotviewingangle": [50],
+        "plotvspecpol": None,
+        "timemin": 6.0,
+        "timemax": 6.5,
+    }
+    names = [
+        Path(get_plot_outputfile(argparse.Namespace(**selection, **average))).name
+        for average in (
+            {"average_over_phi_angle": False, "average_over_theta_angle": False},
+            {"average_over_phi_angle": True, "average_over_theta_angle": False},
+            {"average_over_phi_angle": False, "average_over_theta_angle": True},
+        )
+    ]
+    assert names == [
+        "plotspectra_emission_6.00d-6.50d_direction50.pdf",
+        "plotspectra_emission_6.00d-6.50d_direction50_phiaverage.pdf",
+        "plotspectra_emission_6.00d-6.50d_direction50_thetaaverage.pdf",
+    ]
+
+
 def test_plotspectra_ymax_alone_keeps_the_bottom_at_zero(tmp_path: Path) -> None:
     """A flux of Stokes I is not negative, thus -ymax alone keeps the bottom of the y range at zero.
 

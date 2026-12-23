@@ -723,6 +723,49 @@ def test_viewing_angle_scatter_plot_colours_each_direction_bin_of_the_data_file(
     assert np.allclose(mockscatter.call_args_list[0].kwargs["color"], dirbincolors)
 
 
+def test_viewing_angle_plots_refuse_the_options_that_they_dropped(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The command stops for a second plot or a second model that it cannot draw.
+
+    --colouratpeak with a scatter plot flag gave no colour plot and turned the magnitude axis of the scatter plot.
+    --brightnessattime drew the first model alone and ignored an average over an angle.
+    """
+    from artistools.lightcurve import viewingangleanalysis
+
+    commonargs: dict[str, t.Any] = {"outputfile": tmp_path}
+    with pytest.raises(SystemExit):
+        at.lightcurve.plot(
+            argsraw=[],
+            modelpath=[modelpath],
+            filter=["B", "V"],
+            colouratpeak=True,
+            make_viewing_angle_peakmag_risetime_scatter_plot=True,
+            **commonargs,
+        )
+    assert "Remove --colouratpeak or --make-viewing-angle-peakmag-risetime-scatter-plot" in capsys.readouterr().err
+
+    refusedcases: list[tuple[dict[str, t.Any], str]] = [
+        ({"modelpath": [modelpath_classic_3d, modelpath]}, "the command gives 2 models"),
+        (
+            {"modelpath": [modelpath_classic_3d], "plotviewingangle": [-2], "average_over_phi_angle": True},
+            "it does not read --average-over-phi-angle",
+        ),
+    ]
+    for refusedargs, message in refusedcases:
+        with pytest.raises(SystemExit):
+            at.lightcurve.plot(argsraw=[], brightnessattime=True, timedays="5", **refusedargs, **commonargs)
+        assert message in capsys.readouterr().err
+    assert not list(tmp_path.glob("*.pdf"))
+
+    # the fits of an average get their own data file, because the fits of the direction bins take a long time
+    averageargs = argparse.Namespace(average_over_phi_angle=True, average_over_theta_angle=False)
+    assert viewingangleanalysis.get_viewing_angle_data_filename("B", "m", averageargs) == (
+        "Bband_m_phiaverage_viewing_angle_data.txt"
+    )
+    assert viewingangleanalysis.get_viewing_angle_data_filename("B", "m") == "Bband_m_viewing_angle_data.txt"
+
+
 @mock.patch.object(mplax.Axes, "set_ylabel", side_effect=mplax.Axes.set_ylabel, autospec=True)
 def test_colour_evolution_plot_ylabel(mockylabel: mock.MagicMock, tmp_path: Path) -> None:
     """A colour evolution plot must be labelled in delta magnitudes, not as a band magnitude.

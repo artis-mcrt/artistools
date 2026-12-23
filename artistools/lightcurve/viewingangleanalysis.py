@@ -203,9 +203,18 @@ def get_viewing_angle_data_names(modelpaths: Sequence[Path | str]) -> list[str]:
     return datanames
 
 
-def get_viewing_angle_data_filename(band_name: str, modelname: str) -> str:
-    """Return the name of the file that holds the peak magnitudes of each direction bin of one band and one model."""
-    return f"{get_filename_part(band_name)}band_{get_filename_part(modelname)}_viewing_angle_data.txt"
+def get_viewing_angle_data_filename(band_name: str, modelname: str, args: argparse.Namespace | None = None) -> str:
+    """Return the name of the file that holds the peak magnitudes of each direction bin of one band and one model.
+
+    The fits of an average over an angle get their own file. Thus they do not replace the fits of the direction bins,
+    which take a long time.
+    """
+    average = ""
+    if args is not None and args.average_over_phi_angle:
+        average = "_phiaverage"
+    elif args is not None and args.average_over_theta_angle:
+        average = "_thetaaverage"
+    return f"{get_filename_part(band_name)}band_{get_filename_part(modelname)}{average}_viewing_angle_data.txt"
 
 
 def write_fit_table(args: argparse.Namespace, dftable: pl.DataFrame, datafile: Path, outputformat: str | None) -> None:
@@ -229,7 +238,7 @@ def save_viewing_angle_data_for_plotting(
     columns: dict[str, Sequence[float]] = {"dirbin": list(dirbins)} | {
         key: [fit[key] for fit in fits] for key in fits[0]
     }
-    datafile = get_viewing_angle_data_folder(args) / get_viewing_angle_data_filename(band_name, modelname)
+    datafile = get_viewing_angle_data_folder(args) / get_viewing_angle_data_filename(band_name, modelname, args)
     # the scatter plots and hesma_scripts read this file as text, thus it stays text for each --output-format
     write_fit_table(args, pl.DataFrame(columns), datafile, outputformat=None)
 
@@ -632,7 +641,7 @@ def make_viewing_angle_risetime_peakmag_delta_m15_scatter_plot(
     modelnames = [get_model_name(modelpath) for modelpath in modelpaths]
     datanames = get_viewing_angle_data_names(modelpaths)
     for ii, modelname in enumerate(modelnames):
-        datafilename = datafolder / get_viewing_angle_data_filename(key, datanames[ii])
+        datafilename = datafolder / get_viewing_angle_data_filename(key, datanames[ii], args)
         viewing_angle_plot_data = read_wsv(datafilename, comment_prefix="#")
 
         band_peak_mag_viewing_angles = viewing_angle_plot_data["peak_mag_polyfit"].cast(pl.Float64).to_numpy()

@@ -2106,6 +2106,11 @@ def get_plot_outputfile(args: argparse.Namespace) -> str:
     # the observers of the virtual packets also name the file, thus the plots of two observers keep both files
     if args.plotviewingangle:
         strdirectionbins = "_direction" + "_".join([f"{angle:02d}" for angle in args.plotviewingangle])
+        # an average selects other packets than its first direction bin, thus it must not replace the file of that bin
+        if args.average_over_phi_angle:
+            strdirectionbins += "_phiaverage"
+        elif args.average_over_theta_angle:
+            strdirectionbins += "_thetaaverage"
     elif args.plotvspecpol:
         strdirectionbins = "_vspecpol" + "_".join([f"{observer:02d}" for observer in args.plotvspecpol])
     else:
