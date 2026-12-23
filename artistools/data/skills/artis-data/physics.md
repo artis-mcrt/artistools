@@ -37,7 +37,7 @@ it interacts:
 ## The radiation field and the temperatures
 
 ARTIS adds the path lengths of the r-packets in a cell to get the mean intensity J and its mean frequency (Kromer &
-Sim 2009). At the start of each time step, ARTIS uses J and the mean frequency to calculate these values for each
+Sim 2009). At the start of each timestep, ARTIS uses J and the mean frequency to calculate these values for each
 cell:
 
 - `TJ`, the temperature of a black body with the same J: TJ = (pi J / sigma)^(1/4), with sigma the Stefan-Boltzmann
@@ -48,12 +48,12 @@ cell:
   black body at TR, e.g. far from the source of the radiation;
 - `Te`, the electron temperature. ARTIS finds the Te at which the heating rate equals the cooling rate. If no Te from
   `MINTEMP` to `MAXTEMP` gives this balance, ARTIS sets Te to one of the two limits. Each step of the solver changes
-  Te by a factor of 2 or less. From the time step `NLTE_TIME_DEPENDENT_FIRST_TIMESTEP`, the balance also includes the
-  rate at which the gas stores thermal energy, if the cell has an NLTE solution in the previous time step. The
+  Te by a factor of 2 or less. From the timestep `NLTE_TIME_DEPENDENT_FIRST_TIMESTEP`, the balance also includes the
+  rate at which the gas stores thermal energy, if the cell has an NLTE solution in the previous timestep. The
   estimators do not give this rate.
 
-ARTIS uses LTE in the first time steps. `input.txt` gives the number of these time steps. It also gives the time steps
-of the grey approximation. In a time step of the grey approximation, ARTIS uses LTE in a cell that is optically
+ARTIS uses LTE in the first timesteps. `input.txt` gives the number of these timesteps. It also gives the timesteps
+of the grey approximation. In a timestep of the grey approximation, ARTIS uses LTE in a cell that is optically
 thick.
 
 In a cell in LTE, Te, TR, and TJ have the same value, and W is 1. ARTIS gets the populations from the Saha equation and
@@ -61,11 +61,11 @@ the Boltzmann equation, and it does not solve the thermal balance. Thus a row wi
 in LTE. The heating columns and the cooling columns do not explain the Te of that cell.
 
 If the option `MULTIBIN_RADFIELD_FIRST_TIMESTEP` has a value, ARTIS also fits a TR and a W to each frequency bin of J
-(Shingles et al. 2020). From that time step, the photoionisation rates use the fit of each bin. For an ARTIS
+(Shingles et al. 2020). From that timestep, the photoionisation rates use the fit of each bin. For an ARTIS
 before 2026-10-18, only the option `MULTIBIN_RADFIELD_MODEL_ON` turns these fits on.
 
 If the option `DETAILED_BF_ESTIMATORS_FIRST_TIMESTEP` has a value, detailed bound-free estimators replace the radiation
-field from that time step. They give the photoionisation rates of the levels that
+field from that timestep. They give the photoionisation rates of the levels that
 `DETAILED_BF_ESTIMATORS_LEVEL_SELECTED` selects. For an ARTIS before 2026-10-18, only the option
 `DETAILED_BF_ESTIMATORS_ON` turns these estimators on.
 

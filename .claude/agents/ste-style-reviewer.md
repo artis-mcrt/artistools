@@ -45,9 +45,16 @@ Review only these:
 
 ## Output
 
+Give each problem one of these severities:
+
+- **high**: the text is incorrect, or a reader can understand it in two ways;
+- **medium**: the text is clear, but it does not obey a rule of AGENTS.md;
+- **low**: only the spelling or the punctuation is incorrect.
+
 Report the problems in order of severity. Give the most severe first. For each
 one, write:
 
+- the severity;
 - the location as `path/to/file.py:123`;
 - the text that has the problem;
 - the rule, with a short quote of its text in AGENTS.md;
@@ -58,7 +65,7 @@ little value.
 
 Example:
 
-> `artistools/spectra/plotspectra.py:412` — "Use the active voice", "Use the
+> medium, `artistools/spectra/plotspectra.py:412` — "Use the active voice", "Use the
 > simple tenses"
 > Current: `# The flux is being normalised by the maximum value here`
 > Rewrite: `# Normalise the flux to the maximum value, because each model has a different distance.`
