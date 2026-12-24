@@ -25,7 +25,7 @@ dfspectrum = at.spectra.scan_spectra(modelpath, timestepmin, timestepmax, direct
 dflightcurve = at.lightcurve.scan_lightcurve(at.lightcurve.find_lightcurve_file(modelpath))[-1].collect()
 ```
 
-The [Python reference](api.md) gives the arguments of each function in the tables below. The [data reference](data.md)
+The [Python reference](api.md) gives the arguments of each function that the tables below name. The [data reference](data.md)
 gives the columns and the units of the main readers. A model path of the form `host:path` reads
 [a model on a different host](remote.md).
 
@@ -33,7 +33,7 @@ A function with the prefix `scan_` returns a polars LazyFrame, or a result that 
 
 A function with the prefix `read_` returns the data at once, e.g. a DataFrame or a dictionary. Each function with the prefix `get_` in the tables below returns its value at once, e.g. a number, a dictionary, or a DataFrame. The direction bin -1 is the average over all directions.
 
-Some of these functions had an older name, e.g. `get_modeldata` in place of `scan_modeldata`, and `read_spec` in place of `scan_spec`. A script can still call the old name, but each call gives a `DeprecationWarning` that names the new function. A later release will delete the old names. [The changes](changes.md) gives each old name and the name that replaces it.
+Some of these functions had an older name, e.g. `get_modeldata` in place of `scan_modeldata`, and `read_spec` in place of `scan_spec`. A script can still call the old name, but each call gives a `DeprecationWarning` that names the new function. A later release will delete the old names. The page [Changes](changes.md) gives each old name and the name that replaces it.
 
 ## Names at the top level
 

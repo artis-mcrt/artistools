@@ -85,8 +85,8 @@ The documentation gives more information on these subjects:
 
 - [The plotted data as text](https://artistools.readthedocs.io/en/latest/plotted-data.html) gives the formats and the tables of `--print-data` and `--write-data`.
 - [A model on a different host](https://artistools.readthedocs.io/en/latest/remote.html) gives the commands that accept a model path of the form `host:path`, e.g. `artistools plotspectra -t 300 vae26:~/scratch/mymodel`. artistools then reads the model on that host through ssh.
-- [The environment variables](https://artistools.readthedocs.io/en/latest/environment.html) gives each variable that artistools reads.
-- [The changes](https://artistools.readthedocs.io/en/latest/changes.html) gives the release notes and the names that a release replaced.
+- [Environment variables](https://artistools.readthedocs.io/en/latest/environment.html) gives each variable that artistools reads.
+- [Changes](https://artistools.readthedocs.io/en/latest/changes.html) gives the release notes and the names that a release replaced.
 
 ## Use from Python
 
@@ -116,7 +116,7 @@ Start a new session of the agent after the installation. Then ask a question abo
 
 ## Example output
 
-These figures show three types of plot. The [examples page](https://artistools.readthedocs.io/en/latest/examples.html) gives the output of each plot command, with the command of each figure.
+These figures show three types of plot. The [examples page](https://artistools.readthedocs.io/en/latest/examples.html) gives the output of each plot command that can run on the test models, with the command of each figure.
 
 The emission of each ion in a spectrum, from `artistools plotspectra --showemission`:
 

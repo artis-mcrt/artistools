@@ -208,10 +208,10 @@ DOCUMENTATION_MODELS: t.Final = {
 
 
 def get_documentation_commands() -> list[tuple[str, str]]:
-    """Return (page, command) for each artistools command of a sh block in the README and the pages of docs.
+    """Return (page, command) for each artistools command of a sh block in a Markdown page of the repository.
 
-    docs/generatepages.py writes the pages of the commands from the examples of the help text, and
-    test_help_examples_run runs these examples.
+    The pages are README.md, CONTRIBUTING.md, and the pages of docs. commands.md and api.md stay out, because
+    docs/generatepages.py writes them from the code. test_help_examples_run runs the examples of the help text.
     """
     pages = [REPOSITORY / "README.md", REPOSITORY / "CONTRIBUTING.md", *sorted((REPOSITORY / "docs").glob("*.md"))]
     return [
@@ -259,8 +259,8 @@ def test_documentation_commands_parse(tmp_path: Path, monkeypatch: pytest.Monkey
 def test_each_deprecated_name_gives_its_replacement(package_modules: list[Path]) -> None:
     """The message of a deprecated alias has the form "<old> is deprecated. Use <new>.".
 
-    The page docs/changes.md shows a table of the old names and the new names, and docs/generatepages.py reads the
-    new name from this form of the message.
+    docs/changes.md shows a table of the old names and the new names. docs/generatepages.py reads the new name
+    from this form of the message.
     """
     import ast
 

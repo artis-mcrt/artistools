@@ -46,7 +46,7 @@ In a Python script, give such a path as `Path("host:path")`. Many readers then r
 - `at.lightcurve.find_lightcurve_file`, `at.lightcurve.scan_lightcurve`, and `at.lightcurve.scan_lightcurve_from_packets`;
 - `at.packets.get_packets_column_names`, `at.misc.get_artis_options`, and `at.misc.get_artis_option`.
 
-A command or a reader with no support for a remote model stops with an error.
+A command or a reader with no support for a remote model stops with an error. An option that reads its files on the local host also stops with an error.
 
 ```sh
 artistools plotspectra -t 300 vae26:~/scratch/mymodel
@@ -68,7 +68,7 @@ The command sets `POLARS_MAX_THREADS=16`, because a login node can have hundreds
 
 ## A different command for the server
 
-An option that reads its files on the local host stops with an error. To start the server with a different command on the host, e.g. an artistools in a clone, set `ARTISTOOLS_REMOTE_COMMAND`:
+To start the server with a different command on the host, e.g. an artistools in a clone, set `ARTISTOOLS_REMOTE_COMMAND`:
 
 ```sh
 export ARTISTOOLS_REMOTE_COMMAND='POLARS_MAX_THREADS=16 ~/artistools/.venv/bin/artistools server'

@@ -102,8 +102,7 @@ artistools plotlightcurves --interactive testmodel
 ## The estimator viewer
 
 The section "Subplots" of `plotestimators --interactive` holds one card for each subplot. The field of a card adds a
-variable or an expression to the subplot, and it searches the names and the descriptions of the variables of the
-model.
+variable or an expression to the subplot. It searches the names and the descriptions of the variables of the model.
 
 ```sh
 artistools plotestimators nne --plot averageionisation Fe Co -t 6 --interactive \

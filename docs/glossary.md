@@ -47,8 +47,9 @@ Time
 
 Valid range of the arrival times
 : The times at which light from all of the ejecta reaches the observer. Outside this range, the light of a part of the
-  ejecta arrives before the first timestep or after the last timestep of the model, because of the light travel time.
-  A plot leaves out these times unless the command has `--plotinvalidpart`.
+  ejecta arrives before the first timestep or after the last timestep of the model. The cause is the light travel
+  time. A light curve plot leaves out these times, and `plotspectra` stops with an error for such a time.
+  `--plotinvalidpart` also plots these times.
 
 ## Packets and estimators
 
@@ -84,8 +85,8 @@ the name hold the spectra and the light curves of each direction bin, e.g. `spec
 
 The angles use spherical polar coordinates around the z axis of the model:
 
-- θ is the angle from the +z axis, thus cos θ = 1 is an observer on the +z axis, and cos θ = -1 is an observer on the
-  -z axis.
+- θ is the angle from the +z axis. Thus cos θ = 1 is an observer on the +z axis, and cos θ = -1 is an observer on
+  the -z axis.
 - ϕ is the azimuth in the x-y plane. At z = 0, ϕ = 0 is the +x axis and ϕ = π/2 is the +y axis.
 
 The number of a direction bin is 10 × (cos θ index) + (ϕ index). For example, direction bin 93 has the cos θ index 9
@@ -94,7 +95,7 @@ and the ϕ index 3. The number -1 is the average over all directions.
 ```{include} generated/directionbins.md
 ```
 
-The ϕ index does not increase with ϕ. The indices 0 to 4 hold ϕ above π in decreasing order, and the indices 5 to 9
+The ϕ index does not increase with ϕ. The indices 0 to 4 hold ϕ above π in decreasing order. The indices 5 to 9
 hold ϕ from 0 to π in increasing order.
 
 One direction bin holds approximately 1 % of the escaped packets, thus its spectrum has much more Monte Carlo noise than the average
@@ -104,7 +105,7 @@ over all directions. Two options decrease the noise:
   90, the first bin of each cos θ bin. Use it for a model that is symmetric around the z axis.
 - `--average-over-theta-angle` gives the average over cos θ of each ϕ bin. Its direction bins are 0 to 9.
 
-These commands use the direction bins:
+These commands and options use the direction bins:
 
 - `artistools plotspectra --plotviewingangle 0 90 --average-over-phi-angle mymodel` plots the spectra of the two poles.
 - `artistools plotlightcurves --plotviewingangle 0 90 --average-over-phi-angle mymodel` plots their light curves.

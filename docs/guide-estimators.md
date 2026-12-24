@@ -17,7 +17,7 @@ The variables of a model depend on the version and the options of ARTIS.
 
 ## A profile against the velocity
 
-Give the variables first and the model path last. The variables of one command line share one subplot:
+Give the variables first and the model path last. The positional variables share one subplot:
 
 ```sh
 artistools plotestimators Te TR -t 6 test-classicmode_3d
@@ -52,8 +52,13 @@ artistools plotestimators Te TR --plot nne --plot 'Fe II' 'Fe III' -t 6 test-cla
 - `ionpoptype=elpop` gives each ion population as a fraction of its element, e.g.
   `--plot 'Fe II' 'Fe III' ionpoptype=elpop`. The other values are `absolute`, `totalpop`, `radialdensity`,
   `cylradialdensity`, and `cumulative`.
-- A type of series comes before the names that it covers, e.g. `--plot averageionisation Fe Co`. The types are
-  `averageexcitation`, `averageionisation`, `initabundances`, `initmasses`, `levelpopulation`, and `populations`.
+- A type of series comes before the names that it covers, e.g. `--plot averageionisation Fe Co`. The types are:
+  - `averageexcitation`;
+  - `averageionisation`;
+  - `initabundances`;
+  - `initmasses`;
+  - `levelpopulation`;
+  - `populations`.
 - An estimator of an ion takes the ions after it, e.g. `--plot cooling_coll 'Fe II'` or `--plot gamma_NT 'Fe II'`.
 - The style of a series comes after `@`, e.g. `'Fe II@color=C3,linestyle=dashed'`.
 
@@ -115,7 +120,7 @@ artistools plotestimators Te -t 6 --dirbin 90 --average-over-phi-angle mymodel
 - `-o te.png` sets the name of the figure file, and `--format png` sets the format for the default name.
 - `--multiplot` makes one snapshot for each timestep of the time range, and `--makegif` makes an animation.
 - `--show` shows the figure in a window, and `--open` opens the saved file.
-- `--interactive` opens the viewer, which changes the options in a window (see
+- `--interactive` opens the viewer, which is a window with controls for the options (see
   [The windows of `--interactive`](viewers.md)).
 
 In Python, `at.scan_estimators(modelpath)` gives the same data as a polars LazyFrame, with one row for each timestep

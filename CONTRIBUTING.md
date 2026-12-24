@@ -4,7 +4,7 @@ This file gives the steps to change artistools: the installation, the checks, an
 
 ## The rules of the code
 
-[AGENTS.md](https://github.com/artis-mcrt/artistools/blob/main/AGENTS.md) holds the rules of the repository. Its title names the agents of a large language model (LLM), but the rules apply to each change, also to a change that a person writes. It gives:
+[AGENTS.md](https://github.com/artis-mcrt/artistools/blob/main/AGENTS.md) holds the rules of the repository. Its title names the agents of a large language model (LLM). The rules also apply to a change that a person makes. AGENTS.md gives:
 
 - the writing style, which is ASD-STE100 (Simplified Technical English);
 - the rules for Python, the type annotations, the imports, and polars;
@@ -38,7 +38,7 @@ prek install
 
 ## Tests and checks
 
-Most tests read simulation data that the repository does not contain. This command gets the data. The setup script replaces `tests/data/testmodel`, thus keep no files of your own there.
+Most tests read simulation data that the repository does not contain. The setup script replaces `tests/data/testmodel`, thus keep no files of your own there. This command gets the data:
 
 ```sh
 (cd tests/data && bash setuptestdata.sh)

@@ -1,7 +1,7 @@
 # Plot spectra
 
-`artistools plotspectra` plots the spectrum of one or more models at a time or in a range of times. The short name is
-`at spec`. This guide gives the options for each task. The [page of the command](commands/plotspectra.md) gives all
+`artistools plotspectra` plots the spectrum of one or more models. The spectrum is for one time or for a range of
+times. The short name is `at spec`. This guide gives the options for each task. The [page of the command](commands/plotspectra.md) gives all
 the arguments.
 
 The examples with a figure use the test models of the repository (see [Example outputs](examples.md)). `testmodel`
@@ -34,12 +34,17 @@ The command stops with an error for a time outside the valid range of the arriva
 
 - `--xmin 3000 --xmax 10000` sets the range of the horizontal axis. The names `--lambdamin` and `--lambdamax` do the
   same.
-- `--xunit` sets the unit of the horizontal axis, e.g. `angstrom`, `nm`, `micron`, `Hz`, `keV`, or `MeV`. The values of
-  `--xmin` and `--xmax` are then in this unit.
+- `--xunit` sets the unit of the horizontal axis, e.g. `nm`, `micron`, or `keV`. The values of `--xmin` and `--xmax`
+  are then in this unit.
 - `--logscalex` gives a logarithmic horizontal axis.
 - `--ymin`, `--ymax`, and `--yscale log` set the vertical axis.
-- `--yvariable` selects the quantity of the vertical axis: `flux`, `eflux`, `luminosity`, `photonflux`,
-  `photoncount`, or `packetcount`.
+- `--yvariable` selects the quantity of the vertical axis:
+  - `flux`;
+  - `eflux`;
+  - `luminosity`;
+  - `photonflux`;
+  - `photoncount`;
+  - `packetcount`.
 - `--normalised` divides each spectrum by its peak value.
 - `--distmpc 10` gives the flux at a distance of 10 Mpc.
 - `--filtermovingavg 5` makes the spectrum smooth with a moving average of 5 bins.
@@ -140,7 +145,7 @@ artistools plotspectra -t 4-6.5 --emissionabsorption --xmax 8000 test-classicmod
 
 ![The emission above the zero line and the absorption below it, with one colour for each ion or process](examples/guide_spectra_emission.png)
 
-An emission is the last emission of each packet before it escaped. Without `--frompackets`, the command reads the
+The plot takes the last emission of each packet before the packet escaped. Without `--frompackets`, the command reads the
 files `emission.out` and `absorption.out` of the model. With `--frompackets`, it reads the last interaction of each
 packet, and it needs the file `linestat.out` or `linelist.out` in the model folder.
 
@@ -148,14 +153,22 @@ packet, and it needs the file `linestat.out` or `linelist.out` in the model fold
   series, which `--hideother` hides.
 - `--fixedionlist 'Fe II' 'Co II' 'Co III'` gives the ions of the plot and their order.
 - `--nostack` draws one line for each ion and not a stack of areas.
-- `--groupby` gives one colour for each group of a different type. The groups are `element`, `ion`, `line`, `nuc`,
-  `nucmass`, `radialvelocity`, `lineofsightvelocity`, and `ye`. Each type except `ion` reads the packets.
+- `--groupby` sets the type of the groups, and each group has one colour. Each type except `ion` reads the packets.
+  The types are:
+  - `element`;
+  - `ion`;
+  - `line`;
+  - `nuc`;
+  - `nucmass`;
+  - `radialvelocity`;
+  - `lineofsightvelocity`;
+  - `ye`.
 - `--emissionradialvelocityrange 5000 10000` keeps only the emission and the absorption from a range of the radial
   velocity in km/s. This option reads the packets.
 - `--use-thermalemissiontype` gives each packet the type of its last thermal emission, and not of its last emission
   process.
 
-Two other commands show where a line forms: `artistools plotlinecontributions` and
+Two other commands show where a spectral line forms: `artistools plotlinecontributions` and
 `artistools plotlastpacketinteraction` (see [Commands](commands.md)).
 
 ## Gamma rays
@@ -170,11 +183,11 @@ artistools plotspectra -t 6 --gamma --xunit keV mymodel
 ## The data and the figure file
 
 - `--print-data` prints the plotted spectrum as a table, and `--write-data` writes it to a file beside the figure
-  (see [The plotted data as text](plotted-data.md)). Each run also prints the luminosity of each spectrum and the
+  (see [The plotted data as text](plotted-data.md)). The command also prints the luminosity of each spectrum and the
   integration rule.
 - `artistools writespectra mymodel` writes the spectrum of each timestep to a text file.
 - `-o spectrum.png` sets the name of the figure file, and the extension sets its format. Without `-o`, the command
   writes `plotspectra_<timemin>d-<timemax>d.pdf` in the working folder, and it replaces a file of that name.
 - `--show` shows the figure in a window, and `--open` opens the saved file.
-- `--interactive` opens the viewer, which changes the options in a window (see
+- `--interactive` opens the viewer, which is a window with controls for the options (see
   [The windows of `--interactive`](viewers.md)).

@@ -300,7 +300,7 @@ def write_api_page() -> None:
         "[Use from Python](python.md). The build of this page reads them from the code.",
         "`at` is the name of the package after `import artistools as at`, `pl` is polars, and `np` is numpy.",
         "",
-        "A function of artistools that this page does not give can change or go away in a later release.",
+        "A later release can change or delete a function of artistools that this page does not give.",
         "",
     ]
     for name in get_documented_names():

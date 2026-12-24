@@ -307,7 +307,7 @@ The site at artistools.readthedocs.io comes from `README.md` and the folder `doc
 - To show the output of a command in a page, give the command in a `sh` block. Put the figure or the `literalinclude` of `docs/examples` directly below it. `docs/make_examples.py` then runs the command in `tests/data` and writes that file. Do not commit a file of `docs/examples`.
 - Use a model folder of `tests/data` in a command with an output, e.g. `testmodel`. Use `mymodel` in a command with no output. The test `test_documentation_commands_parse` parses each command of the pages.
 - A new plot option needs a line in the guide of its command, e.g. `docs/guide-spectra.md`. A new term needs an entry in `docs/glossary.md`, and a new environment variable needs a row in `docs/environment.md`.
-- The home page of the site shows the parts of the README between the HTML comments. Keep these comments. Keep the README short, and put the details in a page of `docs`.
+- The home page of the site shows the parts of the README between the HTML comments. Keep these comments. Keep the README short. Put the details in a page of `docs`.
 - The pages `data.md`, `quantities.md`, `recipes.md`, and `physics.md` show the files of the skill `artis-data`. Change the text in the folder of the skill.
 
 ## Repository rules

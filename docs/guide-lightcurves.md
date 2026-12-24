@@ -110,5 +110,5 @@ artistools plotlightcurves --frompackets mymodel
 - `artistools writebollightcurvedata mymodel` writes the bolometric light curve to a text file.
 - `-o lightcurve.png` sets the name of the figure file, and the extension sets its format.
 - `--show` shows the figure in a window, and `--open` opens the saved file.
-- `--interactive` opens the viewer, which changes the options in a window (see
+- `--interactive` opens the viewer, which is a window with controls for the options (see
   [The windows of `--interactive`](viewers.md)).
