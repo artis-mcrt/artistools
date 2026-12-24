@@ -392,10 +392,11 @@ class SuggestingArgumentParser(argparse.ArgumentParser):
         return action.choices is None or value in action.choices
 
     def refused_folder_count(self, action: argparse.Action, values: "Sequence[t.Any]") -> int:
-        """Return how many words at the end of the values of a list option name an ARTIS folder that the option refuses.
+        """Return how many ARTIS folders that a list option refuses are at the end of its values.
 
         A folder that the option accepts as a value is not in the count, e.g. a folder with the name of a choice.
-        The count is 0 when each value is such a folder, because the option then has no value of its own.
+        The count is 0 when each value is a folder that the option refuses, because the option then has no value of
+        its own.
         """
         if not action.option_strings or action.nargs not in {"*", "+"}:
             return 0
@@ -410,7 +411,7 @@ class SuggestingArgumentParser(argparse.ArgumentParser):
 
     @t.override
     def _get_values(self, action: argparse.Action, arg_strings: list[str]) -> t.Any:
-        """Keep an ARTIS folder that ends the values of a list option out of the checks of the type and the choices.
+        """Return the values of a list option, with no check of an ARTIS folder that ends them.
 
         argparse gives every word that follows to an option that reads a list. It then refused the folder, e.g.
         "plotlightcurves --deposition total gamma mymodel -o lc.pdf" gave "Invalid choice 'mymodel'".
@@ -426,8 +427,8 @@ class SuggestingArgumentParser(argparse.ArgumentParser):
     def refuse_kept_folders(self, namespace: argparse.Namespace) -> None:
         """Stop with the error of argparse for an ARTIS folder that _get_values left with a list option.
 
-        The positional path argument takes such a folder back only when the user gave no other path, and only when
-        the command has such an argument.
+        The positional path argument takes such a folder back only when the user gave no other path. A command with
+        no such argument leaves the folder with the option.
         """
         for action in self._actions:
             values = getattr(namespace, action.dest, None)

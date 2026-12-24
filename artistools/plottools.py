@@ -1504,8 +1504,8 @@ def make_room_at_sides(fig: mplfig.Figure) -> bool:
     the room on the left, thus the frames keep their size. The new room on the right goes after the right margin.
 
     Draw the figure before the call, because the draw puts each y label beside its tick numbers. Draw the figure again
-    after a change. The function measures only the labels and the titles, because the tight bounding box of all the
-    artists took 17 to 36 ms of a plot of 250 ms.
+    after a change. The function measures only the y labels and the titles. The tight bounding box of all the artists
+    took 17 to 36 ms of a plot of 250 ms.
     """
     from mpl_toolkits.axes_grid1 import Divider
     from mpl_toolkits.axes_grid1 import Size

@@ -503,7 +503,7 @@ def render_command[PlotT, ValuesT](
         # the worker makes the ticks and the text layout, thus the first draw in the window is faster. On the test
         # model, the window draw of a spectrum took 33 ms in place of 44 ms, and of estimators 73 ms in place of 120 ms
         fig.draw_without_rendering()
-        # the draw puts each y label beside its tick numbers, thus the measure of the sides comes after it
+        # the draw puts each y label beside its tick numbers, thus make_room_at_sides must measure after it
         if make_room_at_sides(fig):
             fig.draw_without_rendering()
         plots.append((fig, result))

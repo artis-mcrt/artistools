@@ -801,7 +801,7 @@ def test_room_at_sides_keeps_a_label_and_a_title_inside_the_figure() -> None:
     """A window shows the full figure, thus a y label beside wide tick numbers and a wide title need room in it.
 
     The frames have a left margin of a fixed width. The y label beside the tick number 100000 started 0.07 inches
-    outside the figure, and the viewer of plotestimators cut it. The title of a narrow figure went past both edges.
+    outside the figure, and the viewer of plotestimators cut it. The title of a narrow figure went past the right edge.
     """
     for ymax, title, changes in (
         (140000.0, "", True),
