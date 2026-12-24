@@ -13,6 +13,7 @@ from artistools.logs.core import get_logs_with_archive
 from artistools.logs.core import LOG_ARCHIVE_NAME
 from artistools.logs.core import read_archived_logs
 from artistools.logs.core import read_time_taken
+from artistools.misc import add_help_note
 from artistools.misc import addarg_darkmode
 from artistools.misc import addarg_data_output
 from artistools.misc import addarg_legend
@@ -179,6 +180,14 @@ def get_model_output_files(outputfile: Path | str, modelnames: Sequence[str]) ->
         "Two models have the same name. Plot each model with its own command, or give each model a different name in"
         " the plotlabel.txt of its model folder",
     )
+    # make_plot writes PDF data to each name, thus a different suffix would name the format incorrectly
+    if otherformats := [path for path in modeloutputfiles if Path(path).suffix.lower() != ".pdf"]:
+        msg = (
+            f"'{Path(otherformats[0]).name}' does not name a PDF file, and plotlogfiles writes one PDF file with a page"
+            " for each timestep"
+        )
+        raise add_help_note(ValueError(msg), "Give a name that ends with .pdf, or a folder with -o")
+
     return modeloutputfiles
 
 

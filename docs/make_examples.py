@@ -48,6 +48,9 @@ VIEWER_MODULES = {
     "plotestimators": "artistools.estimators.interactive",
 }
 
+# plotlogfiles writes a PDF file with one page for each timestep, and a page of the site cannot show that file
+COMMANDS_WITH_NO_IMAGE = frozenset({"plotlogfiles"})
+
 VIEWER_SIZE = (1400, 900)
 
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
@@ -115,7 +118,11 @@ def iter_plot_commands(tree: "CommandTree", path: tuple[str, ...] = ()) -> list[
         if isinstance(node, dict):
             commands += iter_plot_commands(node, (*path, name))
         elif (
-            name.startswith("plot") and not node.hidden and node.exampletestfolder is not None and not node.exampleneeds
+            name.startswith("plot")
+            and name not in COMMANDS_WITH_NO_IMAGE
+            and not node.hidden
+            and node.exampletestfolder is not None
+            and not node.exampleneeds
         ):
             commands.append((" ".join((*path, name)), node))
 
@@ -135,7 +142,7 @@ def write_command_figure(name: str, spec: CommandSpec, exampleindex: int) -> dic
     if "-o" not in argv:
         run_artistools([*name.split(), *argv, "-o", str(figure)])
 
-    # plotlogfiles writes a PDF file of many pages to each file name, and a page cannot show that file
+    # an example can write a file in a different format to the name, and a page cannot show such a file
     ispng = figure.is_file() and figure.read_bytes()[:8] == PNG_SIGNATURE
     if not ispng:
         figure.unlink(missing_ok=True)

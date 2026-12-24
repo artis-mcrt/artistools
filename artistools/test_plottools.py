@@ -797,6 +797,36 @@ def test_room_for_title_predicts_the_place_of_the_title_of_the_draw() -> None:
         plt.close(fig)
 
 
+def test_room_at_sides_keeps_a_label_and_a_title_inside_the_figure() -> None:
+    """A window shows the full figure, thus a y label beside wide tick numbers and a wide title need room in it.
+
+    The frames have a left margin of a fixed width. The y label beside the tick number 100000 started 0.07 inches
+    outside the figure, and the viewer of plotestimators cut it. The title of a narrow figure went past both edges.
+    """
+    for ymax, title, changes in (
+        (140000.0, "", True),
+        (1.4, "", False),
+        (1.4, "A long title of a narrow figure", True),
+    ):
+        fig, axes = at.plottools.make_frame_figure(argparse.Namespace(figwidthscale=0.3, figscale=1.0))
+        axis = axes[0, 0]
+        axis.plot([0.0, 1.0], [0.0, ymax])
+        axis.set_ylabel("Temperature [K]")
+        axis.set_title(title)
+        fig.draw_without_rendering()
+        framewidth = axis.get_window_extent().width / fig.dpi
+        assert at.plottools.make_room_at_sides(fig) == changes, (ymax, title)
+        fig.draw_without_rendering()
+        for text in (axis.yaxis.label, axis.title):
+            box = text.get_window_extent()
+            assert box.x0 >= 0.0, (ymax, title)
+            assert box.x1 <= fig.bbox.width, (ymax, title)
+        # the frame keeps its size, and a second call finds no text outside the figure
+        assert np.isclose(axis.get_window_extent().width / fig.dpi, framewidth, rtol=1e-6)
+        assert not at.plottools.make_room_at_sides(fig)
+        plt.close(fig)
+
+
 def test_plain_label_and_saved_path_read_well_in_a_terminal() -> None:
     """A log line must carry no LaTeX, and it must give the shorter of the two forms of a path."""
     assert at.plottools.plain_label(r"TEST MODEL +300.3d ($\pm$ 0.5d)") == "TEST MODEL +300.3d (+/- 0.5d)"

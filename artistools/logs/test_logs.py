@@ -891,6 +891,18 @@ def test_plotlogfiles_refuses_one_file_for_two_models(tmp_path: Path) -> None:
     assert not list(tmp_path.iterdir())
 
 
+def test_plotlogfiles_refuses_a_name_that_is_not_a_pdf_file(tmp_path: Path) -> None:
+    """The command wrote the PDF data of 30 pages to logfiles.png, thus the name gave an incorrect format."""
+    with pytest.raises(ValueError, match=r"'logfiles\.png' does not name a PDF file") as excinfo:
+        at.logs.plotlogfiles.main(argsraw=[], modelpath=[modelpath_classic_3d], outputfile=tmp_path / "logfiles.png")
+    assert "ends with .pdf" in "".join(excinfo.value.__notes__)
+    # the check comes before the command reads the logs, and it writes no file
+    assert not list(tmp_path.iterdir())
+
+    at.logs.plotlogfiles.main(argsraw=[], modelpath=[modelpath_classic_3d], outputfile=tmp_path / "logfiles.PDF")
+    assert (tmp_path / "logfiles.PDF").read_bytes().startswith(b"%PDF")
+
+
 def test_plotlogfiles_output_template_names_a_field_that_the_command_does_not_give(tmp_path: Path) -> None:
     """The command plotlogfiles refuses a field of -o that it does not give, and {} still takes the model name.
 

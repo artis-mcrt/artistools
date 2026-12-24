@@ -71,11 +71,10 @@ artistools plotlightcurves --plotviewingangle 0 90 --average-over-phi-angle \
 
 ## The energy rates
 
-The command can plot the rates of the energy that the radioactive decays release and that the ejecta absorb. Give the
-model path before these options, because each option takes a list of names:
+The command can plot the rates of the energy that the radioactive decays release and that the ejecta absorb:
 
 ```sh
-artistools plotlightcurves test-classicmode_3d --deposition total gamma
+artistools plotlightcurves --deposition total gamma test-classicmode_3d
 ```
 
 ![The light curve of the 3D test model with the deposition rates](examples/guide_lightcurves_deposition.png)

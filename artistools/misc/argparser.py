@@ -382,6 +382,65 @@ class SuggestingArgumentParser(argparse.ArgumentParser):
         helptext = suggest_names(str(value), choices) or f"The choices are {', '.join(choices)}"
         self.exit_with_help(f"Invalid choice '{value}' for {action.metavar or action.dest}", helptext)
 
+    def is_valid_value(self, action: argparse.Action, argstring: str) -> bool:
+        """Report whether an option accepts one word: its type converts the word, and its choices hold the value."""
+        try:
+            value = self._get_value(action, argstring)
+        except argparse.ArgumentError:
+            return False
+
+        return action.choices is None or value in action.choices
+
+    def refused_folder_count(self, action: argparse.Action, values: "Sequence[t.Any]") -> int:
+        """Return how many words at the end of the values of a list option name an ARTIS folder that the option refuses.
+
+        A folder that the option accepts as a value is not in the count, e.g. a folder with the name of a choice.
+        The count is 0 when each value is such a folder, because the option then has no value of its own.
+        """
+        if not action.option_strings or action.nargs not in {"*", "+"}:
+            return 0
+
+        count = 0
+        for word in reversed(values[len(values) - trailing_folder_count(list(values)) :]):
+            if self.is_valid_value(action, word):
+                break
+            count += 1
+
+        return 0 if count == len(values) else count
+
+    @t.override
+    def _get_values(self, action: argparse.Action, arg_strings: list[str]) -> t.Any:
+        """Keep an ARTIS folder that ends the values of a list option out of the checks of the type and the choices.
+
+        argparse gives every word that follows to an option that reads a list. It then refused the folder, e.g.
+        "plotlightcurves --deposition total gamma mymodel -o lc.pdf" gave "Invalid choice 'mymodel'".
+        take_back_swallowed_folder gives the folder back to the positional path argument, and refuse_kept_folders
+        refuses a folder that stays with the option.
+        """
+        count = self.refused_folder_count(action, arg_strings)
+        if not count:
+            return super()._get_values(action, arg_strings)
+
+        return [*super()._get_values(action, arg_strings[:-count]), *arg_strings[-count:]]
+
+    def refuse_kept_folders(self, namespace: argparse.Namespace) -> None:
+        """Stop with the error of argparse for an ARTIS folder that _get_values left with a list option.
+
+        The positional path argument takes such a folder back only when the user gave no other path, and only when
+        the command has such an argument.
+        """
+        for action in self._actions:
+            values = getattr(namespace, action.dest, None)
+            if not isinstance(values, list) or values is action.default:
+                continue
+            if count := self.refused_folder_count(action, values):
+                folder = values[-count]
+                try:
+                    value = self._get_value(action, folder)
+                except argparse.ArgumentError as exc:
+                    self.error(str(exc))
+                self._check_value(action, value)
+
     def get_visible_flags(self) -> list[str]:
         """Return the flags that the help shows. A suggestion then names no hidden alias or older spelling."""
         visibleactions = [action for action in self._actions if action.help != argparse.SUPPRESS]
@@ -586,10 +645,15 @@ class SuggestingArgumentParser(argparse.ArgumentParser):
         parse_known_intermixed_args reads both groups. Commands that accept this order set wantsintermixed.
         """
         argstrings = self.split_joined_flags(sys.argv[1:] if args is None else args)
-        if self.wantsintermixed:
-            return self.parse_known_intermixed_args(argstrings, namespace)
+        parsednamespace, leftover = (
+            self.parse_known_intermixed_args(argstrings, namespace)
+            if self.wantsintermixed
+            else super().parse_known_args(argstrings, namespace)
+        )
+        if parsednamespace is not None:
+            self.refuse_kept_folders(parsednamespace)
 
-        return super().parse_known_args(argstrings, namespace)
+        return parsednamespace, leftover
 
     @t.override
     def parse_args(  # ty:ignore[incompatible-method-override]  # pyrefly: ignore[bad-override]

@@ -1300,6 +1300,23 @@ def test_viewer_command_opens_the_same_plot(
     assert again.get_command() == command
 
 
+def test_viewer_figure_holds_each_label_and_each_title(make_viewer: Callable[[str, list[str]], t.Any]) -> None:
+    """The window shows the full figure with no crop, thus each y label and each title must be inside the figure.
+
+    The temperatures of the 3D test model have the tick number 100000. The y label of the estimator viewer then
+    started outside the left edge of the figure, and the window cut it.
+    """
+    viewer = make_viewer("estimators", ["Te", "TR", str(modelpath_classic_3d), "-t", "6", "--interactive"])
+    fig = viewer.fig
+    texts = [text for axis in fig.axes for text in (axis.yaxis.label, axis.title) if text.get_text()]
+    assert texts
+    for text in texts:
+        box = text.get_window_extent()
+        assert box.x0 >= 0.0, text.get_text()
+        assert box.x1 <= fig.bbox.width, text.get_text()
+        assert box.y1 <= fig.bbox.height, text.get_text()
+
+
 @pytest.mark.parametrize(("kind", "tokens"), VIEWER_CASES)
 def test_viewer_keeps_its_plot_after_a_rejected_change(
     kind: str, tokens: list[str], make_viewer: Callable[[str, list[str]], t.Any]

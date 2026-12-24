@@ -1496,6 +1496,57 @@ def make_room_for_title(fig: mplfig.Figure) -> None:
         fig.set_size_inches(fig.get_figwidth(), fig.get_figheight() + overflow + 0.05, forward=True)
 
 
+def make_room_at_sides(fig: mplfig.Figure) -> bool:
+    """Make the figure wider if a y label or a title goes past its left or right edge. Return True for a change.
+
+    A saved file takes the tight bounding box, thus a y label beside wide tick numbers, e.g. 100000, fits in it. A
+    window shows the full figure, and it cut such a label. The left margin of the divider of make_frame_figure takes
+    the room on the left, thus the frames keep their size. The new room on the right goes after the right margin.
+
+    Draw the figure before the call, because the draw puts each y label beside its tick numbers. Draw the figure again
+    after a change. The function measures only the labels and the titles, because the tight bounding box of all the
+    artists took 17 to 36 ms of a plot of 250 ms.
+    """
+    from mpl_toolkits.axes_grid1 import Divider
+    from mpl_toolkits.axes_grid1 import Size
+
+    get_renderer = getattr(fig.canvas, "get_renderer", None)
+    # the locator of a frame of make_frame_figure is a partial of a method of the divider
+    locatormethods = [getattr(axis.get_axes_locator(), "func", None) for axis in fig.axes]
+    dividers = {
+        id(divider): divider
+        for method in locatormethods
+        if isinstance(divider := getattr(method, "__self__", None), Divider)
+    }
+    # the axes of a figure with no divider grow with the figure, and the text then stays outside
+    if get_renderer is None or len(dividers) != 1:
+        return False
+
+    renderer = get_renderer()
+    texts = [*fig.texts, *(text for axis in fig.axes for text in (axis.yaxis.label, axis.title))]
+    boxes = [text.get_window_extent(renderer) for text in texts if text.get_visible() and text.get_text()]
+    if not boxes:
+        return False
+
+    # a gap of 0.05 inches keeps the edges of the letters whole
+    gap = 0.05
+    leftoverflow = -min(box.x0 for box in boxes) / fig.dpi
+    rightoverflow = max(box.x1 for box in boxes) / fig.dpi - fig.get_figwidth()
+    leftroom = leftoverflow + gap if leftoverflow > 0.0 else 0.0
+    rightroom = rightoverflow + gap if rightoverflow > 0.0 else 0.0
+    if leftroom + rightroom == 0.0:
+        return False
+
+    divider = next(iter(dividers.values()))
+    horizontal = list(divider.get_horizontal())
+    horizontal[0] = Size.Fixed(horizontal[0].fixed_size + leftroom)
+    divider.set_horizontal(horizontal)
+    # without forward=True, a pyplot window keeps its old size
+    fig.set_size_inches(fig.get_figwidth() + leftroom + rightroom, fig.get_figheight(), forward=True)
+
+    return True
+
+
 def save_figure(
     fig: mplfig.Figure,
     outpath: "Path | str",
@@ -1542,8 +1593,10 @@ def save_figure(
         savefig_kwargs.setdefault("transparent", apply_darkmode(fig, fileformat))
 
     if show:
-        # a window shows the figure with no crop, thus a title needs room inside the figure
+        # a window shows the figure with no crop, thus a title and a y label need room inside the figure
         make_room_for_title(fig)
+        fig.draw_without_rendering()
+        make_room_at_sides(fig)
         plt.show()
 
     # a crop moves no artist, thus a fixed frame keeps its size and a file that hides its x labels

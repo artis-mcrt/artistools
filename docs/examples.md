@@ -16,7 +16,8 @@ arguments of each command.
 
 This section shows each example of a plot command that can run on the test models. The examples are the examples of
 the help text, in which a path of `.` reads the model in the working folder. The examples of some commands need data
-that the test models do not have, thus this section does not show these commands.
+that the test models do not have, thus this section does not show these commands. It also does not show
+`plotlogfiles`, which writes a PDF file with one page for each timestep.
 
 ```{include} generated/gallery.md
 ```

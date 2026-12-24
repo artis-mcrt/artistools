@@ -1199,7 +1199,7 @@ def test_an_option_that_reads_a_list_gives_back_the_model_path() -> None:
     assert args.specpath == []
     assert args.label == ["mylabel"]
 
-    # an option that converts its values reads no folder, thus the separator must come first
+    # a folder at the end of the command line gets a separator in front of it, thus no option reads it as a value
     args = parser.parse_args(separate_trailing_folders(["plotspectra", "-color", "red", str(modelpath)]))
     assert args.specpath == [modelpath]
     assert args.color == ["red"]
@@ -1229,6 +1229,76 @@ def test_an_option_that_reads_a_list_gives_back_the_model_path() -> None:
     args = parser.parse_args(separate_trailing_folders(["plotlightcurves", "-reflightcurves", str(reffile)]))
     assert args.reflightcurves == [str(reffile)]
     assert args.modelpath == []
+
+
+def test_a_list_option_that_checks_its_values_gives_back_the_model_path(capsys: pytest.CaptureFixture[str]) -> None:
+    """A list option with choices or a type must give back the ARTIS folder that follows its values.
+
+    argparse checked the folder as a value before take_back_swallowed_folder ran. Thus
+    "plotlightcurves --deposition total gamma mymodel -o lc.pdf" gave "Invalid choice 'mymodel'", and
+    "plotspectra --plotviewingangle 0 90 mymodel -t 6" gave "invalid int value: 'mymodel'". A folder at the end of the
+    command line had no error, because separate_trailing_folders puts a separator in front of it.
+    """
+    import artistools.__main__
+    from artistools.misc import KeepGivenPaths
+
+    parser = artistools.__main__.build_parser()
+
+    # each list option with choices of each command with a positional path argument
+    checkedoptions = [
+        (subcommand, action, pathaction)
+        for subcommand, subparser in get_every_subcommand(parser)
+        for pathaction in subparser._actions  # ruff:ignore[private-member-access]
+        if isinstance(pathaction, KeepGivenPaths)
+        for action in subparser._actions  # ruff:ignore[private-member-access]
+        if action.option_strings and action.nargs in {"*", "+"} and action.choices is not None
+    ]
+    assert {action.dest for _, action, _ in checkedoptions} >= {
+        "deposition",
+        "emission",
+        "analyticemission",
+        "thermalisation",
+    }
+    for subcommand, action, pathaction in checkedoptions:
+        choice = str(next(iter(action.choices or [])))
+        args = parser.parse_args([subcommand, action.option_strings[0], choice, str(modelpath), "--quiet"])
+        paths = getattr(args, pathaction.dest)
+        assert paths in ([modelpath], modelpath), f"{subcommand} {action.option_strings[0]}"
+        assert getattr(args, action.dest) == [choice], f"{subcommand} {action.option_strings[0]}"
+        assert "The model path gets the folder back" in capsys.readouterr().err
+
+    # an option with a type also gives the folder back, and it keeps its converted values
+    args = parser.parse_args(["plotspectra", "--plotviewingangle", "0", "90", str(modelpath_classic_3d), "-t", "6"])
+    assert args.specpath == [modelpath_classic_3d]
+    assert args.plotviewingangle == [0, 90]
+
+    args = parser.parse_args(["plotspectra", "--color", "red", str(modelpath), str(modelpath_classic_3d), "--show"])
+    assert args.specpath == [modelpath, modelpath_classic_3d]
+    assert args.color == ["red"]
+    capsys.readouterr()
+
+    # a value that is not a folder still gets the error of its option
+    with pytest.raises(SystemExit) as excinfo:
+        parser.parse_args(["plotlightcurves", "--deposition", "total", "nosuchparticle", str(modelpath), "--quiet"])
+    assert excinfo.value.code == 2
+    assert "Invalid choice 'nosuchparticle'" in capsys.readouterr().err
+
+    # the user gave a path in front of the option, thus the folder after the values is a value that the option refuses
+    with pytest.raises(SystemExit) as excinfo:
+        parser.parse_args(["plotlightcurves", str(modelpath), "--deposition", "total", str(modelpath_classic_3d), "-q"])
+    assert excinfo.value.code == 2
+    assert f"Invalid choice '{modelpath_classic_3d}'" in capsys.readouterr().err
+
+    with pytest.raises(SystemExit) as excinfo:
+        parser.parse_args(["plotspectra", str(modelpath), "--plotviewingangle", "0", str(modelpath_classic_3d), "-q"])
+    assert excinfo.value.code == 2
+    assert "invalid int value" in capsys.readouterr().err
+
+    # an option that holds only the folder has no value of its own
+    with pytest.raises(SystemExit) as excinfo:
+        parser.parse_args(["plotlightcurves", "--deposition", str(modelpath), "--quiet"])
+    assert excinfo.value.code == 2
+    capsys.readouterr()
 
 
 def test_a_joined_value_takes_the_longest_flag() -> None:
