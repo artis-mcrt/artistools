@@ -144,7 +144,7 @@ The configuration gives each ruff rule by **name** and not by code (`"any-type"`
 - flake8-type-checking runs in `strict` mode. Put an import that only the annotations use in an `if t.TYPE_CHECKING:` block after the usual imports. This also decreases the start time. If the code then uses that name at run time, move the import out of the block.
 - Pyrefly reports `missing-import` as an error, and ty reports `unresolved-import`. Thus CI fails if you rename a module or make an error in its name. A plain `uv sync` does not install an optional dependency. If the code imports such a dependency with an `import` statement, put it in `ignore-missing-imports` in `[tool.pyrefly]` and in `allowed-unresolved-imports` in `[tool.ty.analysis]`. A dependency that `import_optional` loads needs no entry.
 - Re-export a name in the parent `__init__.py` only when a test or a top-level script reads it through the package, e.g. `at.spectra.scan_spectra`. Use the form `from module import name as name`. The ruff rule `unused-import` reports a plain import in an `__init__.py`. Keep the alphabetical order of the other lines. A package module does not need a re-export, because it imports the name from the module that defines it.
-- The top level holds only the names that a user types in a script, e.g. `at.scan_modeldata` and `at.scan_estimators`. The test `test_top_level_api_is_the_documented_list` holds that list, and the README gives a table of it. A different name stays in its package, e.g. `at.misc.addarg_modelpath`.
+- The top level holds only the names that a user types in a script, e.g. `at.scan_modeldata` and `at.scan_estimators`. The test `test_top_level_api_is_the_documented_list` holds that list, and `docs/python.md` gives a table of it. The Python reference of the site shows the docstring of each name in the tables of that page. A different name stays in its package, e.g. `at.misc.addarg_modelpath`.
 
 ## Polars
 
@@ -295,6 +295,20 @@ The commands plotspectra, plotlightcurves, and plotestimators each have a viewer
 - The tests use small models, thus they do not find a problem with the time or the memory on a large model. After you rewrite a query that joins or reshapes dataframes, run the command on a large model. If you do not know the path of a large model, ask the user. Measure the time and the maximum memory, e.g. with `/usr/bin/time -l` on macOS or `/usr/bin/time -v` on Linux. Measure the same values for the code before your change. Give both sets of values in the commit message.
 - Use the lazy scanner that reads all the cells and timesteps of a model, e.g. `at.scan_estimators`. The eager reader `at.estimators.read_estimators` operates on one cell, and it is very slow for many cells and timesteps. Do not call an eager reader in a loop over the cells.
 - A reader with the decorator `on_model_host` runs on the host of a remote model. A clone can then start the release on that host. Increase `SERVER_PROTOCOL` in `artistools/misc/remote.py` when such a reader changes its arguments or its result. Examples are a new column, and a new option that the reader reads from `args`. Also increase it when the format of a message changes. A test finds a change of a signature, of a type that a signature names, and of the code of a message. It does not find the other changes.
+
+## Documentation
+
+The site at artistools.readthedocs.io comes from `README.md` and the folder `docs`. `CONTRIBUTING.md` gives the commands that build it.
+
+- Change the text of a command, an argument, or a function in the code. `docs/generatepages.py` writes these pages at each build:
+  - the page of each command, from `subcommandtree` and the help text;
+  - the Python reference, from the docstring of each name in the tables of `docs/python.md`;
+  - the tables of the direction bins and of the deprecated names.
+- To show the output of a command in a page, give the command in a `sh` block. Put the figure or the `literalinclude` of `docs/examples` directly below it. `docs/make_examples.py` then runs the command in `tests/data` and writes that file. Do not commit a file of `docs/examples`.
+- Use a model folder of `tests/data` in a command with an output, e.g. `testmodel`. Use `mymodel` in a command with no output. The test `test_documentation_commands_parse` parses each command of the pages.
+- A new plot option needs a line in the guide of its command, e.g. `docs/guide-spectra.md`. A new term needs an entry in `docs/glossary.md`, and a new environment variable needs a row in `docs/environment.md`.
+- The home page of the site shows the parts of the README between the HTML comments. Keep these comments. Keep the README short, and put the details in a page of `docs`.
+- The pages `data.md`, `quantities.md`, `recipes.md`, and `physics.md` show the files of the skill `artis-data`. Change the text in the folder of the skill.
 
 ## Repository rules
 

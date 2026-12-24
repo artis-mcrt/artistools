@@ -67,8 +67,11 @@ plottingscripts/
 target
 .antigravitycli
 
-# the Sphinx build. docs/conf.py writes docs/commands.md from subcommandtree at each build, and
+# the Sphinx build. docs/generatepages.py writes these pages from the code at each build, and
 # docs/make_examples.py writes docs/examples before each build
 docs/_build/
+docs/api.md
 docs/commands.md
+docs/commands/
 docs/examples/
+docs/generated/

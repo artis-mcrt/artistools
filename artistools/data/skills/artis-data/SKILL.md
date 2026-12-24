@@ -136,6 +136,8 @@ computer and not on the host. These readers read a remote model on its host:
 A reader with no support for a remote model stops with an error, e.g. `at.packets.scan_packets` and
 `at.atomic.get_levels`. For such a reader, run the script on the host.
 
+<!-- The page docs/data.md shows the text from this line to the heading "Report". -->
+
 ## Terms
 
 - A **model** is one ARTIS simulation. A **model path** names its model folder.
@@ -166,8 +168,6 @@ A reader with no support for a remote model stops with an error, e.g. `at.packet
 - To compare two processes, e.g. two heating processes or two ionisation processes, change each one to a rate per unit
   volume. Multiply that rate by `volume`, then add the values of all the cells. A rate per ion or per atom does not show
   which process is more important.
-
-<!-- The page docs/data.md shows the text from this line to the heading "Report". -->
 
 ## Light curves
 
