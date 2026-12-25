@@ -31,12 +31,14 @@ from artistools.lightcurve.plotlightcurve import get_thermalisation_emission_col
 from artistools.lightcurve.plotlightcurve import LumUnit
 from artistools.lightcurve.plotlightcurve import main as plotlightcurves_main
 from artistools.lightcurve.plotlightcurve import make_plot_figure
+from artistools.lightcurve.plotlightcurve import PEAKMAGDESTS
 from artistools.lightcurve.plotlightcurve import RefusedOption
 from artistools.lightcurve.plotlightcurve import resolve_plot_args
 from artistools.misc import exit_with_error
 from artistools.misc import folder_holds_match
 from artistools.misc import get_artis_model_folders
 from artistools.misc import get_model_folder
+from artistools.misc import get_standard_flag
 from artistools.misc import get_timestep_times
 from artistools.misc import parse_cli_args
 from artistools.misc import print_warning
@@ -170,10 +172,7 @@ TABLE_EXCLUDED_DESTS: t.Final = frozenset({
     "colour_evolution",
     "colouratpeak",
     "brightnessattime",
-    "save_angle_averaged_peakmag_risetime_delta_m15_to_file",
-    "save_viewing_angle_peakmag_risetime_delta_m15_to_file",
-    "make_viewing_angle_peakmag_risetime_scatter_plot",
-    "make_viewing_angle_peakmag_delta_m15_scatter_plot",
+    *PEAKMAGDESTS,
     "test_viewing_angle_fit",
     "fit_white_noise",
     "include_delta_m40",
@@ -191,7 +190,6 @@ ENERGYRATENAMES: t.Final = MappingProxyType({
     "thermalisation": "thermalisation",
 })
 
-# the text of each particle in the controls of the energy rates
 PARTICLETEXTS: t.Final = MappingProxyType({
     "gamma": "\N{GREEK SMALL LETTER GAMMA}",
     "betaminus": "\N{GREEK SMALL LETTER BETA}\N{SUPERSCRIPT MINUS}",
@@ -373,16 +371,7 @@ def check_viewer_args(args: argparse.Namespace) -> None:
             "--colour-evolution": args.colour_evolution is not None,
             "--colouratpeak": args.colouratpeak,
             "--brightnessattime": args.brightnessattime,
-            "--save-angle-averaged-peakmag-risetime-delta-m15-to-file": (
-                args.save_angle_averaged_peakmag_risetime_delta_m15_to_file
-            ),
-            "--save-viewing-angle-peakmag-risetime-delta-m15-to-file": (
-                args.save_viewing_angle_peakmag_risetime_delta_m15_to_file
-            ),
-            "--make-viewing-angle-peakmag-risetime-scatter-plot": args.make_viewing_angle_peakmag_risetime_scatter_plot,
-            "--make-viewing-angle-peakmag-delta-m15-scatter-plot": (
-                args.make_viewing_angle_peakmag_delta_m15_scatter_plot
-            ),
+            **{get_standard_flag(f"--{dest}"): getattr(args, dest) for dest in PEAKMAGDESTS},
         },
     )
 
@@ -499,7 +488,6 @@ class LightCurveViewer:
                 "The window shows the UVOIR light curve or the gamma-ray light curve, and not both. It starts with the"
                 " UVOIR light curve"
             )
-        self.args = args
 
         if not get_artis_model_folders(args.modelpath):
             exit_with_error(
@@ -556,7 +544,6 @@ class LightCurveViewer:
         self.thermaxis: mplax.Axes | None = None
         self.residualaxis: mplax.Axes | None = None
         self.residualcounts: dict[str, int] = {}
-        # the values of the plot on the screen
         self.drawnvalues: ControlValues | None = None
         # the colours of the window in Dark Mode, which the window sets and the worker thread reads
         self.darkcolours: tuple[str, str] | None = None
@@ -616,8 +603,8 @@ class LightCurveViewer:
             if particles := getattr(values, dest):
                 options += [f"--{dest}", *particles]
         # a command with no path reads the model in the working folder, thus that model needs no path
-        paths = [] if values.lightcurves == DEFAULT_SERIES_PATHS else list(values.lightcurves)
-        return make_command_tokens([*paths, *get_option_row_tokens(values.otheroptions)], options)
+        paths = () if values.lightcurves == DEFAULT_SERIES_PATHS else values.lightcurves
+        return make_command_tokens(paths, options, get_option_row_tokens(values.otheroptions))
 
     def get_command(self) -> str:
         """Return the command that draws the plot of the values."""
@@ -836,13 +823,12 @@ def open_window(
         lambda message: show_error(message),  # ruff:ignore[unnecessary-lambda]
     )
 
-    # the handlers come later in this function, thus the lambdas read them at the time of a change
     show_direction, set_direction_model = add_direction_section(
         panellayout,
         helptexts,
         viewer.models.modelfolders[0],
         lambda: (get_direction_choice(viewer.values), False),
-        lambda choice: on_direction(choice),  # ruff:ignore[unnecessary-lambda]
+        lambda choice: apply(viewer.set_direction(viewer.values, choice)),
         lambda message: show_error(message),  # ruff:ignore[unnecessary-lambda]
         viewer.has_direction_data,
     )
@@ -930,7 +916,6 @@ def open_window(
         """Set the range of the time slider and the direction bins from the models of the plot, e.g. after Add Model."""
         nonlocal logtrange, shownmodels
         logtrange = (math.log10(max(viewer.models.timebounds[0], 1e-3)), math.log10(viewer.models.timebounds[1]))
-        # the direction bins come from the new first model
         set_direction_model(viewer.models.modelfolders[0])
         set_window_document(window, *get_document())
         shownmodels = viewer.models.lightcurves
@@ -1121,9 +1106,6 @@ def open_window(
 
     def get_direction_choice(values: ControlValues) -> DirectionChoice:
         return DirectionChoice(kind=values.directionkind, bins=values.directionbins, usedegrees=values.usedegrees)
-
-    def on_direction(choice: DirectionChoice) -> None:
-        apply(viewer.set_direction(viewer.values, choice))
 
     def apply_lightcurves(lightcurves: "Sequence[str]", sourceindices: "Sequence[int | None] | None" = None) -> None:
         """Read the models of a new list of light curves, and apply the list."""

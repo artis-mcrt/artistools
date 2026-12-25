@@ -720,9 +720,6 @@ def add_subplot_section(
 
     helptexts = viewer.helptexts
 
-    def apply(values: "ControlValues", *, undoable: bool = True) -> None:
-        get_queue().apply(values, undoable=undoable)
-
     def show_error(message: str) -> None:
         get_queue().show_error(message)
 
@@ -1000,8 +997,6 @@ def add_subplot_section(
         cardlayout.addWidget(itemnote)
         itemchecktimer = QtCore.QTimer(addedit)
         itemchecktimer.setSingleShot(True)
-        # the check waits for a pause in the typing, because a check after each key runs the Python text of an
-        # incomplete expression
         itemchecktimer.setInterval(400)
         itemchecktimer.timeout.connect(partial(show_typed_item_problem, row, addedit, itemnote))
         addedit.textChanged.connect(partial(restart_timer, itemchecktimer))
@@ -1317,7 +1312,7 @@ def add_subplot_section(
             else:
                 newstyle = {flag.removeprefix("--"): value for flag, value in changes.items()}
                 subplots[row] = set_item_style(current[row], position, newstyle)
-            apply(dc.replace(viewer.values, subplots=tuple(subplots)), undoable=undoable)
+            get_queue().apply(dc.replace(viewer.values, subplots=tuple(subplots)), undoable=undoable)
 
         edit_series_properties(
             window,
@@ -1341,7 +1336,7 @@ def add_subplot_section(
         newsubplots, otheroptions = move_poptype_to_subplots(
             tuple(subplots), viewer.values.otheroptions, viewer.modeldata.estimatorcolumns
         )
-        apply(dc.replace(viewer.values, subplots=newsubplots, otheroptions=otheroptions))
+        get_queue().apply(dc.replace(viewer.values, subplots=newsubplots, otheroptions=otheroptions))
 
     def set_subplot(row: int, subplot: tuple[str, ...]) -> None:
         subplots = list(viewer.values.subplots)
@@ -1685,7 +1680,7 @@ def add_subplot_section(
     def set_directives(row: int, directives: "Mapping[str, str | None]") -> None:
         subplots = list(viewer.values.subplots)
         subplots[row] = replace_directives(subplots[row], directives)
-        apply(dc.replace(viewer.values, subplots=tuple(subplots)))
+        get_queue().apply(dc.replace(viewer.values, subplots=tuple(subplots)))
 
     def on_set_current_range(row: int) -> None:
         """Set ymin= and ymax= of a subplot to the range of its colour scale or of its y axis on the screen."""

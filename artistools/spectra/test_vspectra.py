@@ -104,10 +104,8 @@ def test_virtual_spectrum_plot(
     )
 
     arr_allvspec = np.vstack([np.array(mockplot.call_args_list[vspecdir][0][2]) for vspecdir in range(ndirections)])
-    print("expecting (std): ", [float(x) for x in arr_allvspec.std(axis=1)])
     assert np.allclose(arr_allvspec.std(axis=1), expected_std, rtol=0.001, atol=0.0)
 
-    print("expecting (mean): ", [float(x) for x in arr_allvspec.mean(axis=1)])
     assert np.allclose(arr_allvspec.mean(axis=1), expected_mean, rtol=0.001, atol=0.0)
 
 
@@ -130,7 +128,6 @@ def test_average_vspecpol_files(tmp_path: Path) -> None:
 
     for specindex in (0, 1):
         averagedpath = modeldirs[0] / f"vspecpol_averaged-{specindex}.out"
-        assert averagedpath.is_file()
         # the two models hold the same data, thus the average equals the source
         averaged = np.loadtxt(averagedpath)
         source = np.loadtxt(modeldirs[0] / f"vspecpol_total-{specindex}.out")
@@ -277,14 +274,11 @@ def test_plotvspecpol_refuses_gamma_before_it_reads_a_spectrum(
         (modelfolder / "gamma_spec.out").touch()
 
     with (
-        mock.patch.object(
-            at.spectra.plotspectra, "read_dirbin_spectra", side_effect=AssertionError("read a spectrum")
-        ) as mockread,
+        mock.patch.object(at.spectra.plotspectra, "read_dirbin_spectra", side_effect=AssertionError("read a spectrum")),
         pytest.raises(SystemExit),
     ):
         at.spectra.plot(argsraw=[str(modelfolder), "--gamma", "--plotvspecpol", "0", "-t", "11.5", "-o", str(tmp_path)])
 
-    mockread.assert_not_called()
     stderr = capsys.readouterr().err
     assert "--gamma" in stderr
     assert "virtual packets from the r-packets" in stderr

@@ -439,7 +439,6 @@ def test_viewer_save_waits_for_the_task_in_progress(tmp_path: Path) -> None:
     """
     pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
     from artistools.misc import SuggestingArgumentParser
-    from artistools.viewertools import menus as viewermenus
 
     parser = SuggestingArgumentParser()
     parser.add_argument("--dpi", type=int, default=250)
@@ -896,7 +895,6 @@ def test_viewer_queue_draws_in_a_worker_thread() -> None:
     assert showthreads == ["MainThread", "MainThread"]
     assert viewer.values == queue.drawnvalues == 3
 
-    # a rejection keeps the values of the last plot
     queue.apply(-1)
     wait_until(app, lambda: queue_is_idle(queue))
     assert viewer.values == queue.drawnvalues == 3
@@ -999,7 +997,6 @@ def test_viewer_save_gives_the_resolution_of_the_command(tmp_path: Path) -> None
 
     parser = SuggestingArgumentParser()
     parser.add_argument("--dpi", type=int, default=250)
-    parser.add_argument("--figscale", type=float, default=1.0)
 
     def run_task(task: Callable[[], str | None], _statustext: str, on_done: Callable[[str | None], None]) -> bool:
         on_done(task())
@@ -1014,7 +1011,6 @@ def test_viewer_save_gives_the_resolution_of_the_command(tmp_path: Path) -> None
             viewermenus.save_figure_of_command(
                 mock.Mock(), queue, statusbar, commandmain, "plotspectra", ["--xmin", "5"], parser, (suffix, dpi)
             )
-        # a name with no suffix takes the suffix of the selected format
         assert savedtokens[-1] == ["--xmin", "5", "--dpi", "300", "-o", f"{filename}.{suffix}"]
         statusbar.message.setText.assert_called_with(f"Saved {filename}.{suffix}")
 
@@ -1098,7 +1094,6 @@ def test_viewer_copy_gives_the_file_of_the_selected_format() -> None:
 
     parser = SuggestingArgumentParser()
     parser.add_argument("--dpi", type=int, default=250)
-    parser.add_argument("--figscale", type=float, default=1.0)
     commands: list[list[str]] = []
 
     def commandmain(argsraw: Sequence[str]) -> None:
@@ -1125,7 +1120,6 @@ def test_viewer_row_wraps_its_groups() -> None:
     """A group of a row goes to a new line when the line is full, and a hidden group takes no place and no gap."""
     assert viewerwidgets.get_wrapped_lines([100, 100, 100], 250, 12) == [[0, 1], [2]]
     assert viewerwidgets.get_wrapped_lines([100, 0, 100], 212, 12) == [[0, 1, 2]]
-    # a group wider than the line has a line of its own
     assert viewerwidgets.get_wrapped_lines([50, 400, 50], 300, 12) == [[0], [1], [2]]
 
 
@@ -1285,6 +1279,39 @@ def test_viewer_takes_the_model_of_the_path_option(
     assert "-modelpath" not in viewer.get_command()
 
 
+@pytest.mark.parametrize(
+    ("kind", "flag"), [("spectra", "--modelpath"), ("spectra", "--specpath"), ("lightcurve", "--modelpath")]
+)
+def test_viewer_ignores_positional_paths_with_a_path_option(
+    kind: str, flag: str, make_viewer: Callable[[str, list[str]], t.Any]
+) -> None:
+    """The path option selects the model in either order of the arguments."""
+    timetokens = ["-t", "300"] if kind == "spectra" else []
+    option = [flag, str(modelpath), *timetokens]
+    for tokens in ([str(modelpath_classic_3d), *option], [*option, "--", str(modelpath_classic_3d)]):
+        viewer = make_viewer(kind, tokens)
+        seriespaths = viewer.values.spectra if kind == "spectra" else viewer.values.lightcurves
+        assert seriespaths == (str(modelpath),)
+
+
+@pytest.mark.parametrize(("kind", "timetokens"), [("spectra", ["-t", "300"]), ("lightcurve", [])])
+def test_viewer_keeps_a_path_that_starts_with_a_dash(
+    kind: str,
+    timetokens: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    make_viewer: Callable[[str, list[str]], t.Any],
+) -> None:
+    """The viewer must keep -ts70 as a path when it adds the options to save the figure."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "-ts70").symlink_to(modelpath)
+    viewer = make_viewer(kind, [*timetokens, "--label", "A", "--", "-ts70"])
+    args = viewer.parser.parse_args([*shlex.split(viewer.get_command())[2:], "-o", "figure.pdf"])
+    assert (args.specpath if kind == "spectra" else args.modelpath) == [Path("-ts70")]
+    assert args.label == ["A"]
+    assert Path(args.outputfile) == Path("figure.pdf")
+
+
 @pytest.mark.parametrize(("kind", "tokens"), VIEWER_CASES)
 def test_viewer_command_opens_the_same_plot(
     kind: str, tokens: list[str], make_viewer: Callable[[str, list[str]], t.Any]
@@ -1351,7 +1378,6 @@ def test_direction_list_maps_all_directions_to_no_direction_option() -> None:
     assert choose("vpkt", (-1, 2), (2,), usedegrees=False, onebin=False).bins == (2,)
     # the average with no observer of the virtual packets is all the directions, and not a list with no bin
     assert choose("vpkt", (-1,), (), usedegrees=False, onebin=False) == nooption
-    # a plot of one bin takes the bin of the click
     assert choose("bin", (0, 5), (5,), usedegrees=False, onebin=True).bins == (5,)
     assert choose("bin", (-1, 5), (-1,), usedegrees=False, onebin=True) == nooption
 
@@ -1430,7 +1456,6 @@ def test_direction_data_of_gamma_rays_ignores_the_files_of_the_r_packets(
 def test_series_styles_keep_the_values_after_the_paths() -> None:
     """A style value of a series that the command adds after the paths, e.g. --obsspec, must stay on that series."""
     rows = (("--label", ("A", "B", "R")),)
-    # a new order of the two models keeps R on the third series
     assert viewercore.move_series_styles(rows, ("a", "b"), ("b", "a")) == (("--label", ("B", "A", "R")),)
     # a new model goes before the series of the command
     assert viewercore.move_series_styles(rows, ("a", "b"), ("a", "b", "c")) == (
@@ -1513,7 +1538,6 @@ def test_drawn_series_counts_agree_with_the_plot(
     assert counts[0] > 1
     assert counts[2] == 1
     assert sum(counts) == len(residualseries)
-    # a new order keeps the count of each path
     seriesfield = "spectra" if kind == "spectra" else "lightcurves"
     moved = dc.replace(viewer.values, **{seriesfield: getattr(viewer.values, seriesfield)[::-1]})
     assert module.get_drawn_series_counts(viewer, moved) == counts[::-1]
@@ -1549,8 +1573,8 @@ def test_option_rows_of_a_moved_series_stay_in_the_command() -> None:
     rows = (("--linestyle", ("--", "-.")), ("--label", (str(modelpath), "A")))
     for baserows in (rows, viewercore.move_series_styles(rows, paths, paths[::-1])):
         for options in (("-t", "300"), ()):
-            basetokens = [*paths, *viewercore.get_option_row_tokens(baserows)]
-            args = viewerwidgets.parse_command_tokens(parser, viewercore.make_command_tokens(basetokens, options))
+            tokens = viewercore.make_command_tokens(paths, options, viewercore.get_option_row_tokens(baserows))
+            args = viewerwidgets.parse_command_tokens(parser, tokens)
             assert args is not None
             assert [str(path) for path in args.specpath] == list(paths)
             swap = baserows != rows
@@ -1861,7 +1885,6 @@ def test_viewer_bundle_keeps_a_copy_of_the_executable(tmp_path: Path, monkeypatc
     assert viewerapplication.get_macos_bundle_executable("Viewer", ("public.folder",)) == executable
     assert executable.stat().st_ino == inode, "the same executable must not give a new copy"
 
-    # a new Python executable replaces the copy
     baseexecutable.write_bytes(b"new executable")
     viewerapplication.get_macos_bundle_executable("Viewer", ("public.folder",))
     assert executable.read_bytes() == b"new executable"
