@@ -976,13 +976,18 @@ def test_estimparse_missing_file() -> None:
         at.rustext.estimparse(modelpath, 999, 999)
 
 
+@pytest.fixture
+def celltexts(get_cell_texts: Callable[[str], list[str]]) -> list[str]:
+    return get_cell_texts((modelpath / "estimators_0000.out").read_text(encoding="utf-8"))
+
+
 def relabel_cell(celltext: str, modelgridindex: int) -> str:
     """Return the text of a cell of cell 0 with a different cell index."""
     return celltext.replace("modelgridindex 0 ", f"modelgridindex {modelgridindex} ", 1)
 
 
 def test_estimparse_allranks_keeps_the_order_over_frames_and_parts(
-    tmp_path: Path, get_cell_texts: Callable[[str], list[str]], write_zstd_frames: Callable[[Path, Sequence[str]], None]
+    tmp_path: Path, celltexts: list[str], write_zstd_frames: Callable[[Path, Sequence[str]], None]
 ) -> None:
     """The reader of the file of all ranks gives the rows in the order of the file.
 
@@ -990,7 +995,6 @@ def test_estimparse_allranks_keeps_the_order_over_frames_and_parts(
     file holds three zstd frames, as ARTIS writes one frame for each rank and timestep. An error names the line in
     the whole file, also in a later part.
     """
-    celltexts = get_cell_texts((modelpath / "estimators_0000.out").read_text(encoding="utf-8"))
     ncopies = 130
     copytexts = ["".join(relabel_cell(celltext, copyindex) for celltext in celltexts) for copyindex in range(ncopies)]
     assert sum(len(copytext) for copytext in copytexts) > 16 * 1024 * 1024
@@ -1021,7 +1025,7 @@ def test_estimparse_allranks_keeps_the_order_over_frames_and_parts(
 
 def test_newer_rank_files_win_over_a_stale_file_of_all_ranks(
     tmp_path: Path,
-    get_cell_texts: Callable[[str], list[str]],
+    celltexts: list[str],
     write_zstd_frames: Callable[[Path, Sequence[str]], None],
     copy_model_inputs: Callable[[Path, Path, Sequence[str]], None],
 ) -> None:
@@ -1031,7 +1035,6 @@ def test_newer_rank_files_win_over_a_stale_file_of_all_ranks(
     timesteps to the files of the ranks. The reader must take the files of the ranks, or it silently loses timesteps.
     """
     copy_model_inputs(modelpath, tmp_path, [])
-    celltexts = get_cell_texts((modelpath / "estimators_0000.out").read_text(encoding="utf-8"))
     allranksfile = tmp_path / "estimators_allranks.out.zst"
     write_zstd_frames(allranksfile, celltexts[:40])
     rankfile = tmp_path / "estimators_0000.out"
@@ -1056,7 +1059,7 @@ def test_newer_rank_files_win_over_a_stale_file_of_all_ranks(
 
 def test_conversion_reads_again_a_text_that_changed_during_the_read(
     tmp_path: Path,
-    get_cell_texts: Callable[[str], list[str]],
+    celltexts: list[str],
     write_zstd_frames: Callable[[Path, Sequence[str]], None],
     copy_model_inputs: Callable[[Path, Path, Sequence[str]], None],
 ) -> None:
@@ -1068,7 +1071,6 @@ def test_conversion_reads_again_a_text_that_changed_during_the_read(
     import artistools.estimators.core
 
     copy_model_inputs(modelpath, tmp_path, [])
-    celltexts = get_cell_texts((modelpath / "estimators_0000.out").read_text(encoding="utf-8"))
     allranksfile = tmp_path / "estimators_allranks.out.zst"
     write_zstd_frames(allranksfile, celltexts[:40])
     os.utime(allranksfile, (1000.0, 1000.0))
@@ -1094,24 +1096,28 @@ def test_conversion_reads_again_a_text_that_changed_during_the_read(
     assert pl.read_parquet_metadata(tmp_path / "estimators_allranks.out.parquet")["textsource_mtime"] == "1005.0"
 
 
+def get_rank_copies(celltexts: list[str], ncopies: int, with_gamma_r: range) -> list[str]:
+    without_gamma_r = [
+        "".join(line for line in text.splitlines(keepends=True) if not line.startswith("gamma_R "))
+        for text in celltexts
+    ]
+    return [
+        "".join(relabel_cell(text, rank) for text in (celltexts if rank in with_gamma_r else without_gamma_r))
+        for rank in range(ncopies)
+    ]
+
+
 def test_readers_give_zero_for_a_quantity_that_a_rank_or_a_part_lacks(
-    tmp_path: Path, get_cell_texts: Callable[[str], list[str]], write_zstd_frames: Callable[[Path, Sequence[str]], None]
+    tmp_path: Path, celltexts: list[str], write_zstd_frames: Callable[[Path, Sequence[str]], None]
 ) -> None:
     """A cell that writes no line of a quantity gets zero, also when a whole file of a rank or a part lacks the line.
 
     Within one file, the reader gives zero to such a cell. The boundaries of the files of the ranks and of the parts
     of the file of all ranks are arbitrary, thus they must give the same zero and not a null.
     """
-    celltexts = get_cell_texts((modelpath / "estimators_0000.out").read_text(encoding="utf-8"))
-
-    def without_gamma_r(celltext: str) -> str:
-        return "".join(line for line in celltext.splitlines(keepends=True) if not line.startswith("gamma_R "))
-
-    # rank 1 writes no gamma_R line, e.g. because its cells hold no iron
-    (tmp_path / "estimators_0000.out").write_text("".join(celltexts), encoding="utf-8")
-    (tmp_path / "estimators_0001.out").write_text(
-        "".join(without_gamma_r(relabel_cell(celltext, 1)) for celltext in celltexts), encoding="utf-8"
-    )
+    # A rank can omit gamma_R if its cells contain no iron.
+    for rank, text in enumerate(get_rank_copies(celltexts, 2, with_gamma_r=range(1))):
+        (tmp_path / f"estimators_{rank:04d}.out").write_text(text, encoding="utf-8")
     dfranks = at.rustext.estimparse(tmp_path, 0, 1)
     assert dfranks["gamma_R_Fe_II"].null_count() == 0
     assert dfranks.filter(pl.col("modelgridindex") == 1)["gamma_R_Fe_II"].to_list() == [0.0] * len(celltexts)
@@ -1119,17 +1125,7 @@ def test_readers_give_zero_for_a_quantity_that_a_rank_or_a_part_lacks(
     # a part of the parallel parse holds at least 16 MB. The first 20 copies hold less, thus the first part holds all
     # the gamma_R lines, and the later parts hold none
     ncopies = 160
-    copytexts = [
-        "".join(
-            (
-                relabel_cell(celltext, copyindex)
-                if copyindex < 20
-                else without_gamma_r(relabel_cell(celltext, copyindex))
-            )
-            for celltext in celltexts
-        )
-        for copyindex in range(ncopies)
-    ]
+    copytexts = get_rank_copies(celltexts, ncopies, with_gamma_r=range(20))
     assert sum(len(copytext) for copytext in copytexts[:20]) < 16 * 1024 * 1024
     assert sum(len(copytext) for copytext in copytexts) > 17 * 1024 * 1024
     allranksfile = tmp_path / "estimators_allranks.out.zst"
@@ -1141,38 +1137,22 @@ def test_readers_give_zero_for_a_quantity_that_a_rank_or_a_part_lacks(
 
 
 def test_conversion_in_batches_gives_the_table_of_one_read(
-    tmp_path: Path, get_cell_texts: Callable[[str], list[str]], write_zstd_frames: Callable[[Path, Sequence[str]], None]
+    tmp_path: Path, celltexts: list[str], write_zstd_frames: Callable[[Path, Sequence[str]], None]
 ) -> None:
     """A conversion writes each text batch to parts, thus the memory never holds the full table of a large model.
 
     The scan of the parts must give the table of one read of the whole text in the order of the timesteps and the
-    cells. A text batch whose cells write no line of a quantity has no column for it, and the scan must give zero there
-    and not a null.
+    cells. The scan must give zero for an ion that a batch omits.
     """
     from artistools.estimators.core import get_parts_schema
     from artistools.estimators.core import scan_timestep_parts
     from artistools.estimators.core import sort_timestep_parts
     from artistools.estimators.core import write_text_batch_parts
 
-    celltexts = get_cell_texts((modelpath / "estimators_0000.out").read_text(encoding="utf-8"))
-
-    def without_gamma_r(celltext: str) -> str:
-        return "".join(line for line in celltext.splitlines(keepends=True) if not line.startswith("gamma_R "))
-
     # a text part of the parallel parse holds at least 16 MB, thus only the last text part holds the gamma_R lines. The
     # first parquet part of a timestep then has no column that a later parquet part has
     ncopies = 200
-    copytexts = [
-        "".join(
-            (
-                relabel_cell(celltext, copyindex)
-                if copyindex >= ncopies - 20
-                else without_gamma_r(relabel_cell(celltext, copyindex))
-            )
-            for celltext in celltexts
-        )
-        for copyindex in range(ncopies)
-    ]
+    copytexts = get_rank_copies(celltexts, ncopies, with_gamma_r=range(ncopies - 20, ncopies))
     assert sum(len(copytext) for copytext in copytexts[: ncopies - 21]) > 16 * 1024 * 1024
     allranksfile = tmp_path / "estimators_allranks.out.zst"
     write_zstd_frames(allranksfile, copytexts)
@@ -1206,6 +1186,33 @@ def test_conversion_in_batches_gives_the_table_of_one_read(
     )
 
 
+def test_conversion_keeps_missing_temperatures_and_ratios_null(tmp_path: Path) -> None:
+    """Check for zero for an absent ion and null for an absent temperature or ratio."""
+    from artistools.estimators.core import get_parts_schema
+    from artistools.estimators.core import scan_timestep_parts
+    from artistools.estimators.core import write_text_batch_parts
+
+    parts: TimestepParts = {}
+    first = pl.DataFrame({
+        "timestep": [0],
+        "modelgridindex": [0],
+        "Te": [5000.0],
+        "nnion_Fe_II": [1.0],
+        "heating_gamma": [4.0],
+        "heating_gamma/gamma_dep": [0.5],
+    })
+    second = pl.DataFrame({"timestep": [0], "modelgridindex": [1], "TR": [6000.0]})
+    write_text_batch_parts(first, tmp_path, parts)
+    write_text_batch_parts(second, tmp_path, parts)
+    scan = scan_timestep_parts(parts, get_parts_schema(parts))
+    result = at.estimators.add_derived_estimator_columns(scan).collect()
+    assert result["Te"][1] is None
+    assert result["TR"][0] is None
+    assert result["heating_gamma/gamma_dep"][1] is None
+    assert result["gamma_dep"][1] is None
+    assert result["nnion_Fe_II"][1] == pytest.approx(0.0)
+
+
 def test_an_older_text_does_not_replace_a_newer_cache(
     tmp_path: Path,
     get_cell_texts: Callable[[str], list[str]],
@@ -1232,6 +1239,48 @@ def test_an_older_text_does_not_replace_a_newer_cache(
     assert at.estimators.scan_estimators(tmp_path).collect()["timestep"].n_unique() == ntimesteps
     assert pl.read_parquet_metadata(tmp_path / "estimators_allranks.out.parquet")["textsource"] == "rank files"
     assert len(get_runfolder_timesteps(tmp_path)) == ntimesteps
+
+
+@pytest.mark.parametrize("batch", [False, True])
+@pytest.mark.parametrize("textstate", ["current", "older", "absent"])
+def test_version_one_keeps_the_only_copy_of_an_estimator(
+    tmp_path: Path, batch: bool, textstate: str, copy_model_inputs: Callable[[Path, Path, Sequence[str]], None]
+) -> None:
+    """Convert version 1 only if the text still holds all the timesteps."""
+    from artistools.cache import main as cachemain
+    from artistools.estimators.core import CACHEVERSION
+    from artistools.misc import get_runfolder_timesteps
+
+    copy_model_inputs(modelpath, tmp_path, [])
+    textfile = tmp_path / "estimators_0000.out"
+    first = "timestep 0 modelgridindex 0 TR 2000 Te 3000\n\n"
+    textfile.write_text(first + "timestep 1 modelgridindex 0 TR 2100\n\n", encoding="utf-8")
+    olddata = at.rustext.estimparse(tmp_path, 0, 0).with_columns(pl.col("Te").fill_null(0))
+    cache = tmp_path / ("estimbatch00_0000_0000.out.parquet.tmp" if batch else "estimators_allranks.out.parquet")
+    metadata = {"cacheversion": "1", "textsource_mtime": "1005.0", "textsource": "rank files"}
+    if not batch:
+        metadata.update(rank_min="0", rank_max="0")
+    at.misc.write_parquet_atomic(olddata, cache, metadata=metadata)
+    before = cache.read_bytes()
+    if textstate == "absent":
+        textfile.unlink()
+    elif textstate == "older":
+        textfile.write_text(first, encoding="utf-8")
+        os.utime(textfile, (1000.0, 1000.0))
+    else:
+        os.utime(textfile, (1005.0, 1005.0))
+
+    assert get_runfolder_timesteps(tmp_path) == (0, 1)
+    result = at.estimators.scan_estimators(tmp_path).collect().sort("timestep")
+    assert result["timestep"].to_list() == [0, 1]
+    if textstate == "current":
+        assert result["Te"][1] is None
+        assert pl.read_parquet_metadata(tmp_path / "estimators_allranks.out.parquet")["cacheversion"] == str(
+            CACHEVERSION
+        )
+    else:
+        cachemain(argsraw=["delete", "-f", str(tmp_path)])
+        assert cache.read_bytes() == before
 
 
 def test_an_older_text_replaces_a_cache_of_a_different_version(
@@ -1319,7 +1368,7 @@ def test_a_partly_archived_model_rebuilds_only_its_stale_batches(
         return itertools.batched(ranks, 1, strict=strict)
 
     copy_model_inputs(modelpath, tmp_path, ["estimators_0000.out"])
-    dfrank0 = at.rustext.estimparse(tmp_path, 0, 0).with_columns(pl.col("timestep", "modelgridindex").cast(pl.Int32))
+    dfrank0 = at.rustext.estimparse(tmp_path, 0, 0)
     # the text of rank 0 is newer than its cache. The text of rank 1 is archived, but its cache is current
     os.utime(tmp_path / "estimators_0000.out", (5000.0, 5000.0))
     for batchindex, dfbatch in enumerate((dfrank0, dfrank0.with_columns(modelgridindex=pl.lit(1, pl.Int32)))):
@@ -1356,7 +1405,7 @@ def test_current_batch_caches_stay_and_a_stale_one_makes_the_cache_of_all_ranks(
     rankfile = tmp_path / "estimators_0000.out"
     os.utime(rankfile, (1000.0, 1000.0))
     batchcache = tmp_path / "estimbatch00_0000_0000.out.parquet.tmp"
-    dfbatch = at.rustext.estimparse(tmp_path, 0, 0).with_columns(pl.col("timestep", "modelgridindex").cast(pl.Int32))
+    dfbatch = at.rustext.estimparse(tmp_path, 0, 0)
     write_parquet_atomic(
         dfbatch, batchcache, metadata={"cacheversion": str(CACHEVERSION), "textsource_mtime": "1000.0"}
     )
@@ -1374,10 +1423,12 @@ def test_current_batch_caches_stay_and_a_stale_one_makes_the_cache_of_all_ranks(
     pltest.assert_frame_equal(dfconverted, dfexpected, check_column_order=False, abs_tol=0.0)
 
 
+@pytest.mark.parametrize("cacheversion", [1, 2])
 @pytest.mark.parametrize("batchmtime", ["1005.0", "5000.0"])
 def test_an_older_file_of_all_ranks_keeps_the_newer_batch_caches(
     tmp_path: Path,
     batchmtime: str,
+    cacheversion: int,
     get_cell_texts: Callable[[str], list[str]],
     write_zstd_frames: Callable[[Path, Sequence[str]], None],
     copy_model_inputs: Callable[[Path, Path, Sequence[str]], None],
@@ -1389,18 +1440,17 @@ def test_an_older_file_of_all_ranks_keeps_the_newer_batch_caches(
     cells has no rows, and an earlier artistools version wrote it with no columns.
     """
     import artistools.estimators.core
-    from artistools.estimators.core import CACHEVERSION
     from artistools.misc import get_runfolder_timesteps
     from artistools.misc import write_parquet_atomic
 
     copy_model_inputs(modelpath, tmp_path, ["estimators_0000.out"])
     rankfile = tmp_path / "estimators_0000.out"
-    dfbatch = at.rustext.estimparse(tmp_path, 0, 0).with_columns(pl.col("timestep", "modelgridindex").cast(pl.Int32))
+    dfbatch = at.rustext.estimparse(tmp_path, 0, 0)
     batchcaches = []
     for rank, dfcache in enumerate((pl.DataFrame(), dfbatch.clear(), dfbatch)):
         batchcaches.append(tmp_path / f"estimbatch{rank:02d}_{rank:04d}_{rank:04d}.out.parquet.tmp")
         write_parquet_atomic(
-            dfcache, batchcaches[-1], metadata={"cacheversion": str(CACHEVERSION), "textsource_mtime": batchmtime}
+            dfcache, batchcaches[-1], metadata={"cacheversion": str(cacheversion), "textsource_mtime": batchmtime}
         )
     allranksfile = tmp_path / "estimators_allranks.out.zst"
     write_zstd_frames(allranksfile, get_cell_texts(rankfile.read_text(encoding="utf-8"))[:40])
@@ -1420,7 +1470,7 @@ def test_an_older_file_of_all_ranks_keeps_the_newer_batch_caches(
 
         # the cache of all ranks can also come from the removed files of the ranks
         metadata = {
-            "cacheversion": str(CACHEVERSION),
+            "cacheversion": str(cacheversion),
             "textsource_mtime": batchmtime,
             "textsource": "rank files",
             "rank_min": "0",
@@ -1453,7 +1503,7 @@ def test_an_older_file_of_all_ranks_does_not_remove_the_newer_batch_caches(
 
     copy_model_inputs(modelpath, tmp_path, ["estimators_0000.out"])
     rankfile = tmp_path / "estimators_0000.out"
-    dfbatch = at.rustext.estimparse(tmp_path, 0, 0).with_columns(pl.col("timestep", "modelgridindex").cast(pl.Int32))
+    dfbatch = at.rustext.estimparse(tmp_path, 0, 0)
     damagedcache = tmp_path / "estimbatch01_0100_0199.out.parquet"
     damagedcache.write_bytes(b"damaged")
     batchcaches = []
@@ -1479,13 +1529,18 @@ def test_an_older_file_of_all_ranks_does_not_remove_the_newer_batch_caches(
     assert not (tmp_path / "estimators_allranks.out.parquet").exists()
 
 
+def batched_by_one(values: Sequence[int], _n: int, *, strict: bool) -> list[tuple[int, ...]]:
+    assert not strict
+    return [(value,) for value in values]
+
+
 @pytest.mark.parametrize("linkedjobfolder", [False, True])
 @pytest.mark.parametrize("cachetimes", [(900.0, 2000.0), (2000.0, 2000.0), (2000.0, 2000.0, 2000.0)])
 def test_batch_caches_win_only_if_each_one_is_newer(
     tmp_path: Path,
     cachetimes: Sequence[float],
     linkedjobfolder: bool,
-    get_cell_texts: Callable[[str], list[str]],
+    celltexts: list[str],
     write_zstd_frames: Callable[[Path, Sequence[str]], None],
     copy_model_inputs: Callable[[Path, Path, Sequence[str]], None],
 ) -> None:
@@ -1502,10 +1557,6 @@ def test_batch_caches_win_only_if_each_one_is_newer(
 
     ranks = (0, 1)
 
-    def batched_by_one(values: Sequence[int], _n: int, *, strict: bool) -> list[tuple[int, ...]]:
-        assert not strict
-        return [(value,) for value in values]
-
     def get_ranks(modelfolder: Path, modelgridindex: Sequence[int] | None = None, **_kwargs: t.Any) -> Sequence[int]:
         assert (modelfolder / "input.txt").is_file()
         return ranks if modelgridindex is None else modelgridindex
@@ -1513,7 +1564,6 @@ def test_batch_caches_win_only_if_each_one_is_newer(
     model = tmp_path / "model"
     model.mkdir()
     copy_model_inputs(modelpath, model, [])
-    celltexts = get_cell_texts((modelpath / "estimators_0000.out").read_text(encoding="utf-8"))
     jobfolder = tmp_path / "archive" if linkedjobfolder else model / "100.slurm"
     jobfolder.mkdir()
     if linkedjobfolder:
@@ -1523,9 +1573,7 @@ def test_batch_caches_win_only_if_each_one_is_newer(
         ntimesteps = 7 if cachetime > 1000.0 else 3
         rankfile.write_text("".join(relabel_cell(text, rank) for text in celltexts[:ntimesteps]), encoding="utf-8")
         write_parquet_atomic(
-            at.rustext.estimparse(jobfolder, rank, rank).with_columns(
-                pl.col("timestep", "modelgridindex").cast(pl.Int32)
-            ),
+            at.rustext.estimparse(jobfolder, rank, rank),
             jobfolder / f"estimbatch{rank:02d}_{rank:04d}_{rank:04d}.out.parquet",
             metadata={"cacheversion": str(CACHEVERSION), "textsource_mtime": str(cachetime)},
         )
@@ -1566,7 +1614,7 @@ def test_older_files_of_the_ranks_do_not_remove_a_newer_batch_cache(
 
     copy_model_inputs(modelpath, tmp_path, ["estimators_0000.out"])
     rankfile = tmp_path / "estimators_0000.out"
-    dfbatch = at.rustext.estimparse(tmp_path, 0, 0).with_columns(pl.col("timestep", "modelgridindex").cast(pl.Int32))
+    dfbatch = at.rustext.estimparse(tmp_path, 0, 0)
     batchcache = tmp_path / "estimbatch00_0000_0000.out.parquet"
     write_parquet_atomic(
         dfbatch, batchcache, metadata={"cacheversion": str(CACHEVERSION), "textsource_mtime": "5000.0"}
@@ -1609,7 +1657,7 @@ def test_a_file_of_all_ranks_with_a_cut_time_is_not_older_than_the_cache(
 def test_scan_skips_a_restart_that_lacks_a_rank_and_only_repeats_timesteps(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
-    get_cell_texts: Callable[[str], list[str]],
+    celltexts: list[str],
     copy_model_inputs: Callable[[Path, Path, Sequence[str]], None],
 ) -> None:
     """A user copied only the file of rank 0 of a restart, and the earlier job folder holds each timestep.
@@ -1620,7 +1668,6 @@ def test_scan_skips_a_restart_that_lacks_a_rank_and_only_repeats_timesteps(
     from artistools.misc import get_runfolder_timesteps
 
     copy_model_inputs(modelpath, tmp_path, [])
-    celltexts = get_cell_texts((modelpath / "estimators_0000.out").read_text(encoding="utf-8"))
     for jobname, ranks, timesteps in (("100.slurm", (0, 1), range(3)), ("200.slurm", (0,), range(2, 3))):
         (tmp_path / jobname).mkdir()
         for rank in ranks:
@@ -1643,7 +1690,7 @@ def test_scan_skips_a_restart_that_lacks_a_rank_and_only_repeats_timesteps(
 
 def test_each_scan_takes_the_same_text_of_a_job_folder_with_an_older_file_of_all_ranks(
     tmp_path: Path,
-    get_cell_texts: Callable[[str], list[str]],
+    celltexts: list[str],
     write_zstd_frames: Callable[[Path, Sequence[str]], None],
     copy_model_inputs: Callable[[Path, Path, Sequence[str]], None],
 ) -> None:
@@ -1657,22 +1704,15 @@ def test_each_scan_takes_the_same_text_of_a_job_folder_with_an_older_file_of_all
     from artistools.misc import get_runfolder_timesteps
     from artistools.misc import write_parquet_atomic
 
-    def batched_by_one(values: Sequence[int], _n: int, *, strict: bool) -> list[tuple[int, ...]]:
-        assert not strict
-        return [(value,) for value in values]
-
     def get_ranks(_modelpath: Path, modelgridindex: Sequence[int] | None = None, **_kwargs: t.Any) -> Sequence[int]:
         return (0, 1) if modelgridindex is None else modelgridindex
 
     copy_model_inputs(modelpath, tmp_path, [])
-    celltexts = get_cell_texts((modelpath / "estimators_0000.out").read_text(encoding="utf-8"))
     jobfolder = tmp_path / "100.slurm"
     jobfolder.mkdir()
     rankfile = jobfolder / "estimators_0001.out"
     rankfile.write_text("".join(relabel_cell(celltext, 1) for celltext in celltexts[:2]), encoding="utf-8")
-    dfbatch = at.rustext.estimparse(jobfolder, 1, 1).with_columns(
-        pl.col("timestep", "modelgridindex").cast(pl.Int32), Te=pl.lit(9000.0, pl.Float32)
-    )
+    dfbatch = at.rustext.estimparse(jobfolder, 1, 1).with_columns(Te=pl.lit(9000.0, pl.Float32))
     rankfile.unlink()
     metadata = {"cacheversion": str(CACHEVERSION), "textsource_mtime": "5000.0"}
     write_parquet_atomic(dfbatch, jobfolder / "estimbatch01_0001_0001.out.parquet", metadata=metadata)
@@ -1724,9 +1764,18 @@ def test_each_scan_takes_the_same_text_of_a_job_folder_with_an_older_file_of_all
     pltest.assert_frame_equal(scan_cells(1, timestep=1), dfall.filter(iscell1, istimestep1))
 
 
+def two_cell_texts(celltexts: list[str], shorttimesteps: Sequence[int] = ()) -> list[str]:
+    """Omit the second cell from each timestep in shorttimesteps."""
+    return [
+        relabel_cell(celltext, modelgridindex)
+        for timestep, celltext in enumerate(celltexts)
+        for modelgridindex in ((0,) if timestep in shorttimesteps else (0, 1))
+    ]
+
+
 def test_conversion_drops_an_incomplete_last_timestep(
     tmp_path: Path,
-    get_cell_texts: Callable[[str], list[str]],
+    celltexts: list[str],
     write_zstd_frames: Callable[[Path, Sequence[str]], None],
     copy_model_inputs: Callable[[Path, Path, Sequence[str]], None],
 ) -> None:
@@ -1737,16 +1786,9 @@ def test_conversion_drops_an_incomplete_last_timestep(
     from artistools.misc import get_runfolder_timesteps
 
     copy_model_inputs(modelpath, tmp_path, [])
-    celltexts = get_cell_texts((modelpath / "estimators_0000.out").read_text(encoding="utf-8"))
 
-    # two cells in each timestep, and the last timestep holds the first cell only
     lasttimestep = len(celltexts) - 1
-    texts = [
-        relabel_cell(celltext, modelgridindex)
-        for timestep, celltext in enumerate(celltexts)
-        for modelgridindex in ((0,) if timestep == lasttimestep else (0, 1))
-    ]
-    write_zstd_frames(tmp_path / "estimators_allranks.out.zst", texts)
+    write_zstd_frames(tmp_path / "estimators_allranks.out.zst", two_cell_texts(celltexts, [lasttimestep]))
     # get_runfolders() reads the timesteps from the text before the conversion
     assert get_runfolder_timesteps(tmp_path)[-1] == lasttimestep
 
@@ -1762,7 +1804,7 @@ def test_conversion_drops_an_incomplete_last_timestep(
 def test_conversion_drops_each_incomplete_timestep_of_a_short_rank_file(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
-    get_cell_texts: Callable[[str], list[str]],
+    celltexts: list[str],
     write_zstd_frames: Callable[[Path, Sequence[str]], None],
     copy_model_inputs: Callable[[Path, Path, Sequence[str]], None],
 ) -> None:
@@ -1771,16 +1813,9 @@ def test_conversion_drops_each_incomplete_timestep_of_a_short_rank_file(
     The conversion dropped only the last timestep, thus the timesteps before it kept half of the cells.
     """
     copy_model_inputs(modelpath, tmp_path, [])
-    celltexts = get_cell_texts((modelpath / "estimators_0000.out").read_text(encoding="utf-8"))
 
-    # two cells in each timestep, and the last three timesteps hold the first cell only
     shorttimesteps = range(len(celltexts) - 3, len(celltexts))
-    texts = [
-        relabel_cell(celltext, modelgridindex)
-        for timestep, celltext in enumerate(celltexts)
-        for modelgridindex in ((0,) if timestep in shorttimesteps else (0, 1))
-    ]
-    write_zstd_frames(tmp_path / "estimators_allranks.out.zst", texts)
+    write_zstd_frames(tmp_path / "estimators_allranks.out.zst", two_cell_texts(celltexts, shorttimesteps))
 
     at.estimators.scan_estimators(tmp_path).collect()
     dfestim = pl.read_parquet(tmp_path / "estimators_allranks.out.parquet")
@@ -1795,7 +1830,7 @@ def test_conversion_drops_each_incomplete_timestep_of_a_short_rank_file(
 def test_conversion_counts_a_repeated_cell_one_time(
     tmp_path: Path,
     cellorder: Sequence[int],
-    get_cell_texts: Callable[[str], list[str]],
+    celltexts: list[str],
     write_zstd_frames: Callable[[Path, Sequence[str]], None],
     copy_model_inputs: Callable[[Path, Path, Sequence[str]], None],
 ) -> None:
@@ -1804,7 +1839,6 @@ def test_conversion_counts_a_repeated_cell_one_time(
     The count of the rows made timestep 2 the largest timestep, and the conversion dropped each later timestep.
     """
     copy_model_inputs(modelpath, tmp_path, [])
-    celltexts = get_cell_texts((modelpath / "estimators_0000.out").read_text(encoding="utf-8"))
     texts = [relabel_cell(celltexts[timestep], cell) for timestep in (0, 1, 2, 2, 3, 4) for cell in cellorder]
     write_zstd_frames(tmp_path / "estimators_allranks.out.zst", texts)
 
@@ -1815,7 +1849,7 @@ def test_conversion_counts_a_repeated_cell_one_time(
 def test_conversion_keeps_the_timesteps_of_a_file_of_all_ranks_that_lacks_a_rank(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
-    get_cell_texts: Callable[[str], list[str]],
+    celltexts: list[str],
     write_zstd_frames: Callable[[Path, Sequence[str]], None],
     copy_model_inputs: Callable[[Path, Path, Sequence[str]], None],
 ) -> None:
@@ -1827,16 +1861,10 @@ def test_conversion_keeps_the_timesteps_of_a_file_of_all_ranks_that_lacks_a_rank
     (tmp_path / "modelgridrankassignments.out").write_text(
         "#rank nstart ndo ndo_nonempty\n0 0 1 1\n1 1 1 1\n2 2 1 1\n", encoding="utf-8"
     )
-    celltexts = get_cell_texts((modelpath / "estimators_0000.out").read_text(encoding="utf-8"))
 
     # the text lacks the cell of rank 2, and the last timestep also lacks the cell of rank 1
     lasttimestep = len(celltexts) - 1
-    texts = [
-        relabel_cell(celltext, modelgridindex)
-        for timestep, celltext in enumerate(celltexts)
-        for modelgridindex in ((0,) if timestep == lasttimestep else (0, 1))
-    ]
-    write_zstd_frames(tmp_path / "estimators_allranks.out.zst", texts)
+    write_zstd_frames(tmp_path / "estimators_allranks.out.zst", two_cell_texts(celltexts, [lasttimestep]))
 
     dfestim = at.estimators.scan_estimators(tmp_path).collect()
     assert sorted(dfestim["timestep"].unique()) == list(range(lasttimestep))
@@ -1852,7 +1880,7 @@ def test_first_scan_of_a_timestep_reads_the_run_folder_of_the_restart(
     tmp_path: Path,
     restarttimesteps: Sequence[int],
     scantimestep: int | None,
-    get_cell_texts: Callable[[str], list[str]],
+    celltexts: list[str],
     write_zstd_frames: Callable[[Path, Sequence[str]], None],
     copy_model_inputs: Callable[[Path, Path, Sequence[str]], None],
 ) -> None:
@@ -1862,7 +1890,6 @@ def test_first_scan_of_a_timestep_reads_the_run_folder_of_the_restart(
     rows, and a second identical scan gave the rows of the next run.
     """
     copy_model_inputs(modelpath, tmp_path, [])
-    celltexts = get_cell_texts((modelpath / "estimators_0000.out").read_text(encoding="utf-8"))
 
     def get_job_text(timesteps: Sequence[int], lastcells: Sequence[int]) -> list[str]:
         return [
@@ -1883,11 +1910,9 @@ def test_first_scan_of_a_timestep_reads_the_run_folder_of_the_restart(
 
 
 def test_a_column_of_a_dropped_timestep_stays_in_the_cache(
-    tmp_path: Path,
-    get_cell_texts: Callable[[str], list[str]],
-    copy_model_inputs: Callable[[Path, Path, Sequence[str]], None],
+    tmp_path: Path, celltexts: list[str], copy_model_inputs: Callable[[Path, Path, Sequence[str]], None]
 ) -> None:
-    """A column that only the incomplete last timestep writes stays in the cache with zeros.
+    """A column that only the incomplete last timestep writes stays in the cache with nulls.
 
     The reader gives each column of a text batch to each row of that text batch. One timestep of a large model is a
     text batch of its own, thus the parts of the dropped timestep are the only parts with such a column. The cache
@@ -1896,7 +1921,6 @@ def test_a_column_of_a_dropped_timestep_stays_in_the_cache(
     import artistools.estimators.core
 
     copy_model_inputs(modelpath, tmp_path, [])
-    celltexts = get_cell_texts((modelpath / "estimators_0000.out").read_text(encoding="utf-8"))
     lasttimestep = len(celltexts) - 1
     (tmp_path / "estimators_allranks.out").write_text("".join(celltexts), encoding="utf-8")
 
@@ -1919,17 +1943,18 @@ def test_a_column_of_a_dropped_timestep_stays_in_the_cache(
     with mock.patch.object(
         artistools.estimators.core, "estimparse_allranks_textbatches", side_effect=parse_in_two_textbatches
     ):
-        at.estimators.scan_estimators(tmp_path).collect()
+        result = at.estimators.scan_estimators(tmp_path).collect()
 
     dfestim = pl.read_parquet(tmp_path / "estimators_allranks.out.parquet")
     assert lasttimestep not in dfestim["timestep"].to_list()
     assert dfestim.height == 2 * lasttimestep
-    assert dfestim["cooling_onlylasttimestep"].to_list() == [0.0] * dfestim.height
+    assert dfestim["cooling_onlylasttimestep"].null_count() == dfestim.height
+    assert result["cooling_onlylasttimestep"].to_list() == pytest.approx([0.0] * dfestim.height)
 
 
 def test_a_dropped_timestep_that_the_job_completes_makes_the_cache_stale(
     tmp_path: Path,
-    get_cell_texts: Callable[[str], list[str]],
+    celltexts: list[str],
     write_zstd_frames: Callable[[Path, Sequence[str]], None],
     copy_model_inputs: Callable[[Path, Path, Sequence[str]], None],
 ) -> None:
@@ -1941,19 +1966,11 @@ def test_a_dropped_timestep_that_the_job_completes_makes_the_cache_stale(
     from artistools.misc import get_runfolder_timesteps
 
     copy_model_inputs(modelpath, tmp_path, [])
-    celltexts = get_cell_texts((modelpath / "estimators_0000.out").read_text(encoding="utf-8"))
 
     # rank 0 wrote its frame of the last timestep, and the frame of rank 1 comes 10 s later
     lasttimestep = len(celltexts) - 1
     allranksfile = tmp_path / "estimators_allranks.out.zst"
-    write_zstd_frames(
-        allranksfile,
-        [
-            relabel_cell(celltext, modelgridindex)
-            for timestep, celltext in enumerate(celltexts)
-            for modelgridindex in ((0,) if timestep == lasttimestep else (0, 1))
-        ],
-    )
+    write_zstd_frames(allranksfile, two_cell_texts(celltexts, [lasttimestep]))
     os.utime(allranksfile, (1000.0, 1000.0))
     cachefile = tmp_path / "estimators_allranks.out.parquet"
     at.estimators.scan_estimators(tmp_path).collect()
@@ -1963,9 +1980,7 @@ def test_a_dropped_timestep_that_the_job_completes_makes_the_cache_stale(
     at.estimators.scan_estimators(tmp_path).collect()
     assert cachefile.stat().st_mtime_ns == cachemtime
 
-    write_zstd_frames(
-        allranksfile, [relabel_cell(celltext, modelgridindex) for celltext in celltexts for modelgridindex in (0, 1)]
-    )
+    write_zstd_frames(allranksfile, two_cell_texts(celltexts))
     os.utime(allranksfile, (1010.0, 1010.0))
     dfestim = at.estimators.scan_estimators(tmp_path).collect()
     assert dfestim.filter(pl.col("timestep") == lasttimestep).height == 2
@@ -1974,7 +1989,7 @@ def test_a_dropped_timestep_that_the_job_completes_makes_the_cache_stale(
 
 def test_a_write_after_the_read_makes_the_cache_stale(
     tmp_path: Path,
-    get_cell_texts: Callable[[str], list[str]],
+    celltexts: list[str],
     write_zstd_frames: Callable[[Path, Sequence[str]], None],
     copy_model_inputs: Callable[[Path, Path, Sequence[str]], None],
 ) -> None:
@@ -1984,7 +1999,6 @@ def test_a_write_after_the_read_makes_the_cache_stale(
     change, thus the next scan converts the text again.
     """
     copy_model_inputs(modelpath, tmp_path, [])
-    celltexts = get_cell_texts((modelpath / "estimators_0000.out").read_text(encoding="utf-8"))
     allranksfile = tmp_path / "estimators_allranks.out.zst"
     write_zstd_frames(allranksfile, celltexts[:40])
     os.utime(allranksfile, (1000.0, 1000.0))
@@ -1996,14 +2010,14 @@ def test_a_write_after_the_read_makes_the_cache_stale(
 
 
 def test_estimparse_allranks_drops_a_cell_that_a_cut_frame_ends_inside(
-    tmp_path: Path, get_cell_texts: Callable[[str], list[str]], write_zstd_frames: Callable[[Path, Sequence[str]], None]
+    tmp_path: Path, celltexts: list[str], write_zstd_frames: Callable[[Path, Sequence[str]], None]
 ) -> None:
     """A job that stops during the write of the file of all ranks can leave a text that ends inside a cell.
 
     The zstd decoder gives the complete blocks of a cut frame and no error. The reader must drop the cut cell, thus each
     row that it gives holds the values of the complete text.
     """
-    celltext = get_cell_texts((modelpath / "estimators_0000.out").read_text(encoding="utf-8"))[0]
+    celltext = celltexts[0]
     ranktexts = [
         "".join(relabel_cell(celltext, modelgridindex) for modelgridindex in range(rank * 300, (rank + 1) * 300))
         for rank in range(2)
@@ -2036,7 +2050,7 @@ def test_estimparse_allranks_drops_a_cell_that_a_cut_frame_ends_inside(
 def test_scan_takes_a_text_with_no_complete_cell(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
-    get_cell_texts: Callable[[str], list[str]],
+    celltexts: list[str],
     copy_model_inputs: Callable[[Path, Path, Sequence[str]], None],
 ) -> None:
     """A job that stops during the write of the first cell leaves a text that holds no complete cell.
@@ -2045,7 +2059,7 @@ def test_scan_takes_a_text_with_no_complete_cell(
     ColumnNotFoundError. The scan must give a warning and no row.
     """
     copy_model_inputs(modelpath, tmp_path, [])
-    celltext = get_cell_texts((modelpath / "estimators_0000.out").read_text(encoding="utf-8"))[0]
+    celltext = celltexts[0]
     cuttext = celltext[: celltext.index("populations")] + "populations    Z=26  1: 6.2"
     (tmp_path / "estimators_allranks.out").write_text(cuttext, encoding="utf-8")
 
@@ -2088,7 +2102,7 @@ def test_scan_of_kept_batch_caches_reads_the_new_cache_after_their_removal(
     rankfile = tmp_path / "estimators_0000.out"
     os.utime(rankfile, (1000.0, 1000.0))
     batchcachefile = tmp_path / "estimbatch00_0000_0000.out.parquet.tmp"
-    dfbatch = at.rustext.estimparse(tmp_path, 0, 0).with_columns(pl.col("timestep", "modelgridindex").cast(pl.Int32))
+    dfbatch = at.rustext.estimparse(tmp_path, 0, 0)
     write_parquet_atomic(
         dfbatch, batchcachefile, metadata={"cacheversion": str(CACHEVERSION), "textsource_mtime": "1000.0"}
     )
@@ -2126,8 +2140,102 @@ def write_model_of_two_cells(folder: Path, nprocs: int) -> None:
     (folder / "modelgridrankassignments.out").write_text("#rank nstart ndo ndo_nonempty\n0 0 1 1\n1 1 1 1\n")
 
 
+@pytest.mark.parametrize("cachetype", ["allranks", "batch"])
+@pytest.mark.parametrize("textstate", ["complete", "partial", "partial_with_older_combined", "older_combined"])
+def test_a_restart_with_fewer_ranks_keeps_the_earlier_estimators(
+    tmp_path: Path, celltexts: list[str], cachetype: str, textstate: str
+) -> None:
+    """A restart with one rank must keep the estimators of both ranks of the earlier job."""
+    from artistools.cache import main as cachemain
+    from artistools.estimators.core import convert_selected_estimator_batches
+
+    write_model_of_two_cells(tmp_path, nprocs=1)
+    (tmp_path / "modelgridrankassignments.out").unlink()
+    job = tmp_path / "job0"
+    job.mkdir()
+    for rank in (0, 1):
+        rankfile = job / f"estimators_{rank:04d}.out"
+        rankfile.write_text(relabel_cell(celltexts[0], rank), encoding="utf-8")
+        os.utime(rankfile, (1000.0, 1000.0))
+    expected = at.rustext.estimparse(job, 0, 1)
+    metadata = {"cacheversion": "1", "textsource_mtime": "1000.0", "textsource": "rank files"}
+    if cachetype == "allranks":
+        cache = job / "estimators_allranks.out.parquet"
+        metadata.update(
+            rank_min="0", rank_max="1", textsource_size=str(sum(path.stat().st_size for path in job.iterdir()))
+        )
+    else:
+        cache = job / "estimbatch00_0000_0001.out.parquet.tmp"
+    at.misc.write_parquet_atomic(expected, cache, metadata=metadata)
+    before = cache.read_bytes()
+    if textstate != "complete":
+        (job / "estimators_0001.out").unlink()
+    if textstate.endswith("older_combined"):
+        combined = job / "estimators_allranks.out"
+        combined.write_text(celltexts[0], encoding="utf-8")
+        os.utime(combined, (995.0, 995.0))
+    if textstate == "older_combined":
+        (job / "estimators_0000.out").unlink()
+
+    kept = convert_selected_estimator_batches(tmp_path, None, None, verbose=False)
+    assert [item.mpiranks for item in kept] == [(0, 1)]
+    for caches in (None, kept):
+        for cell in (None, 1):
+            rows = at.estimators.scan_estimators(tmp_path, modelgridindex=cell, batchcaches=caches).collect()
+            assert sorted(rows["modelgridindex"].to_list()) == ([0, 1] if cell is None else [1])
+    if textstate != "complete":
+        cachemain(argsraw=["delete", "-f", str(tmp_path)])
+        assert cache.read_bytes() == before
+
+
+def test_a_cell_selection_reads_its_batch_before_a_restart(tmp_path: Path, celltexts: list[str]) -> None:
+    """Check that the reader finds the cell of rank 1 after a restart with only rank 0."""
+    from artistools.estimators.core import convert_selected_estimator_batches
+
+    write_model_of_two_cells(tmp_path, nprocs=1)
+    (tmp_path / "modelgridrankassignments.out").unlink()
+    job = tmp_path / "job0"
+    job.mkdir()
+    for rank in (0, 1):
+        textfile = job / f"estimators_{rank:04d}.out"
+        textfile.write_text(relabel_cell(celltexts[0], rank), encoding="utf-8")
+        at.misc.write_parquet_atomic(
+            at.rustext.estimparse(job, rank, rank),
+            job / f"estimbatch{rank:02d}_{rank:04d}_{rank:04d}.out.parquet",
+            metadata={"cacheversion": "1", "textsource_mtime": "1000.0"},
+        )
+        textfile.unlink()
+
+    with mock.patch("artistools.estimators.core.batched", side_effect=batched_by_one):
+        kept = convert_selected_estimator_batches(tmp_path, None, None, verbose=False)
+        for caches in (None, kept):
+            rows = at.estimators.scan_estimators(tmp_path, modelgridindex=1, batchcaches=caches).collect()
+            assert rows["modelgridindex"].to_list() == [1]
+
+
+@pytest.mark.parametrize("source", ["files", "log", "assignments"])
+def test_estimator_conversion_uses_the_ranks_of_each_job(tmp_path: Path, celltexts: list[str], source: str) -> None:
+    """A change of the rank count must keep each cell of an earlier job."""
+    write_model_of_two_cells(tmp_path, nprocs=1 if source == "files" else 2)
+    job = tmp_path / "job0"
+    job.mkdir()
+    if source == "files":
+        (tmp_path / "modelgridrankassignments.out").unlink()
+        for rank in (0, 1):
+            (job / f"estimators_{rank:04d}.out").write_text(relabel_cell(celltexts[0], rank), encoding="utf-8")
+    else:
+        (job / "estimators_0000.out").write_text("".join(two_cell_texts(celltexts[:1])), encoding="utf-8")
+        if source == "log":
+            (job / "output_0-0.txt").write_text("rank 0 of [0..0] in MPI_COMM_WORLD\n", encoding="utf-8")
+        else:
+            (job / "modelgridrankassignments.out").write_text("#rank nstart ndo ndo_nonempty\n0 0 2 2\n")
+
+    assert at.estimators.scan_estimators(tmp_path, modelgridindex=1).collect()["modelgridindex"].to_list() == [1]
+    assert at.estimators.scan_estimators(tmp_path).collect()["modelgridindex"].to_list() == [0, 1]
+
+
 def test_incomplete_newer_rank_files_leave_the_file_of_all_ranks_in_use(
-    tmp_path: Path, get_cell_texts: Callable[[str], list[str]], write_zstd_frames: Callable[[Path, Sequence[str]], None]
+    tmp_path: Path, celltexts: list[str], write_zstd_frames: Callable[[Path, Sequence[str]], None]
 ) -> None:
     """A user can keep only the file of rank 0, and a copy can make it newer than the file of all ranks.
 
@@ -2135,7 +2243,6 @@ def test_incomplete_newer_rank_files_leave_the_file_of_all_ranks_in_use(
     gives it. An existing cache stays, because a stale file of all ranks can hold fewer timesteps than that cache.
     """
     write_model_of_two_cells(tmp_path, nprocs=2)
-    celltexts = get_cell_texts((modelpath / "estimators_0000.out").read_text(encoding="utf-8"))
 
     allranksfile = tmp_path / "estimators_allranks.out.zst"
     write_zstd_frames(
@@ -2167,7 +2274,7 @@ def test_incomplete_newer_rank_files_leave_the_file_of_all_ranks_in_use(
 
 
 def test_conversion_keeps_a_complete_last_timestep_of_the_ranks_that_it_reads(
-    tmp_path: Path, get_cell_texts: Callable[[str], list[str]]
+    tmp_path: Path, celltexts: list[str]
 ) -> None:
     """The conversion reads the files of the ranks that input.txt gives, and each timestep holds only their cells.
 
@@ -2175,7 +2282,6 @@ def test_conversion_keeps_a_complete_last_timestep_of_the_ranks_that_it_reads(
     ranks.
     """
     write_model_of_two_cells(tmp_path, nprocs=1)
-    celltexts = get_cell_texts((modelpath / "estimators_0000.out").read_text(encoding="utf-8"))
     (tmp_path / "estimators_0000.out").write_text("".join(celltexts), encoding="utf-8")
     (tmp_path / "estimators_0001.out").write_text(
         "".join(relabel_cell(celltext, 1) for celltext in celltexts), encoding="utf-8"
@@ -2187,7 +2293,7 @@ def test_conversion_keeps_a_complete_last_timestep_of_the_ranks_that_it_reads(
 
 def test_conversion_reads_once_a_text_that_changed_before_the_read(
     tmp_path: Path,
-    get_cell_texts: Callable[[str], list[str]],
+    celltexts: list[str],
     write_zstd_frames: Callable[[Path, Sequence[str]], None],
     copy_model_inputs: Callable[[Path, Path, Sequence[str]], None],
 ) -> None:
@@ -2200,7 +2306,6 @@ def test_conversion_reads_once_a_text_that_changed_before_the_read(
     from artistools.estimators.core import get_estimator_batch_states
 
     copy_model_inputs(modelpath, tmp_path, [])
-    celltexts = get_cell_texts((modelpath / "estimators_0000.out").read_text(encoding="utf-8"))
     allranksfile = tmp_path / "estimators_allranks.out.zst"
     write_zstd_frames(allranksfile, celltexts[:40])
     os.utime(allranksfile, (1000.0, 1000.0))
@@ -2220,7 +2325,7 @@ def test_conversion_reads_once_a_text_that_changed_before_the_read(
 
 
 def test_runfolder_timesteps_of_a_compressed_rank_file_that_a_job_cut(
-    tmp_path: Path, get_cell_texts: Callable[[str], list[str]], write_zstd_frames: Callable[[Path, Sequence[str]], None]
+    tmp_path: Path, celltexts: list[str], write_zstd_frames: Callable[[Path, Sequence[str]], None]
 ) -> None:
     """A job that stops during a write can leave a file of a rank that ends inside a zstd frame.
 
@@ -2229,7 +2334,6 @@ def test_runfolder_timesteps_of_a_compressed_rank_file_that_a_job_cut(
     """
     from artistools.misc import get_runfolder_timesteps
 
-    celltexts = get_cell_texts((modelpath / "estimators_0000.out").read_text(encoding="utf-8"))
     rankfile = tmp_path / "estimators_0000.out.zst"
     write_zstd_frames(rankfile, celltexts)
     rankfile.write_bytes(rankfile.read_bytes()[:-10])
@@ -2239,7 +2343,7 @@ def test_runfolder_timesteps_of_a_compressed_rank_file_that_a_job_cut(
 
 def test_conversion_drops_an_incomplete_timestep_of_a_job_of_one_timestep(
     tmp_path: Path,
-    get_cell_texts: Callable[[str], list[str]],
+    celltexts: list[str],
     write_zstd_frames: Callable[[Path, Sequence[str]], None],
     copy_model_inputs: Callable[[Path, Path, Sequence[str]], None],
 ) -> None:
@@ -2250,7 +2354,7 @@ def test_conversion_drops_an_incomplete_timestep_of_a_job_of_one_timestep(
     """
     copy_model_inputs(modelpath, tmp_path, [])
     (tmp_path / "modelgridrankassignments.out").write_text("#rank nstart ndo ndo_nonempty\n0 0 1 1\n1 1 1 1\n")
-    celltext = get_cell_texts((modelpath / "estimators_0000.out").read_text(encoding="utf-8"))[0]
+    celltext = celltexts[0]
     write_zstd_frames(tmp_path / "estimators_allranks.out.zst", [celltext])
 
     assert at.estimators.scan_estimators(tmp_path).collect().is_empty()
@@ -2275,7 +2379,7 @@ def test_scan_gives_zero_only_for_a_null_that_means_zero(
     dfbatch = (
         at.rustext
         .estimparse(tmp_path, 0, 0)
-        .with_columns(pl.col("timestep", "modelgridindex").cast(pl.Int32), nniso_Ni56=pl.lit(1.0, dtype=pl.Float32))
+        .with_columns(nniso_Ni56=pl.lit(1.0, dtype=pl.Float32))
         .with_columns(pl.when(pl.col("timestep") == 0).then(None).otherwise(pl.col(nullcolumns)).name.keep())
     )
     assert dfbatch["nnion_Fe_II"].null_count() == 1
@@ -2295,7 +2399,7 @@ def test_scan_gives_zero_only_for_a_null_that_means_zero(
 
 def test_scan_estimators_reads_the_file_of_all_ranks(
     tmp_path: Path,
-    get_cell_texts: Callable[[str], list[str]],
+    celltexts: list[str],
     write_zstd_frames: Callable[[Path, Sequence[str]], None],
     copy_model_inputs: Callable[[Path, Path, Sequence[str]], None],
 ) -> None:
@@ -2312,7 +2416,6 @@ def test_scan_estimators_reads_the_file_of_all_ranks(
         folder.mkdir()
         copy_model_inputs(modelpath, folder, [])
     shutil.copy(modelpath / "estimators_0000.out", perrankfolder / "estimators_0000.out")
-    celltexts = get_cell_texts((modelpath / "estimators_0000.out").read_text(encoding="utf-8"))
     write_zstd_frames(allranksfolder / "estimators_allranks.out.zst", celltexts)
 
     assert get_runfolder_timesteps(allranksfolder) == get_runfolder_timesteps(perrankfolder)
@@ -4126,6 +4229,9 @@ def test_layer_index_of_a_plane_between_two_layers() -> None:
     get_layer_index = at.estimators.core.get_layer_index
     # (0 + vmax) / (2 vmax / 50) gives 24.999999999999996 for this vmax
     assert get_layer_index(0.0, 6724085530.798534, 50) == 25
+    vmax = 6724085530.798534
+    assert get_layer_index(-vmax + 2 * vmax / 50, vmax, 50) == 1
+    assert get_layer_index(-1.0, 1.0e9, 50) == 24
     assert get_layer_index(0.0, 2892020000.0, 10) == 5
     # 10 km/s below the plane, which is far more than the rounding step
     assert get_layer_index(-1.0e6, 2892020000.0, 10) == 4
@@ -4778,6 +4884,19 @@ def test_add_derived_estimator_columns_fills_absent_channels_with_zero() -> None
     # a ratio of zero makes gamma_dep a division by zero, thus a ratio keeps its null
     assert dfout["heating_gamma/gamma_dep"].to_list() == [0.5, None]
     assert dfout["Te"].to_list() == [5000.0, None]
+
+
+def test_total_deposition_uses_the_channels_of_each_row() -> None:
+    """Use the heat fraction only for a row that gives no deposition channels."""
+    estimators = pl.LazyFrame({
+        "heating_dep": [4.0, 4.0, 4.0, 4.0],
+        "heating_heating_dep/total_dep": [0.5, 0.5, 0.5, 0.0],
+        "deposition_gamma": [None, 0.0, 2.0, None],
+        "deposition_elec": [None, None, 3.0, None],
+    })
+    totals = at.estimators.add_derived_estimator_columns(estimators).collect()["total_dep"]
+    assert np.allclose(totals[:3], [8.0, 0.0, 5.0])
+    assert totals[3] is None
 
 
 def test_estimator_dict_keeps_a_column_that_a_late_row_adds() -> None:
@@ -5847,26 +5966,34 @@ def test_time_axis_takes_no_automatic_bins() -> None:
     assert snapshotargs.xbins == 25
 
 
+@pytest.fixture
+def model_through_timestep_10(
+    tmp_path: Path, celltexts: list[str], copy_model_inputs: Callable[[Path, Path, Sequence[str]], None]
+) -> Path:
+    copy_model_inputs(modelpath, tmp_path, [])
+    (tmp_path / "estimators_0000.out").write_text(
+        "".join(celltext for celltext in celltexts if int(celltext.split()[1]) <= 10), encoding="utf-8"
+    )
+    return tmp_path
+
+
 def test_multiplot_leaves_out_a_timestep_with_no_estimators(
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-    get_cell_texts: Callable[[str], list[str]],
-    copy_model_inputs: Callable[[Path, Path, Sequence[str]], None],
+    model_through_timestep_10: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """A run that stopped early has no estimators for its last timesteps, and the other frames still give a product.
 
     The first frame with no row stopped the command, thus --multiplot and --makegif wrote no frame.
     """
-    copy_model_inputs(modelpath, tmp_path, [])
-    celltexts = get_cell_texts((modelpath / "estimators_0000.out").read_text(encoding="utf-8"))
-    (tmp_path / "estimators_0000.out").write_text(
-        "".join(celltext for celltext in celltexts if int(celltext.split()[1]) <= 10), encoding="utf-8"
-    )
-    outputfolder = tmp_path / "plots"
+    outputfolder = model_through_timestep_10 / "plots"
     outputfolder.mkdir()
 
     at.estimators.plot(
-        argsraw=[], modelpath=tmp_path, outputfile=outputfolder, plotlist=[["Te"]], timestep="9-12", multiplot=True
+        argsraw=[],
+        modelpath=model_through_timestep_10,
+        outputfile=outputfolder,
+        plotlist=[["Te"]],
+        timestep="9-12",
+        multiplot=True,
     )
 
     (outputfile,) = outputfolder.glob("*.pdf")
@@ -5876,39 +6003,41 @@ def test_multiplot_leaves_out_a_timestep_with_no_estimators(
 
     # the name of the gif gave the requested timesteps 9 to 12
     at.estimators.plot(
-        argsraw=[], modelpath=tmp_path, outputfile=outputfolder, plotlist=[["Te"]], timestep="9-12", makegif=True
+        argsraw=[],
+        modelpath=model_through_timestep_10,
+        outputfile=outputfolder,
+        plotlist=[["Te"]],
+        timestep="9-12",
+        makegif=True,
     )
     assert [path.name for path in outputfolder.glob("*.gif")] == ["plotestimators_evolution_ts009-ts010.gif"]
 
     # one timestep with estimators also gives a gif. --makegif wrote only the PNG file of that frame
     at.estimators.plot(
-        argsraw=[], modelpath=tmp_path, outputfile=outputfolder, plotlist=[["Te"]], timestep="10-12", makegif=True
+        argsraw=[],
+        modelpath=model_through_timestep_10,
+        outputfile=outputfolder,
+        plotlist=[["Te"]],
+        timestep="10-12",
+        makegif=True,
     )
     assert (outputfolder / "plotestimators_evolution_ts010-ts010.gif").is_file()
 
 
 def test_image_of_a_run_that_stopped_early_names_the_timesteps_with_estimators(
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-    get_cell_texts: Callable[[str], list[str]],
-    copy_model_inputs: Callable[[Path, Path, Sequence[str]], None],
+    model_through_timestep_10: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """An image of a run that stopped early names the timesteps that hold estimators, and it makes no empty frame.
 
     The title and the file name of the image named the requested timesteps, and --multiplot drew an empty frame for each
     timestep with no estimators.
     """
-    copy_model_inputs(modelpath, tmp_path, [])
-    celltexts = get_cell_texts((modelpath / "estimators_0000.out").read_text(encoding="utf-8"))
-    (tmp_path / "estimators_0000.out").write_text(
-        "".join(celltext for celltext in celltexts if int(celltext.split()[1]) <= 10), encoding="utf-8"
-    )
     for multiplot in (False, True):
-        outputfolder = tmp_path / f"plots_multiplot{multiplot}"
+        outputfolder = model_through_timestep_10 / f"plots_multiplot{multiplot}"
         outputfolder.mkdir()
         at.estimators.plot(
             argsraw=[],
-            modelpath=tmp_path,
+            modelpath=model_through_timestep_10,
             outputfile=outputfolder,
             plotlist=[["Te"]],
             timestep="9-12",

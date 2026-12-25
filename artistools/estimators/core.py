@@ -60,6 +60,7 @@ from artistools.misc import get_file_state
 from artistools.misc import get_model_coordinates
 from artistools.misc import get_mpiranklist
 from artistools.misc import get_nonempty_cellcounts
+from artistools.misc import get_npts_model
 from artistools.misc import get_parquet_cache_name
 from artistools.misc import get_rank_outputfiles
 from artistools.misc import get_runfolder_timesteps
@@ -76,6 +77,7 @@ from artistools.misc import path_is_codecomparison
 from artistools.misc import print_warning
 from artistools.misc import rankbatch_parquet_staleness
 from artistools.misc import require_cartesian3d_model
+from artistools.misc import scan_rankassignments
 from artistools.misc import scan_timesteps
 from artistools.misc import SPHERICAL_EDGE_COORDINATES
 from artistools.misc import temporary_parts_folder
@@ -702,11 +704,11 @@ def folder_has_estimator_cache(folderpath: Path | str) -> bool:
 # The name of a column of a quantity of one ion, element, or isotope, e.g. gamma_R_Fe_II, nnelement_Fe, or nniso_Ni56.
 # ARTIS omits a species with no abundance, thus the reader gives a zero where a cell does not write such a column.
 # The element "n" is the neutron.
-SPECIES_COLUMN_PATTERN = r"_(?:n|[A-Z][a-z]{0,2})_[IVX]+$|^nnelement_|^nniso_"
+SPECIES_COLUMN_PATTERN = r"_(?:n|[A-Z][a-z]{0,2})_[IVXLC]+$|^nnelement_|^nniso_"
 
 # The version of the estimator parquet cache format. Increase it for a change that makes an older
 # cache file incorrect, e.g. a new column, a removed column, or a different data type.
-CACHEVERSION = 1
+CACHEVERSION = 2
 
 DEPOSITIONPREFIX = "deposition_"
 
@@ -860,25 +862,25 @@ def text_is_older_than_cache(
 
     Older text cannot hold newer data. For example, the script of ARTIS combined the files of the ranks while the job
     still ran, and the user later removed the files of the ranks. A conversion of the older text would then replace
-    the cache with fewer timesteps, thus the cache stays. A cache of a different format version cannot stay, because
-    the reader cannot read it. The conversion of the older text then replaces it. A cache with no format version comes
-    from an earlier artistools version, and the reader can read it.
+    the cache with fewer timesteps, thus the cache stays. The reader can also read version 1 and caches with no version.
+    Version 1 can have zeros in place of absent scalar values. Convert it only if the text can replace it.
 
     A file system can move the time of a file. Thus a cache of the same form of the text has the tolerance
     MTIME_TOLERANCE_S. The two forms are different files, and a short timestep takes a few seconds. Thus the files of
     the ranks can hold one more timestep than a file of all ranks that is a few seconds older. A cache of the other form
-    has only the tolerance CUT_MTIME_TOLERANCE_S.
+    has only the tolerance CUT_MTIME_TOLERANCE_S. The same limit protects version 1 during a conversion.
 
     pqmetadata holds the metadata of the cache, or None for a cache that is absent or damaged. The text of a batch
     cache is always the files of the ranks. textfile is the file of all ranks, or None for the files of the ranks.
     """
     if textsource_mtime is None or pqmetadata is None:
         return False
-    if pqmetadata.get("cacheversion", str(CACHEVERSION)) != str(CACHEVERSION):
+    version = pqmetadata.get("cacheversion", str(CACHEVERSION))
+    if version not in {"1", str(CACHEVERSION)}:
         return False
     stampedmtime = get_stamped_mtime(pqmetadata)
     issameform = pqmetadata.get("textsource", get_textsource_name(None)) == get_textsource_name(textfile)
-    tolerance_s = MTIME_TOLERANCE_S if issameform else CUT_MTIME_TOLERANCE_S
+    tolerance_s = MTIME_TOLERANCE_S if issameform and version != "1" else CUT_MTIME_TOLERANCE_S
     return stampedmtime is not None and textsource_mtime < stampedmtime - tolerance_s
 
 
@@ -984,10 +986,11 @@ def get_allranks_timesteps(folderpath: Path, modelfolder: Path) -> tuple[int, ..
         rankfile_stats = get_rankfile_stats(folderpath)
         textfile = get_folder_textfile(folderpath, modelfolder, rankfile_stats)
         newercaches = get_newer_batch_caches(folderpath, batchcaches, textfile, rankfile_stats)
-        if newercaches and is_complete_set_of_batch_caches(
-            folderpath, batchcaches, newercaches, get_ranks_of_model_folder(modelfolder)
-        ):
-            return tuple(sorted({ts for batchcache in newercaches for ts in get_parquet_timesteps(batchcache)}))
+        if newercaches:
+            metadata = read_parquet_metadata_or_none(get_allranks_parquetpath(folderpath))
+            ranks = get_estimator_job_ranks(folderpath, modelfolder, rankfile_stats, metadata, batchcaches)
+            if is_complete_set_of_batch_caches(folderpath, batchcaches, newercaches, ranks):
+                return tuple(sorted({ts for batchcache in newercaches for ts in get_parquet_timesteps(batchcache)}))
 
     if allranks_parquet_is_current(folderpath):
         return get_parquet_timesteps(get_allranks_parquetpath(folderpath))
@@ -1003,7 +1006,8 @@ def get_folder_textfile(folderpath: Path, modelfolder: Path, rankfile_stats: Map
     """
     textfile, _, _ = get_estimator_textsource(folderpath, (), rankfile_stats)
     if textfile is None and get_allranks_textfile(folderpath) is not None:
-        textfile, _, _ = get_estimator_textsource(folderpath, get_ranks_of_model_folder(modelfolder), rankfile_stats)
+        ranks = get_estimator_job_ranks(folderpath, modelfolder, rankfile_stats, None, ())
+        textfile, _, _ = get_estimator_textsource(folderpath, ranks, rankfile_stats)
     return textfile
 
 
@@ -1013,6 +1017,41 @@ def get_ranks_of_model_folder(modelfolder: Path) -> Sequence[int]:
         return get_mpiranklist(modelfolder, only_ranks_withgridcells=True)
     except FileNotFoundError:
         return ()
+
+
+def get_estimator_job_ranks(
+    jobfolder: Path,
+    modelfolder: Path,
+    rankfile_stats: Mapping[int, RankFileStat],
+    cachemetadata: Mapping[str, str] | None,
+    batchcaches: Sequence[Path],
+) -> range:
+    """Return the contiguous range of ranks that wrote the estimators of this job.
+
+    A restart can change the rank count in input.txt. The log and the assignments give the count for this job.
+    Without them, the files can show extra ranks. A conversion must also cover each rank of the cache it replaces.
+    """
+    from artistools.logs import get_logged_rank_count
+
+    rankcount = get_logged_rank_count(jobfolder)
+    if rankcount is None and (assignments := scan_rankassignments(jobfolder)) is not None:
+        rankcount = assignments.filter(pl.col("ndo") > 0).select(pl.col("rank").max() + 1).collect().item()
+    if rankcount is None:
+        rankcount = max(len(get_ranks_of_model_folder(modelfolder)), max(rankfile_stats, default=-1) + 1)
+    else:
+        rankcount = min(rankcount, get_npts_model(modelfolder))
+
+    if cachemetadata is not None and "rank_max" in cachemetadata:
+        rankcount = max(rankcount, int(cachemetadata["rank_max"]) + 1)
+    if batchcaches:
+        # A separate batch beyond the ranks of a combined file can come from a different run.
+        combinedonly = not rankfile_stats and get_allranks_textfile(jobfolder) is not None
+        for batchcache in batchcaches:
+            match = BATCH_CACHE_NAME_PATTERN.fullmatch(batchcache.name)
+            assert match is not None
+            if not combinedonly or int(match[1]) < rankcount:
+                rankcount = max(rankcount, int(match[2]) + 1)
+    return range(rankcount)
 
 
 # The minimum size of one text batch. 1 GiB of the text of a 3D kilonova model gives a table of about 0.35 GB. On a
@@ -1191,8 +1230,8 @@ def sort_timestep_parts(timestepparts: TimestepParts, schema: pl.Schema) -> None
 def get_parts_schema(timestepparts: TimestepParts) -> pl.Schema:
     """Return the columns of all the parts of a conversion, in the order of the cache.
 
-    The conversion takes the schema before it drops the incomplete last timesteps. A column that only those timesteps
-    write then stays in the cache with zeros, as a column that only some cells write does.
+    The conversion takes the schema before it drops the incomplete last timesteps.
+    Thus the cache keeps a column even if only those timesteps supply it.
     """
     columntypes: dict[str, pl.DataType] = {"timestep": pl.Int32(), "modelgridindex": pl.Int32()}
     for parts in timestepparts.values():
@@ -1204,15 +1243,14 @@ def get_parts_schema(timestepparts: TimestepParts) -> pl.Schema:
 def scan_timestep_parts(timestepparts: TimestepParts, schema: pl.Schema) -> pl.LazyFrame:
     """Scan the parquet files of a conversion as one table with the columns of schema, in the order of the timesteps.
 
-    A part has no column for a quantity that its cells do not write, e.g. the ion of an element that no cell of a text
-    batch holds. The scan gives a zero to such a column, as the reader does inside one text batch.
+    ARTIS omits species with zero abundance. Other columns keep their nulls until the reader calculates the deposition.
     """
     parts = [part for timestep in sorted(timestepparts) for part in timestepparts[timestep]]
     if not parts:
         return pl.LazyFrame(schema=schema)
     return pl.scan_parquet(
         [part.path for part in parts], schema=schema, missing_columns="insert", glob=False
-    ).fill_null(0)
+    ).with_columns((cs.float() & cs.matches(SPECIES_COLUMN_PATTERN)).fill_null(0))
 
 
 def get_estimator_textfiles(runfolder: Path, textfile: Path | None) -> list[Path]:
@@ -1677,15 +1715,25 @@ def add_derived_estimator_columns(pldflazy: pl.LazyFrame) -> pl.LazyFrame:
     """Add quantities derived from the estimator columns that were read from file."""
     colnames = pldflazy.collect_schema().names()
 
-    if "heating_gamma/gamma_dep" in colnames:
-        pldflazy = pldflazy.with_columns(gamma_dep=pl.col("heating_gamma") / pl.col("heating_gamma/gamma_dep"))
+    if "heating_gamma/gamma_dep" in colnames and "heating_gamma" in colnames:
+        fraction = pl.col("heating_gamma/gamma_dep")
+        pldflazy = pldflazy.with_columns(gamma_dep=pl.col("heating_gamma") / pl.when(fraction != 0).then(fraction))
 
+    # Older jobs give only the heat fraction. A later job can add deposition channels to the same model.
+    total_dep = None
+    if "heating_heating_dep/total_dep" in colnames and "heating_dep" in colnames:
+        fraction = pl.col("heating_heating_dep/total_dep")
+        total_dep = pl.col("heating_dep") / pl.when(fraction != 0).then(fraction)
     if get_deposition_channels(colnames):
-        # sum up the gamma, elec, positron, alpha deposition contributions
-        pldflazy = pldflazy.with_columns(total_dep=pl.sum_horizontal(cs.starts_with(DEPOSITIONPREFIX)))
-    elif "heating_heating_dep/total_dep" in colnames:
-        # for older files with no deposition data, take heating part of deposition and heating fraction
-        pldflazy = pldflazy.with_columns(total_dep=pl.col("heating_dep") / pl.col("heating_heating_dep/total_dep"))
+        channels = cs.starts_with(DEPOSITIONPREFIX)
+        channel_sum = pl.sum_horizontal(channels)
+        total_dep = (
+            channel_sum
+            if total_dep is None
+            else pl.when(pl.any_horizontal(channels.is_not_null())).then(channel_sum).otherwise(total_dep)
+        )
+    if total_dep is not None:
+        pldflazy = pldflazy.with_columns(total_dep=total_dep)
 
     # ARTIS omits a zero-abundance ion and an absent channel of a process from the estimator files, thus a null
     # in these columns means zero. This fill makes a column that a whole rank omitted agree with the file reader.
@@ -1954,20 +2002,14 @@ def get_estimator_batch_states(
     batches. The check reads the metadata of each cache and the modification times of the text files, thus it takes
     less than one second. A caller can then run the conversion elsewhere, e.g. in a child process.
     """
-    mpiranklist = get_mpiranklist(modelpath, only_ranks_withgridcells=True)
-    mpiranks_matched = set(
-        # an empty selection of cells, e.g. of -readonlymgi, reads all the ranks, and the filter then gives no rows
-        get_mpiranklist(modelpath, modelgridindex=match_modelgridindex or None, only_ranks_withgridcells=True)
-    )
-    mpirank_groups = [
-        (batchindex, tuple(mpiranks))
-        for batchindex, mpiranks in enumerate(batched(mpiranklist, 100, strict=False))
-        if mpiranks_matched.intersection(mpiranks)
-    ]
-
     runfolders = get_runfolders(modelpath, timesteps=match_timestep)
     if not runfolders:
         return []
+    selectedranks = (
+        set(get_mpiranklist(modelpath, modelgridindex=match_modelgridindex, only_ranks_withgridcells=True))
+        if match_modelgridindex
+        else None
+    )
 
     def get_state(
         runfolder: Path,
@@ -1978,17 +2020,18 @@ def get_estimator_batch_states(
         cachepath: Path,
         *,
         allranks: bool,
+        outdatedparquet: tuple[int, int] | None = None,
+        pqmetadata: Mapping[str, str] | None = None,
         obsolete_batchcaches: tuple[Path, ...] = (),
     ) -> EstimatorBatchState:
         textfile, mtime, complete = textsource
         # get the identity of the cache before the check of its age. A rewrite replaces only the file that
         # the check saw. Thus a new cache that a different process writes after the check stays
-        outdatedparquet = get_file_identity(cachepath)
-        # one metadata read of each cache gives its freshness to the conversion
+        if not allranks:
+            outdatedparquet = get_file_identity(cachepath)
         stalereason = rankbatch_parquet_staleness(cachepath, CACHEVERSION, mtime, textsource_complete=complete)
-        pqmetadata = (
-            read_parquet_metadata_or_none(cachepath) if (allranks and complete) or stalereason is not None else None
-        )
+        if not allranks and stalereason is not None:
+            pqmetadata = read_parquet_metadata_or_none(cachepath)
         if stalereason is None and allranks and complete:
             stalereason = allranks_textsource_change(pqmetadata, textfile, rankfile_stats)
         if stalereason is not None and text_is_older_than_cache(pqmetadata, textfile, mtime):
@@ -2017,6 +2060,11 @@ def get_estimator_batch_states(
 
     def get_folder_states(runfolder: Path) -> list[EstimatorBatchState]:
         rankfile_stats = get_rankfile_stats(runfolder)
+        allranks_parquetpath = get_allranks_parquetpath(runfolder)
+        cacheidentity = get_file_identity(allranks_parquetpath)
+        cachemetadata = read_parquet_metadata_or_none(allranks_parquetpath)
+        batchcaches = get_batch_caches(runfolder)
+        mpiranklist = get_estimator_job_ranks(runfolder, modelpath, rankfile_stats, cachemetadata, batchcaches)
         textsource = get_estimator_textsource(runfolder, mpiranklist, rankfile_stats)
         # incomplete files of the ranks do not make the file of all ranks stale, see get_estimator_textsource()
         if textsource[0] is None and textsource[2] and get_allranks_textfile(runfolder) is not None:
@@ -2025,15 +2073,14 @@ def get_estimator_batch_states(
                 " of the ranks. Remove the stale file of all ranks, or combine the files of the ranks again."
             )
 
-        allranks_parquetpath = get_allranks_parquetpath(runfolder)
-        batchcaches = get_batch_caches(runfolder)
         newercaches = get_newer_batch_caches(runfolder, batchcaches, textsource[0], rankfile_stats)
         usesnewercaches = is_complete_set_of_batch_caches(runfolder, batchcaches, newercaches, mpiranklist)
-        if usesnewercaches or (textsource[0] is None and batchcaches and not parquet_is_readable(allranks_parquetpath)):
+        if usesnewercaches or (textsource[0] is None and batchcaches and cachemetadata is None):
             # an earlier artistools version made the batch caches. They stay in use while they are all current. They
             # also stay while some files of the ranks are absent, e.g. after a user archived them. A conversion then
             # rebuilds only the stale batches. Otherwise the whole folder goes into one cache
             rankfile_mtimes = {rank: filestat.mtime for rank, filestat in rankfile_stats.items()}
+            # Only the model folder has the current assignments. The row filter selects cells of earlier jobs.
             batchstates = [
                 get_state(
                     runfolder,
@@ -2044,7 +2091,8 @@ def get_estimator_batch_states(
                     get_rankbatch_parquetpath(runfolder, mpiranks, batchindex),
                     allranks=False,
                 )
-                for batchindex, mpiranks in mpirank_groups
+                for batchindex, mpiranks in enumerate(batched(mpiranklist, 100, strict=False))
+                if runfolder != modelpath or selectedranks is None or selectedranks.intersection(mpiranks)
             ]
             if not textsource[2] or all(not state.rebuild and state.parquetfile.is_file() for state in batchstates):
                 if usesnewercaches:
@@ -2070,6 +2118,8 @@ def get_estimator_batch_states(
                 rankfile_stats,
                 allranks_parquetpath,
                 allranks=True,
+                outdatedparquet=cacheidentity,
+                pqmetadata=cachemetadata,
                 # older text cannot give the data of a newer batch cache again
                 obsolete_batchcaches=tuple(batchcache for batchcache in batchcaches if batchcache not in newercaches),
             )
@@ -2169,7 +2219,8 @@ def select_estimator_batch_caches(
     return [
         batchcache
         for batchcache in batchcaches
-        if batchcache.runfolder in runfolders and mpiranks_matched.intersection(batchcache.mpiranks)
+        if batchcache.runfolder in runfolders
+        and (batchcache.runfolder != modelpath or mpiranks_matched.intersection(batchcache.mpiranks))
     ]
 
 
@@ -2249,7 +2300,6 @@ def read_estimators(
 
     This function is very slow for many cells and timesteps. Use scan_estimators for such a selection.
     """
-    # scan_estimators already applies the modelgridindex and timestep filters
     pldfestimators = scan_estimators(modelpath, modelgridindex, timestep).collect()
 
     estimators: dict[tuple[int, int], dict[str, t.Any]] = {}
@@ -2393,11 +2443,11 @@ def get_temperature_limits(modelpath: Path | str) -> dict[str, float]:
 def get_layer_index(velocity_cmps: float, vmax_cmps: float, ncells: int) -> int:
     """Return the index of the layer of cells that holds a velocity on one axis of a 3D model.
 
-    A velocity between two layers takes the layer above it. The quotient of such a velocity can lie one
-    rounding step below the whole number, e.g. 24.999999999999996 for vmax = 6724085530.798534 cm/s and 50
-    cells, thus a small part of a cell goes on before the floor.
+    A velocity on a boundary takes the layer above it. Near -vmax, the sum can lose precision.
+    Thus the tolerance uses the precision of the full range of indices.
     """
-    return min(math.floor((velocity_cmps + vmax_cmps) / (2.0 * vmax_cmps / ncells) + 1e-6), ncells - 1)
+    layer = (velocity_cmps + vmax_cmps) / (2.0 * vmax_cmps / ncells)
+    return min(math.floor(layer + math.ulp(ncells)), ncells - 1)
 
 
 @on_model_host
