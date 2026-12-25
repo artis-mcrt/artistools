@@ -2842,6 +2842,41 @@ def test_read_rank_outputfiles_takes_a_cell_list(tmp_path: Path) -> None:
     pltest.assert_frame_equal(df_all, read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out", timestep=0))
 
 
+@pytest.mark.parametrize("source", ["files", "log", "assignments"])
+def test_read_rank_outputfiles_uses_the_ranks_of_each_job(tmp_path: Path, source: str) -> None:
+    """Check that the reader keeps all earlier cells after a restart with fewer ranks."""
+    write_rank_output_model(tmp_path, {"job0": [(0, 0, 0.5)], "job1": [(1, 3, 2.5)]})
+    job = tmp_path / "job0"
+    (job / "nlte_0001.out").write_text("timestep modelgridindex nnlevel\n0 3 123.4\n", encoding="utf-8")
+    if source == "log":
+        (job / "output_0-0.txt").write_text("rank 0 of [0..1] in MPI_COMM_WORLD\n", encoding="utf-8")
+        # A rank file of an earlier run can stay in the job folder.
+        (job / "nlte_0002.out").write_text("timestep modelgridindex nnlevel\n0 3 999.0\n", encoding="utf-8")
+    if source == "assignments":
+        (job / "modelgridrankassignments.out").write_text(
+            "#rank nstart ndo ndo_nonempty\n0 0 1 1\n1 1 4 4\n", encoding="utf-8"
+        )
+        with (job / "nlte_0001.out").open("a", encoding="utf-8") as text:
+            text.write("0 1 1.5\n")
+    filename = "nlte_{mpirank:04d}.out"
+    rows = at.misc.read_rank_outputfiles(tmp_path, filename)
+    assert rows.filter(modelgridindex=3)["nnlevel"].to_list() == pytest.approx([123.4, 2.5])
+    for cell in (1, 3):
+        pltest.assert_frame_equal(
+            at.misc.read_rank_outputfiles(tmp_path, filename, modelgridindex=cell), rows.filter(modelgridindex=cell)
+        )
+
+
+def test_read_rank_outputfiles_uses_the_log_of_a_job_with_fewer_ranks(tmp_path: Path) -> None:
+    """Check that the reader uses the earlier rank count after a restart with more ranks."""
+    write_rank_output_model(tmp_path, {"job0": [(0, 4, 3.5)], "job1": [(1, 0, 0.5)]})
+    (tmp_path / "input.txt").write_text("0\n" * 21 + "2\n", encoding="utf-8")
+    (tmp_path / "job0" / "output_0-0.txt").write_text("rank 0 of [0..0] in MPI_COMM_WORLD\n", encoding="utf-8")
+    (tmp_path / "job1" / "nlte_0001.out").write_text("timestep modelgridindex nnlevel\n1 4 5.5\n", encoding="utf-8")
+    rows = at.misc.read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out", modelgridindex=4)
+    assert rows["nnlevel"].to_list() == pytest.approx([3.5, 5.5])
+
+
 def test_read_rank_outputfiles_drops_the_repeated_timestep_of_a_restart(tmp_path: Path) -> None:
     """A restarted run writes its first timestep again, thus the rows of the earlier folder stay.
 
@@ -2979,6 +3014,35 @@ def test_read_rank_outputfiles_takes_the_earlier_of_two_complete_folders(tmp_pat
     }
     write_rank_output_model(tmp_path, rowsoffolder)
     assert read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out", timestep=0).rows() == [(0, 0, 0.5)]
+
+
+@pytest.mark.parametrize("cache", [False, True])
+@pytest.mark.parametrize("laterlevels", ["1 -1\n1 0 26 2 -1", "0 2\n1 0 26 1 -1", "0 2\n1 0 28 0 3"])
+def test_nlte_solution_states_select_the_same_job_as_the_level_populations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cache: bool, laterlevels: str
+) -> None:
+    """Check that solution states and level populations come from the same job at a partial timestep."""
+    from artistools.misc import modelinfo
+    from artistools.nltepops.core import read_nlte_solution_states
+
+    if cache:
+        monkeypatch.setattr(modelinfo, "MIN_TEXT_BYTES_FOR_RANK_CACHE", 1)
+    write_rank_output_model(tmp_path, {job: [(0, 0, 1.0), (1, 0, 1.0)] for job in ("job0", "job1")})
+    for job, levels in (("job0", "1 2"), ("job1", laterlevels)):
+        (tmp_path / job / "nlte_0000.out").write_text(
+            f"timestep modelgridindex Z level n_NLTE\n0 0 26 1 1\n1 0 26 {levels}\n", encoding="utf-8"
+        )
+    populations = at.nltepops.read_nltepops(tmp_path)
+    assert populations.filter(timestep=1).height == 2
+    expected = (
+        populations
+        .lazy()
+        .filter(pl.col("level") != 0)
+        .group_by("timestep", "modelgridindex", "Z")
+        .agg(holdssolution=(pl.col("n_NLTE") >= 0).all())
+        .collect()
+    )
+    pltest.assert_frame_equal(read_nlte_solution_states(tmp_path), expected, check_row_order=False)
 
 
 def test_the_cache_of_the_rank_files_keeps_the_type_of_a_column_that_ends_with_nan(
@@ -3250,6 +3314,74 @@ def test_parquet_cache_of_the_rank_text_warns_of_newer_text_with_absent_ranks(
     os.utime(rankzero, (newtime, newtime))
     assert read_values() == [0.5, 1.5, 3.5, 4.5]
     assert "uses the cache as it is" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("oldcache", "remainingtext"),
+    [(False, ""), (True, ""), (False, "header"), (False, "cut"), (False, "gzip"), (False, "longer")],
+)
+def test_a_restart_with_fewer_ranks_keeps_the_only_copy_of_a_rank(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, oldcache: bool, remainingtext: str
+) -> None:
+    """Check that a read and a cache deletion keep the rows of a rank unique to the earlier job."""
+    import shutil
+
+    from artistools.cache import main as cachemain
+    from artistools.misc import modelinfo
+    from artistools.nltepops.core import NLTE_CACHE_FILENAME
+    from artistools.nltepops.core import NLTE_RANK_FILENAME_FORMAT
+
+    source = tmp_path / "source"
+    copy = tmp_path / "copy"
+    write_rank_output_model(source, {"job0": [(0, cell, cell + 0.5) for cell in range(3)]})
+    (source / "input.txt").write_text("0\n" * 21 + "2\n", encoding="utf-8")
+    (source / "job0" / "nlte_0001.out").write_text(
+        "timestep modelgridindex nnlevel\n0 3 3.5\n0 4 4.5\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(modelinfo, "MIN_TEXT_BYTES_FOR_RANK_CACHE", 1)
+    expected = modelinfo.read_rank_outputfiles(source, NLTE_RANK_FILENAME_FORMAT, cachefilename=NLTE_CACHE_FILENAME)
+    assert expected.height == 5
+    shutil.copytree(source, copy, ignore=shutil.ignore_patterns("nlte_0001.out"))
+    if remainingtext == "gzip":
+        text = (source / "job0" / "nlte_0001.out").read_bytes()
+        (copy / "job0" / "nlte_0001.out.gz").write_bytes(gzip.compress(text)[:-6])
+    elif remainingtext:
+        lastrow = "0 3 3" if remainingtext == "cut" else ""
+        (copy / "job0" / "nlte_0001.out").write_text(f"timestep modelgridindex nnlevel\n{lastrow}", encoding="utf-8")
+        if remainingtext == "longer":
+            with (copy / "job0" / "nlte_0000.out").open("a", encoding="utf-8") as stream:
+                stream.write("1 0 1.5\n1 1 2.5\n1 2 3.5\n")
+    (copy / "input.txt").write_text("0\n" * 21 + "1\n", encoding="utf-8")
+    cachefile = copy / "job0" / NLTE_CACHE_FILENAME
+    if oldcache:
+        metadata = pl.read_parquet_metadata(cachefile)
+        metadata.pop("textsource_ranks", None)
+        expected.write_parquet(
+            cachefile, metadata={key: value for key, value in metadata.items() if not key.startswith("ARROW")}
+        )
+    before = cachefile.read_bytes()
+    for cell in (None, 4):
+        actual = modelinfo.read_rank_outputfiles(
+            copy, NLTE_RANK_FILENAME_FORMAT, cachefilename=NLTE_CACHE_FILENAME, modelgridindex=cell
+        )
+        pltest.assert_frame_equal(actual, expected if cell is None else expected.filter(modelgridindex=cell))
+    cachemain(argsraw=["delete", "-f", str(copy)])
+    assert cachefile.read_bytes() == before
+
+
+@pytest.mark.parametrize("stamp", [None, "invalid", "inf"])
+def test_rank_text_cache_with_an_invalid_time_uses_the_text(tmp_path: Path, stamp: str | None) -> None:
+    """Check that the reader uses the complete text files when the cache has no valid time."""
+    from artistools.misc import modelinfo
+
+    write_rank_output_model(tmp_path, {".": [(0, 0, 0.5)]})
+    cachefile = tmp_path / "nltecache.parquet"
+    metadata = {"cacheversion": str(modelinfo.RANK_CACHE_VERSION), "textsource": "nlte_0000.out"}
+    if stamp is not None:
+        metadata["textsource_mtime"] = stamp
+    pl.DataFrame({"timestep": [0], "modelgridindex": [0], "nnlevel": [2.5]}).write_parquet(cachefile, metadata=metadata)
+    rows = modelinfo.read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out", cachefilename=cachefile.name)
+    assert rows["nnlevel"].to_list() == pytest.approx([0.5])
 
 
 def test_parquet_cache_of_the_rank_text_stays_after_a_compression_of_the_text(
@@ -3524,6 +3656,17 @@ def test_out_of_range_cell_names_the_cells_of_the_model() -> None:
 
     # the one cell of the test model still resolves
     assert get_mpirankofcell(0, modelpath=modelpath) >= 0
+
+
+@pytest.mark.parametrize("blocks", ["0 1 2\n1 3 2\n", "0 0 0\n"])
+def test_the_rank_search_rejects_a_cell_before_the_first_block(tmp_path: Path, blocks: str) -> None:
+    """Reject a cell before the first block. An index of -1 selects the last block."""
+    from artistools.misc.modelinfo import get_mpirankofcell
+
+    write_rank_output_model(tmp_path, {})
+    (tmp_path / "modelgridrankassignments.out").write_text(f"#rank nstart ndo\n{blocks}", encoding="utf-8")
+    with pytest.raises(ValueError, match="gives no rank"):
+        get_mpirankofcell(0, tmp_path)
 
 
 def test_the_rank_search_of_many_cells_agrees_with_the_blocks_of_each_rank(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -4487,6 +4630,7 @@ def test_get_runfolders_finds_a_job_folder_after_its_first_timestep_appears(
 
     # a leftover file with a name in front of the estimator file shows no new timestep
     (jobfolder / "estimators_0000.out.bak").touch()
+    (jobfolder / "estimators_0000.out.bak.gz").touch()
     estimatorfile = jobfolder / "estimators_0000.out.zst"
     estimatorfile.touch()
     # a file system with a time resolution of one second can give the folder the same time after the write
@@ -4610,6 +4754,27 @@ def test_read_rank_outputfiles_drops_the_cut_last_line_of_a_stopped_job(
         assert f"{filename} ends with a cut line" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("stem", ["nlte_0000.out", "nlte_allranks.out"])
+@pytest.mark.parametrize("suffix", [".gz", ".xz", ".zst"])
+def test_read_rank_outputfiles_drops_a_cut_line_in_a_complete_compressed_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stem: str, suffix: str
+) -> None:
+    """Check that the reader omits a cut line after compression of the file."""
+    from artistools.misc import modelinfo
+
+    write_rank_output_model(tmp_path, {".": [(0, 0, 0.5)]})
+    textfile = tmp_path / "nlte_0000.out"
+    with at.misc.get_decompress_open(suffix)(tmp_path / (stem + suffix), "wb") as compressed:
+        compressed.write(textfile.read_bytes() + b"0 1 41")
+    textfile.unlink()
+    monkeypatch.setattr(modelinfo, "MIN_TEXT_BYTES_FOR_RANK_CACHE", 1)
+    monkeypatch.setattr(modelinfo, "TEXT_BATCH_ROWS", 2)
+    for cachefilename in (None, "nltecache.parquet"):
+        rows = modelinfo.read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out", cachefilename=cachefilename)
+        assert rows["nnlevel"].to_list() == pytest.approx([0.5])
+    assert pl.read_parquet(tmp_path / "nltecache.parquet")["modelgridindex"].to_list() == [0]
+
+
 @pytest.mark.parametrize(
     ("filename", "content"),
     # the second file is the cut start of the zstd frame of the header
@@ -4660,8 +4825,6 @@ def test_read_rank_outputfiles_gives_an_error_for_damaged_compressed_data(
     The reader took each error of the decompression as a cut. It then gave the rows before the damage, and the cache
     kept them. polars reads an .xz file through the lzma module, thus the reader gets its error.
     """
-    import lzma
-
     from artistools.misc import modelinfo
     from artistools.misc.fileio import get_decompress_errors
 
@@ -4690,8 +4853,6 @@ def test_damaged_data_that_is_not_text_gives_the_error_of_the_decompression(
 
     The checksum is at the end of the file, thus polars finds the damage in a large file before the checksum test.
     """
-    import gzip
-
     from artistools.__main__ import is_damaged_file_oserror
     from artistools.misc import modelinfo
 

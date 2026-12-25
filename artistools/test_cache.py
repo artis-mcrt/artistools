@@ -1,11 +1,66 @@
 import shutil
 from collections.abc import Callable
 from pathlib import Path
+from unittest import mock
 
 import polars as pl
 import pytest
 
 import artistools as at
+
+
+@pytest.mark.parametrize("filename", ["model.txt", "abundances.txt", "linelist.out"])
+def test_cache_delete_keeps_an_input_without_current_text(tmp_path: Path, filename: str) -> None:
+    """Keep the only copy of an input table until the user gives --include-only-copies."""
+    import os
+
+    from artistools.cache import main as cachemain
+
+    cachepath = tmp_path / f"{filename}.parquet"
+    pl.DataFrame({"cell": [1]}).write_parquet(cachepath, metadata={"textsource_mtime": "10000"})
+    cachemain(argsraw=["delete", "-f", str(tmp_path)])
+    assert cachepath.is_file()
+
+    textfile = tmp_path / f"{filename}.zst"
+    textfile.write_bytes(b"some data")
+    os.utime(textfile, (1000, 1000))
+    cachemain(argsraw=["delete", "-f", str(tmp_path)])
+    assert cachepath.is_file()
+    os.utime(textfile, (9995, 9995))
+    cachemain(argsraw=["delete", "-f", str(tmp_path)])
+    assert cachepath.is_file()
+    os.utime(textfile, (10000, 10000))
+    cachemain(argsraw=["delete", "-f", str(tmp_path)])
+    assert not cachepath.exists()
+
+
+def test_cache_delete_keeps_a_model_with_a_shorter_text_file(tmp_path: Path) -> None:
+    from artistools.cache import main as cachemain
+
+    cachepath = tmp_path / "model.txt.parquet"
+    pl.DataFrame({"cell": [1]}).write_parquet(
+        cachepath, metadata={"textsource_size": "80", "textsource_compression": ""}
+    )
+    (tmp_path / "model.txt").write_text("10\n1.0\n", encoding="utf-8")
+    cachemain(argsraw=["delete", "-f", str(tmp_path)])
+    assert cachepath.is_file()
+
+
+def test_cache_delete_refuses_a_remote_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check that the cache command protects the local folder when the model path names a remote file."""
+    from artistools import cache
+    from artistools.misc import modelpaths
+
+    monkeypatch.chdir(tmp_path)
+    with (
+        mock.patch.object(modelpaths, "get_remote_path_kind", return_value=(False, True, False)),
+        mock.patch.object(cache, "delete_caches") as delete,
+    ):
+        with pytest.raises(SystemExit) as error:
+            cache.main(argsraw=["delete", "-f", "host:light_curve.out"])
+        assert at.misc.get_model_folder("host:light_curve.out") == Path("host:~")
+    assert error.value.code
+    delete.assert_not_called()
 
 
 def test_cache_delete_keeps_the_lock_files_and_other_parquet_files(tmp_path: Path) -> None:
@@ -130,6 +185,19 @@ def test_cache_delete_keeps_the_only_copy_of_the_packets(tmp_path: Path, capsys:
         assert not any((tmp_path / "packets").glob("packetsbatch*"))
 
 
+def test_cache_delete_keeps_packets_after_a_cut(
+    tmp_path: Path, write_packets_runfolder: Callable[[Path, str, float], None]
+) -> None:
+    from artistools.cache import main as cachemain
+
+    write_packets_runfolder(tmp_path, "100.slurm", 1e40)
+    _, (cachepath,) = at.packets.get_packets_batch_parquet_paths(tmp_path)
+    textfile = tmp_path / "100.slurm" / "packets00_0001.out"
+    textfile.write_bytes(textfile.read_bytes().splitlines(keepends=True)[0])
+    cachemain(argsraw=["delete", "-f", str(tmp_path)])
+    assert cachepath.is_file()
+
+
 def test_cache_delete_keeps_a_packets_cache_of_a_run_whose_text_files_are_absent(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], write_packets_runfolder: Callable[[Path, str, float], None]
 ) -> None:
@@ -182,12 +250,15 @@ def test_cache_delete_keeps_the_only_copy_of_the_estimators_and_the_nlte_populat
     os.utime(tmp_path / "job0" / "estimators_allranks.out", (1e9, 1e9))
     nltecache = tmp_path / "job1" / "nltepops_allranks.out.parquet"
     pl.DataFrame({"timestep": [0]}).write_parquet(nltecache)
+    oldname = nltecache.with_suffix(".parquet.tmp")
+    shutil.copy(nltecache, oldname)
 
     cachemain(argsraw=["delete", "-f", str(tmp_path)])
 
     assert estimatorcaches[0].is_file()
     assert not estimatorcaches[1].exists()
     assert nltecache.is_file()
+    assert oldname.is_file()
     stderr = capsys.readouterr().err
     assert "the text files of rank 1 are absent from job0" in stderr
     assert "the text files of ranks 0-1 are absent from job1" in stderr
@@ -287,7 +358,6 @@ def test_cache_delete_keeps_a_cache_after_an_error_that_is_not_damage(
     with too few lines stopped the command with a traceback. So did a subfolder that the user cannot read.
     """
     import errno
-    import shutil
     from unittest import mock
 
     from artistools.cache import main as cachemain
@@ -337,8 +407,6 @@ def test_cache_delete_leaves_no_path_of_a_deleted_cache_in_memory(
     The key of the result in memory held the state before the conversion. A deletion of the new cache gave that key
     again, thus the next read gave the path of the deleted cache.
     """
-    import shutil
-
     from artistools.cache import main as cachemain
 
     write_packets_runfolder(tmp_path, "100.slurm", 1e40)

@@ -14,6 +14,7 @@ from pathlib import Path
 from artistools.misc.console import add_help_note
 from artistools.misc.fileio import COMPRESSED_EXTENSIONS
 from artistools.misc.fileio import firstexisting_or_none
+from artistools.misc.remote import get_canonical_path
 from artistools.misc.remote import is_remote_path
 from artistools.misc.remote import on_model_host
 from artistools.paths import get_path
@@ -115,7 +116,7 @@ def get_model_folder(modelpath: str | Path) -> Path:
     """Return the model folder, whether modelpath names the folder itself or a file inside it."""
     path = Path(modelpath)
 
-    return path.parent if path_is_file(path) else path
+    return get_canonical_path(path).parent if path_is_file(path) else path
 
 
 def path_is_artis_model(filepath: Path | str) -> bool:
