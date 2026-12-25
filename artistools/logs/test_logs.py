@@ -1,4 +1,6 @@
+import gzip
 import io
+import json
 import os
 import shutil
 from collections.abc import Callable
@@ -12,6 +14,8 @@ import polars.testing as pltest
 import pytest
 
 import artistools as at
+import artistools.__main__
+from artistools.logs.core import read_log_messages
 
 modelpath = at.get_path("testdata") / "testmodel"
 modelpath_classic_3d = at.get_path("testdata") / "test-classicmode_3d"
@@ -79,10 +83,6 @@ def test_corehours_counts_the_link_to_a_log_one_time(tmp_path: Path, capsys: pyt
     The second run stopped early and has no last line with its core hours, thus its value is an estimate from the
     timestamps: 1 hour * 4 processes * 1 thread.
     """
-    import json
-
-    import artistools.__main__
-
     modelfolder = tmp_path / "model"
     nprocsline = "Simulation propagates 100 packets on this rank (total 400 with nprocs 4)"
     logtext_of_runfolder = {
@@ -172,11 +172,6 @@ def test_corehours_ignores_a_link_with_no_target(tmp_path: Path, capsys: pytest.
     The command took the model folder as the job folder of another run with no rank-0 log, thus the totals of the
     JSON became null.
     """
-    import gzip
-    import json
-
-    import artistools.__main__
-
     modelfolder = tmp_path / "model"
     (modelfolder / "job_from_ts0000").mkdir(parents=True)
     (modelfolder / "job_from_ts0000" / "output_0-0.txt.gz").write_bytes(
@@ -202,8 +197,6 @@ def test_logsummary_reads_a_run_that_stopped_before_its_estimators(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], read_data_file: Callable[[Path | io.StringIO], pl.DataFrame]
 ) -> None:
     """A run that stops early writes a log and no estimator file, and its log holds the error that stopped it."""
-    import artistools.__main__
-
     modelfolder = tmp_path / "model"
     (modelfolder / "12411848.slurm").mkdir(parents=True)
     shutil.copy(modelpath / "input.txt", modelfolder / "input.txt")
@@ -235,8 +228,6 @@ def test_logsummary_all_ranks_reads_the_ranks_of_each_run(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], read_data_file: Callable[[Path | io.StringIO], pl.DataFrame]
 ) -> None:
     """A restart can use fewer ranks, and -ranks all read only the ranks of input.txt, which left out an error."""
-    import artistools.__main__
-
     modelfolder = tmp_path / "model"
     modelfolder.mkdir()
     shutil.copy(modelpath / "input.txt", modelfolder / "input.txt")
@@ -266,8 +257,6 @@ def test_logsummary_reads_the_logs_in_the_archive(
     the rank-0 log is also in the archive, and it must count one time. A copy of a model can leave out a job folder,
     and the archive then holds the only logs of that run.
     """
-    import artistools.__main__
-
     logtext = "timestep 0: time before update grid 0.1 (tstart + tdelta/2) 2.0 days\n[warning] cell 5 is cold\n"
     modelfolder = tmp_path / "model"
     (modelfolder / "job_from_ts0000").mkdir(parents=True)
@@ -325,8 +314,6 @@ def test_logsummary_gives_a_warning_for_the_logs_of_the_other_threads(
     The command left out the messages of the other threads with no warning. A thread log must not replace the log of
     thread 0 of its rank, and one warning must name the thread logs of the job folders and of the archive.
     """
-    import artistools.__main__
-
     logtext = "timestep 0: time before update grid 0.1 (tstart + tdelta/2) 2.0 days\n[warning] cell 5 is cold\n"
     threadlogtext = "[error] cell 3 has no matter\n"
     modelfolder = tmp_path / "model"
@@ -361,8 +348,6 @@ def test_logsummary_gives_a_warning_for_a_damaged_log_or_archive(
 
     A partial copy can cut a file.
     """
-    import artistools.__main__
-
     logtext = "timestep 0: time before update grid 0.1 (tstart + tdelta/2) 2.0 days\n[warning] cell 5 is cold\n"
     modelfolder = tmp_path / "model"
     (modelfolder / "job_from_ts0000").mkdir(parents=True)
@@ -414,8 +399,6 @@ def test_logsummary_compares_the_logs_with_the_rank_count_of_the_run(
     log gives the number of ranks of the current run. A folder can also lack the log of a rank of the run, and the
     default then gave no warning.
     """
-    import artistools.__main__
-
     modelfolder = tmp_path / "model"
     (modelfolder / "job_from_ts0000").mkdir(parents=True)
     shutil.copy(modelpath / "input.txt", modelfolder / "input.txt")
@@ -473,7 +456,6 @@ def test_logsummary_of_the_home_folder_of_a_remote_host(
     """
     import sys
 
-    import artistools.__main__
     from artistools.misc import remote
 
     logtext = "timestep 0: time before update grid 0.1 (tstart + tdelta/2) 2.0 days\n[warning] cell 5 is cold\n"
@@ -516,8 +498,6 @@ def test_logsummary_cell_reads_the_rank_of_the_cell_in_each_run(
 
     With 1000 cells, the blocks of ARTIS give cell 999 to rank 1 of 2 ranks, and to rank 3 of 4 ranks.
     """
-    import artistools.__main__
-
     modelfolder = tmp_path / "model"
     modelfolder.mkdir()
     shutil.copy(modelpath / "input.txt", modelfolder / "input.txt")
@@ -580,7 +560,6 @@ def test_logsummary_cell_takes_the_cells_of_each_rank_from_the_model_folder(
     such file. In the 3D test model, rank 1 updates the cells from 497, and the equal blocks gave the cells below 500
     to rank 0. A run with a different number of ranks has a different layout, which no file gives.
     """
-    import artistools.__main__
     from artistools.logs.core import get_logs_with_archive
 
     logfiles, _ = get_logs_with_archive(modelpath_classic_3d, None, [498])
@@ -652,10 +631,6 @@ def test_logsummary_reads_a_compressed_copy_of_a_log_once(
 
     Two gzip files of one text can have different bytes, e.g. another time in the header of gzip.
     """
-    import gzip
-
-    import artistools.__main__
-
     modelfolder = tmp_path / "model"
     (modelfolder / "100.slurm").mkdir(parents=True)
     shutil.copy(modelpath / "input.txt", modelfolder / "input.txt")
@@ -690,7 +665,6 @@ def test_logsummary_combines_the_summary_of_each_log() -> None:
     from artistools.logs.core import get_log_summary
     from artistools.logs.core import get_logfiles
     from artistools.logs.core import get_partial_log_summary
-    from artistools.logs.core import read_log_messages
 
     logfiles = get_logfiles(modelpath_classic_3d, None)
     assert len(logfiles) > 2
@@ -701,8 +675,6 @@ def test_logsummary_combines_the_summary_of_each_log() -> None:
 
 def test_log_reader_finds_a_message_on_the_line_of_a_timestep(tmp_path: Path) -> None:
     """The reader took the timestep from the line and went on to the next line, thus it left out the message."""
-    from artistools.logs.core import read_log_messages
-
     logfile = tmp_path / "output_0-0.txt"
     logfile.write_text(
         "timestep 3: time before update grid 0.1 (tstart + tdelta/2) 2.0 days ...[error] cell 7 has no matter\n",
@@ -722,8 +694,6 @@ def test_log_reader_takes_a_failed_assertion_and_a_fatal_tag_as_errors(tmp_path:
     ARTIS writes a failed assertion with no tag, and ARTIS before artis-mcrt/artis#474 tagged a fatal error with
     [fatal]. The reader also found no cell in 'mgi 7'.
     """
-    from artistools.logs.core import read_log_messages
-
     logfile = tmp_path / "output_0-0.txt"
     logfile.write_text(
         "timestep 3: time before update grid 0.1 (tstart + tdelta/2) 2.0 days\n"
@@ -748,8 +718,6 @@ def test_logsummary_keeps_identical_logs_of_two_run_folders(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], read_data_file: Callable[[Path | io.StringIO], pl.DataFrame]
 ) -> None:
     """Two retries can stop with the same error and write the same text, and the second retry counted as a copy."""
-    import artistools.__main__
-
     modelfolder = tmp_path / "model"
     logtext = "timestep 0: time before update grid 0.1 (tstart + tdelta/2) 2.0 days\n[error] cell 3 has no matter\n"
     for foldername in ("100.slurm", "200.slurm"):
@@ -777,8 +745,6 @@ def test_logsummary_counts_each_kind_of_warning(
     In the classic-mode 3D test, heating is bigger than cooling in many cells, thus ARTIS sets Te to MAXTEMP. The first
     timesteps are in LTE, where ARTIS solves no thermal balance.
     """
-    import artistools.__main__
-
     artistools.__main__.main(argsraw=["logsummary", str(modelpath_classic_3d), "--quiet"])
     dfsummary = read_data_file(io.StringIO(capsys.readouterr().out))
     dfmaxtemp = dfsummary.filter(pl.col("kind").str.contains("T_e forced to be MAXTEMP"))
@@ -794,11 +760,15 @@ def test_logfiles_write_data_holds_the_plotted_times(
     mockplot: mock.MagicMock, tmp_path: Path, read_data_file: Callable[[Path], pl.DataFrame]
 ) -> None:
     """The table of --write_data must give each line of each page: the mpi ranks and the seconds of each stage."""
-    at.logs.plotlogfiles.main(
-        argsraw=[], modelpath=[modelpath_classic_3d], outputfile=tmp_path / "logfiles.pdf", write_data=True
-    )
-
-    dftable = read_data_file(tmp_path / "logfiles.txt")
+    with mock.patch.object(at.logs.plotlogfiles, "get_model_name", return_value="Ni/Fe"):
+        at.logs.plotlogfiles.main(
+            argsraw=[],
+            modelpath=[modelpath_classic_3d],
+            outputfile=tmp_path / "{modelname}/logfiles.pdf",
+            write_data=True,
+        )
+    assert (tmp_path / "Ni_Fe/logfiles.pdf").read_bytes().startswith(b"%PDF")
+    dftable = read_data_file(tmp_path / "Ni_Fe/logfiles.txt")
     assert dftable.columns == ["timestep", "mpirank", "update_grid_s", "update_packets_s", "communicate_estimators_s"]
     assert len(mockplot.call_args_list) == 3 * 30
     for call in mockplot.call_args_list:
@@ -829,7 +799,6 @@ def test_plotlogfiles_reads_the_logs_in_the_archive(
 
     at.logs.plotlogfiles.main(argsraw=[], modelpath=[modelfolder], outputfile=tmp_path / "logfiles.pdf")
 
-    assert mockplot.call_args_list
     assert {tuple(call.args[1]) for call in mockplot.call_args_list} == {(0, 1)}
 
 
@@ -869,8 +838,6 @@ def test_plotlogfiles_takes_the_ranks_of_a_timestep_from_one_job(
 
 def test_read_time_taken_keeps_the_times_before_a_cut(capsys: pytest.CaptureFixture[str]) -> None:
     """One cut log in the archive raised an EOFError, and plotlogfiles then gave no plot of the other logs."""
-    import gzip
-
     with at.zopen(modelpath_classic_3d / "job0" / "output_1-0.txt.zst") as flog:
         logbytes = gzip.compress(flog.read().encode())
 
@@ -880,6 +847,13 @@ def test_read_time_taken_keeps_the_times_before_a_cut(capsys: pytest.CaptureFixt
     assert 0 < len(cut) < len(complete)
     assert cut == {timestep: complete[timestep] for timestep in cut}
     assert "job0/output_1-0.txt.gz in logfiles.tar.zst is unreadable" in " ".join(capsys.readouterr().err.split())
+
+
+def test_plotlogfiles_keeps_the_figure_and_table_separate(tmp_path: Path) -> None:
+    outputfile = tmp_path / "times.txt"
+    with pytest.raises(ValueError, match="--write-data"):
+        at.logs.plotlogfiles.main(argsraw=[], modelpath=[modelpath_classic_3d], outputfile=outputfile, write_data=True)
+    assert not outputfile.exists()
 
 
 def test_plotlogfiles_refuses_one_file_for_two_models(tmp_path: Path) -> None:

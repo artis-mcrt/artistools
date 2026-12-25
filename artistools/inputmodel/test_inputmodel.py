@@ -2430,16 +2430,20 @@ def test_maketardismodel_maxatomicnumber_from_command_line(tmp_path: Path) -> No
     The argument had no type, thus the command compared a string with an integer and stopped with
     TypeError before this test existed.
     """
-    at.inputmodel.to_tardis.main(argsraw=["-inputpath", str(modelpath), "-o", str(tmp_path), "-maxatomicnumber", "26"])
+    with mock.patch.object(at.inputmodel.to_tardis, "get_model_name", return_value="Ni/Fe"):
+        at.inputmodel.to_tardis.main(
+            argsraw=["-inputpath", str(modelpath), "-o", str(tmp_path), "-maxatomicnumber", "26"]
+        )
 
-    csvypath = tmp_path / f"{at.get_model_name(modelpath)}.csvy"
-    assert csvypath.is_file()
+    csvypath = tmp_path / "Ni_Fe.csvy"
     csvytext = csvypath.read_text(encoding="utf-8")
     assert csvytext.startswith("---\n")
     assert "velocity,density,t_rad,dilution_factor" in csvytext
-    assert "Fe" in csvytext
-    assert "Co" not in csvytext
-    assert "Ni" not in csvytext
+    assert "name: Ni/Fe" in csvytext
+    columns = csvytext.split("---")[2].strip().splitlines()[0].split(",")
+    assert "Fe" in columns
+    assert "Co" not in columns
+    assert "Ni" not in columns
 
 
 def test_tardis_model_holds_the_inner_edge_and_each_artis_shell(

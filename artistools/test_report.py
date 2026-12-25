@@ -100,6 +100,8 @@ def test_report_replaces_a_link_at_the_page_and_leaves_its_target(tmp_path: Path
     reportfolder = tmp_path / "myreport"
     reportfolder.mkdir()
     (reportfolder / "index.html").symlink_to(target)
+    for name in ("Te_timestep_notes.png", "spectrum_timestep_own.png", "Te_timestep1001.png"):
+        (reportfolder / name).touch()
     sectionnames = [
         "get_provenance_html",
         "get_health_check_html",
@@ -110,6 +112,7 @@ def test_report_replaces_a_link_at_the_page_and_leaves_its_target(tmp_path: Path
         "get_spectra_html",
         "get_temperature_html",
     ]
+    (reportfolder / "spectrum_timestep007.png").write_bytes(b"")
     with (
         mock.patch.object(report, "get_report_timesteps", return_value=([], "no timesteps")),
         mock.patch.multiple(report, **dict.fromkeys(sectionnames, mock.DEFAULT)) as mocksections,
@@ -120,17 +123,11 @@ def test_report_replaces_a_link_at_the_page_and_leaves_its_target(tmp_path: Path
 
     assert target.read_text(encoding="utf-8") == "keep\n"
     assert not (reportfolder / "index.html").is_symlink()
+    assert (reportfolder / "Te_timestep_notes.png").is_file()
+    assert (reportfolder / "spectrum_timestep_own.png").is_file()
+    assert not (reportfolder / "Te_timestep1001.png").exists()
     assert "<html" in (reportfolder / "index.html").read_text(encoding="utf-8")
 
-    # a figure of a timestep of the earlier report stayed and seemed to belong to the new report
-    (reportfolder / "spectrum_timestep007.png").write_bytes(b"")
-    with (
-        mock.patch.object(report, "get_report_timesteps", return_value=([], "no timesteps")),
-        mock.patch.multiple(report, **dict.fromkeys(sectionnames, mock.DEFAULT)) as mocksections,
-    ):
-        for mocksection in mocksections.values():
-            mocksection.return_value = ""
-        report.main(argsraw=[str(modelpath_classic_3d), "-o", str(reportfolder), "--force"])
     assert not (reportfolder / "spectrum_timestep007.png").exists()
 
 

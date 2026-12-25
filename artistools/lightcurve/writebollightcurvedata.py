@@ -1,7 +1,6 @@
 """Write bolometric light curve data out as plain text files, one per model."""
 
 import argparse
-import os
 import typing as t
 from collections.abc import Sequence
 from pathlib import Path
@@ -18,6 +17,7 @@ from artistools.misc import addarg_modelpath
 from artistools.misc import addarg_output
 from artistools.misc import confirm_overwrite
 from artistools.misc import exit_with_error
+from artistools.misc import get_filename_part
 from artistools.misc import get_model_name
 from artistools.misc import normalize_path_list
 from artistools.misc import parse_cli_args
@@ -38,10 +38,7 @@ def get_bol_lc_from_spec(modelpath: Path) -> pl.DataFrame:
 
     # a direction bin with no luminosity has no log10, and a zero there means one erg/s. Thus the
     # value of such a bin is a null, which the writer gives as nan
-    lightcurvedataframe = pl.DataFrame(lightcurvedata).with_columns(cs.float().replace([np.inf, -np.inf], None))
-    print(lightcurvedataframe)
-
-    return lightcurvedataframe
+    return pl.DataFrame(lightcurvedata).with_columns(cs.float().replace([np.inf, -np.inf], None))
 
 
 def get_bol_lc_from_lightcurveout(modelpath: Path) -> pl.DataFrame:
@@ -78,13 +75,13 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
     )
 
     modelpaths = normalize_path_list(args.modelpath)
-    modelnames = [get_model_name(modelpath) for modelpath in modelpaths]
+    modelnames = [get_filename_part(get_model_name(modelpath)) for modelpath in modelpaths]
     # the two sources hold different columns, thus each one writes a file of its own
     suffix = "_fromspectra" if args.fromspectra else ""
     filenames = [f"bol_lightcurvedata_{modelname}{suffix}.txt" for modelname in modelnames]
     # two models with the same name have the same file, thus a later model replaces the file of an earlier one.
     # a name can hold a path, and some file systems ignore the letter case, thus "a//b" and "A/b" can be one file
-    filekeys = [os.path.normpath(filename).casefold() for filename in filenames]
+    filekeys = [filename.casefold() for filename in filenames]
     samefilepaths = [
         str(modelpath) for modelpath, filekey in zip(modelpaths, filekeys, strict=True) if filekeys.count(filekey) > 1
     ]

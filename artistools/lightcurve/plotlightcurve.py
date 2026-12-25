@@ -29,7 +29,6 @@ from artistools.lightcurve.core import FILTERNAME_ALIASES
 from artistools.lightcurve.core import get_band_gap_times
 from artistools.lightcurve.core import get_band_lightcurve
 from artistools.lightcurve.core import get_colour_delta_mag
-from artistools.lightcurve.core import get_filename_part
 from artistools.lightcurve.core import get_filter_data
 from artistools.lightcurve.core import get_katz_integral
 from artistools.lightcurve.core import get_named_file_with_packets_error
@@ -78,6 +77,7 @@ from artistools.misc import color_arg
 from artistools.misc import df_filter_minmax_bracketed
 from artistools.misc import exit_with_error
 from artistools.misc import get_dirbins
+from artistools.misc import get_filename_part
 from artistools.misc import get_filterfunc
 from artistools.misc import get_metadata_label
 from artistools.misc import get_model_folder
@@ -144,7 +144,6 @@ ENERGYPARTICLES: t.Final = ("gamma", "betaminus", "betaplus", "alpha", "fission"
 # -deposition also takes the sum of the deposition rates of all the particles
 DEPOSITIONCHOICES: t.Final = (*ENERGYPARTICLES, "total")
 
-# the symbol of each particle in the legend
 PARTICLESYMBOLS: t.Final = MappingProxyType({
     "gamma": r"\gamma",
     "betaminus": r"\beta^-",
@@ -198,7 +197,6 @@ CURVESCHEMA: t.Final = MappingProxyType({
     "value": pl.Float64,
 })
 
-# the arguments that name the particles of the energy rates
 ENERGYRATEDESTS: t.Final = ("deposition", "emission", "analyticemission", "thermalisation")
 
 # the height of the thermalisation panel as a part of the height of the light curve frame
@@ -814,7 +812,6 @@ def plot_artis_lightcurve(
     # an empty label hides the series in the legend, thus only a label that the user did not give takes the name
     if linelabel is None:
         linelabel = get_model_name(modelpath)
-    assert linelabel is not None
     if escape_type == "TYPE_GAMMA" and linelabel:
         linelabel += r" $\gamma$"
     if pellet_nucname is not None:
@@ -902,7 +899,10 @@ def draw_artis_lightcurve(
     assert isinstance(lctimemax, float)
 
     print_detail(f"Range of the light curve: {lctimemin:.2f} to {lctimemax:.2f} days")
-    validrange_start_days, validrange_end_days = get_valid_range_days(modelpath)
+    # The light travel time limits the arrival times, but it has no effect on the decay times.
+    validrange_start_days, validrange_end_days = (
+        (-math.inf, math.inf) if args.use_pellet_decay_time else get_valid_range_days(modelpath)
+    )
 
     if any(dirbin != -1 for dirbin in dirbins):
         print_theta_phi_definitions()
@@ -928,7 +928,6 @@ def draw_artis_lightcurve(
                 # the colour bar names the direction bin, thus the legend needs no entry for it. The
                 # user gives -label to name the model, thus only the first bin keeps that label
                 label_with_tags = linelabel if linelabel_is_custom and dirbin == dirbins[0] else None
-                # Update plotkwargs with viewing angle colour
                 plotkwargs, _ = get_viewinganglecolor_for_colorbar(dirbin, scaledmap, plotkwargs, args)
                 if args.average_over_phi_angle:
                     # a curve that averages over phi holds one whole cos(theta) bin, thus draw it above the rest
@@ -956,7 +955,7 @@ def draw_artis_lightcurve(
         # the line of the luminosity shows only the valid range, and -plotinvalidpart and --plotcmf show each row.
         # Thus the table keeps each row only with these options, and a column names the rows of the line
         cmfcolumn = ycolumn.replace("luminosity_", "luminosity_cmf_")
-        showseachrow = args.plotinvalidpart or (args.plotcmf and cmfcolumn in lcdata.columns)
+        showseachrow = args.plotinvalidpart or args.plotcmf
         # a direction bin of a colour bar has no legend entry, thus its name holds the number of the bin
         summaryname = label_with_tags or f"{linelabel or get_model_name(modelpath)} direction bin {dirbin}"
         dfplotted = lcdata.with_columns(
@@ -1022,11 +1021,7 @@ def draw_artis_lightcurve(
             lcdata_valid["time_days"].to_numpy(),
             lcdata_valid[ycolumn].to_numpy(),
         )
-        if args.plotcmf and cmfcolumn not in lcdata.columns:
-            print_warning(
-                f"The light curve of {linelabel} has no comoving frame luminosity, thus --plotcmf draws no curve"
-            )
-        elif args.plotcmf:
+        if args.plotcmf:
             # a copy, because the next direction bin keeps the rest-frame style and the -linewidth value
             plotkwargs_cmf: dict[str, t.Any] = plotkwargs | {"linewidth": 1, "linestyle": "dashed"}
             # a colour bar leaves the series with no label, thus there is no label to mark as comoving frame
@@ -1241,22 +1236,21 @@ def draw_plot(
     if residualstarts is not None:
         residualstarts.append(len(residualseries or []))
 
-    if args.reflightcurves:
-        for refindex, bolreflightcurve in enumerate(args.reflightcurves):
-            plot_bol_reflightcurve(
-                axis,
-                bolreflightcurve,
-                lumunit,
-                color=args.refspeccolors[refindex],
-                residualseries=residualseries,
-                linewidth=args.linewidth[len(modelpaths) + refindex] or None,
-                alpha=args.linealpha[len(modelpaths) + refindex],
-                plottedpoints=dflightcurves,
-                timemin=args.timemin,
-                timemax=args.timemax,
-                summaryrows=summaryrows,
-            )
-            plottedsomething = True
+    for refindex, bolreflightcurve in enumerate(args.reflightcurves):
+        plot_bol_reflightcurve(
+            axis,
+            bolreflightcurve,
+            lumunit,
+            color=args.refspeccolors[refindex],
+            residualseries=residualseries,
+            linewidth=args.linewidth[len(modelpaths) + refindex] or None,
+            alpha=args.linealpha[len(modelpaths) + refindex],
+            plottedpoints=dflightcurves,
+            timemin=args.timemin,
+            timemax=args.timemax,
+            summaryrows=summaryrows,
+        )
+        plottedsomething = True
 
     if not plottedsomething:
         exit_with_error(
@@ -1368,16 +1362,11 @@ def create_axes(args: argparse.Namespace) -> tuple[mplfig.Figure, npt.NDArray[np
 
 
 def get_linelabel(
-    modelname: str,
-    modelnumber: int,
-    angle: int | None,
-    angle_definition: dict[int, str] | None,
-    args: argparse.Namespace,
+    modelname: str, modelnumber: int, angle: int, angle_definition: dict[int, str], args: argparse.Namespace
 ) -> str:
     """Return the legend label for one series, from the model name and viewing angle."""
     serieslabel = get_series_label(args.label, modelnumber, modelname)
-    if angle is not None and angle != -1:
-        assert angle_definition is not None
+    if angle != -1:
         return angle_definition[angle] if args.nomodelname else f"{serieslabel} {angle_definition[angle]}"
     return serieslabel
 
@@ -1396,34 +1385,16 @@ def set_lightcurveplot_legend(ax: AxesTree, args: argparse.Namespace) -> None:
         set_legend(ax, args, loc=args.legendposition, frameon=False, handlelength=0.7)
 
 
-def set_lightcurve_plot_labels(
-    fig: mplfig.Figure,
-    ax: AxesTree,
-    args: argparse.Namespace,
-    band_name: str | None = None,
-    colour_evolution: bool = False,
-) -> tuple[mplfig.Figure, AxesTree]:
-    """Set the axis labels and limits for a band magnitude or colour evolution plot.
-
-    The caller states which kind of plot this is rather than it being read back off args, which cannot tell a
-    colour plot from a band plot on its own.
-    """
-    if colour_evolution:
+def set_lightcurve_plot_labels(fig: mplfig.Figure, ax: AxesTree, args: argparse.Namespace) -> None:
+    """Set the axis labels for a plot of band magnitudes or colours."""
+    if not args.filter:
         ylabel = r"$\Delta$m"
-    elif args.filter:
-        if args.subplots:
-            # the subplots layout shares one figure-level label, so it cannot name a particular band
-            ylabel = "Absolute Magnitude"
-        else:
-            assert band_name is not None, "a single-axes band plot needs its band name for the y label"
-            ylabel = f"{FILTERNAME_ALIASES.get(band_name, band_name)} Magnitude"
+    elif args.subplots:
+        ylabel = "Absolute Magnitude"
     else:
-        msg = "No filter or colour evolution specified"
-        raise AssertionError(msg)
-
+        band_name = args.filter[0]
+        ylabel = f"{FILTERNAME_ALIASES.get(band_name, band_name)} Magnitude"
     set_axis_labels(fig, ax, "Time Since Explosion [days]", ylabel, args.labelfontsize, args)
-
-    return fig, ax
 
 
 def make_band_lightcurves_plot(modelpaths: Sequence[str | Path], args: argparse.Namespace) -> None:
@@ -1459,7 +1430,6 @@ def make_band_lightcurves_plot(modelpaths: Sequence[str | Path], args: argparse.
     dfhesmabands: list[pl.DataFrame] = []
     summaryrows: list[dict[str, t.Any]] = []
     for modelnumber, modelpath in enumerate(Path(m) for m in modelpaths):
-        # check if doing viewing angle stuff, and if so define which data to use
         dirbins, dirbin_definition = parse_directionbin_args(modelpath, args)
         validrange_days = get_valid_range_days(modelpath)
         timerange_days = get_band_time_range_days(validrange_days, args)
@@ -1503,7 +1473,6 @@ def make_band_lightcurves_plot(modelpaths: Sequence[str | Path], args: argparse.
                 text_key = FILTERNAME_ALIASES.get(band_name, band_name)
 
                 if args.subplots:
-                    assert isinstance(text_key, str)
                     axis.annotate(
                         text_key,
                         xy=(1.0, 1.0),
@@ -1522,7 +1491,6 @@ def make_band_lightcurves_plot(modelpaths: Sequence[str | Path], args: argparse.
                         if linelabel_is_custom and dirbin == dirbins[0]
                         else None
                     )
-                    # Update plotkwargs with viewing angle colour
                     plotkwargs, _ = get_viewinganglecolor_for_colorbar(dirbin, scaledmap, plotkwargs, args)
 
                 summaryname = f"{band_name} {plotkwargs['label'] or modelname}"
@@ -1582,7 +1550,7 @@ def make_band_lightcurves_plot(modelpaths: Sequence[str | Path], args: argparse.
         )
 
     ax = set_axis_properties(ax, args, xlimits=(args.timemin, args.timemax, "-timemin"))
-    fig, ax = set_lightcurve_plot_labels(fig, ax, args, band_name=bandnames[0] if bandnames else None)
+    set_lightcurve_plot_labels(fig, ax, args)
     set_lightcurveplot_legend(ax, args)
 
     if args.colorbarcostheta or args.colorbarphi:
@@ -1748,7 +1716,7 @@ def colour_evolution_plot(modelpaths: Sequence[str | Path], args: argparse.Names
             fontsize="x-large",
         )
 
-    fig, ax = set_lightcurve_plot_labels(fig, ax, args, colour_evolution=True)
+    set_lightcurve_plot_labels(fig, ax, args)
     ax = set_axis_properties(ax, args, xlimits=(args.timemin, args.timemax, "-timemin"))
     set_lightcurveplot_legend(ax, args)
 
@@ -1804,16 +1772,15 @@ def plot_lightcurve_from_refdata(
     timemin: float | None = None,
     timemax: float | None = None,
     summaryrows: list[dict[str, t.Any]] | None = None,
-) -> str | None:
-    """Plot an observed band light curve, dereddened with CCM89, and return its legend label.
+) -> None:
+    """Plot an observed band light curve after the extinction correction with CCM89.
 
     The points have no line, thus --linewidth sets the size of each marker. plottedpoints takes the points of each band
     in the form of get_magnitude_table, and summaryrows takes the fields of the summary line of each band. Only the
     points from timemin to timemax go into the figure and plottedpoints.
     """
     lightcurve_data, metadata = read_reflightcurve_band_data(lightcurvefilename)
-    linename = metadata["label"]
-    assert linename is None or isinstance(linename, str)
+    linename: str = metadata["label"]
     seriesname = linename or str(lightcurvefilename)
     filterdir = Path(get_path("artistools_dir"), "data/filters/")
 
@@ -1854,7 +1821,6 @@ def plot_lightcurve_from_refdata(
         add_residual_series(
             residualseries, seriesname, refline, dfband["time"].to_numpy(), dfband["magnitude"].to_numpy()
         )
-    return linename
 
 
 def plot_color_evolution_from_data(
@@ -2298,10 +2264,7 @@ def check_residual_args(args: argparse.Namespace) -> None:
         args.colour_evolution,
         args.colouratpeak,
         args.brightnessattime,
-        args.save_viewing_angle_peakmag_risetime_delta_m15_to_file,
-        args.save_angle_averaged_peakmag_risetime_delta_m15_to_file,
-        args.make_viewing_angle_peakmag_risetime_scatter_plot,
-        args.make_viewing_angle_peakmag_delta_m15_scatter_plot,
+        *(getattr(args, dest) for dest in PEAKMAGDESTS),
     )
     if any(otherplotoptions):
         exit_with_error(
@@ -2331,7 +2294,6 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
     resolve_plot_args(args)
     modelpaths = args.modelpath
 
-    # determine if this will be a scatter plot or not
     if any(getattr(args, dest) for dest in PEAKMAGDESTS):
         peakmag_risetime_declinerate_init(modelpaths, args)
         return
@@ -2377,7 +2339,6 @@ def resolve_brightnessattime_args(args: argparse.Namespace) -> None:
             )
     if args.timedays is None:
         exit_with_error("Specify a single time with --timedays")
-    # this plot takes one time rather than a range
     try:
         args.timedays = float(args.timedays)
     except ValueError:
@@ -2385,8 +2346,6 @@ def resolve_brightnessattime_args(args: argparse.Namespace) -> None:
             f"--brightnessattime takes one time, and --timedays gives {args.timedays}",
             "Give one time in days, e.g. --timedays 5",
         )
-    if not args.plotviewingangle:
-        args.plotviewingangle = [-1]
     if not args.colorbarcostheta and not args.colorbarphi:
         args.colorbarphi = True
 
@@ -2641,7 +2600,6 @@ def resolve_plot_args(args: argparse.Namespace) -> None:
     ]
 
     if args.rpkt is False and not args.gamma:
-        # if we're not plotting gamma, then we want to plot the r-packets by default
         args.rpkt = True
     if args.topnucs > 0:
         print("Enabling --frompackets because topnucs > 0")

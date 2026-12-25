@@ -423,13 +423,13 @@ def get_report_files_in_folder(reportfolder: Path) -> list[str]:
     """
     if not reportfolder.is_dir():
         return []
-    patterns = [
-        "index.html",
-        LIGHTCURVEFILENAME,
-        SPECTRUMFILENAME.replace("{timestep:03d}", "*"),
-        TEMPERATUREFILENAME.replace("{timestep:03d}", "*"),
-    ]
-    return sorted({path.name for pattern in patterns for path in reportfolder.glob(pattern)})
+    figure = re.compile(r"(?:spectrum|Te)_timestep(?:[0-9]{3}|[1-9][0-9]{3,})\.png")
+    return sorted(
+        path.name
+        for path in reportfolder.iterdir()
+        if (path.is_file() or path.is_symlink())
+        and (path.name in {"index.html", LIGHTCURVEFILENAME} or figure.fullmatch(path.name))
+    )
 
 
 def get_remote_model_folder_from_text(modelpath: Path) -> Path:

@@ -52,6 +52,12 @@ def drop_trailing_null_column(df: pl.DataFrame | pl.LazyFrame) -> pl.DataFrame |
     return df.drop(cs.by_index(-1)) if isnullcol.item() else df
 
 
+def get_filename_part(name: str) -> str:
+    """Return one part of a file name for a model or a band such as NOT/B."""
+    part = re.sub(r"[/\\:]+", "_", name)
+    return "_" if part in {"", ".", ".."} else part
+
+
 def with_compressed_extension(filename: Path | str, ext: str) -> Path:
     """Return the path of the compressed file, e.g. spec.out.zst, or the path itself if it has the extension."""
     return Path(str(filename) if str(filename).endswith(ext) else str(filename) + ext)
@@ -140,7 +146,6 @@ def with_compressed_sibling(filename: Path | str) -> Path:
 def get_decompress_open(ext: str) -> Callable[..., t.IO[t.Any]]:
     """Return the open() function of the compression module that handles the given file extension."""
     if sys.version_info >= (3, 14):
-        # only available in Python 3.14+
         from compression import gzip
         from compression import lzma
         from compression import zstd

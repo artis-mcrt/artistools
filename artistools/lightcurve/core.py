@@ -63,6 +63,7 @@ from artistools.packets import scan_virtual_packets
 from artistools.packets import sum_packets_by_dirbin
 from artistools.packets import sum_virtual_packets_by_observer
 from artistools.paths import get_path
+from artistools.spectra import get_spectrum_filenames
 from artistools.spectra import get_vspecpol_bins_inside_vpkt_window
 from artistools.spectra import scan_spectra
 from artistools.spectra import scan_spectrum_at_time
@@ -70,15 +71,6 @@ from artistools.spectra import scan_vspecpol_data
 
 # ARTIS writes the Sloan filters with a trailing "s"; map them back to the conventional single-letter names
 FILTERNAME_ALIASES: t.Final[Mapping[str, str]] = MappingProxyType({"rs": "r", "gs": "g", "is": "i", "zs": "z"})
-
-
-def get_filename_part(name: str) -> str:
-    """Return a band name or a model name in a form that an output file name can hold.
-
-    A filter of an instrument has a name with a folder, e.g. NOT/B. A slash in a file name names a folder that does not
-    exist, thus the slash becomes an underscore.
-    """
-    return name.replace("/", "_")
 
 
 def derived_lum_unit_cols() -> list[pl.Expr]:
@@ -266,6 +258,9 @@ def scan_lightcurve_from_packets(
     if escape_type not in {"TYPE_RPKT", "TYPE_GAMMA"}:
         msg = f"Unknown escape type {escape_type}"
         raise ValueError(msg)
+    if directionbins_are_vpkt_observers and escape_type == "TYPE_GAMMA":
+        msg = "ARTIS makes virtual packets from r-packets. A virtual observer has no gamma-ray light curve"
+        raise ValueError(msg)
     if directionbins is None:
         directionbins = [-1]
     if directionbins_are_vpkt_observers and (pellet_nucname is not None or use_pellet_decay_time):
@@ -438,7 +433,9 @@ def generate_band_lightcurve_data(
         timearray = vspecdata.collect_schema().names()[1:]
     else:
         specfilename = (
-            firstexisting_or_none(["specpol_res.out", "spec_res.out"], folder=modelpath, tryzipped=True)
+            firstexisting_or_none(
+                get_spectrum_filenames(gamma=False, directionresolved=True), folder=modelpath, tryzipped=True
+            )
             if dirbin >= 0
             else None
         )
@@ -446,7 +443,9 @@ def generate_band_lightcurve_data(
             if dirbin >= 0:
                 print_warning("No direction-resolved spectra available. Using angle-averaged spectra.")
                 dirbin = -1
-            specfilename = firstexisting(["spec.out", "specpol.out"], folder=modelpath, tryzipped=True)
+            specfilename = firstexisting(
+                get_spectrum_filenames(gamma=False, directionresolved=False), folder=modelpath, tryzipped=True
+            )
 
         with zopen(specfilename) as fspec:
             # pol and res files repeat the time columns for the Stokes Q and U blocks, so keep the first of each
@@ -703,7 +702,6 @@ def get_colour_delta_mag(
     band_lightcurve_data: Mapping[str, Iterable[tuple[float, float]]], filter_names: Sequence[str]
 ) -> tuple[list[float], list[float]]:
     """Return the times and magnitude differences of two bands, using only the times sampled by both bands."""
-    # make magnitude dictionaries where time is the key
     time_dict_1 = {time: mag for time, mag in band_lightcurve_data[filter_names[0]] if math.isfinite(mag)}
     time_dict_2 = {time: mag for time, mag in band_lightcurve_data[filter_names[1]] if math.isfinite(mag)}
 
@@ -892,7 +890,6 @@ def check_named_lightcurve_file(lcfilename: str, *, directionresolved: bool, gam
     if namedfilename == selectedfilename:
         return
 
-    # the direction bins and the escape type of each light curve file of ARTIS
     filekinds = {
         get_lightcurve_filename(directionresolved=isresolved, gamma=isgamma): (isresolved, isgamma)
         for isresolved, isgamma in ((False, False), (False, True), (True, False))
@@ -939,7 +936,6 @@ def read_bol_reflightcurve_data(lightcurvefilename: str | Path) -> tuple[pl.Data
 
     metadata = get_file_metadata(data_path)
 
-    # the column names come from a leading comment line if there is one
     dflightcurve = read_wsv(data_path, has_header=False, comment_prefix="#", header_from_comment=True)
     # a band table with a "#" header has numbers in the first two columns. A comment can also give the name "band", and
     # the name of a band can be a number, e.g. 400
@@ -973,7 +969,6 @@ def get_phillips_relation_data() -> tuple[pl.DataFrame, str]:
     sn_data = read_wsv(datafilepath, comment_prefix="#").with_columns(
         pl.col("dm15(B)").cast(pl.Float64), pl.col("MB").cast(pl.Float64)
     )
-    print(sn_data)
 
     return sn_data, "Observed (Hicken et al. 2009)"
 

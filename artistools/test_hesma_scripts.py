@@ -68,7 +68,11 @@ def test_hesma_vspecfiles_hold_each_virtual_spectrum(tmp_path: Path) -> None:
 
     The ten observers of the model have the same cos(theta). The file held five spectra with equal labels.
     """
-    at.hesma_scripts.main(argsraw=["vspecfiles", str(at.get_path("testdata") / "vspecpolmodel"), "-o", str(tmp_path)])
+    with mock.patch.object(at.hesma_scripts, "get_model_name", return_value="Ni/Fe"):
+        at.hesma_scripts.main(
+            argsraw=["vspecfiles", str(at.get_path("testdata") / "vspecpolmodel"), "-o", str(tmp_path)]
+        )
+    assert (tmp_path / "Ni_Fe_vspec_res.dat").is_file()
     (hesmafile,) = tmp_path.glob("*_vspec_res.dat")
     lines = hesmafile.read_text(encoding="utf-8").splitlines()
     labels = re.findall(r"'([^']+)'", lines[0])

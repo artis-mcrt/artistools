@@ -21,6 +21,7 @@ from artistools.misc import addarg_modelpath
 from artistools.misc import addarg_output
 from artistools.misc import confirm_overwrite
 from artistools.misc import exit_with_error
+from artistools.misc import get_filename_part
 from artistools.misc import get_model_name
 from artistools.misc import model_path_from_text
 from artistools.misc import parse_cli_args
@@ -159,7 +160,9 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
 
     modelpath = Path(args.modelpath)
     # the file has the name of the model, thus the check needs no data and comes before the work
-    confirm_overwrite([args.outputfile], (f"{get_model_name(modelpath)}.csvy",), force=args.force)
+    modelname = get_model_name(modelpath)
+    outputfilepath = Path(args.outputfile, f"{get_filename_part(modelname)}.csvy")
+    confirm_overwrite([args.outputfile], (outputfilepath.name,), force=args.force)
 
     pldfmodel, modelmeta = scan_modeldata(modelpath, get_elemabundances=(args.abundtype == "elemental"))
     if modelmeta["dimensions"] != 1:
@@ -183,8 +186,6 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
     )
     dfmassfracs = get_massfraction_columns(dfmodel, nuclear, args.maxatomicnumber or 0, dfelabundances)
 
-    modelname = get_model_name(modelpath)
-    outputfilepath = Path(args.outputfile, f"{modelname}.csvy")
     dictmeta = {
         "name": modelname,
         "description": "This model was converted from ARTIS format with artistools",
