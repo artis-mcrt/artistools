@@ -75,9 +75,6 @@ def sphkernel(
     return w * sigma / hsph**nu
 
 
-# *******************************************************************
-
-
 def f1corr(rcyl: npt.NDArray[np.floating], hsph: npt.NDArray[np.floating]) -> npt.NDArray[np.floating]:
     """Return the kernel correction factor that improves behaviour near the symmetry axis.
 
@@ -104,21 +101,22 @@ def f1corr(rcyl: npt.NDArray[np.floating], hsph: npt.NDArray[np.floating]) -> np
 
 
 def check_tracer_ids(idx: npt.NDArray[np.integer], dyncond: npt.NDArray[np.bool_], dat_path: Path) -> None:
-    """Raise ValueError if the tracer ids do not follow the convention of the end-to-end model files.
+    """Reject tracer identifiers that can cause a merge of different tracers.
 
-    Each non-dynamical tracer has a unique id below 10000. The model splits a dynamical tracer into pieces with
-    the ids id + n * 10000, thus id % 10000 merges the pieces again. A different id would merge two tracers.
+    Each non-dynamical tracer has a unique identifier from 0 to 9999.
+    The model adds multiples of 10000 to the identifier of a dynamical tracer to identify its pieces.
     """
     nondyn_ids = idx[~dyncond]
     dyn_original_ids = set((idx[dyncond] % 10000).tolist())
     if (
-        np.any(nondyn_ids >= 10000)
+        np.any((nondyn_ids < 0) | (nondyn_ids >= 10000))
         or len(set(nondyn_ids.tolist())) < len(nondyn_ids)
         or not dyn_original_ids.isdisjoint(nondyn_ids.tolist())
     ):
         msg = (
-            f"{dat_path}: each non-dynamical tracer must have a unique id below 10000. No dynamical tracer can have"
-            " the same id modulo 10000. The code merges the tracers that have the same id modulo 10000"
+            f"Each non-dynamical tracer in {dat_path} must have a unique identifier from 0 to 9999."
+            " The code merges tracers with the same identifier modulo 10000."
+            " Only pieces of one dynamical tracer can have the same identifier modulo 10000."
         )
         raise ValueError(msg)
 
@@ -218,16 +216,11 @@ def get_grid(
     dat = np.load(dat_path)
     iso = np.load(iso_path)
 
-    # Step 1) Determine symmetry factor from nucleosynthesis data
-
     # assume equatorial symmetry? (1=no, 2=yes)
     # determine whether the model assumes equatorial symmetry. Criterion: if the input npz files contains
     # tracer particles only in the upper half space (z > 0 or angle < pi/2), equatorial symmetry is assumed
     # and the reflection w.r.t. the z-axis for the final model.txt has to be done
     eqsymfac = 2 if np.amax(dat.f.pos[:, 1]) < np.pi / 2.0 else 1
-
-    # Step 2) Collect the tracer particle data and account for the particles that the
-    # end-to-end (e2e) model splits
 
     # first, merge the split trajectories of the dynamical ejecta to make the original post-merger
     # trajectories again
@@ -301,7 +294,6 @@ def get_grid(
         yetraj[i] = dat.f.t5out[i2, 4]
         vtraj[i] = dat.f.pos[i2, 0]
         atraj[i] = dat.f.pos[i2, 1]
-        bstraj[i] = 0
 
     for i, i1 in enumerate(dynid, start=nnod):
         i3 = np.where(dynidall == i1)[0]  # indices in Zeweis extended list of trajs.
@@ -330,9 +322,6 @@ def get_grid(
     oa = np.add.outer
     op = np.multiply.outer
 
-    # Step 3) Define the final grid
-
-    # ... cylindrical coordinates of the particle positions
     vmax_cmps = vmax_on_c * CLIGHT  # maximum velocity in coordinate direction (!)
     rcyltraj = vtraj * np.sin(atraj) * CLIGHT * t_model_init_s
     zcyltraj = vtraj * np.cos(atraj) * CLIGHT * t_model_init_s
@@ -425,8 +414,6 @@ def get_grid(
         gridrcyl, gridz = np.sqrt(x3d**2 + y3d**2), z3d
         returnedgridpositions = (x3d_min, y3d_min, z3d_min)
 
-    # Step 4) Prepare the mapping procedure by calculating the tracer particle smoothing lengths
-
     # compute mass density and smoothing length of each particle
     # by solving Eq. 10 of P2007 where rho is replaced by the
     # 2D density rho_2D = rho_3D/(2 \pi R) = \sum_i m_i W_2D
@@ -469,7 +456,6 @@ def get_grid(
                     msg = "ic > 60"
                     raise AssertionError(msg)
 
-    # f1 correction a la Garcia-Senz? (does not seem to make a significant difference)
     rho2dhat = rho2dtraj * f1corr(rcyltraj, hsmooth)
 
     # cross check: count the number of neighbours within the smoothing length
@@ -482,8 +468,6 @@ def get_grid(
     neinumavg = np.sum(neinum * mtraj) / np.sum(mtraj)
     print("Average number of neighbours:", neinumavg)
 
-    # Step 5) Final mapping by interpolating all quantities onto the grid
-
     print("Interpolating...")
     gridshape = gridrcyl.shape
     ncells = math.prod(gridshape)
@@ -493,7 +477,7 @@ def get_grid(
     # the rows of a block are cells in the C order of the grid. Each value of a cell comes from its own row, thus the
     # blocks give the values of one array for the full grid
     gridrcyl_flat, gridz_flat = np.ravel(gridrcyl), np.ravel(gridz)
-    bsinterpol, hint, rho2d, qinterpol, yeinterpol, sumwallmass = (np.empty(ncells) for _ in range(6))
+    bsinterpol, hint, rho2d, qinterpol, yeinterpol = (np.empty(ncells) for _ in range(5))
     xint = np.empty((ncomp, ncells))
     # the flat index of the cell, the index of the tracer, and wloc of each pair with wloc > 1e-20
     contribcells: list[npt.NDArray[np.intp]] = []
@@ -525,28 +509,27 @@ def get_grid(
         # particle is a factor of the cell density, thus wloc must also hold it
         wloc = wall * mtraj * rho2dtraj / rho2dhat
         rho2d[cells] = np.sum(wloc, axis=1)
-        with np.errstate(divide="ignore", invalid="ignore"):
-            wloc /= rho2d[cells, np.newaxis]
+        cell_density = rho2d[cells, np.newaxis]
+        np.divide(wloc, cell_density, out=wloc, where=cell_density > 0.0)
         blockcells, blocktrajs = np.nonzero(wloc > 1.0e-20)
         contribcells.append(blockcells + firstcell)
         contribtrajs.append(blocktrajs)
         contribfracs.append(wloc[blockcells, blocktrajs])
 
-        wallmass = wall * mtraj
-        xint[:, cells] = np.tensordot(xtraj.T, wallmass, axes=(1, 1))
-        sumwallmass[cells] = np.sum(wallmass, axis=1)
+        # The 2D abundances need the same axis correction as the particle fractions.
+        # The 3D map normalises the partial density of each isotope below.
+        abundance_weights = wloc if model_dim == 2 else wall * mtraj
+        xint[:, cells] = np.tensordot(xtraj.T, abundance_weights, axes=(1, 1))
 
-    bsinterpol, hint, rho2d, qinterpol, yeinterpol, sumwallmass = (
-        values.reshape(gridshape) for values in (bsinterpol, hint, rho2d, qinterpol, yeinterpol, sumwallmass)
+    bsinterpol, hint, rho2d, qinterpol, yeinterpol = (
+        values.reshape(gridshape) for values in (bsinterpol, hint, rho2d, qinterpol, yeinterpol)
     )
     xint = xint.reshape((ncomp, *gridshape))
 
-    # ... density
     if model_dim == 2:
         rhoint = rho2d / (
             2.0 * np.pi * np.clip(gridrcyl, 0.5 * hint, None)
         )  # limiting to 0.5*h seems to prevent artefacts near the axis
-        xint /= sumwallmass + 1e-100
     else:
         rhoint = rho2d / (2.0 * np.pi * gridrcyl)
         xint /= 2.0 * np.pi * gridrcyl
@@ -587,11 +570,9 @@ def get_grid(
             xint[n, :, :] *= rescfacx[n]
         # ... recompute total density from partial densities?
         rhoint = np.sum(xint, axis=0)
-        # ... renormalise the total density
         rescfac = eqsymfac * np.sum(mtraj) / np.sum(rhoint * volgrid)
         rhoint *= rescfac
         print("rescfac 1:", rescfac)
-        # ... and finally renormalise every partial density by the same factor
         for k in np.arange(ncomp):
             xint[k, :, :] *= rescfac
         # ... obtain mass fractions
@@ -601,7 +582,6 @@ def get_grid(
     dmgrid = rhoint * volgrid
     mtot = np.sum(dmgrid)
 
-    # test outputs
     testelements = [("He", 2), ("Zr", 40), ("Sn", 50), ("Te", 52), ("Xe", 54), ("W", 74), ("Pt", 78)]
     print("===> mapped data")
     print("Total mass                :", mtot / msol * gridsymfac)
@@ -621,7 +601,6 @@ def get_grid(
         )
 
     test = np.sum(xint, axis=0) - 1.0
-    test = np.where(test > -1, test, 0.0)
     print("(X-1)_max over 2D grid    :", np.amax(np.where(test > -1, abs(test), 0.0)))
 
     # the contribution of each tracer to each cell that holds mass
@@ -1066,7 +1045,6 @@ def map_to_artis(
         assert pos_t_s_grid_rad is not None, "Error, pos_t_s_grid_rad is None!"
         assert pos_t_s_grid_z is not None, "Error, pos_t_s_grid_z is None!"
 
-        # reflect the arrays if equatorial symmetry is assumed
         if eqsymfac != 1:
             pos_t_s_grid_rad = z_reflect(pos_t_s_grid_rad)
             pos_t_s_grid_z = z_reflect(pos_t_s_grid_z, sign=-1)
@@ -1108,7 +1086,6 @@ def map_to_artis(
         assert rho_interpol.shape == (grid_dims[0], grid_dims[1], grid_dims[2])
         assert q_ergperg.shape == (grid_dims[0], grid_dims[1], grid_dims[2])
 
-    # add mass fraction columns
     dfmodel = dfmodel.with_columns(pl.lit(1.0).alias("X_Fegroup"))
 
     # only the 2D grid holds one half of an equatorially symmetric model. The 3D grid holds both halves
@@ -1120,10 +1097,6 @@ def map_to_artis(
     dfelabundances = pl.DataFrame(dictelabunds)
 
     if replacedyn:
-        # Either replace dynamical ejecta or interpolate between the models
-
-        # Step 1) preparations
-        # 1) prepare bin_state variable
         assert bin_state is not None, "Error, bin_state is None!"
         assert x3d is not None, "Error, x3d is None!"
         assert y3d is not None, "Error, y3d is None!"
@@ -1143,8 +1116,6 @@ def map_to_artis(
         ])
         M_tot_before_replacing = dfmodel.select(pl.col("rho").dot(pl.col("volume"))).item() / msol
 
-        # 2) load dynamical ejecta model
-        # load second model as Pandas DF
         lzdyn_model, dyn_modelmeta_in = scan_modeldata(modelpath=Path(replacedyn))
         # the merge below reads the volume and the mid-point velocity. The other derived columns stay out of memory
         dyn_model: pl.DataFrame = (
@@ -1192,11 +1163,8 @@ def map_to_artis(
         # scan_modeldata adds tracercount only for a model.txt that holds it
         dyn_model = dyn_model.drop(["tracercount", "modelgridindex"], strict=False)
 
-        # Step 2) Model modification
         if interpolate:
-            # interpolate between the models
             print(f"Interpolate with dynamical ejecta using model {replacedyn}...")
-            # define resc_factor if required
             resc_factor = 1.0
             if M_2Ddyn is not None:
                 mass_dyn = dyn_model.select((pl.col("rho") * pl.col("volume") * pl.col("bin_state")).sum()).item()
@@ -1211,7 +1179,6 @@ def map_to_artis(
                 resc_factor = M_2Ddyn * msol / mass_dyn
                 print(f"Scaling factor to obtain 2D dynamical ejecta mass: {resc_factor}")
 
-            # now interpolate all model quantities
             dfweights = get_model_interpolation_weights(
                 dens_3D=dyn_model["rho"] * dfmodel["bin_state"] * resc_factor,
                 dens_2D=dfmodel["rho"] * (1 - dfmodel["bin_state"]),
@@ -1235,7 +1202,6 @@ def map_to_artis(
                 pl.when(pl.col(col) < 1e-10).then(0).otherwise(pl.col(col)).alias(col) for col in mixedcols
             )
 
-            # properly empty cells
             dfmodel = dfmodel.with_columns(
                 pl.when(pl.col("rho") == 0.0).then(0).otherwise(pl.col(col)).alias(col)
                 for col in (*mixedcols, "X_Fegroup")
@@ -1274,14 +1240,10 @@ def map_to_artis(
             dfmodel, dfabundances = mix_composition(dfmodel, dfelabundances, dyn_model, dyn_abunds.collect())
             dyn_share_of_cellmass = pl.col("beta_3D")
         else:
-            # replace above threshold
             print(f"Replace dynamical ejecta above dynamical ejecta fraction threshold using model {replacedyn}...")
-            # get cell list from original model which shall be replaced
             id_list = dfmodel.filter(pl.col("bin_state") > bs_thr).select("inputcellid").to_series().to_list()
             dyn_share_of_cellmass = pl.col("inputcellid").is_in(id_list).cast(pl.Float64)
 
-            # do replacement in dfelabundances...
-            # obtain dfelabundances from the dyn model first again
             dyn_abunds = dyn_abunds.collect()
             dfelabundances_aligned, dyn_abunds_aligned = align_composition_columns(dfelabundances, dyn_abunds)
             dfelabundances_cast = dfelabundances_aligned.with_columns(
@@ -1294,7 +1256,6 @@ def map_to_artis(
 
             dfabundances = pl.concat([dfelabundances_cast, dyn_abunds_cast]).sort("inputcellid")
 
-            # ... and in the model dataframe
             dfmodel_aligned, dyn_model_aligned = align_composition_columns(dfmodel, dyn_model)
             # a cell volume can be more than the largest Float32 value, and the mass sums below read it
             floats_without_volume = cs.float() - cs.by_name("volume")
@@ -1310,7 +1271,6 @@ def map_to_artis(
 
             M_tot_after_replacing = dfmodel.select(pl.col("rho").dot(pl.col("volume"))).item() / msol
 
-            # perform mass scalings
             if global_dyn_scale:
                 dyn_DF = dfmodel.filter(pl.col("inputcellid").is_in(id_list))
                 M_dyn_prev = (dyn_DF.select((pl.col("rho") * pl.col("volume")).sum()).item()) / msol
@@ -1339,10 +1299,9 @@ def map_to_artis(
             elif local_dyn_scale is not None:
                 v_min, v_max = local_dyn_scale
 
-                mask = (pl.col("bin_state") > bs_thr) & (pl.col("vel_r_mid_on_c").is_between(v_min, v_max))
-                v_range_id_list = dfmodel.filter(mask).select("inputcellid").to_series().to_list()
-
-                dyn_DF_vrange = dfmodel.filter(pl.col("inputcellid").is_in(v_range_id_list))
+                # The conversion to Float32 can move a bin state to the other side of the threshold.
+                mask = pl.col("inputcellid").is_in(id_list) & pl.col("vel_r_mid_on_c").is_between(v_min, v_max)
+                dyn_DF_vrange = dfmodel.filter(mask)
                 M_dyn_vrange_prev = (dyn_DF_vrange.select((pl.col("rho") * pl.col("volume")).sum()).item()) / msol
                 print(f"  Dynamical ejecta mass after replacing: {M_dyn_vrange_prev} Msun")
 
@@ -1358,16 +1317,11 @@ def map_to_artis(
                 )
 
                 dfmodel = dfmodel.with_columns([
-                    pl
-                    .when(pl.col("inputcellid").is_in(v_range_id_list))
-                    .then(pl.col("rho") * local_mass_scaling)
-                    .otherwise(pl.col("rho"))
-                    .alias("rho")
+                    pl.when(mask).then(pl.col("rho") * local_mass_scaling).otherwise(pl.col("rho")).alias("rho")
                 ])
 
                 M_rescaled = (dfmodel.select((pl.col("rho") * cell_width**3).sum()).item()) / msol
                 print(f"  New ejecta mass after replacing and rescaling: {M_rescaled} Msun")
-                dfmodel = dfmodel.drop("vel_r_mid_on_c")
 
         if dfgridcontributions is not None:
             cellmass_g = pl.col("rho").cast(pl.Float64) * pl.col("volume")
@@ -1408,7 +1362,6 @@ def map_to_artis(
         dfelabundances = dfabundances
 
     if model_dim == 2:
-        # create modelmeta dictionary
         modelmeta = {
             "dimensions": 2,
             "ncoordgridrcyl": grid_dims[0],
@@ -1482,6 +1435,21 @@ def remap_mass_weighted_quantity(
     return np.asarray(average.ravel(), dtype=np.float64)
 
 
+def get_merge_width(mergecells: int, ngrid_rcyl: int, ngrid_z: int) -> int:
+    """Return the width of a square block that divides the grid into complete blocks."""
+    width = math.isqrt(mergecells) if isinstance(mergecells, int) and mergecells > 0 else 0
+    if width == 0 or width**2 != mergecells:
+        msg = f"--mergecells needs a positive square number. You gave {mergecells}."
+        raise ValueError(msg)
+    if ngrid_rcyl % width or ngrid_z % width:
+        msg = (
+            f"--mergecells {mergecells} needs a multiple of {width} cells on each axis."
+            f" The grid has {ngrid_rcyl} cells in r and {ngrid_z} cells in z."
+        )
+        raise ValueError(msg)
+    return width
+
+
 def merge_neighbour_cells(
     dfmodel: pl.DataFrame,
     modelmeta: dict[str, t.Any],
@@ -1496,7 +1464,7 @@ def merge_neighbour_cells(
     red_fact gives the number of cells that one merged cell holds. The particle contributions follow
     the same mapping, thus gridcontributions.txt names the cells of the new grid.
     """
-    red_fact_1D = int(np.sqrt(red_fact))
+    red_fact_1D = get_merge_width(red_fact, ngrid_rcyl, ngrid_z)
     N_cell_r_old, N_cell_z_old = ngrid_rcyl, ngrid_z
     N_cell_r_new, N_cell_z_new = N_cell_r_old // red_fact_1D, N_cell_z_old // red_fact_1D
     new_numb_cells = N_cell_r_new * N_cell_z_new
@@ -1509,7 +1477,6 @@ def merge_neighbour_cells(
         .collect()
     )
 
-    # create new grid
     Delta_r = r_max_snap / N_cell_r_new
     Delta_z = 2 * r_max_snap / N_cell_z_new  # account for positive and negative z-values
     r_mid_grid = np.array([(i + 0.5) * Delta_r for i in range(N_cell_r_new)])
@@ -1524,11 +1491,9 @@ def merge_neighbour_cells(
         )
 
     print("Now remap masses, q and Ye")
-    # remap density, integrated energy release and Y_e
     new_rho_arr, new_q_arr, new_ye_arr = (remap_field(fieldname) for fieldname in ("mass_g", "q", "Ye"))
     print("  Done.")
 
-    # new model data frame
     dfmodel_out = pl.DataFrame({
         "inputcellid": range(1, new_numb_cells + 1),
         "pos_rcyl_mid": np.tile(r_mid_grid, N_cell_z_new),
@@ -1538,7 +1503,6 @@ def merge_neighbour_cells(
         "Ye": new_ye_arr.tolist(),
     })
 
-    # now map the abundances
     dictabunds = {}
     dictelabunds = {"inputcellid": np.array(range(1, new_numb_cells + 1))}
 
@@ -1551,8 +1515,7 @@ def merge_neighbour_cells(
         elcol = f"X_{get_elsymbol(get_atomic_number(nuclide))}"
         dictelabunds[elcol] = dictelabunds[elcol] + new_X_arr if elcol in dictelabunds else new_X_arr
 
-    if "X_Fegroup" not in dfmodel_out.columns:
-        dfmodel_out = dfmodel_out.with_columns(pl.lit(1.0).alias("X_Fegroup"))
+    dfmodel_out = dfmodel_out.with_columns(pl.lit(1.0).alias("X_Fegroup"))
 
     dfmodel_out = dfmodel_out.with_columns(**dictabunds)
     dfelabundances = pl.DataFrame(dictelabunds).fill_null(0.0)
@@ -1645,7 +1608,6 @@ def apply_density_perturbations(
         Zcoord = y_mesh.flatten()
         Z = np.tile(np.concatenate([np.ones(N_x**2, dtype=int), np.zeros(N_x**2, dtype=int)]), int(N_x / 2))
 
-        # Radius
         r = np.sqrt(X**2 + Y**2 + Zcoord**2)
 
         # Perturbation function, with a phase factor for z-coordinate (to avoid "sausages")
@@ -1876,6 +1838,8 @@ def stop_at_unusable_options(args: argparse.Namespace) -> None:
     ):
         if isgiven and not hasaneffect:
             exit_with_error(f"{flag} has an effect only with {requirement}", f"Remove {flag}, or change the options")
+    if args.mergecells is not None:
+        get_merge_width(args.mergecells, *args.ncoordgrid)
     # the map of the tracers takes a long time, thus the checks come before it. Only a cartesian3d grid gets the
     # perturbation, and the pattern needs a cubic grid. -dimensions turns off the check of the counts above
     if args.perturb3Dmodel and args.coordinates == "cartesian3d":
@@ -1974,17 +1938,6 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
         )
 
         if args.mergecells is not None:
-            # bunch of checks to assure proper cell merging
-            assert isinstance(args.mergecells, int), "Number of cells to merge is not an integer!"
-            # check if the number is a square number
-            assert np.sqrt(args.mergecells).is_integer(), "Number of cells to merge is not a square number!"
-            # check if the current number of cells is a multiple of the cells to merge
-            assert (ngrid_z / np.sqrt(args.mergecells)).is_integer(), (
-                "Number of merged cells in z direction is no integer!"
-            )
-            assert (ngrid_rcyl / np.sqrt(args.mergecells)).is_integer(), (
-                "Number of merged cells in r direction is no integer!"
-            )
             dfmodel, dfelabundances, modelmeta, dfgridcontributions = merge_neighbour_cells(
                 dfmodel=dfmodel,
                 modelmeta=modelmeta,
@@ -2039,7 +1992,6 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
                 )
             dfmodel = apply_density_perturbations(dfmodel, float(args.vmax_on_c), tuple(args.perturb3Dmodel))
 
-    # add dimension reduce if 1D or 1-zone model wanted
     if args.dimensions is not None and args.dimensions < 2:
         dfmodel, dfelabundances, dfgridcontributions, modelmeta = dimension_reduce_model(
             dfmodel=dfmodel,

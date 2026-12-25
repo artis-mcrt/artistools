@@ -447,7 +447,6 @@ def process_trajectory(
             decay_powers[col][plottimesteps_with_network] = global_sums[col].to_numpy()
 
         if nuclide_contrib:
-            # store all nuclide contributions in detail
             plottimesteps_of_nstep: dict[int, list[int]] = {}
             for plottimestep in plottimesteps_with_network.tolist():
                 plottimesteps_of_nstep.setdefault(int(arr_abundancestep[plottimestep]), []).append(plottimestep)
@@ -464,7 +463,6 @@ def process_trajectory(
                 decay_powers[f"({A},{Z})_gam"][plottimesteps] = Qg
                 decay_powers[f"({A},{Z})_nu"][plottimesteps] = Qn
 
-    # dump to parquet
     if traj_parquet_dir is not None:
         traj_df = pl.DataFrame(decay_powers)
 
@@ -513,8 +511,10 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
         npz_types = np.asarray(npz_dict["state"])
         trajids_of_ejectastate = {state: set(npz_idcs[npz_types == state].tolist()) for state in (-1, 0, 1)}
 
-    # get beta decay data
     nuc_data = get_nuc_data(nuc_dataset)
+    print("The total decay power sums the tabulated Q values times the decay rates of the nuclides.")
+    if nuc_dataset == "Hotokezaka":
+        print("Q in betaminusdecays.txt includes all branches. The particle fractions exclude alpha particles.")
     parquet_dir: Path | None = None
     if args.parquet or args.trajparquet:
         parquet_dir = Path(args.outputfile) / "parquet"
@@ -524,7 +524,6 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
 
     arr_t_day = get_plot_times_days(args.timemin, args.timemax, args.nsteps)
 
-    # get masses of trajectories
     summarypath = Path(args.trajectoryroot, "summary-all.dat")
     traj_summ_data = read_wsv(summarypath, comment_prefix="#", header_from_comment=True)
     if "Ye" not in traj_summ_data.collect_schema().names():
@@ -637,18 +636,23 @@ def plot_decay_powers(
     for _, barnesfraction, colour, label in particles:
         ax0.axhline(y=barnesfraction, color=colour, linestyle="dotted", label=f"Barnes+16 {label}")
     for particle, _, colour, label in particles:
-        ax0.plot(arr_t_day, fractions[particle], color=colour, linestyle="-", label=f"Traj {labelfull} {label}")
-    ax0.set_ylabel("energy release rate / Qdot")
+        ax0.plot(arr_t_day, fractions[particle], color=colour, linestyle="-", label=f"{labelfull}, {label}")
+    ax0.set_ylabel(r"Fraction of the power in $\gamma$, $e^{-}$ and $\nu$")
     ax1 = axes[1]
-    ax1.plot(arr_t_day, decay_powers["Qdot"], linestyle="-", linewidth=3, label=f"Traj {labelfull} Qdot")
+    ax1.plot(arr_t_day, decay_powers["Qdot"], linestyle="-", linewidth=3, label=f"{labelfull}, network power")
     ax1.plot(
         arr_t_day,
         decay_powers["abundweighted_gammanuelec"],
         linestyle="-",
         linewidth=2,
-        label=f"Traj {labelfull} abund -> beta + gamma + nu",
+        label=f"{labelfull}, power from electrons, gamma rays and neutrinos",
     )
-    ax1.plot(arr_t_day, decay_powers["abundweighted_Qdot"], linestyle="-", label=f"Traj {labelfull} abund -> Qdot_beta")
+    ax1.plot(
+        arr_t_day,
+        decay_powers["abundweighted_Qdot"],
+        linestyle="-",
+        label=f"{labelfull}, total decay power from abundances",
+    )
     ax1.set_ylabel("Energy release rate [erg/s]")
     ax1.set_yscale("log")
     for ax in axes:
