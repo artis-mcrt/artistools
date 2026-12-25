@@ -50,8 +50,12 @@ artistools plotestimators Te TR --plot nne --plot 'Fe II' 'Fe III' -t 6 test-cla
 - Put an ion in quotes, because its name holds a space.
 - A directive of the form `key=value` sets the vertical axis of a subplot, e.g. `--plot rho yscale=log ymin=1e-17`.
 - `ionpoptype=elpop` gives each ion population as a fraction of its element, e.g.
-  `--plot 'Fe II' 'Fe III' ionpoptype=elpop`. The other values are `absolute`, `totalpop`, `radialdensity`,
-  `cylradialdensity`, and `cumulative`.
+  `--plot 'Fe II' 'Fe III' ionpoptype=elpop`. The other values are:
+  - `absolute`;
+  - `totalpop`;
+  - `radialdensity`;
+  - `cylradialdensity`;
+  - `cumulative`.
 - A type of series comes before the names that it covers, e.g. `--plot averageionisation Fe Co`. The types are:
   - `averageexcitation`;
   - `averageionisation`;

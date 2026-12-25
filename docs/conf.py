@@ -25,6 +25,9 @@ source_suffix = {".md": "markdown"}
 exclude_patterns = ["_build", "generated"]
 
 myst_heading_anchors = 3
+# smartquotes changed the two hyphens of a flag in a description to an en dash, e.g. --timedays, and such a flag is
+# not an argument. It also gave curly quotes to the values in the docstrings of the Python reference
+smartquotes = False
 # a definition list gives the terms of glossary.md
 myst_enable_extensions = ["deflist"]
 

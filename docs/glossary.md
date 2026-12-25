@@ -17,6 +17,9 @@ Model folder
 Model path
 : The path that a user gives to a command or to a function. It names a model folder, a file in a model folder, e.g.
   `light_curve.out`, or a model on a different host as `host:path` (see [A model on a different host](remote.md)).
+  A command with no model path reads the model in the working folder. Give the model path with `--modelpath`, e.g.
+  `artistools timesteps --modelpath mymodel`. Most commands also take it as the last positional argument, e.g.
+  `artistools plotspectra -t 300 mymodel`.
 
 Job folder
 : A folder where one run writes its rank files. A run on a cluster writes into a subfolder of the model folder, e.g.

@@ -21,12 +21,13 @@ from pathlib import Path
 import artistools as at
 from artistools.commands import COMMANDGROUPS
 from artistools.commands import CommandSpec
+from artistools.commands import EXAMPLES_HEADING
 from artistools.commands import GROUPHELPTEXT
 from artistools.commands import subcommandtree
 from artistools.help import get_command_parser
-from artistools.misc.dirbins import get_costheta_bins
-from artistools.misc.dirbins import get_phi_bins
-from artistools.misc.dirbins import get_viewingdirection_phibincount
+from artistools.misc import get_costheta_bins
+from artistools.misc import get_phi_bins
+from artistools.misc import get_viewingdirection_phibincount
 
 if t.TYPE_CHECKING:
     from collections.abc import Generator
@@ -45,7 +46,8 @@ GUIDES: t.Final = {
 # the characters that Markdown reads as markup in the text of a docstring
 MARKDOWN_SPECIAL_PATTERN = re.compile(r"([\\`*_<>\[\]#|~$])")
 
-EXAMPLES_HEADING = "Examples (a path of . reads the model in the working folder):"
+# A line of a docstring with a line of dashes below it. Markdown reads the two lines as a heading of the page
+UNDERLINED_TITLE_PATTERN = re.compile(r"^(\S.*)\n[ \t]*[-=]{2,}[ \t]*$", re.MULTILINE)
 
 
 def write_if_changed(page: Path, text: str) -> None:
@@ -97,7 +99,8 @@ def wrap_at_commas(line: str) -> list[str]:
     indent = " " * (len(line) - len(line.lstrip()) + 8)
     lines = [""]
     for part in line.split(","):
-        if lines[-1] and len(lines[-1]) + len(part) + 1 > CODE_WIDTH:
+        # the 2 characters are the comma before the part and the comma that ends the line at a break
+        if lines[-1] and len(lines[-1]) + len(part) + 2 > CODE_WIDTH:
             lines[-1] += ","
             lines.append(indent + part.lstrip())
         else:
@@ -161,6 +164,24 @@ def get_command_page(name: str, spec: CommandSpec, gallery: dict[tuple[str, str]
     return "\n".join([*lines, "## Arguments", "", "```text", get_help_text(name), "```", ""])
 
 
+def get_grouped_commands() -> list[tuple[str, list[str], list[tuple[str, CommandSpec]]]]:
+    """Return (heading, top-level names, visible commands) for each heading of COMMANDGROUPS that has commands.
+
+    --help lists a command under the last heading if no tuple of COMMANDGROUPS names that command. The pages use the
+    same rule, thus each command of subcommandtree is on the commands page and in the gallery.
+    """
+    lastheading = list(COMMANDGROUPS)[-1]
+    groupofcommand = {name: heading for heading, names in COMMANDGROUPS.items() for name in names}
+    groups: list[tuple[str, list[str], list[tuple[str, CommandSpec]]]] = []
+    for heading in COMMANDGROUPS:
+        members = [name for name in subcommandtree if groupofcommand.get(name, lastheading) == heading]
+        commands = [command for name in members for command in iter_visible_commands(name, subcommandtree[name])]
+        if commands:
+            groups.append((heading, members, commands))
+
+    return groups
+
+
 def write_command_pages() -> None:
     """Write commands.md, which lists the commands, and one page in commands/ for each command."""
     gallery = get_gallery()
@@ -168,20 +189,15 @@ def write_command_pages() -> None:
         "# Commands",
         "",
         "Each command is a subcommand of `artistools`, and `at` is a short name for `artistools`.",
+        "Run `artistools` with no arguments to get the list of the commands.",
+        "Give `-h` to a command for a summary of its arguments, or `--help` for the full help and the examples.",
+        "",
         "Each command has a page that gives its examples and its arguments.",
         "The build of these pages reads the list, the examples, and the help text from the code.",
         "",
     ]
-    # --help lists a command under the last heading if no tuple of COMMANDGROUPS names that command
-    lastheading = list(COMMANDGROUPS)[-1]
-    groupofcommand = {name: heading for heading, names in COMMANDGROUPS.items() for name in names}
     pagenames: list[str] = []
-    for heading in COMMANDGROUPS:
-        members = [name for name in subcommandtree if groupofcommand.get(name, lastheading) == heading]
-        commands = [command for name in members for command in iter_visible_commands(name, subcommandtree[name])]
-        if not commands:
-            continue
-
+    for heading, members, commands in get_grouped_commands():
         lines += [f"## {heading}", ""]
         lines += [GROUPHELPTEXT[name] + "\n" for name in members if name in GROUPHELPTEXT]
         lines += ["| Command | Other names | Description |", "| --- | --- | --- |"]
@@ -206,24 +222,21 @@ def write_gallery_page() -> None:
     """Write generated/gallery.md, which shows each example of a plot command that has a figure."""
     gallery = get_gallery()
     lines: list[str] = []
-    for members in COMMANDGROUPS.values():
-        for member in members:
-            if member not in subcommandtree:
+    for _, _, commands in get_grouped_commands():
+        for name, spec in commands:
+            if not any((name, arguments) in gallery for arguments, _ in spec.examples):
                 continue
-            for name, spec in iter_visible_commands(member, subcommandtree[member]):
-                if not any((name, arguments) in gallery for arguments, _ in spec.examples):
-                    continue
 
-                pagename = name.replace(" ", "-")
-                intro = (
-                    f"{spec.get_description()} The test model is `{spec.exampletestfolder}`."
-                    f" The [page of {name}](commands/{pagename}.md) gives the arguments."
-                )
-                lines += [f"### {name}", "", intro, ""]
-                figurespec = CommandSpec(
-                    spec.module, examples=tuple(example for example in spec.examples if (name, example[0]) in gallery)
-                )
-                lines += get_example_lines(name, figurespec, gallery, "examples/")
+            pagename = name.replace(" ", "-")
+            intro = (
+                f"{spec.get_description()} The test model is `{spec.exampletestfolder}`."
+                f" The [page of {name}](commands/{pagename}.md) gives the arguments."
+            )
+            lines += [f"### {name}", "", intro, ""]
+            figurespec = CommandSpec(
+                spec.module, examples=tuple(example for example in spec.examples if (name, example[0]) in gallery)
+            )
+            lines += get_example_lines(name, figurespec, gallery, "examples/")
 
     write_if_changed(DOCS_FOLDER / "generated" / "gallery.md", "\n".join(lines))
 
@@ -300,7 +313,8 @@ def write_api_page() -> None:
         "[Use from Python](python.md). The build of this page reads them from the code.",
         "`at` is the name of the package after `import artistools as at`, `pl` is polars, and `np` is numpy.",
         "",
-        "A later release can change or delete a function of artistools that this page does not give.",
+        "artistools has no stable Python interface, thus a later release can change a function.",
+        "The page [Changes](changes.md) gives each deprecated name and the name that replaces it.",
         "",
     ]
     for name in get_documented_names():
@@ -317,7 +331,7 @@ def write_api_page() -> None:
             format_signature(name, obj),
             "```",
             "",
-            MARKDOWN_SPECIAL_PATTERN.sub(r"\\\1", docstring),
+            UNDERLINED_TITLE_PATTERN.sub(r"**\1**\n", MARKDOWN_SPECIAL_PATTERN.sub(r"\\\1", docstring)),
             "",
         ]
 
@@ -383,10 +397,10 @@ def write_deprecated_names() -> None:
     """Write generated/deprecated.md, a table of each deprecated name and the name that replaces it."""
     lines = ["| Module | Deprecated name | Name to use |", "| --- | --- | --- |"]
     for module, name, message in get_deprecated_names():
-        # each message has the form "<old> is deprecated. Use <new>."
-        replacement = message.partition(" Use ")[2].rstrip(".")
-        assert replacement, f"The message of {module}.{name} does not name the replacement: {message}"
-        lines.append(f"| `{module}` | `{name}` | `{replacement.split(',')[0]}` |")
+        # each message has the form "<old> is deprecated. Use <new>.", and more text can come after the new name
+        replacement = re.search(r" Use ([\w.]*\w)", message)
+        assert replacement is not None, f"The message of {module}.{name} does not name the replacement: {message}"
+        lines.append(f"| `{module}` | `{name}` | `{replacement[1]}` |")
 
     write_if_changed(DOCS_FOLDER / "generated" / "deprecated.md", "\n".join([*lines, ""]))
 

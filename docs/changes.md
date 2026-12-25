@@ -17,11 +17,11 @@ in these ways:
 
 - A command-line argument keeps its old spelling. The help gives the new spelling alone, e.g. `--print-data`, and a
   script with the old spelling, e.g. `--print_data`, still runs.
-- A Python function with a new name keeps its old name for some releases. A call of the old name gives a
+- A Python function with a new name can keep its old name for some releases. A call of the old name then gives a
   `DeprecationWarning` that names the new function. A later release deletes the old name.
 
-The [Python reference](api.md) gives the supported functions. A later release can change or delete a different
-function of artistools with no warning.
+The [Python reference](api.md) gives the main functions. artistools has no stable Python interface, thus a later
+release can change or delete a function.
 
 ## Deprecated Python names
 

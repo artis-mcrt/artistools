@@ -8,8 +8,8 @@ which holds the test models. The script `tests/data/setuptestdata.sh` gets these
 
 The [Python examples](data.md) use the 3D model.
 
-Each build of this site runs the script `docs/make_examples.py`. The script runs each command of this page and writes
-its output. Thus each output is the output of the command above it. The [commands page](commands.md) gives the
+Each build of this site runs the script `docs/make_examples.py`. The script runs each command that has an output
+directly below it, and it writes that output. Thus each output is the output of the command above it. The [commands page](commands.md) gives the
 arguments of each command.
 
 ## Plots
@@ -93,6 +93,8 @@ artistools values Te testmodel -t 300
 ```sh
 artistools plotestimators Te testmodel -t 300
 ```
+
+![The electron temperature of the test model against the velocity at 300 days](examples/plotestimators_te.png)
 
 ### Plotted data as text
 

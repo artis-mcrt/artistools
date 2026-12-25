@@ -827,6 +827,83 @@ def test_room_at_sides_keeps_a_label_and_a_title_inside_the_figure() -> None:
         plt.close(fig)
 
 
+def test_room_at_sides_gives_a_viewer_no_room_for_a_title() -> None:
+    """A viewer fits --figwidthscale to its plot area, thus the width of its figure must change only with that scale.
+
+    The room for a title that is wider than the frame does not change with the scale. Each fit then made the frame
+    narrower, and the window of plotestimators went from a scale of 0.44 to the minimum of 0.3 in three more plots.
+    """
+    fig, axes = at.plottools.make_frame_figure(argparse.Namespace(figwidthscale=0.3, figscale=1.0))
+    axis = axes[0, 0]
+    axis.plot([0.0, 1.0], [0.0, 1.4])
+    axis.set_ylabel("Temperature [K]")
+    axis.set_title("A long title of a narrow figure")
+    fig.draw_without_rendering()
+    figwidth = fig.get_figwidth()
+    assert axis.title.get_window_extent().x1 > fig.bbox.width
+    assert not at.plottools.make_room_at_sides(fig, includetitles=False)
+    assert np.isclose(fig.get_figwidth(), figwidth, rtol=1e-9)
+    plt.close(fig)
+
+
+def test_room_at_sides_moves_the_colour_bar_with_the_frames() -> None:
+    """The colour bar of add_cax_for_fixed_frames has a place in parts of the figure width, and not in the divider.
+
+    The frames moved to the right for a wide y label, and the colour bar did not. The gap between the frame and the
+    bar of plotlightcurves --colorbarcostheta went from 0.15 inches to 0.43 inches.
+    """
+    fig, axes = at.plottools.make_frame_figure(argparse.Namespace(figwidthscale=0.3, figscale=1.0))
+    axis = axes[0, 0]
+    axis.plot([0.0, 1.0], [0.0, 140000.0])
+    axis.set_ylabel("Temperature [K]")
+    colourbaraxis = at.plottools.add_cax_for_fixed_frames(fig, horizontal=False)
+    fig.draw_without_rendering()
+
+    def get_gap_and_width() -> tuple[float, float]:
+        framebox, barbox = axis.get_window_extent(), colourbaraxis.get_window_extent()
+        return (barbox.x0 - framebox.x1) / fig.dpi, barbox.width / fig.dpi
+
+    gap, barwidth = get_gap_and_width()
+    assert at.plottools.make_room_at_sides(fig)
+    fig.draw_without_rendering()
+    assert axis.yaxis.label.get_window_extent().x0 >= 0.0
+    newgap, newbarwidth = get_gap_and_width()
+    assert np.isclose(newgap, gap, rtol=0.0, atol=1e-6)
+    assert np.isclose(newbarwidth, barwidth, rtol=0.0, atol=1e-6)
+    plt.close(fig)
+
+
+def test_room_at_sides_changes_only_a_figure_of_make_frame_figure(tmp_path: Path) -> None:
+    """A figure with a layout engine or with a divider of make_axes_locatable keeps its size and gets no draw.
+
+    The --show branch of save_figure drew each figure one more time. A layout engine moves its axes at each draw,
+    thus plotlastpacketinteraction saved 1033x1272 pixels with --show and 1044x1206 pixels with no --show. The first
+    size of a divider of make_axes_locatable has no fixed_size, thus one image with a colour bar raised an error.
+    """
+    from mpl_toolkits.axes_grid1 import make_axes_locatable
+
+    fig, axis = plt.subplots(figsize=(3.0, 3.0))
+    axis.imshow([[0.0, 1.0], [1.0, 0.0]])
+    make_axes_locatable(axis).append_axes("right", size="5%", pad=0.05)
+    axis.set_title("A title that is much wider than the figure of this test")
+    fig.draw_without_rendering()
+    assert at.plottools.get_frame_divider(fig) is None
+    assert not at.plottools.make_room_at_sides(fig)
+    plt.close(fig)
+
+    fig, axis = plt.subplots(figsize=(3.0, 3.0), layout="constrained")
+    axis.plot([0.0, 1.0], [0.0, 140000.0])
+    axis.set_ylabel("Temperature [K]")
+    assert at.plottools.get_frame_divider(fig) is None
+    with (
+        mock.patch.object(plt, "show", autospec=True),
+        mock.patch.object(mplfig.Figure, "draw_without_rendering", autospec=True) as mockdraw,
+    ):
+        at.plottools.save_figure(fig, tmp_path / "constrained.png", args=argparse.Namespace(show=True))
+    mockdraw.assert_not_called()
+    assert (tmp_path / "constrained.png").is_file()
+
+
 def test_plain_label_and_saved_path_read_well_in_a_terminal() -> None:
     """A log line must carry no LaTeX, and it must give the shorter of the two forms of a path."""
     assert at.plottools.plain_label(r"TEST MODEL +300.3d ($\pm$ 0.5d)") == "TEST MODEL +300.3d (+/- 0.5d)"

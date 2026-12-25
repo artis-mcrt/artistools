@@ -167,7 +167,10 @@ def make_plot(
 
 
 def get_model_output_files(outputfile: Path | str, modelnames: Sequence[str]) -> list[str]:
-    """Return the path of the file of each model, or stop if two models get the same path."""
+    """Return the path of the file of each model.
+
+    The function stops with an error if two models get the same path, or if a path does not end with .pdf.
+    """
     if len(modelnames) > 1 and "{" not in str(outputfile):
         exit_with_error(
             f"The output file {outputfile} has no field, thus each model would replace the file of the model before it",
@@ -186,7 +189,9 @@ def get_model_output_files(outputfile: Path | str, modelnames: Sequence[str]) ->
             f"'{Path(otherformats[0]).name}' does not name a PDF file, and plotlogfiles writes one PDF file with a page"
             " for each timestep"
         )
-        raise add_help_note(ValueError(msg), "Give a name that ends with .pdf, or a folder with -o")
+        # the output argument reads a new name with a dot as a file, e.g. -o results.v2/
+        helptext = "Give a name that ends with .pdf, or a folder. The name of a new folder must have no dot"
+        raise add_help_note(ValueError(msg), helptext)
 
     return modeloutputfiles
 

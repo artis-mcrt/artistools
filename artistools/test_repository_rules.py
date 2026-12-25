@@ -109,11 +109,14 @@ def test_top_level_api_is_the_documented_list() -> None:
 
     A different name stays in its package, e.g. at.misc.addarg_modelpath. To add a name to the top level,
     add it here and to the table in docs/python.md. The Python reference of the site then also gives the name.
+
+    No page of the documentation and no file of the artis-data skill can name a different top-level name. The test
+    read only the README, thus the text that moved to docs/remote.md and the examples of the skill had no check.
     """
     import types
 
     # getattr and not vars: on Python 3.15 an entry of vars is a lazy proxy until its first use
-    # a deprecated alias keeps an old name for the scripts of the users, and the README does not list it
+    # a deprecated alias keeps an old name for the scripts of the users, and docs/python.md does not list it
     public = {
         name
         for name in vars(at)
@@ -124,16 +127,24 @@ def test_top_level_api_is_the_documented_list() -> None:
     assert public == TOPLEVEL_API
 
     # an installed wheel has no documentation pages
-    for page in (REPOSITORY / "docs" / "python.md", REPOSITORY / "README.md"):
+    pythonpage = REPOSITORY / "docs" / "python.md"
+    if pythonpage.is_file():
+        pagetext = pythonpage.read_text(encoding="utf-8")
+        assert not [name for name in sorted(TOPLEVEL_API) if f"`at.{name}`" not in pagetext]
+
+    pages = [
+        REPOSITORY / "README.md",
+        *sorted((REPOSITORY / "docs").glob("*.md")),
+        *sorted((Path(at.__file__).parent / "data" / "skills").rglob("*.md")),
+    ]
+    for page in pages:
         if not page.is_file():
             continue
-        pagetext = page.read_text(encoding="utf-8")
-        if page.name == "python.md":
-            assert not [name for name in sorted(TOPLEVEL_API) if f"`at.{name}`" not in pagetext]
-        # a row of a name that left the top level tells the user to call a name that does not exist
+        # A name that left the top level tells the user to call a name that does not exist. The pattern also finds
+        # a call in a code block, e.g. at.scan_estimators(modelpath)
         pagenames = {
             name
-            for name in re.findall(r"`at\.(\w+)`", pagetext)
+            for name in re.findall(r"(?<![\w.])at\.(\w+)", page.read_text(encoding="utf-8"))
             if not isinstance(getattr(at, name, None), types.ModuleType)
         }
         assert pagenames <= TOPLEVEL_API, f"{page.name} names {sorted(pagenames - TOPLEVEL_API)} at the top level"
@@ -257,15 +268,17 @@ def test_documentation_commands_parse(tmp_path: Path, monkeypatch: pytest.Monkey
 
 
 def test_each_deprecated_name_gives_its_replacement(package_modules: list[Path]) -> None:
-    """The message of a deprecated alias has the form "<old> is deprecated. Use <new>.".
+    """The message of a deprecated alias starts with "<old> is deprecated. Use <new>".
 
     docs/changes.md shows a table of the old names and the new names. docs/generatepages.py reads the new name
-    from this form of the message.
+    from this form of the message. More text can come after the new name, e.g. ", which returns the same values.".
     """
     import ast
 
+    packagefolder = Path(at.__file__).parent
+    # two packages can each have a core.py with a deprecated function of the same name, e.g. get_from_packets
     messages = {
-        f"{path.name}:{node.name}": str(decorator.args[0].value)
+        f"{path.relative_to(packagefolder)}:{node.name}": str(decorator.args[0].value)
         for path in package_modules
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
         if isinstance(node, ast.FunctionDef)
@@ -278,15 +291,15 @@ def test_each_deprecated_name_gives_its_replacement(package_modules: list[Path])
     assert not {
         name: message
         for name, message in messages.items()
-        if not re.fullmatch(rf"{name.partition(':')[2]} is deprecated\. Use \w+[.,].*", message)
+        if not re.fullmatch(rf"{name.rpartition(':')[2]} is deprecated\. Use [\w.]*\w([.,] .*|\.)", message)
     }
 
 
 def test_reader_prefix_tells_lazy_from_eager(package_modules: list[Path]) -> None:
     """A reader with the prefix scan_ returns a LazyFrame, and a reader with the prefix read_ returns eager data.
 
-    The README gives this rule to the users. read_spec returned a LazyFrame, and get_spectra returned a dictionary of
-    them, thus the name did not tell a user when the reader read the data. The test read only the core modules and
+    docs/python.md gives this rule to the users. read_spec returned a LazyFrame, and get_spectra returned a dictionary
+    of them, thus the name did not tell a user when the reader read the data. The test read only the core modules and
     misc, thus it did not find scan_cell_estimators in writecomparisondata, which returned a DataFrame.
     """
     import ast

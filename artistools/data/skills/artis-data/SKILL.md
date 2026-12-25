@@ -671,8 +671,8 @@ print(
   `get_packets_column_names` gives the columns of the packets files. The LazyFrame does not have some of these columns,
   and it adds other columns, e.g. `t_arrive_d` and `dirbin`.
 - `at.get_inputparams(modelpath)` gives a dict of the parameters of `input.txt`.
-- For a different reader, read the section "Use from Python" of the artistools README:
-  https://github.com/artis-mcrt/artistools#use-from-python
+- For a different reader, read the page "Use from Python" of the documentation, and the Python reference:
+  https://artistools.readthedocs.io/en/latest/python.html and https://artistools.readthedocs.io/en/latest/api.html
 
 ## Report
 

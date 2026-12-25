@@ -79,8 +79,13 @@ artistools plotlightcurves --deposition total gamma test-classicmode_3d
 
 ![The light curve of the 3D test model with the deposition rates](examples/guide_lightcurves_deposition.png)
 
-- `--deposition` plots the deposition rate of each particle from `deposition.out`. The particles are `gamma`,
-  `betaminus`, `betaplus`, `alpha`, and `fission`, and `total` is the sum.
+- `--deposition` plots the deposition rate of each particle from `deposition.out`. The values are:
+  - `gamma`;
+  - `betaminus`;
+  - `betaplus`;
+  - `alpha`;
+  - `fission`;
+  - `total`, which is the sum.
 - `--emission` plots the Monte Carlo emission rate of each particle.
 - `--analyticemission` plots the emission rate that ARTIS calculates from the decay rates.
 - `--thermalisation gamma` adds a panel with the deposition rate over the emission rate of a particle.

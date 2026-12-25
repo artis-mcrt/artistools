@@ -1244,10 +1244,20 @@ def test_a_list_option_that_checks_its_values_gives_back_the_model_path(capsys: 
 
     parser = artistools.__main__.build_parser()
 
+    def get_commands(
+        commandparser: argparse.ArgumentParser, words: tuple[str, ...] = ()
+    ) -> Iterator[tuple[tuple[str, ...], argparse.ArgumentParser]]:
+        """Give the full name and the parser of each command, e.g. ("inputmodel", "describe")."""
+        for action in commandparser._actions:  # ruff:ignore[private-member-access]
+            if isinstance(action, argparse._SubParsersAction):  # ruff:ignore[private-member-access]  # pyright: ignore[reportPrivateUsage]
+                for name, subparser in action.choices.items():
+                    yield (*words, name), subparser
+                    yield from get_commands(subparser, (*words, name))
+
     # each list option with choices of each command with a positional path argument
     checkedoptions = [
-        (subcommand, action, pathaction)
-        for subcommand, subparser in get_every_subcommand(parser)
+        (words, action, pathaction)
+        for words, subparser in get_commands(parser)
         for pathaction in subparser._actions  # ruff:ignore[private-member-access]
         if isinstance(pathaction, KeepGivenPaths)
         for action in subparser._actions  # ruff:ignore[private-member-access]
@@ -1259,12 +1269,12 @@ def test_a_list_option_that_checks_its_values_gives_back_the_model_path(capsys: 
         "analyticemission",
         "thermalisation",
     }
-    for subcommand, action, pathaction in checkedoptions:
+    for words, action, pathaction in checkedoptions:
         choice = str(next(iter(action.choices or [])))
-        args = parser.parse_args([subcommand, action.option_strings[0], choice, str(modelpath), "--quiet"])
+        args = parser.parse_args([*words, action.option_strings[0], choice, str(modelpath), "--quiet"])
         paths = getattr(args, pathaction.dest)
-        assert paths in ([modelpath], modelpath), f"{subcommand} {action.option_strings[0]}"
-        assert getattr(args, action.dest) == [choice], f"{subcommand} {action.option_strings[0]}"
+        assert paths in ([modelpath], modelpath), f"{words} {action.option_strings[0]}"
+        assert getattr(args, action.dest) == [choice], f"{words} {action.option_strings[0]}"
         assert "The model path gets the folder back" in capsys.readouterr().err
 
     # an option with a type also gives the folder back, and it keeps its converted values
@@ -1299,6 +1309,83 @@ def test_a_list_option_that_checks_its_values_gives_back_the_model_path(capsys: 
         parser.parse_args(["plotlightcurves", "--deposition", str(modelpath), "--quiet"])
     assert excinfo.value.code == 2
     capsys.readouterr()
+
+
+def test_a_list_option_leaves_no_folder_without_a_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A folder that a list option holds with no check must reach the model path or stop the command.
+
+    The parser leaves an ARTIS folder at the end of the values of a list option with no check. The positional path
+    argument takes the folder back after the parse. A review found four cases with an incorrect result:
+
+    - A second occurrence of the option replaced the list, and the folder went away with no message. The command then
+      read the working folder.
+    - A command that takes one model path printed that the model path got a folder back. Then it stopped with the
+      error for a second folder.
+    - The folder test made a Path of each last value. Path removes the "./" of a local name with a colon, thus
+      "./obs:curve.txt" became a path on the host obs, and the parse started ssh.
+    - An option that adds to its list at each occurrence kept the folder in the middle of its list.
+    """
+    import artistools.__main__
+    import artistools.misc.remote
+    from artistools.misc import SuggestingArgumentParser
+
+    for name, folder in (("mymodel", modelpath), ("model3d", modelpath_classic_3d), ("gamma", modelpath)):
+        (tmp_path / name).symlink_to(folder, target_is_directory=True)
+    (tmp_path / "obs:curve.txt").touch()
+    monkeypatch.chdir(tmp_path)
+    parser = artistools.__main__.build_parser()
+
+    for argv, message in (
+        (["plotlightcurves", "--deposition", "total", "mymodel", "--deposition", "gamma", "-q"], "Invalid choice"),
+        (["plotspectra", "--plotviewingangle", "0", "model3d", "-t", "6", "--dirbin", "1"], "invalid int value"),
+        (["plotspectra", "--linewidth", "2", "mymodel", "--linewidth", "3", "-t", "300"], "invalid float value"),
+    ):
+        with pytest.raises(SystemExit) as excinfo:
+            parser.parse_args(argv)
+        assert excinfo.value.code == 2, argv
+        assert message in capsys.readouterr().err, argv
+
+    # plotspherical takes one model path, thus only the last folder is a path, and the other one gets its error alone
+    with pytest.raises(SystemExit) as excinfo:
+        parser.parse_args(["plotspherical", "--plotvars", "luminosity", "mymodel", "model3d", "-o", "x.png"])
+    assert excinfo.value.code == 2
+    errortext = capsys.readouterr().err
+    assert "'mymodel' is not a plot variable" in errortext
+    assert "The model path gets" not in errortext
+
+    args = parser.parse_args(["plotspherical", "--plotvars", "luminosity", "mymodel", "-o", "x.png"])
+    assert args.modelpath == Path("mymodel")
+    assert args.plotvars == ["luminosity"]
+    capsys.readouterr()
+
+    # a folder with the name of a choice is also a model path, as it is at the end of the command line
+    args = parser.parse_args(["plotlightcurves", "--deposition", "alpha", "gamma", "mymodel", "-q"])
+    assert args.modelpath == [Path("gamma"), Path("mymodel")]
+    assert args.deposition == ["alpha"]
+    assert "gamma, mymodel" in capsys.readouterr().err
+
+    def fail_on_remote_call(*remotecall: t.Any, **options: t.Any) -> t.NoReturn:
+        pytest.fail(f"The parse asked a host: {remotecall} {options}")
+
+    monkeypatch.setattr(artistools.misc.remote, "call_on_host", fail_on_remote_call)
+    args = parser.parse_args(["plotlightcurves", "mymodel", "--reflightcurves", "./obs:curve.txt", "-o", "out.pdf"])
+    assert args.reflightcurves == ["./obs:curve.txt"]
+    assert args.modelpath == [Path("mymodel")]
+    args = parser.parse_args(["plotlightcurves", "--reflightcurves", "./obs:curve.txt", "mymodel", "-o", "out.pdf"])
+    assert args.modelpath == [Path("mymodel")]
+    capsys.readouterr()
+
+    # argparse checks each word of an option that adds to its list, because the folder is then not always at the end
+    for action in ("append", "extend"):
+        addparser = SuggestingArgumentParser(prog="demo")
+        addparser.add_argument("--numbers", nargs="+", type=int, action=action)
+        addparser.add_argument("modelpath", nargs="*", action=at.misc.KeepGivenPaths, default=[])
+        with pytest.raises(SystemExit) as excinfo:
+            addparser.parse_args(["--numbers", "1", "mymodel", "--numbers", "2"])
+        assert excinfo.value.code == 2, action
+        assert "invalid int value: 'mymodel'" in capsys.readouterr().err, action
 
 
 def test_a_joined_value_takes_the_longest_flag() -> None:

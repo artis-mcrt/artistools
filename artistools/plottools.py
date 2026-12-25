@@ -153,6 +153,7 @@ if t.TYPE_CHECKING:
     import matplotlib.typing as mplt
     import numpy.typing as npt
     from matplotlib.backend_bases import RendererBase
+    from mpl_toolkits.axes_grid1 import Divider
 
 # colorcet.glasbey_category20
 glasbey_category20: t.Final = (
@@ -1496,21 +1497,15 @@ def make_room_for_title(fig: mplfig.Figure) -> None:
         fig.set_size_inches(fig.get_figwidth(), fig.get_figheight() + overflow + 0.05, forward=True)
 
 
-def make_room_at_sides(fig: mplfig.Figure) -> bool:
-    """Make the figure wider if a y label or a title goes past its left or right edge. Return True for a change.
+def get_frame_divider(fig: mplfig.Figure) -> "Divider | None":
+    """Return the divider of make_frame_figure if it placed the frames of the figure, or None for a different figure.
 
-    A saved file takes the tight bounding box, thus a y label beside wide tick numbers, e.g. 100000, fits in it. A
-    window shows the full figure, and it cut such a label. The left margin of the divider of make_frame_figure takes
-    the room on the left, thus the frames keep their size. The new room on the right goes after the right margin.
-
-    Draw the figure before the call, because the draw puts each y label beside its tick numbers. Draw the figure again
-    after a change. The function measures only the y labels and the titles. The tight bounding box of all the artists
-    took 17 to 36 ms of a plot of 250 ms.
+    A figure can have a divider of make_axes_locatable, e.g. for a colour bar beside an image. The first horizontal
+    size of such a divider is the size of its axes. The first size of make_frame_figure is the fixed left margin.
     """
     from mpl_toolkits.axes_grid1 import Divider
     from mpl_toolkits.axes_grid1 import Size
 
-    get_renderer = getattr(fig.canvas, "get_renderer", None)
     # the locator of a frame of make_frame_figure is a partial of a method of the divider
     locatormethods = [getattr(axis.get_axes_locator(), "func", None) for axis in fig.axes]
     dividers = {
@@ -1518,12 +1513,40 @@ def make_room_at_sides(fig: mplfig.Figure) -> bool:
         for method in locatormethods
         if isinstance(divider := getattr(method, "__self__", None), Divider)
     }
+    if len(dividers) != 1:
+        return None
+
+    divider = next(iter(dividers.values()))
+    return divider if isinstance(divider.get_horizontal()[0], Size.Fixed) else None
+
+
+def make_room_at_sides(fig: mplfig.Figure, *, includetitles: bool = True) -> bool:
+    """Make the figure wider if a y label or a title goes past its left or right edge. Return True for a change.
+
+    A saved file takes the tight bounding box, thus a y label beside wide tick numbers, e.g. 100000, fits in it. A
+    window shows the full figure, and it cut such a label. The left margin of the divider of make_frame_figure takes
+    the room on the left, thus the frames keep their size. The new room on the right goes after the right margin. An
+    axes that the divider does not place, e.g. a colour bar, moves with the frames and keeps its size.
+
+    A viewer gives includetitles=False. A title can be wider than the frame, and its room does not change with
+    --figwidthscale. The fit of the viewer then made the frame narrower at each plot, down to the minimum scale.
+
+    Draw the figure before the call, because the draw puts each y label beside its tick numbers. Draw the figure again
+    after a change. The function measures only the y labels and the titles. The tight bounding box of all the artists
+    took 17 to 36 ms of a plot of 250 ms.
+    """
+    from mpl_toolkits.axes_grid1 import Size
+
+    get_renderer = getattr(fig.canvas, "get_renderer", None)
+    divider = get_frame_divider(fig)
     # the axes of a figure with no divider grow with the figure, and the text then stays outside
-    if get_renderer is None or len(dividers) != 1:
+    if get_renderer is None or divider is None:
         return False
 
     renderer = get_renderer()
-    texts = [*fig.texts, *(text for axis in fig.axes for text in (axis.yaxis.label, axis.title))]
+    texts = [axis.yaxis.label for axis in fig.axes]
+    if includetitles:
+        texts += [*fig.texts, *(axis.title for axis in fig.axes)]
     boxes = [text.get_window_extent(renderer) for text in texts if text.get_visible() and text.get_text()]
     if not boxes:
         return False
@@ -1534,15 +1557,25 @@ def make_room_at_sides(fig: mplfig.Figure) -> bool:
     rightoverflow = max(box.x1 for box in boxes) / fig.dpi - fig.get_figwidth()
     leftroom = leftoverflow + gap if leftoverflow > 0.0 else 0.0
     rightroom = rightoverflow + gap if rightoverflow > 0.0 else 0.0
-    if leftroom + rightroom == 0.0:
+    if leftroom <= 0.0 and rightroom <= 0.0:
         return False
 
-    divider = next(iter(dividers.values()))
+    oldwidth = fig.get_figwidth()
+    newwidth = oldwidth + leftroom + rightroom
+    # add_cax_for_fixed_frames places its colour bar in parts of the figure width, and not with the divider
+    unplaced = [(axis, axis.get_position()) for axis in fig.axes if axis.get_axes_locator() is None]
     horizontal = list(divider.get_horizontal())
     horizontal[0] = Size.Fixed(horizontal[0].fixed_size + leftroom)
     divider.set_horizontal(horizontal)
     # without forward=True, a pyplot window keeps its old size
-    fig.set_size_inches(fig.get_figwidth() + leftroom + rightroom, fig.get_figheight(), forward=True)
+    fig.set_size_inches(newwidth, fig.get_figheight(), forward=True)
+    for axis, position in unplaced:
+        axis.set_position((
+            (position.x0 * oldwidth + leftroom) / newwidth,
+            position.y0,
+            position.width * oldwidth / newwidth,
+            position.height,
+        ))
 
     return True
 
@@ -1595,8 +1628,11 @@ def save_figure(
     if show:
         # a window shows the figure with no crop, thus a title and a y label need room inside the figure
         make_room_for_title(fig)
-        fig.draw_without_rendering()
-        make_room_at_sides(fig)
+        # A draw moves the axes of a figure with a layout engine, and the saved file then differs from the file of a
+        # run with no --show. Thus only a figure of make_frame_figure gets the draw
+        if get_frame_divider(fig) is not None:
+            fig.draw_without_rendering()
+            make_room_at_sides(fig)
         plt.show()
 
     # a crop moves no artist, thus a fixed frame keeps its size and a file that hides its x labels

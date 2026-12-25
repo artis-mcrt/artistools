@@ -899,6 +899,11 @@ def test_plotlogfiles_refuses_a_name_that_is_not_a_pdf_file(tmp_path: Path) -> N
     # the check comes before the command reads the logs, and it writes no file
     assert not list(tmp_path.iterdir())
 
+    # a new name with a dot is a file for the output argument, thus the help line must say how to name a folder
+    with pytest.raises(ValueError, match=r"'results\.v2' does not name a PDF file") as excinfo:
+        at.logs.plotlogfiles.main(argsraw=[], modelpath=[modelpath_classic_3d], outputfile=tmp_path / "results.v2")
+    assert "new folder must have no dot" in "".join(excinfo.value.__notes__)
+
     at.logs.plotlogfiles.main(argsraw=[], modelpath=[modelpath_classic_3d], outputfile=tmp_path / "logfiles.PDF")
     assert (tmp_path / "logfiles.PDF").read_bytes().startswith(b"%PDF")
 

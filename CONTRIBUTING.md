@@ -65,7 +65,9 @@ uv run --all-extras --group docs -- python docs/make_examples.py
 uv run --all-extras --group docs -- sphinx-build -W docs docs/_build
 ```
 
-Then open `docs/_build/index.html`. After you change a page, run only the last command again.
+Then open `docs/_build/index.html`. After you change the text of a page, run only the last command again. After you add or change a command that has an output below it, run the two commands again.
+
+Use Python 3.14 or a later version for the build, as Read the Docs does. On Python 3.13, the Python reference gives the full module name of each type, e.g. `pathlib._local.Path`.
 
 The documentation has three sources:
 

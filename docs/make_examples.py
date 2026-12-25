@@ -53,6 +53,11 @@ COMMANDS_WITH_NO_IMAGE = frozenset({"plotlogfiles"})
 
 VIEWER_SIZE = (1400, 900)
 
+# the exit status of the process of a viewer window when PySide6 or a system library of Qt is absent
+NO_QT_STATUS = 3
+# Qt stops the process with this text, and with no Python error, when the offscreen platform cannot load
+QT_PLATFORM_ERROR = "Could not load the Qt platform plugin"
+
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 # a plot can take seconds, and no signal of the window shows that the worker thread has no more work
@@ -71,18 +76,46 @@ def run_artistools(arguments: list[str]) -> str:
     ).stdout
 
 
+def get_command_name(arguments: list[str]) -> str:
+    """Return the last word of the name of the command that the arguments start with.
+
+    The name is the name in subcommandtree, e.g. plotspectra for the alias spec, and plotinitialabundances for
+    "inputmodel plotinitialabundances".
+    """
+    node: CommandSpec | CommandTree = subcommandtree
+    name = ""
+    for word in arguments:
+        if isinstance(node, CommandSpec):
+            break
+        child = next(
+            (
+                (key, value)
+                for key, value in node.items()
+                if word == key or (isinstance(value, CommandSpec) and word in value.aliases)
+            ),
+            None,
+        )
+        if child is None:
+            break
+        name, node = child
+
+    return name
+
+
 def write_page_example(command: str, figure: str | None, text: str | None, scratchfolder: Path) -> None:
     """Run one command of a page, and write its figure, the image of its window, or its text output."""
     arguments = shlex.split(command.replace("\\\n", " "))[1:]
     if figure is not None and "--interactive" in arguments:
         tokens = [argument for argument in arguments[1:] if argument != "--interactive"]
-        write_viewer_window(figure, VIEWER_MODULES[arguments[0]], tokens)
+        write_viewer_window(figure, VIEWER_MODULES[get_command_name(arguments)], tokens)
     elif figure is not None:
+        # a command that writes no figure must not leave the figure of an earlier run of this script
+        (OUTPUT_FOLDER / figure).unlink(missing_ok=True)
         run_artistools([*arguments, "-o", str(OUTPUT_FOLDER / figure)])
     else:
         assert text is not None
         # a plot command with --print-data also makes a figure, which the page does not show
-        isplot = arguments[0].startswith("plot")
+        isplot = get_command_name(arguments).startswith("plot")
         output = run_artistools([*arguments, "-o", str(scratchfolder / f"{text}.png")] if isplot else arguments)
         # the page must show no path of the computer that ran the script
         (OUTPUT_FOLDER / text).write_text(output.replace(str(TESTDATA_FOLDER), "/path/to"), encoding="utf-8")
@@ -164,6 +197,21 @@ def write_command_figures(pool: ThreadPoolExecutor) -> None:
         for exampleindex in range(len(spec.examples))
     ]
     gallery = list(pool.map(write_command_figure, *zip(*examples, strict=True)))
+
+    # An example with an option that has no effect on its test model gives the figure of an earlier example. For
+    # example, --plotviewingangle gives the average over all directions for a 1D model. Such a figure does not show
+    # what its description says, thus the pages show only the first figure
+    shownfigures: set[tuple[str | None, bytes]] = set()
+    for entry in gallery:
+        if entry["figure"] is None:
+            continue
+        figure = OUTPUT_FOLDER / entry["figure"]
+        key = (entry["command"], figure.read_bytes())
+        if key in shownfigures:
+            figure.unlink()
+            entry["figure"] = None
+        shownfigures.add(key)
+
     (OUTPUT_FOLDER / "gallery.json").write_text(json.dumps(gallery, indent=1), encoding="utf-8")
 
 
@@ -176,7 +224,15 @@ def save_viewer_window(filename: str, modulename: str, tokens: list[str]) -> Non
 
     os.environ["QT_QPA_PLATFORM"] = "offscreen"
     os.environ["ARTISTOOLS_VIEWER_IN_BUNDLE"] = "1"
-    from PySide6 import QtCore
+    try:
+        from PySide6 import QtCore
+
+        importlib.import_module("PySide6.QtWidgets")
+    except ImportError as exc:
+        # PySide6 is an optional package, and Qt needs system libraries, e.g. libEGL. write_viewer_window gives a
+        # note in place of the image for this status alone
+        print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
+        sys.exit(NO_QT_STATUS)
 
     from artistools.viewertools.application import start_application
 
@@ -227,21 +283,34 @@ def write_missing_window_note(filename: str, reason: str) -> None:
 def write_viewer_window(filename: str, modulename: str, tokens: list[str]) -> None:
     """Save an image of the window of one viewer, in a process of its own.
 
-    Qt permits one application in a process, and each viewer starts its own application.
+    Qt permits one application in a process, and each viewer starts its own application. A computer with no Qt gets
+    a note in place of the image, because the other pages do not need the windows. Each other failure stops the
+    script, e.g. arguments that the viewer refuses, thus the site does not show a note for an error in a page.
     """
-    (OUTPUT_FOLDER / filename).unlink(missing_ok=True)
+    imagefile = OUTPUT_FOLDER / filename
+    imagefile.unlink(missing_ok=True)
     result = subprocess.run(  # ruff:ignore[subprocess-without-shell-equals-true]
         [sys.executable, __file__, "--viewer", filename, modulename, *tokens],
         stderr=subprocess.PIPE,
         encoding="utf-8",
         check=False,
     )
-    if result.returncode != 0 or not (OUTPUT_FOLDER / filename).is_file():
-        # PySide6 is an optional package, and it needs system libraries, e.g. libEGL. The other pages do not
-        # need the windows, thus the build continues
-        reason = result.stderr.strip().splitlines()[-1] if result.stderr.strip() else "The window did not open."
+    errorlines = result.stderr.strip().splitlines()
+    if result.returncode == NO_QT_STATUS or QT_PLATFORM_ERROR in result.stderr:
+        nolines = ["The window did not open."]
+        reason = next((line for line in errorlines if QT_PLATFORM_ERROR in line), (errorlines or nolines)[-1])
         print(f"WARNING: no image of the window {filename}: {reason}", file=sys.stderr)
         write_missing_window_note(filename, reason)
+    elif not imagefile.is_file():
+        lasterrors = "\n".join(errorlines[-20:])
+        msg = (
+            f"The window of {modulename} {' '.join(tokens)} gave no image"
+            f" (exit status {result.returncode}):\n{lasterrors}"
+        )
+        raise RuntimeError(msg)
+    elif result.returncode != 0:
+        # Qt can stop with an error when the process ends, after the window gave a correct image
+        print(f"WARNING: the window {filename} has an image, and its process gave the exit status {result.returncode}")
 
 
 def main() -> None:

@@ -39,11 +39,14 @@ def get_examples(tree: "CommandTree | None" = None, path: str = "") -> tuple[tup
 # the help aligns the descriptions of the examples at this width of a command line
 MAXEXAMPLEWIDTH = 40
 
+# docs/generatepages.py cuts the help text of a command at this heading, because its page shows the examples itself
+EXAMPLES_HEADING: t.Final = "Examples (a path of . reads the model in the working folder):"
+
 
 def format_examples(examples: "Sequence[tuple[str, str]]") -> str:
     """Return the block of examples for a help text, with the descriptions in one column."""
     width = min(max(len(command) for command, _ in examples), MAXEXAMPLEWIDTH)
-    lines = ["Examples (a path of . reads the model in the working folder):"]
+    lines = [EXAMPLES_HEADING]
     for command, description in examples:
         if len(command) <= width:
             lines.append(f"  artistools {command:{width}}  # {description}")
