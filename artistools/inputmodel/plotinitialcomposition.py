@@ -174,7 +174,6 @@ def plot_slice_modelcolumn(
         colorscale = np.ma.masked_where(dfmodelslice["rho"].is_null().to_numpy(), colorscale)
 
     if args.hideemptycells:
-        # Don't plot empty cells:
         colorscale = np.ma.masked_where(colorscale == 0.0, colorscale)
 
     if maskbelowvelocity is not None:
@@ -184,7 +183,6 @@ def plot_slice_modelcolumn(
         colorscale = np.ma.masked_where(cellvelocity < maskbelowvelocity, colorscale)
 
     if args.logcolorscale:
-        # logscale for colormap
         if args.floorval is not None:
             if not args.floorval > 0:
                 # the floor is a linear value that the clamp below applies before the logarithm
@@ -199,7 +197,6 @@ def plot_slice_modelcolumn(
         with np.errstate(divide="ignore"):
             colorscale = np.log10(colorscale)
 
-    # turn 1D flattened array back into 2D array
     valuegrid = colorscale.reshape((modelmeta[f"ncoordgrid{plotaxis2}"], modelmeta[f"ncoordgrid{plotaxis1}"]))
 
     posmin_ax1 = dfmodelslice[f"pos_{plotaxis1}_min"].min()
@@ -503,11 +500,9 @@ def make_3d_plot(modelpath: Path, args: argparse.Namespace) -> None:
     # the dark theme of pyvista has a black background and white text, as --darkmode gives a matplotlib plot
     pv.set_plot_theme("dark" if args.darkmode else "document")
 
-    # choose what surface will be coloured by
     plotvar = "rho" if "rho" in args.plotvars else "Ye" if "Ye" in args.plotvars else args.plotvars[0]
     # an element such as Sr needs the element abundances, and an isotope such as Sr92 is a column of the model
     plmodel, modelmeta = scan_modeldata(modelpath, get_elemabundances=plotvar[-1] not in string.digits)
-    # the plot puts the cells on a cube of x, y, and z
     require_cartesian3d_model(modelmeta, "--plot3d needs", "Remove --plot3d to plot a slice of the model")
     # a column such as tracercount keeps its name, and an element or an isotope names its mass fraction, as in 2D
     coloursurfaceby = plotvar if plotvar in {*plmodel.collect_schema().names(), "Ye"} else f"X_{plotvar.title()}"
@@ -517,7 +512,6 @@ def make_3d_plot(modelpath: Path, args: argparse.Namespace) -> None:
         plmodel = with_plotted_ye(plmodel, modelpath, modelmeta)
     model = plmodel.select(cs.by_name({"rho", coloursurfaceby}, require_all=False)).collect()
 
-    # generate grid from data
     grid = round(len(model["rho"]) ** (1.0 / 3.0))
     surfacearr = np.asarray(model[coloursurfaceby], dtype=float)
     vmax /= {"c": C_cm_per_s, "kmps": km_to_cm}[args.velocityunitplot]

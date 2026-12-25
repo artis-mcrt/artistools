@@ -61,7 +61,7 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         "-nbins",
         type=int,
         default=None,
-        help="Use this number of fixed velocity bins from zero to the larger of the model vmax and --xmax",
+        help="Use this number of fixed velocity bins. The bins cover the model and extend to --xmax if it is larger",
     )
 
     parser.add_argument("--plotye", action="store_true", help="Plot electron fraction versus velocity")
@@ -169,17 +169,18 @@ def plot_density_profiles(
         lzdfmodel, modelmeta = scan_modeldata(modelpath)
         lzdfmodel = add_derived_cols_to_modeldata(lzdfmodel, modelmeta=modelmeta)
 
-        vmax_on_c = modelmeta["vmax_cmps"] / C_cm_per_s
-        max_vmax_on_c = max(vmax_on_c, max_vmax_on_c)
-
         dfmodel = lzdfmodel.select(cs.by_name(*PROFILE_COLUMNS, require_all=False)).collect()
+        # In a Cartesian or cylindrical model, vmax limits one component. The radial speed can be larger.
+        outer_edge = dfmodel.select(pl.col("vel_r_max").filter(pl.col("mass_g") > 0).max()).item()
+        model_vmax_cmps = max(modelmeta["vmax_cmps"], outer_edge or 0.0)
+        max_vmax_on_c = max(model_vmax_cmps / C_cm_per_s, max_vmax_on_c)
 
         enclosed_xvals, enclosed_yvals = get_enclosed_mass(dfmodel)
         axes[0].plot(enclosed_xvals, enclosed_yvals, label=label, color=color)
 
         # the bins cover the whole model, thus -xmax changes the axis only. A -xmax above the model
         # vmax gives bins to the edge of the axis, and a lower one leaves the outer cells in their bins
-        vmax_cmps = max(modelmeta["vmax_cmps"], (args.xmax or 0.0) * C_cm_per_s)
+        vmax_cmps = max(model_vmax_cmps, (args.xmax or 0.0) * C_cm_per_s)
         if get_model_coordinates(modelmeta) in SPHERICAL_EDGE_COORDINATES and not args.nbins:
             # each cell of a grid with spherical edges is in one shell, thus the shells are the bins
             vupperscoarse = [edge_kmps * km_to_cm for edge_kmps in modelmeta["vel_r_edges_kmps"][1:]]

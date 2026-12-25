@@ -1097,7 +1097,11 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
 
     ejectasnapshotpath = Path(args.inputpath, "ejectasnapshot.dat")
     # a new map also deletes the grid file of the other coordinates, because gridcontributions.txt gets new cells
-    confirm_overwrite([args.outputfile], (*GRID_FILE_NAMES, "gridcontributions.txt"), force=args.force)
+    confirm_overwrite(
+        [args.outputfile],
+        (*GRID_FILE_NAMES, "gridcontributions.txt", "maptogridlog.txt", "ejectapartanalysis.dat"),
+        force=args.force,
+    )
 
     maptogrid(
         ejectasnapshotpath=ejectasnapshotpath,

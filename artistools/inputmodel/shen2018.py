@@ -13,8 +13,10 @@ from artistools.atomic import get_elsymbol
 from artistools.constants import day_to_s
 from artistools.constants import km_to_cm
 from artistools.constants import Msun_to_g
-from artistools.inputmodel.core import save_initelemabundances
+from artistools.inputmodel.core import MODEL_FILE_NAMES
+from artistools.inputmodel.core import require_no_ye_file_of_earlier_model
 from artistools.inputmodel.core import save_modeldata
+from artistools.inputmodel.rprocess_from_trajectory import delete_gridparticlecontributions
 from artistools.misc import addarg_force
 from artistools.misc import addarg_output
 from artistools.misc import confirm_overwrite
@@ -47,9 +49,18 @@ def get_nuclide_atomic_number(species: str) -> int:
 def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None = None, **kwargs: t.Any) -> None:
     """Convert Shen et al. 2018 models to ARTIS format."""
     args = parse_cli_args(addargs, __doc__, args, argsraw, kwargs)
-    confirm_overwrite([args.outputfile], ("model.txt", "abundances.txt"), force=args.force)
+    convert_shen_model(args.inputpath, Path(args.outputfile), force=args.force)
 
-    datain = read_wsv(args.inputpath).drop_nulls()
+
+def convert_shen_model(inputpath: Path | str, outputfolder: Path, *, force: bool) -> None:
+    """Write the ARTIS model for a detonation model."""
+    require_no_ye_file_of_earlier_model(outputfolder, inputpath)
+    confirm_overwrite([outputfolder], MODEL_FILE_NAMES, force=force)
+    datain = read_wsv(inputpath)
+    # If a row disappears, the next shell gets its mass.
+    if missing := [name for name, count in datain.null_count().row(0, named=True).items() if count]:
+        msg = f"{inputpath} has no value for some shells in the columns {', '.join(missing)}"
+        raise ValueError(msg)
 
     isotopesofelem: dict[int, list[str]] = {}
     for species in datain.columns[5:]:
@@ -113,5 +124,5 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
     print(f"M_tot  = {m_enc_outer / Msun_to_g:.3f} solMass")
     print(f"M_Ni56 = {tot_ni56mass / Msun_to_g:.3f} solMass")
 
-    save_modeldata(dfmodel=dfmodel, t_model_init_days=t_model_init_days, outpath=args.outputfile)
-    save_initelemabundances(dfelabundances=dfelabundances, outpath=args.outputfile)
+    save_modeldata(dfmodel, t_model_init_days=t_model_init_days, outpath=outputfolder, dfelabundances=dfelabundances)
+    delete_gridparticlecontributions(outputfolder)

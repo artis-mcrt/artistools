@@ -11,6 +11,7 @@ import polars.selectors as cs
 
 from artistools.atomic import get_atomic_number
 from artistools.inputmodel.core import add_derived_cols_to_modeldata
+from artistools.inputmodel.core import clamped_nuclide_massfrac
 from artistools.inputmodel.core import customcolsortkey
 from artistools.inputmodel.core import OTHERSTABLE_SUFFIX
 from artistools.inputmodel.core import scan_initelemabundances
@@ -103,7 +104,7 @@ def get_massfraction_columns(
         ]
 
     return dfmodel.select(
-        pl.col(col).alias(col.removeprefix("X_").removesuffix(OTHERSTABLE_SUFFIX))
+        clamped_nuclide_massfrac(pl.col(col)).alias(col.removeprefix("X_").removesuffix(OTHERSTABLE_SUFFIX))
         for col in massfraccols
         if maxatomicnumber <= 0 or get_atomic_number(col) <= maxatomicnumber
     )

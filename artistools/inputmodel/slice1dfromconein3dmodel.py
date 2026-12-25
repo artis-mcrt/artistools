@@ -15,6 +15,7 @@ import polars.selectors as cs
 from artistools.constants import day_to_s
 from artistools.constants import km_to_cm
 from artistools.inputmodel.core import add_derived_cols_to_modeldata
+from artistools.inputmodel.core import clamped_nuclide_massfrac
 from artistools.inputmodel.core import get_middle_layer_lower_edge
 from artistools.inputmodel.core import LOGRHO_FROM_RHO
 from artistools.inputmodel.core import OTHERSTABLE_SUFFIX
@@ -123,8 +124,8 @@ def get_cone_shells(
         .filter(pl.col("shellindex").is_between(0, nshells - 1))
         .group_by("shellindex")
         .agg(
-            # mass of each species in each 3D grid cell, summed over the cells
-            *[(pl.col(col) * pl.col("mass_g")).sum().alias(col) for col in [*speciescols, *massweightedcols]],
+            (clamped_nuclide_massfrac(cs.by_name(speciescols)) * pl.col("mass_g")).sum(),
+            (cs.by_name(massweightedcols) * pl.col("mass_g")).sum(),
             cs.by_name("tracercount", require_all=False).sum(),
             cellcount=pl.len(),
             total_mass_g=pl.col("mass_g").sum(),
@@ -184,10 +185,8 @@ def get_cone_shells(
             )
             break
 
-        # the species mass summed over the cells, divided by the shell mass
         composition = {species: shell[species] / total_mass_g for species in speciescols}
 
-        # Sum all composition values to ensure compositions are normalised to 1 in 3D model
         if not hasmass:
             logprint(
                 "\nSumming all mass weighted compositions in the shells. If these values significantly\n"
@@ -273,7 +272,6 @@ def make_1d_profile(args: argparse.Namespace, logprint: Callable[..., None]) -> 
         ]
         shellrows = get_cone_shells(cone, cone1d_bins, speciescols, logprint)
 
-        # Combine all bin results into a single DataFrame
         slice1d = pl.DataFrame(shellrows)
         slice1d = slice1d.with_columns(pl.col("r_bin_max_boundary") / (args.t_model * day_to_s * km_to_cm)).rename({
             "r_bin_max_boundary": "vel_r_max_kmps"
@@ -291,11 +289,9 @@ def make_1d_profile(args: argparse.Namespace, logprint: Callable[..., None]) -> 
             else pl.col(f"pos_{args.sliceaxis}_min")
         )
         slice1d = (
-            # Convert positions to velocities
             slice1d
             .with_columns((pos_outer / (args.t_model * day_to_s * km_to_cm)).alias(f"pos_{args.sliceaxis}_min"))
             .rename({f"pos_{args.sliceaxis}_min": "vel_r_max_kmps"})
-            # Remove columns we don't need
             .drop("inputcellid", f"pos_{args.other_axis1}_min", f"pos_{args.other_axis2}_min")
         )
     logprint("Using axis:", args.axis)
@@ -307,7 +303,6 @@ def make_1d_profile(args: argparse.Namespace, logprint: Callable[..., None]) -> 
     slice1d = slice1d.with_columns(logrho=LOGRHO_FROM_RHO).drop("rho")
 
     if not args.positive_axis and not args.makefromcone:
-        # Invert rows and *velocity by -1 to make velocities positive for slice on negative axis
         slice1d = slice1d.reverse().with_columns(pl.col("vel_r_max_kmps") * -1)
 
     return slice1d
@@ -392,9 +387,7 @@ def addargs(parser: argparse.ArgumentParser) -> None:
 def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None = None, **kwargs: t.Any) -> None:
     """Make 1D model from cone in 3D model."""
     args = parse_cli_args(addargs, __doc__, args, argsraw, kwargs)
-    confirm_overwrite([args.outputfile], ("model_1d.txt", "abundances_1d.txt"), force=args.force)
-
-    args.modelpath = normalize_path_list(args.modelpath)
+    confirm_overwrite([args.outputfile], ("model_1d.txt", "abundances_1d.txt", "make1dmodellog.txt"), force=args.force)
 
     resolve_slice_axis(args)
 

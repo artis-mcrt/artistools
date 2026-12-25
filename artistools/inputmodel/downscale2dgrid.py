@@ -86,7 +86,7 @@ def make_downscaled_2d_grid(
     sumcols = [col for col in ("tracercount",) if col in colnames]
     if sourceformatversion == 2:
         lzmodel = lzmodel.with_columns(
-            clamped_nuclide_massfrac(col).alias(col) for col in weightedcols if col.startswith("X_")
+            clamped_nuclide_massfrac(pl.col(col).cast(pl.Float64)) for col in weightedcols if col.startswith("X_")
         )
     dfmodel = (
         add_derived_cols_to_modeldata(lzmodel, modelmeta)
