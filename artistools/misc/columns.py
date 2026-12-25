@@ -235,7 +235,7 @@ COLUMN_FAMILIES: t.Final[tuple[tuple[str, str, str | None], ...]] = (
         "cm^2/g",
     ),
     # this record comes before the capped opacity, because that pattern also matches its moving average
-    ("(\\w+)_movingaverage_cm2_per_g", "the moving average over the wavelength of the opacity {0}", "cm^2/g"),
+    ("([\\w.+-]+)_movingaverage_cm2_per_g", "the moving average over the wavelength of the opacity {0}", "cm^2/g"),
     (
         "linebinned_cap(.+)_cm2_per_g",
         (

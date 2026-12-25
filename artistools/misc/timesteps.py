@@ -231,6 +231,16 @@ def get_bad_timestep_message(modelpath: Path | str, timestep: int) -> str:
     )
 
 
+def parse_timestep_list(modelpath: Path | str, timestep: str | int) -> list[int]:
+    """Return the timesteps that --timestep names. Reject a timestep outside the model."""
+    lasttimestep = len(get_timestep_times(modelpath, loc="mid")) - 1
+    timesteps = parse_range_list(str(timestep), dictvars={"last": lasttimestep})
+    for selected in timesteps:
+        if not 0 <= selected <= lasttimestep:
+            raise ValueError(get_bad_timestep_message(modelpath, selected))
+    return timesteps
+
+
 def get_selected_timestep(
     modelpath: Path | str,
     timestep: str | int | None,
@@ -424,7 +434,6 @@ def get_time_range(
     - a range that starts after its end;
     - a range that has no width.
     """
-    # assertions make sure time is specified either by timesteps or times in days, but not both!
     tstarts = get_timestep_times(modelpath, loc="start")
     tmids = get_timestep_times(modelpath, loc="mid")
     tends = get_timestep_times(modelpath, loc="end")
@@ -487,7 +496,6 @@ def get_time_range(
         elif timemax is None and timemin is not None:
             timemax = math.inf
 
-        # time days range is specified
         timestepmin = None
         timestepmax = None
         if timedays_range_str is not None:

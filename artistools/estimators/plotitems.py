@@ -887,9 +887,6 @@ def normalise_plotitems(plotitems: t.Any, estimatorcolumns: Collection[str]) -> 
     A list of ions such as ["Sr I", "Sr II"] is rewritten as a populations plot [["populations", ["Sr I", "Sr II"]]].
     The text of a polars expression becomes the expression, see parse_expression_item.
     """
-    # the client draws the series styles, see draw_line_figure, thus the data needs the names alone
-    plotitems, _ = split_plotitem_styles(plotitems)
-
     # an expression can hold an "=", e.g. pl.col("Te").clip(lower_bound=0), and it is never a directive
     isdirective = [
         isinstance(plotvar, str) and "=" in plotvar and not is_expression_item(plotvar) for plotvar in plotitems
@@ -915,8 +912,6 @@ def normalise_plotitems(plotitems: t.Any, estimatorcolumns: Collection[str]) -> 
     ]
 
     # a subplot with no series draws an empty frame, e.g. in the viewer after the user removed its last series
-    if not plotvars:
-        return plot_directives
 
     seriestype = get_seriestype_of_names(plotvars, estimatorcolumns)
     if seriestype is not None and any(isinstance(plotvar, pl.Expr) for plotvar in plotvars):
@@ -955,7 +950,6 @@ def normalise_plotitems(plotitems: t.Any, estimatorcolumns: Collection[str]) -> 
                 "Run with --listvariables to see the variables of this model",
             )
 
-        # plotting this as a variable would cause an error, so interpret it as ion populations instead
         new_plotvars = [["populations", plotvars]]
         print(f"Rewriting plotlist {plotvars} to {new_plotvars}")
         plotvars = new_plotvars

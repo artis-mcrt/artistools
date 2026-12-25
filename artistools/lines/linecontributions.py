@@ -45,7 +45,6 @@ from artistools.misc import get_selected_timestep
 from artistools.misc import get_standard_flag
 from artistools.misc import get_timestep_time
 from artistools.misc import get_timestep_times
-from artistools.misc import get_viewingdirection_phibincount
 from artistools.misc import get_weighted_quantile_expr
 from artistools.misc import on_model_host
 from artistools.misc import parse_cli_args
@@ -56,13 +55,13 @@ from artistools.misc import print_modelpath
 from artistools.misc import print_or_write_table
 from artistools.misc import print_warning
 from artistools.misc import resolve_table_outputfile
+from artistools.nltepops import exclude_nlte_markers
 from artistools.nltepops import has_nlte_populations
 from artistools.nltepops import read_nltepops
 from artistools.plottools import get_velocity_bin_index_expr
 
 DEFAULTOUTPUTNAME = "linecontributions.txt"
 
-# the columns that name one line, i.e. one transition of one ion
 LINEKEYS: t.Final = ("ion", "lambda_angstroms", "lower", "upper", "A_per_s")
 
 # a batch of cells makes one row for each pair of a cell and a line, and one value for each pair of a cell and a
@@ -94,23 +93,18 @@ def get_ion_levels_and_lines(
 
     The lines take only the kept levels of ARTIS, and a line with no A value has no optical depth and no emission.
     """
+    if not ions:
+        return {}, pl.DataFrame()
     levelsofion: dict[tuple[int, int], pl.DataFrame] = {}
     lineframes: list[pl.DataFrame] = []
-    # the reader takes an empty ion list as all the ions, thus the loop must still skip the other ions
     adata = get_opacity_atomic_data(modelpath, tuple(sorted(ions)))
     for Z, ion_stage, dflevels, dftransitions in adata.select("Z", "ion_stage", "levels", "transitions").iter_rows():
-        if (Z, ion_stage) not in ions:
-            continue
         check_ion_has_transitions_table(dftransitions, get_ionstring(Z, ion_stage))
         levels = dflevels.select(
             level=pl.col("levelindex").cast(pl.Int64),
             g=pl.col("g").cast(pl.Float64),
             energy_ev=pl.col("energy_ev").cast(pl.Float64),
-            levelname=pl.col("levelname"),
         )
-        if not levels.select((pl.col("level") == pl.int_range(pl.len())).all()).item():
-            msg = f"The levels of {get_ionstring(Z, ion_stage)} do not have the level indices 0 to {levels.height - 1}"
-            raise ValueError(msg)
         levelsofion[Z, ion_stage] = levels
         lineframes.append(
             dftransitions
@@ -225,20 +219,24 @@ def get_nlte_ion_populations(
     a different cell resolves is in the superlevel of this cell.
     """
     dfcellswithlast = dfcells.join(
-        dfnltepops.group_by("modelgridindex").agg(lastnltelevel=pl.col("level").max()),
+        dfnltepops.group_by("modelgridindex").agg(
+            lastnltelevel=pl.col("level").max(), hassuperlevel=pl.col("level").min() < 0
+        ),
         on="modelgridindex",
         how="left",
         maintain_order="left",
     )
     return pl.concat([
         get_nlte_ion_populations_below_level(
-            dfgroup.drop("lastnltelevel"),
+            dfgroup.drop("lastnltelevel", "hassuperlevel"),
             levels,
             neededframe,
             dfnltepops.filter(pl.col("modelgridindex").is_in(dfgroup["modelgridindex"].implode())),
             int(lastnltelevel),
         )
-        for (lastnltelevel,), dfgroup in dfcellswithlast.group_by("lastnltelevel", maintain_order=True)
+        for (lastnltelevel, _), dfgroup in dfcellswithlast.group_by(
+            "lastnltelevel", "hassuperlevel", maintain_order=True
+        )
     ])
 
 
@@ -251,7 +249,7 @@ def get_nlte_ion_populations_below_level(
     dfresolved = (
         dfnltepops
         .filter(pl.col("level") >= 0)
-        .select("modelgridindex", "level", population="n_NLTE")
+        .select("modelgridindex", "level", population=pl.col("n_NLTE").fill_nan(None))
         .with_columns(population_source=pl.lit("NLTE"))
     )
     framesoflevels = [
@@ -427,6 +425,7 @@ def get_line_summary(dfcelllines: pl.DataFrame) -> pl.DataFrame:
     give the means.
     """
     emission = pl.col("emission_erg_per_s").fill_nan(None).fill_null(0.0)
+    tau = pl.col("tau_sobolev").fill_nan(None)
     return dfcelllines.group_by(LINEKEYS, maintain_order=True).agg(
         # an ion can take NLTE populations in one cell and LTE populations in a different cell
         pl.col("n_lower_source").unique().sort(),
@@ -434,19 +433,16 @@ def get_line_summary(dfcelllines: pl.DataFrame) -> pl.DataFrame:
         emission_erg_per_s=emission.sum(),
         emission_times_velocity=(emission * pl.col("velocity_kmps")).sum(),
         emission_times_Te=(emission * pl.col("Te")).sum(),
-        tau_sobolev_max=pl.col("tau_sobolev").max(),
-        tau_sobolev_max_nan_largest=pl.col("tau_sobolev").nan_max(),
-        velocity_kmps_at_tau_sobolev_max=pl.col("velocity_kmps").sort_by("tau_sobolev").last(),
-        cellcount_tau_sobolev_above_1=(pl.col("tau_sobolev") > 1.0).sum(),
+        tau_sobolev_max=tau.max(),
+        velocity_kmps_at_tau_sobolev_max=pl.col("velocity_kmps").get(tau.arg_max()),
+        cellcount_tau_sobolev_above_1=(tau > 1.0).sum(),
     )
 
 
 def merge_line_summaries(dfsummaries: pl.DataFrame) -> pl.DataFrame:
     """Return one row for each line from the rows of get_line_summary(). The result can merge with a later batch.
 
-    A later row with the same tau_sobolev_max keeps the velocity of the first row, thus the order of the merges does
-    not change the velocity. max() skips a NaN and a sort takes NaN as the largest value, thus the velocity must see
-    the NaN of an earlier batch.
+    If two cells have the same maximum optical depth, keep the velocity of the first cell.
     """
     return dfsummaries.group_by(LINEKEYS, maintain_order=True).agg(
         pl.col("n_lower_source").explode().unique().sort(),
@@ -455,8 +451,7 @@ def merge_line_summaries(dfsummaries: pl.DataFrame) -> pl.DataFrame:
         pl.col("emission_times_velocity").sum(),
         pl.col("emission_times_Te").sum(),
         pl.col("tau_sobolev_max").max(),
-        pl.col("tau_sobolev_max_nan_largest").nan_max(),
-        pl.col("velocity_kmps_at_tau_sobolev_max").sort_by("tau_sobolev_max_nan_largest").last(),
+        pl.col("velocity_kmps_at_tau_sobolev_max").get(pl.col("tau_sobolev_max").arg_max()),
         pl.col("cellcount_tau_sobolev_above_1").sum(),
     )
 
@@ -550,14 +545,7 @@ def get_cell_line_inputs(
     selectedions = (
         list(ions)
         if ions is not None
-        else parse_ions(
-            [
-                column.removeprefix("nnion_").replace("_", " ")
-                for column in estimatorcolumns
-                if column.startswith("nnion_")
-            ],
-            "nnion_",
-        )
+        else parse_ions([column for column in estimatorcolumns if column.startswith("nnion_")], "nnion_")
     )
 
     # a model with no NLTE files has no NLTE row for any ion, thus each ion takes its LTE populations
@@ -566,10 +554,10 @@ def get_cell_line_inputs(
         dfreadpops = read_nltepops(modelpath, timestep=timestep)
         if not dfreadpops.is_empty():
             dfnltepops = (
-                dfreadpops
-                .filter(pl.col("timestep") == timestep)
+                exclude_nlte_markers(dfreadpops.lazy())
                 .select(NLTEPOPS_SCHEMA.names())
                 .unique(subset=["modelgridindex", "Z", "ion_stage", "level"], keep="first", maintain_order=True)
+                .collect()
             )
         elif timestep < (numltetimesteps := get_num_lte_timesteps(Path(modelpath))):
             print_detail(
@@ -747,12 +735,15 @@ def get_lines_that_can_reach_tau(
         if nnioncolumn not in dfcells.columns:
             lineframes.append(dfionlines)
             continue
-        # a NaN estimator has no population, and np.max would give NaN for the bound of the ion
-        nnion = dfcells[nnioncolumn].cast(pl.Float64).fill_nan(None).fill_null(0.0).to_numpy()
+        nnion = dfcells[nnioncolumn].cast(pl.Float64).to_numpy()
         levels = levelsofion[Z, ion_stage]
         energies_ev = levels["energy_ev"].to_numpy()
         lowerlevels = dfionlines["lower"].to_numpy()
         if (Z, ion_stage) in nlteions:
+            # A cell can have NLTE populations even if its density estimator gives no bound.
+            if not np.isfinite(nnion).all():
+                lineframes.append(dfionlines)
+                continue
             populationbound = (
                 nnion.max(initial=0.0)
                 * np.maximum(1.0, dfionlines["lower_g"].to_numpy() / float(levels["g"][0]))
@@ -793,8 +784,7 @@ def get_cell_line_batches(inputs: CellLineInputs) -> Iterator[pl.DataFrame]:
     The ions with a line in the range set the size of a batch, because only these ions get populations.
     """
     ioninputs = get_ion_population_inputs(inputs.dflines, inputs.levelsofion, inputs.dfnltepops)
-    ionswithlines = set(inputs.dflines.select("Z", "ion_stage").unique().iter_rows())
-    maxlevelcount = max(levels.height for ion, levels in inputs.levelsofion.items() if ion in ionswithlines)
+    maxlevelcount = max(inputs.levelsofion[ion].height for ion, _, _ in ioninputs)
     cellsperbatch = max(1, ROWSPERBATCH // max(inputs.dflines.height, maxlevelcount))
     for firstcell in range(0, inputs.dfcells.height, cellsperbatch):
         yield get_cell_line_table(
@@ -904,8 +894,7 @@ def get_line_velocity_profiles(
     )
     dfrankedcells = pl.concat(get_cell_line_batches(rankedinputs)).with_columns(velocitybin=velocitybin)
 
-    binindices = list(range(len(velocityedges_kmps) - 1))
-    binwidth_kmps = (velocityedges_kmps[-1] - velocityedges_kmps[0]) / len(binindices)
+    binwidth_kmps = (velocityedges_kmps[-1] - velocityedges_kmps[0]) / (len(velocityedges_kmps) - 1)
     tau = pl.col("tau_sobolev")
     dfprofiles = (
         dfrankedcells
@@ -920,12 +909,8 @@ def get_line_velocity_profiles(
             cellcount=pl.len(),
         )
         .with_columns(
-            x_lower_kmps=pl.col("velocitybin").replace_strict(
-                binindices, velocityedges_kmps[:-1], return_dtype=pl.Float64
-            ),
-            x_upper_kmps=pl.col("velocitybin").replace_strict(
-                binindices, velocityedges_kmps[1:], return_dtype=pl.Float64
-            ),
+            x_lower_kmps=pl.lit(pl.Series(velocityedges_kmps[:-1], dtype=pl.Float64)).gather(pl.col("velocitybin")),
+            x_upper_kmps=pl.lit(pl.Series(velocityedges_kmps[1:], dtype=pl.Float64)).gather(pl.col("velocitybin")),
             emission_per_velocity_erg_per_s_per_kmps=pl.col("emission_erg_per_s") / binwidth_kmps,
         )
         .sort(*LINEKEYS, "velocitybin")
@@ -1019,12 +1004,7 @@ def get_sobolev_trough(
     sqrt((1 - u / c) / (1 + u / c)). The relativistic factor of ARTIS also has the transverse velocity v_t, which the
     estimate does not take. Thus the blend is too blue by a fraction of about v_t^2 / (2 c^2).
     """
-    nphibins = get_viewingdirection_phibincount()
-    observerdirbins = (
-        get_average_group_dirbins(dirbin - dirbin % nphibins, average_over_phi=True, average_over_theta=False)
-        if averageoverphi
-        else [dirbin]
-    )
+    observerdirbins = get_average_group_dirbins(dirbin, average_over_phi=averageoverphi, average_over_theta=False)
     directions = [get_dirbin_centre_direction(observerdirbin) for observerdirbin in observerdirbins]
     vph_kmps = photospherevelocity_kmps
     c_kmps = C_cm_per_s / km_to_cm

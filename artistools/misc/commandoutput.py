@@ -336,7 +336,7 @@ def format_frame_path(frametemplate: Path | str, *positionalfields: t.Any, **fie
     fieldsandoldnames = fields | {old: fields[new] for old, new in OLDTEMPLATEFIELDS.items() if new in fields}
     try:
         return str(frametemplate).format(*positionalfields, **fieldsandoldnames)
-    except KeyError as exc:
+    except (KeyError, AttributeError, TypeError) as exc:
         given = ", ".join(f"{{{name}}}" for name in fields)
         msg = f"The name of the output holds the field {exc}, and this command gives {given}"
         raise ValueError(msg) from exc
@@ -436,8 +436,9 @@ def raise_if_frame_paths_repeat(
     The later frame then replaces the earlier frame, thus a command calls this before it draws the first frame. hint
     tells the user how to give each frame its own path.
     """
-    seenpaths: set[str] = set()
-    for framepath in map(str, framepaths):
+    seenpaths: set[Path] = set()
+    for path in framepaths:
+        framepath = Path(path).resolve()
         if framepath in seenpaths:
             msg = f"Two figures of this command get the path {framepath}, thus one replaces the other. {hint}"
             raise ValueError(msg)

@@ -52,8 +52,10 @@ from artistools.misc import parse_cli_args
 from artistools.misc import print_detail
 from artistools.misc import print_heading
 from artistools.misc import print_warning
+from artistools.misc import raise_if_frame_paths_repeat
 from artistools.misc import resolve_outputfile
 from artistools.misc import zopen
+from artistools.nltepops import exclude_nlte_markers
 from artistools.nltepops import read_nltepops
 from artistools.packets import add_derived_columns_lazy
 from artistools.packets import addarg_maxpacketfiles
@@ -286,11 +288,10 @@ def get_line_luminosities_from_pops(
     })
 
     # one read gives the populations of every ion in the time bins, thus each feature filters this frame
-    dfnltepops_allions = read_nltepops(modelpath, timestep=sorted(set(timesteps)))
+    dfnltepops_allions = exclude_nlte_markers(read_nltepops(modelpath, timestep=sorted(set(timesteps))))
 
     dictlcdata = {"time": arr_tmid}
     for feature in emfeatures:
-        # a duplicated key keeps its first row
         dfnltepops = (
             dfnltepops_allions
             .filter(
@@ -373,7 +374,7 @@ def sum_line_luminosities_of_cells(
     dflevelsums = (
         dfnltepops
         .lazy()
-        .filter(pl.col("n_NLTE").is_not_null())
+        .filter(pl.col("n_NLTE").is_finite(), pl.col("n_NLTE") >= 0)
         .join(dfcellvolumes.lazy(), on="modelgridindex", how="inner")
         .group_by("timestep", "level")
         .agg(n_times_volume_at_1s=(pl.col("n_NLTE") * pl.col("volume_at_1s")).sum(), cellswithdata=pl.len())
@@ -438,7 +439,7 @@ def sum_line_luminosities(
         "shell_volume_at_1s": shell_volumes_at_1s,
     })
 
-    hasdata = pl.col("n_NLTE").is_not_null()
+    hasdata = (pl.col("n_NLTE").is_finite() & (pl.col("n_NLTE") >= 0)).fill_null(value=False)
     dfcells = (
         dftimes
         .with_columns(pl.col("timestep").cast(keydtypes["timestep"]))
@@ -538,9 +539,19 @@ def get_closelines(
     )
 
 
-def get_labelandlineindices(modelpath: Path | str, emfeaturesearch: Sequence[t.Any]) -> list[FeatureTuple]:
+def get_labelandlineindices(
+    modelpath: Path | str, emfeaturesearch: Sequence[t.Any], *, ratio: bool = False
+) -> list[FeatureTuple]:
     """Return one feature per search specification in emfeaturesearch."""
-    return list(get_labelandlineindices_cached(modelpath, tuple(tuple(params) for params in emfeaturesearch)))
+    features = get_labelandlineindices_cached(modelpath, tuple(tuple(params) for params in emfeaturesearch))
+    if ratio:
+        check_ratio_features_share_no_line(features[0], features[1])
+    if len({feature.colname for feature in features}) != len(features):
+        exit_with_error(
+            "Two emission features have the same label",
+            "Give each --emfeaturesearch value for the same ion a different feature wavelength",
+        )
+    return list(features)
 
 
 @modelpath_cache(maxsize=16)
@@ -674,8 +685,7 @@ def make_luminosity_ratio_plot(args: argparse.Namespace) -> None:
     for modelindex, (modelpath, modellabel) in enumerate(zip(args.modelpath, args.label, strict=True)):
         print_heading(get_model_logname(modelpath, modellabel))
 
-        emfeatures = get_labelandlineindices(modelpath, tuple(args.emfeaturesearch))
-        check_ratio_features_share_no_line(emfeatures[0], emfeatures[1])
+        emfeatures = get_labelandlineindices(modelpath, tuple(args.emfeaturesearch), ratio=True)
 
         dflcdata = (
             get_line_luminosities_from_pops(
@@ -699,7 +709,6 @@ def make_luminosity_ratio_plot(args: argparse.Namespace) -> None:
             r"F$_{\mathrm{" + emfeatures[1].featurelabel + r"}}$ / F$_{\mathrm{" + emfeatures[0].featurelabel + r"}}$"
         )
 
-        # \mathrm{\AA}
         print(dflcdata)
 
         seriesplotkwargs = get_series_plotkwargs(args, modelindex)
@@ -791,7 +800,6 @@ def make_luminosity_ratio_plot(args: argparse.Namespace) -> None:
             args.outputfile,
         )
 
-    # the suffix of the file name sets the format, e.g. .pdf or .png
     save_figure(fig, args.outputfile, args=args)
 
 
@@ -879,8 +887,8 @@ def get_emission_columns(dfpackets: pl.LazyFrame, emtypecolumn: str) -> tuple[st
 
 
 def get_emitting_regions_data(
-    modelpath: Path, args: argparse.Namespace, times_days: Sequence[float]
-) -> dict[tuple[float, str], dict[str, npt.NDArray[np.floating]]]:
+    modelpath: Path, args: argparse.Namespace
+) -> dict[tuple[int, str], dict[str, npt.NDArray[np.floating]]]:
     """Return the electron density and the temperature of the cells that emit each feature in each time bin."""
     emfeatures = get_labelandlineindices(modelpath, tuple(args.emfeaturesearch))
 
@@ -910,12 +918,12 @@ def get_emitting_regions_data(
 
     # each time bin has its own figure, thus two bins can overlap. A bin is half open as in the flux plot, thus
     # a packet on the edge of two adjacent bins counts in one of them
-    emdata: dict[tuple[float, str], dict[str, npt.NDArray[np.floating]]] = {}
-    for tmid, tstart, tend in zip(times_days, args.timebins_tstart, args.timebins_tend, strict=True):
+    emdata: dict[tuple[int, str], dict[str, npt.NDArray[np.floating]]] = {}
+    for binindex, (tstart, tend) in enumerate(zip(args.timebins_tstart, args.timebins_tend, strict=True)):
         dfpackets_timebin = dfpackets_collected.filter(pl.col("t_arrive_d").is_between(tstart, tend, closed="left"))
         for feature in emfeatures:
             dfpackets_selected = dfpackets_timebin.filter(pl.col(args.emtypecolumn).is_in(feature.linelistindices))
-            emdata[tmid, feature.colname] = {
+            emdata[binindex, feature.colname] = {
                 "em_log10nne": dfpackets_selected["em_log10nne"].to_numpy(),
                 "em_Te": dfpackets_selected["em_Te"].to_numpy(),
             }
@@ -939,8 +947,8 @@ def format_label_fields(template: str, **fields: t.Any) -> str:
 
 def set_emitting_regions_limits(
     axis: mplax.Axes,
-    emdata_all: Sequence[dict[tuple[float, str], dict[str, npt.NDArray[np.floating]]]],
-    tmid: float,
+    emdata_all: Sequence[dict[tuple[int, str], dict[str, npt.NDArray[np.floating]]]],
+    binindex: int,
     args: argparse.Namespace,
 ) -> None:
     """Set the limits of the emitting regions plot, which grow to show all the points of the time bin.
@@ -950,7 +958,7 @@ def set_emitting_regions_limits(
     in days, do not apply.
     """
     allpoints = [
-        emdata[key] for emdata in emdata_all for key in emdata if key[0] == tmid and len(emdata[key]["em_Te"]) > 0
+        emdata[key] for emdata in emdata_all for key in emdata if key[0] == binindex and len(emdata[key]["em_Te"]) > 0
     ]
     log10nne = np.concatenate([[4.5, 7.15], *(points["em_log10nne"] for points in allpoints)])
     te = np.concatenate([[3000.0, 10000.0], *(points["em_Te"] for points in allpoints)])
@@ -994,6 +1002,26 @@ def get_emitting_region_table(
     )
 
 
+def get_emitting_region_files(template: Path, times_days: Sequence[float], filetag: str) -> list[Path]:
+    """Give each bin a separate file, even if two mid times give the same name."""
+    paths = [Path(format_label_fields(str(template), timeavg=tmid, modeltag=filetag)) for tmid in times_days]
+    if len(times_days) > 1 and "{timeavg" not in str(template):
+        distincttimes = set(times_days)
+        ndecimals = next(
+            (n for n in range(1, 7) if len({f"{t:.{n}f}" for t in distincttimes}) == len(distincttimes)), 6
+        )
+        paths = [
+            path.with_stem(f"{path.stem}_{tmid:.{ndecimals}f}d") for path, tmid in zip(paths, times_days, strict=True)
+        ]
+        counts = Counter(paths)
+        paths = [
+            path.with_stem(f"{path.stem}_bin{index}") if counts[path] > 1 else path
+            for index, path in enumerate(paths, start=1)
+        ]
+    raise_if_frame_paths_repeat(paths, hint="Give -o a folder or a name without {timeavg}")
+    return paths
+
+
 def make_emitting_regions_plot(args: argparse.Namespace) -> None:
     """Plot the electron density and the temperature of the cells that emit each feature, and save the figure.
 
@@ -1010,28 +1038,19 @@ def make_emitting_regions_plot(args: argparse.Namespace) -> None:
 
     print(f"Chosen times: {times_days}")
 
+    args.outputfile = resolve_outputfile(args.outputfile, "emittingregions.pdf")
+    filetag = "_".join(tag for tag in args.modeltag if tag) or "all"
+    outputfiles = get_emitting_region_files(args.outputfile, times_days, filetag)
+
     emdata_all = []
     for modelpath, modellabel in zip(args.modelpath, args.label, strict=False):
         print(f"Getting packets/nne/Te data for ARTIS model: '{get_model_logname(modelpath, modellabel)}'")
-        emdata_all.append(get_emitting_regions_data(modelpath, args, times_days))
+        emdata_all.append(get_emitting_regions_data(modelpath, args))
 
-    # the code has the data of every model, thus each figure shows all the models
-    args.outputfile = resolve_outputfile(args.outputfile, "emittingregions.pdf")
-
-    # the mid times of short timesteps can agree to 0.1 d, thus the names of the files take the decimals that
-    # keep each name separate
-    ndecimals = next(
-        (
-            ndecimals
-            for ndecimals in range(1, 7)
-            if len({f"{tmid:.{ndecimals}f}" for tmid in times_days}) == len(times_days)
-        ),
-        6,
-    )
     # each time bin writes its own data file, and the standard output gets one table of all the bins at the end. A
     # table for each bin gave a JSON document for each bin, which a parser of JSON refused
     printedpoints: list[pl.DataFrame] = []
-    for tmid in times_days:
+    for binindex, (tmid, outputfile) in enumerate(zip(times_days, outputfiles, strict=True)):
         print(f"  Plot at {tmid} days")
 
         fig, axesgrid = make_frame_figure(args, rows=1, aspect=0.955, sharex=False, sharey=False)
@@ -1080,38 +1099,32 @@ def make_emitting_regions_plot(args: argparse.Namespace) -> None:
                         label,
                         feature.colname,
                         tmid,
-                        emdata[tmid, feature.colname]["em_log10nne"],
-                        emdata[tmid, feature.colname]["em_Te"],
+                        emdata[binindex, feature.colname]["em_log10nne"],
+                        emdata[binindex, feature.colname]["em_Te"],
                     )
                     for feature in emfeatures
                 )
 
-            em_log10nne = np.concatenate([emdata[tmid, feature.colname]["em_log10nne"] for feature in emfeatures])
-            em_Te = np.concatenate([emdata[tmid, feature.colname]["em_Te"] for feature in emfeatures])
+            em_log10nne = np.concatenate([emdata[binindex, feature.colname]["em_log10nne"] for feature in emfeatures])
+            em_Te = np.concatenate([emdata[binindex, feature.colname]["em_Te"] for feature in emfeatures])
 
-            # a circle has more area than a triangle, thus this factor decreases the marker size
             normtotalpackets = len(em_log10nne) * 8.0
             plot_nne_te_points(axis, label, em_log10nne, em_Te, normtotalpackets, args.color[modelindex], marker="s")
 
         # each time bin has its own figure, thus each figure needs its own legend
         set_legend(axis, args, loc="best", frameon=False, handlelength=1, borderpad=0, numpoints=1, markerscale=2.5)
 
-        set_emitting_regions_limits(axis, emdata_all, tmid, args)
+        set_emitting_regions_limits(axis, emdata_all, binindex, args)
 
         axis.set_xlabel(r"log$_{10}$(n$_{\mathrm{e}}$ [cm$^{-3}$])")
         axis.set_ylabel(r"Electron Temperature [K]")
 
-        # one figure holds every model, thus the name of the file joins the tags of all of them
-        filetag = "_".join(tag for tag in args.modeltag if tag) or "all"
-        outputfile = Path(format_label_fields(str(args.outputfile), timeavg=tmid, modeltag=filetag))
-        # each time bin gives one figure, thus a name with no {timeavg} field gets the time, or each figure
-        # would replace the one before it
-        if len(times_days) > 1 and "{timeavg" not in str(args.outputfile):
-            outputfile = outputfile.with_stem(f"{outputfile.stem}_{tmid:.{ndecimals}f}d")
         dfbinpoints = pl.concat(dfpoints) if dfpoints else pl.DataFrame()
         output_data(argparse.Namespace(**(vars(args) | {"print_data": False})), {"": dfbinpoints}, outputfile)
         if not dfbinpoints.is_empty():
-            printedpoints.append(dfbinpoints.with_columns(figure_time_days=pl.lit(tmid)))
+            printedpoints.append(
+                dfbinpoints.with_columns(figure_time_days=pl.lit(tmid), figure_bin=pl.lit(binindex + 1))
+            )
         save_figure(fig, outputfile, args=args)
 
     output_data(

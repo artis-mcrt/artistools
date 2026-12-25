@@ -2533,6 +2533,35 @@ def test_levelpopulation_takes_the_bins_of_the_axis() -> None:
             assert np.allclose(dflinepoints["yvalue_binned"], expected, rtol=1e-12, atol=0.0), seriestype
 
 
+def test_levelpopulation_and_averageexcitation_exclude_nlte_markers() -> None:
+    """Check that a marker for Fe III excludes Fe II only at the same timestep."""
+    dfnltepops = pl.DataFrame({
+        "Z": 26,
+        "ion_stage": [2, 2, 3, 2, 2],
+        "timestep": [53, 53, 53, 54, 54],
+        "modelgridindex": 0,
+        "level": [0, -1, 0, 0, -1],
+        "n_NLTE": [1.0, 9.0, -1.0, 1.0, 3.0],
+    })
+    estimators = pl.LazyFrame({
+        "timestep": [53, 54],
+        "modelgridindex": 0,
+        "Te": 6000.0,
+        "deltavol_deltat": 1.0,
+        "xvalue": 0.5,
+        "xvalue_binned": 0.5,
+    })
+    with mock.patch.object(plotestimators, "read_nltepops", return_value=dfnltepops):
+        (excitation,) = plotestimators.get_average_excitation_plans(
+            {}, ["Fe II"], [53, 54], [0], estimators, modelpath, "Te"
+        )
+        (population,) = plotestimators.get_levelpop_plans(
+            {}, "levelpopulation", ["Fe II -1"], [53, 54], [0], modelpath, estimators
+        )
+    assert excitation.dfseries.collect()["timestep"].to_list() == [54]
+    assert population.dfseries.collect()["yvalue"].item() == pytest.approx(3.0)
+
+
 def test_get_averageexcitation() -> None:
     """The average excitation energy must be the population-weighted mean level energy of the ion."""
     dfpops = at.nltepops.read_nltepops(modelpath).filter((pl.col("Z") == 26) & (pl.col("ion_stage") == 2))
@@ -2741,15 +2770,11 @@ def test_the_stamp_reads_the_file_that_the_parser_reads(tmp_path: Path) -> None:
     assert get_textsource_mtimes(tmp_path)[1] == plainfile.stat().st_mtime
 
 
-def test_scan_estimators_filters_codecomparison(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The codecomparison branch must honour modelgridindex and timestep like the ARTIS branch does.
-
-    scan_estimators returns early for a codecomparison/ path, so it has to apply the filters itself:
-    read_reference_estimators ignores both arguments and always parses the whole phys file.
-    """
-    physdir = tmp_path / "toymodel"
-    physdir.mkdir()
-    (physdir / "phys_toymodel_toycode.txt").write_text(
+def write_two_codecomparison_epochs(tmp_path: Path, toy_codecomparison_model: str, lastvelocity_kmps: int) -> Path:
+    """Write two epochs with the last shell of the second epoch at the given velocity."""
+    # A separate path keeps the cached times of the model with one epoch out of this test.
+    virtualpath = Path(toy_codecomparison_model).with_name(f"twoepochs{lastvelocity_kmps}")
+    (tmp_path / "ccdata" / "toymodel" / f"phys_toymodel_{virtualpath.name}.txt").write_text(
         "#NTIMES: 2\n"
         "#TIMES[d]: 1.0 2.0\n"
         "#TIME: 1.0\n"
@@ -2762,23 +2787,18 @@ def test_scan_estimators_filters_codecomparison(tmp_path: Path, monkeypatch: pyt
         "#NVEL: 3\n"
         "1000.0 6000.0 1e-14 1e5 1e5\n"
         "2000.0 6100.0 2e-14 2e5 2e5\n"
-        "3000.0 6200.0 3e-14 3e5 3e5\n"
+        f"{lastvelocity_kmps} 6200.0 3e-14 3e5 3e5\n"
     )
+    return virtualpath
 
-    realgetpath = at.get_path
 
-    def fake_get_path(key: str) -> Path:
-        return tmp_path if key == "codecomparisondata1path" else realgetpath(key)
-
-    # codecomparison.py holds its own import of the name
-    monkeypatch.setattr(at.codecomparison, "get_path", fake_get_path)
-
-    modelpath = "codecomparison/toymodel/toycode"
-
-    dfall = at.estimators.scan_estimators(modelpath=modelpath).collect()
+def test_scan_estimators_filters_codecomparison(tmp_path: Path, toy_codecomparison_model: str) -> None:
+    """Check that codecomparison applies the same cell and timestep filters as ARTIS."""
+    virtualpath = write_two_codecomparison_epochs(tmp_path, toy_codecomparison_model, 3000)
+    dfall = at.estimators.scan_estimators(modelpath=virtualpath).collect()
     assert dfall.height == 6, "the unfiltered scan should return every timestep and cell"
 
-    dfone = at.estimators.scan_estimators(modelpath=modelpath, timestep=1, modelgridindex=2).collect()
+    dfone = at.estimators.scan_estimators(modelpath=virtualpath, timestep=1, modelgridindex=2).collect()
     assert dfone.height == 1
     assert dfone["timestep"].item() == 1
     assert dfone["modelgridindex"].item() == 2
@@ -2859,6 +2879,50 @@ def test_image_of_a_codecomparison_model_gives_each_point_its_shell(
     )
     assert tegrid.shape == (400, 200)
     assert np.unique(tegrid.compressed()).tolist() == [5000.0, 5100.0, 5200.0]
+
+
+def test_codecomparison_image_requires_ion_fractions(
+    tmp_path: Path, toy_codecomparison_model: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Check that the image shows ion fractions and rejects ion densities."""
+    (tmp_path / "ccdata" / "toymodel" / "ionfrac_ni_toymodel_toycode.txt").write_text(
+        "#NTIMES: 1\n#NSTAGES: 2\n#TIMES[d]: 10.0\n#\n#TIME: 10.0\n#NVEL: 3\n#vel_mid[km/s] ni0 ni1\n"
+        "1000.0 0.25 0.75\n2000.0 0.5 0.5\n3000.0 0.75 0.25\n"
+    )
+    options = {"modelpath": toy_codecomparison_model, "timestep": "0", "dimensionreduce": 2}
+    for item, poptype in (
+        ("Ni II", "absolute"),
+        ("Ni II", "totalpop"),
+        ("nnion_Ni_II", "absolute"),
+        ("nnelement_Ni", "absolute"),
+        ("=nnion_Ni_II", "absolute"),
+    ):
+        with pytest.raises(SystemExit):
+            get_image_panel_calls(options | {"plotlist": [[item]], "poptype": poptype}, tmp_path)
+        assert "--ionpoptype elpop" in capsys.readouterr().err
+
+    ((_, _, _, fractions),) = get_image_panel_calls(options | {"plotlist": [["Ni II", "ionpoptype=elpop"]]}, tmp_path)
+    assert np.allclose(np.unique(fractions.compressed()), [0.25, 0.5, 0.75])
+
+
+@pytest.mark.parametrize("lastvelocity_kmps", [3000, 3200])
+def test_codecomparison_image_checks_the_shell_edges(
+    tmp_path: Path, toy_codecomparison_model: str, capsys: pytest.CaptureFixture[str], lastvelocity_kmps: int
+) -> None:
+    """Check that an image takes a mean only for shells with the same edges."""
+    virtualpath = write_two_codecomparison_epochs(tmp_path, toy_codecomparison_model, lastvelocity_kmps)
+    options = {"modelpath": virtualpath, "timestep": "0-1", "dimensionreduce": 2, "plotlist": [["Te"]]}
+    if lastvelocity_kmps == 3000:
+        ((_, _, _, temperatures),) = get_image_panel_calls(options, tmp_path)
+        # Both timesteps cover one day. The volumes at day 2 are eight times the volumes at day 1.
+        assert np.allclose(np.unique(temperatures.compressed()), np.array([5000, 5100, 5200]) + 8000 / 9)
+    else:
+        with pytest.raises(SystemExit):
+            get_image_panel_calls(options, tmp_path)
+        assert "shell edges" in capsys.readouterr().err
+        frames = get_image_panel_calls(options | {"multiplot": True}, tmp_path)
+        assert len(frames) == 2
+        assert np.allclose(np.unique(frames[1][3].compressed()), [6000, 6100, 6200])
 
 
 @mock.patch.object(mplax.Axes, "plot", side_effect=mplax.Axes.plot, autospec=True)
@@ -6053,6 +6117,16 @@ def test_rate_of_an_ion_leaves_out_a_cell_with_none_of_the_element() -> None:
     }
     assert np.isclose(get_bin_value("gamma_NT", "absolute", columns), 2.0e-6, rtol=1e-9, atol=0.0)
     assert np.isclose(get_bin_value("cooling_coll", "absolute", columns), 1.0e-9, rtol=1e-9, atol=0.0)
+
+    estimators = pl.LazyFrame({**columns, "deltavol_deltat": 1.0, "xvalue_binned": 0.5})
+    names = ["gamma_NT_Fe_II", "cooling_coll_Fe_II"]
+    panels = plotestimators.get_image_panels([names], estimators.collect_schema().names(), "absolute")
+    means = estimators.select(plotestimators.get_panel_means(panels)).collect().row(0)
+    assert np.allclose(means, [2.0e-6, 1.0e-9], rtol=1e-9, atol=0.0)
+    for name, mean in zip(names, means, strict=True):
+        (plan,) = plotestimators.get_series_plans({}, name, showlegend=False, estimators=estimators)
+        line = plotestimators.get_line_points(plan.dfseries, argparse.Namespace()).collect()
+        assert np.isclose(line["yvalue_binned"].item(), mean, rtol=1e-9, atol=0.0)
 
 
 def test_number_density_and_mass_fraction_of_an_ion_series_take_the_volume_and_the_mass() -> None:

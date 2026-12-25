@@ -269,6 +269,7 @@ from artistools.misc.timesteps import get_timestep_times as get_timestep_times
 from artistools.misc.timesteps import get_timesteps as get_timesteps
 from artistools.misc.timesteps import match_closest_time as match_closest_time
 from artistools.misc.timesteps import parse_timedays_range as parse_timedays_range
+from artistools.misc.timesteps import parse_timestep_list as parse_timestep_list
 from artistools.misc.timesteps import scan_deposition as scan_deposition
 from artistools.misc.timesteps import scan_timesteps as scan_timesteps
 from artistools.misc.units import AUTO_VELOCITYUNIT_C_MIN_ON_C as AUTO_VELOCITYUNIT_C_MIN_ON_C
