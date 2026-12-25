@@ -246,7 +246,6 @@ def get_phi_bin_steps() -> list[int]:
     bin, thus the steps are [0, 1, 2, 3, 4, 9, 8, 7, 6, 5] for ten bins.
     """
     nphibins = get_viewingdirection_phibincount()
-    # pi/2 must be an exact boundary because of the change in behaviour there
     assert nphibins % 2 == 0
 
     return list(range(nphibins // 2)) + list(reversed(range(nphibins // 2, nphibins)))
@@ -266,7 +265,6 @@ def get_phi_bins(usedegrees: bool) -> tuple[npt.NDArray[np.floating], npt.NDArra
     nphibins = get_viewingdirection_phibincount()
     phisteps = get_phi_bin_steps()
 
-    # set up monotonic descending phi bin boundaries
     phi_lower = np.array([2 * math.pi * (1 - (step + 1) / nphibins) for step in phisteps])
     phi_upper = np.array([2 * math.pi * (1 - step / nphibins) for step in phisteps])
 

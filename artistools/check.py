@@ -185,7 +185,6 @@ def check_temperature_limits(modelpath: Path) -> tuple[str, str]:
             atmaxtemp=(te == limits["MAXTEMP"]).sum() if "MAXTEMP" in limits else pl.lit(0, dtype=pl.UInt32),
         )
         .with_columns(atlimitfraction=(pl.col("atmintemp") + pl.col("atmaxtemp")) / pl.col("cellcount"))
-        .sort("timestep")
         .collect()
     )
     nonfinitecount = int(dftimesteps["nonfinitecount"].sum())
@@ -320,7 +319,6 @@ def check_restarts(modelpath: Path) -> tuple[str, str]:
     # the logs of the highest ranks can be missing, thus the rank-0 log gives the number of ranks if it can
     logcounts: list[tuple[str, int]] = []
     incompletelogs: list[str] = []
-    # the names of the logs do not give the number of ranks, because the logs of the highest ranks can be missing
     unknowncounts: list[str] = []
     for name, folder in zip(runnames, runfolders, strict=True):
         logranks = get_folder_log_ranks(folder)

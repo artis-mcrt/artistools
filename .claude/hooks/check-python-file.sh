@@ -1,8 +1,6 @@
 #!/bin/sh
 # PostToolUse hook: format and check each edited Python file.
 #
-# pyrefly runs only in CI (see .github/workflows/pytest.yml), thus a type error
-# stays hidden until a push. This hook gives the same result in under a second.
 # The hook examines the edited files. Run `pyrefly check` on the full tree before
 # a commit, because a change in one file can cause an error in a different file.
 # Claude Code and Codex both run this hook, see get-edited-files.sh.

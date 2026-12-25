@@ -330,7 +330,6 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "-directions",
         type=parse_directions,
-        default=None,
         help=(
             "Viewing directions as whitespace-separated costheta,phi pairs in one quoted string."
             " The angle phi is in degrees, from 0 to 360."
@@ -352,7 +351,6 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "-lambdaranges",
         type=parse_lambda_ranges,
-        default=None,
         help="Custom wavelength ranges as whitespace-separated lambdamin,lambdamax pairs in Angstroms",
     )
     parser.add_argument(
@@ -366,10 +364,7 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         ),
     )
     parser.add_argument(
-        "-cell-is-optically-thick",
-        type=float,
-        default=None,
-        help="Grey optical depth above which a cell creates no virtual packets",
+        "-cell-is-optically-thick", type=float, help="Grey optical depth above which a cell creates no virtual packets"
     )
     parser.add_argument(
         "-tau-max", type=float, default=None, help="Maximum optical depth before a virtual packet is discarded"
@@ -385,7 +380,6 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "-vgrid-lambdaranges",
         type=parse_lambda_ranges,
-        default=None,
         help="Velocity grid map wavelength ranges as whitespace-separated lambdamin,lambdamax pairs in Angstroms",
     )
     parser.add_argument(

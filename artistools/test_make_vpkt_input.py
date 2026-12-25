@@ -266,28 +266,15 @@ def test_make_vpkt_input_refuses_each_fatal_setting_of_artis(changes: dict[str, 
     with pytest.raises(ValueError, match=re.escape(reason)):
         at.make_vpkt_input.format_vpkt_input(config)
 
-    # two wavelength ranges that touch cover a velocity grid range across their common edge, as in vpkt.cc
-    touchingranges = [(3500.0, 5000.0), (5000.0, 7000.0)]
-    assert (
-        at.make_vpkt_input.fatal_config_error(
-            dc.replace(
-                at.misc.modelinfo.VpktConfig(),
-                vgrid_on=True,
-                custom_lambda_ranges=touchingranges,
-                vgrid_lambda_ranges=[(4000.0, 6500.0)],
-            )
-        )
-        is None
-    )
 
-    # ARTIS reads the ranges of the velocity grid map only when the map is on
-    assert (
-        at.make_vpkt_input.fatal_config_error(dc.replace(at.misc.modelinfo.VpktConfig(), vgrid_lambda_ranges=[]))
-        is None
-    )
-    assert (
-        at.make_vpkt_input.fatal_config_error(
-            dc.replace(at.misc.modelinfo.VpktConfig(), vgrid_lambda_ranges=[(0.0, 6000.0)])
-        )
-        is None
-    )
+def test_velocity_grid_ranges_cover_a_shared_edge_or_stay_inactive() -> None:
+    for config in (
+        at.misc.modelinfo.VpktConfig(
+            vgrid_on=True,
+            custom_lambda_ranges=[(3500.0, 5000.0), (5000.0, 7000.0)],
+            vgrid_lambda_ranges=[(4000.0, 6500.0)],
+        ),
+        at.misc.modelinfo.VpktConfig(vgrid_lambda_ranges=[]),
+        at.misc.modelinfo.VpktConfig(vgrid_lambda_ranges=[(0.0, 6000.0)]),
+    ):
+        assert at.make_vpkt_input.fatal_config_error(config) is None

@@ -4,8 +4,6 @@
 # The PostToolUse hook examines one file. A change to a signature can cause an
 # error in a different file, and only a check of the full tree finds it. The
 # hook also finds a Python change that a command of Bash made, see the state below.
-# AGENTS.md makes both type checkers necessary. prek runs ty, but pyrefly runs
-# only in CI, thus this hook is the one place where both run before a push.
 #
 # Timings on the full tree: ruff 0.5 s, ty 0.5 s, pyrefly 4.1 s.
 

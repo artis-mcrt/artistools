@@ -55,9 +55,6 @@ def write_timesteps_out(modeldir: Path) -> None:
     (modeldir / "timesteps.out").write_text("\n".join(lines) + "\n")
 
 
-# --- cliutils.py -------------------------------------------------------------------------------
-
-
 def get_frame_sizes(fig: t.Any, axes: t.Any) -> set[tuple[float, float]]:
     """Return the size in inches of each frame of a figure, to four decimal places."""
     fig.canvas.draw()
@@ -646,9 +643,7 @@ def test_artis_subfolders_names_the_models_of_a_folder(tmp_path: Path) -> None:
 
 
 def test_zopen_zopenpl(tmp_path: Path) -> None:
-    # plaintext with no compressed sibling
     (tmp_path / "plain.txt").write_text("plain contents\n")
-    # gzip and xz siblings, addressed by their bare name
     with gzip.open(tmp_path / "gz.txt.gz", "wt", encoding="utf-8") as f:
         f.write("gzip contents\n")
     with lzma.open(tmp_path / "xz.txt.xz", "wt", encoding="utf-8") as f:
@@ -656,7 +651,6 @@ def test_zopen_zopenpl(tmp_path: Path) -> None:
 
     with at.zopen(tmp_path / "plain.txt") as f:
         assert f.read() == "plain contents\n"
-    # bare name resolves to the compressed sibling
     with at.zopen(tmp_path / "gz.txt") as f:
         assert f.read() == "gzip contents\n"
     with at.zopen(tmp_path / "xz.txt") as f:
@@ -1286,7 +1280,6 @@ def test_replace_outdated_file_ignores_a_leftover_lock_file(tmp_path: Path) -> N
     parquetcache.replace_outdated_file(replacement, destpath, outdated)
 
     assert destpath.read_text(encoding="utf-8") == "replacement"
-    assert lockpath.exists()
     # a different user in a shared model directory opens the lock for writing, because NFS needs that for an
     # exclusive flock. The chmod gives that access whatever the umask
     assert lockpath.stat().st_mode & 0o666 == 0o666
@@ -1352,9 +1345,6 @@ def test_df_filter_minmax_bracketed() -> None:
     assert minonly["x"].to_list() == [2, 3, 4, 5, 6, 7, 8, 9, 10]
     maxonly = at.misc.df_filter_minmax_bracketed(df, "x", None, 7.5).collect()
     assert maxonly["x"].to_list() == [0, 1, 2, 3, 4, 5, 6, 7, 8]
-
-
-# --- cliutils.py -------------------------------------------------------------------------------
 
 
 def test_parse_range() -> None:
@@ -2641,7 +2631,6 @@ def test_parallel_map_works_when_fork_is_the_default_start_method(tmp_path: Path
     script.write_text(
         """
 import multiprocessing as mp
-import sys
 
 import artistools as at
 
@@ -3515,7 +3504,6 @@ def test_out_of_range_cell_names_the_cells_of_the_model() -> None:
     """
     from artistools.misc.modelinfo import get_mpirankofcell
 
-    modelpath = at.get_path("testdata") / "testmodel"
     with pytest.raises(ValueError, match=r"Cell 999 is not in this model\. Its cells are 0 to 0"):
         get_mpirankofcell(999, modelpath=modelpath)
 
@@ -3595,7 +3583,6 @@ def test_import_optional_names_the_install_command(monkeypatch: pytest.MonkeyPat
     pyvista was not yet imported.
     """
     import importlib
-    import sys
 
     # a None entry in sys.modules makes the next import raise ModuleNotFoundError, whatever ran before
     monkeypatch.setitem(sys.modules, "pyvista", None)
@@ -3789,7 +3776,6 @@ def test_a_keyword_that_the_command_does_not_take_raises() -> None:
     with pytest.raises(ValueError, match="Unknown argument names"):
         artistools.listtimesteps.main(argsraw=[], modelpath=testmodel, timemin=5.0)
 
-    # a real argument of the command still reaches it
     artistools.listtimesteps.main(argsraw=[], modelpath=testmodel, timedays=300)
 
 
@@ -4020,7 +4006,6 @@ def test_get_mpiranklist_takes_a_numpy_array_of_cells() -> None:
 
     A comparison of a numpy array with an empty list raises, thus the function stopped before it read the cells.
     """
-    modelpath = at.get_path("testdata") / "testmodel"
     assert list(at.misc.get_mpiranklist(modelpath, modelgridindex=np.array([0]))) == list(
         at.misc.get_mpiranklist(modelpath, modelgridindex=[0])
     )
@@ -4100,7 +4085,6 @@ def test_a_label_with_a_colon_is_no_remote_folder_and_starts_no_ssh() -> None:
     from artistools.lightcurve import plotlightcurve
     from artistools.spectra import plotspectra
 
-    modelpath = at.get_path("testdata") / "testmodel"
     assert not remote.is_remote_path("Model B: Fe/Ni")
     assert not remote.names_a_remote_folder("W7: 56Ni/56Co")
     # a real remote path keeps its host
@@ -4150,7 +4134,6 @@ def test_the_option_form_keeps_its_path_when_a_list_option_ends_with_a_folder() 
 
     The take-back compared the value with the default, thus "-modelpath ." counted as no path.
     """
-    modelpath = at.get_path("testdata") / "testmodel"
     parser = at.misc.argparser.SuggestingArgumentParser()
     at.misc.addarg_modelpath(parser, positional=True, multiplepaths=True, default=[Path()])
     at.misc.addarg_seriesstyle(parser)
@@ -4224,7 +4207,6 @@ def test_keywords_and_argsraw_combine() -> None:
     """The text of argsraw must give its arguments also when the call gives a keyword. The parser dropped it then."""
     from artistools.spectra import plotspectra
 
-    modelpath = at.get_path("testdata") / "testmodel"
     args = parse_cli_args(plotspectra.addargs, None, None, ["-t", "300"], {"specpath": [modelpath]})
     assert args.timedays == "300"
     assert args.specpath == [modelpath]
@@ -4241,7 +4223,6 @@ def test_keywords_and_argsraw_combine() -> None:
         # a damaged .xz file that Python reads, and one that polars reads through a Python reader
         (lzma.LZMAError("Corrupt input data"), 1, "A compressed file has damaged data"),
         (pl.exceptions.PanicException("PyErr { type: <class '_lzma.LZMAError'> }"), 1, "has damaged data"),
-        # polars gives NoDataError for an empty input file
         (pl.exceptions.NoDataError("empty CSV"), 1, "empty CSV"),
     ],
 )
@@ -4333,7 +4314,6 @@ def test_the_server_answers_each_request_in_this_process(tmp_path: Path, monkeyp
 
     The server ran only in a subprocess of a test, thus no test of this process covered it.
     """
-    modelpath = at.get_path("testdata") / "testmodel"
     requests = io.BytesIO()
     for request in (
         ("artistools.misc.modelpaths", "get_remote_path_kind", (modelpath,), dict[str, t.Any](), False),
@@ -4366,9 +4346,6 @@ def test_the_server_answers_each_request_in_this_process(tmp_path: Path, monkeyp
     succeeded, error, _ = remote.load_reply(remote.read_message(replies))
     assert not succeeded
     assert "nosuchfunction" in str(error)
-
-
-# --- round three of the review: fileio.py, modelinfo.py, timesteps.py, dirbins.py ----------------------------------
 
 
 def write_input_txt(
@@ -4421,7 +4398,6 @@ def test_a_cached_reader_shares_one_entry_for_each_form_of_a_call() -> None:
     The cache took the arguments in the form of the call, thus a keyword or a default gave a new entry. For this
     reason, writebollightcurvedata --fromspectra read spec_res.out two times.
     """
-    modelpath = at.get_path("testdata") / "testmodel"
     at.get_timestep_times.cache_clear()
     times = at.get_timestep_times(modelpath)
     assert at.get_timestep_times(modelpath, "mid") is times
@@ -5024,7 +5000,6 @@ def test_selected_timestep_takes_a_default_only_when_no_time_is_given() -> None:
 
     plottransitions gave -timestep the default last, thus a shared check would take each -timedays as a second time.
     """
-    modelpath = at.get_path("testdata") / "testmodel"
     lasttimestep = len(at.get_timestep_times(modelpath)) - 1
     assert at.misc.get_selected_timestep(modelpath, None, None, defaulttimestep="last") == lasttimestep
     assert at.misc.get_selected_timestep(modelpath, None, 300.0, defaulttimestep="last") == (
