@@ -309,7 +309,6 @@ def add_transition_columns(
 
     dftransitions = dftransitions.with_columns(lambda_angstroms=hc_in_ev_angstrom / pl.col("epsilon_trans_ev"))
 
-    # clean up any columns used for intermediate calculations
     dftransitions = dftransitions.drop(
         col
         for col in dftransitions.collect_schema().names()
@@ -563,7 +562,6 @@ def get_ion_levels(modelpath: Path, atomic_number: int, ion_stage: int) -> pl.Da
     dfion = get_levels(modelpath, ionlist=[(atomic_number, ion_stage)])
     if dfion.is_empty():
         return None
-    # an object column of a level frame, e.g. the transitions of each level, has no Arrow form
     dflevels: pl.DataFrame = dfion["levels"].item()
     return dflevels.select(pl.exclude(pl.Object))
 
@@ -683,9 +681,6 @@ def freeze_photoionisation_arrays(dfallions: pl.DataFrame) -> None:
     """
     for dflevels in dfallions["levels"]:
         for colname in ("phixstargetlist", "phixstable"):
-            if colname not in dflevels.columns:
-                continue
-
             for value in dflevels[colname]:
                 if isinstance(value, np.ndarray):
                     value.setflags(write=False)

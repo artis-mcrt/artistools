@@ -85,7 +85,6 @@ def test_read_transitiondata_xz_high_preset(tmp_path: Path) -> None:
     A file of a few lines declares the same dictionary. A compression of the full 73 MB file took minutes.
     """
     import itertools
-    import lzma
 
     # the first three transitions of Fe II, which start on line 141966 of the file of the test model
     with (modelpath / "transitiondata.txt").open(encoding="utf-8") as ftransitions:
@@ -470,14 +469,11 @@ def test_the_cached_photoionisation_arrays_refuse_a_write() -> None:
     for each call of this small model, against 0.05 ms for the call itself, thus the arrays carry the
     read-only mark instead and such a write raises.
     """
-    import numpy as np
-
     dflevels = at.atomic.get_levels(modelpath, get_photoionisations=True)
     arrays = [
         value
         for dfions in dflevels["levels"]
         for colname in ("phixstargetlist", "phixstable")
-        if colname in dfions.columns
         for value in dfions[colname]
         if isinstance(value, np.ndarray) and value.size > 0
     ]
@@ -813,7 +809,7 @@ def test_scan_linelist_refuses_a_file_that_is_not_complete(
 
     with pytest.raises(ValueError, match=expectedmessage):
         at.atomic.scan_linelist(tmp_path)
-    assert not (tmp_path / "linelist.out.parquet.tmp").exists()
+    assert list(tmp_path.iterdir()) == [tmp_path / filename]
 
 
 def test_scan_linelist_refuses_a_compressed_file_that_ends_inside_a_row(tmp_path: Path) -> None:
@@ -849,8 +845,6 @@ def test_scan_linelist_reads_a_folder_name_with_glob_characters(tmp_path: Path) 
 
 def make_zero_based_atomic_data(folder: Path, atomic_number: int, ion_stage: int) -> None:
     """Write a copy of the atomic data of one ion of the test model, with level numbers that start at 0."""
-    import lzma
-
     folder.mkdir()
     adatalines = lzma.decompress((modelpath / "adata.txt.xz").read_bytes()).decode().splitlines()
     for linenumber, line in enumerate(adatalines):

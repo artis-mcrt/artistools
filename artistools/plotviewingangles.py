@@ -82,7 +82,6 @@ def viewing_angles_visualisation(args: argparse.Namespace) -> None:
     px = import_optional("plotly.express")
     go = import_optional("plotly.graph_objects")
 
-    # the volume holds the density of each cell, thus the model gives the positions and the densities
     lzmodel, modelmeta = scan_modeldata(args.modelpath)
     # the isosurface reads the density on a regular grid of x, y, and z
     require_cartesian3d_model(modelmeta, "The 3D view of the density needs", "Give a 3D Cartesian model")

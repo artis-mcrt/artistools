@@ -30,3 +30,4 @@ from artistools.atomic.core import roman_numerals as roman_numerals
 from artistools.atomic.core import scan_bflist as scan_bflist
 from artistools.atomic.core import scan_linelist as scan_linelist
 from artistools.atomic.core import scan_nuclides as scan_nuclides
+from artistools.atomic.core import vacuum_to_air_angstroms as vacuum_to_air_angstroms
