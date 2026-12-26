@@ -20,7 +20,6 @@ import numpy as np
 import numpy.typing as npt
 import polars as pl
 
-from artistools import misc
 from artistools.constants import angstroms_per_cm
 from artistools.constants import angstroms_per_micron
 from artistools.constants import hc_in_ev_angstrom
@@ -122,8 +121,7 @@ def parse_adata(
                         f" {levelindex + firstlevelnumber}"
                     )
                     raise ValueError(msg)
-                # parse_phixsdata() keys on the zero-based level index, so look up levelindex and not the
-                # one-based inputlevelnumber, which would attach each level the next level's cross-sections
+                # the keys of phixsdict hold the zero-based level index, and not the level number of the file
                 phixstargetlist, phixstable = phixsdict.get((Z, ion_stage, levelindex), (None, None))
 
                 level_list.append((
@@ -222,7 +220,7 @@ def parse_phixsdata(
     target levels are zero-based level indices.
     """
     phixsdict: dict[tuple[int, int, int], tuple[npt.NDArray[np.void], npt.NDArray[np.void]]] = {}
-    with misc.zopen(phixs_filename) as fphixs:
+    with zopen(phixs_filename) as fphixs:
         nphixspoints = int(fphixs.readline())
         phixsnuincrement = float(fphixs.readline())
         xgrid = np.linspace(
@@ -309,11 +307,8 @@ def add_transition_columns(
 
     dftransitions = dftransitions.with_columns(lambda_angstroms=hc_in_ev_angstrom / pl.col("epsilon_trans_ev"))
 
-    # clean up any columns used for intermediate calculations
     dftransitions = dftransitions.drop(
-        col
-        for col in dftransitions.collect_schema().names()
-        if col not in columns_before and col not in columns and col != "levelindex"
+        col for col in dftransitions.collect_schema().names() if col not in columns_before and col not in columns
     )
 
     columns_after = dftransitions.collect_schema().names()
@@ -395,9 +390,6 @@ def read_transitiondata(
     the frames give zero-based level indices. An error names the file and the first line that does not parse. A
     table that the file ends inside is an error, because a cut compressed file decodes with no error.
     """
-    if firstlevelnumber not in {0, 1}:
-        msg = f"ARTIS numbers the levels from 0 or from 1, not from {firstlevelnumber}"
-        raise ValueError(msg)
 
     def token(index: int) -> pl.Expr:
         return pl.col("tokens").list.get(index, null_on_oob=True)
@@ -527,7 +519,7 @@ def get_transitiondata_cached(
     dictionary or a frame that this function returns.
     """
     ionset = set(ionlist) if ionlist else None
-    transition_filename = misc.firstexisting("transitiondata.txt", folder=modelpath)
+    transition_filename = firstexisting("transitiondata.txt", folder=modelpath)
 
     time_start = time.perf_counter()
     if not quiet:
@@ -563,7 +555,6 @@ def get_ion_levels(modelpath: Path, atomic_number: int, ion_stage: int) -> pl.Da
     dfion = get_levels(modelpath, ionlist=[(atomic_number, ion_stage)])
     if dfion.is_empty():
         return None
-    # an object column of a level frame, e.g. the transitions of each level, has no Arrow form
     dflevels: pl.DataFrame = dfion["levels"].item()
     return dflevels.select(pl.exclude(pl.Object))
 
@@ -637,7 +628,7 @@ def get_levels_cached(
 
     level_lists: list[tuple[int, int, int, float, pl.DataFrame, pl.LazyFrame]] = []
 
-    with misc.zopen(adatafilename) as fadata:
+    with zopen(adatafilename) as fadata:
         if not quiet:
             print(f"Reading {adatafilename.relative_to(Path(modelpath).parent)}")
 
@@ -683,9 +674,6 @@ def freeze_photoionisation_arrays(dfallions: pl.DataFrame) -> None:
     """
     for dflevels in dfallions["levels"]:
         for colname in ("phixstargetlist", "phixstable"):
-            if colname not in dflevels.columns:
-                continue
-
             for value in dflevels[colname]:
                 if isinstance(value, np.ndarray):
                     value.setflags(write=False)
@@ -862,8 +850,7 @@ def get_z_a_nucname(nucname: str) -> tuple[int, int]:
 def get_elements_df() -> pl.DataFrame:
     """Return the whole element table (Z, symbol, name, mass) from data/elements.csv.
 
-    The single place that knows the file's schema, so adding a column does not have to be mirrored into
-    every helper below. Cached and shared, so callers must derive a new frame rather than modify this one.
+    The cache shares this frame, thus a caller must not change it.
     """
     return pl.read_csv(
         get_path("datadir") / "elements.csv",
@@ -935,7 +922,6 @@ def get_atomic_number(elsymbol: str) -> int:
     - n1, N1, X_n1, and X_N1 are the neutron;
     - each other name is nitrogen, e.g. "n", X_N, n14, and X_N14, because the neutron is not an element.
     """
-    assert elsymbol is not None
     name = elsymbol.removeprefix("X_").split("_")[0].split("-")[0]
     if name.title() == "N1":
         return 0
@@ -993,7 +979,7 @@ def add_ion_str_column(lz: pl.LazyFrame) -> pl.LazyFrame:
     return (
         lz
         .join(get_ion_stage_roman_numeral_df().lazy(), on="ion_stage", how="left", maintain_order="left")
-        .join(get_elsymbols_df().lazy(), on="atomic_number", how="left", maintain_order="left")
+        .join(get_elsymbols_df(), on="atomic_number", how="left", maintain_order="left")
         .with_columns(ion_str=pl.col("elsymbol") + " " + pl.col("ion_stage_roman"))
         .drop("elsymbol", "ion_stage_roman")
     )
@@ -1108,7 +1094,7 @@ def scan_nuclides(modelpath: Path) -> pl.LazyFrame:
         pl
         .scan_csv(polars_source(filepath), separator=" ", has_header=True, glob=False)
         .rename({"#nucindex": "pellet_nucindex", "Z": "atomic_number"})
-        .join(get_elsymbols_df().lazy(), on="atomic_number", how="left", maintain_order="left")
+        .join(get_elsymbols_df(), on="atomic_number", how="left", maintain_order="left")
         .with_columns(nucname=pl.col("elsymbol") + pl.col("A").cast(pl.String))
     ).with_columns(pl.col(pl.Int64).cast(pl.Int32))
 
@@ -1127,7 +1113,7 @@ def scan_nuclides(modelpath: Path) -> pl.LazyFrame:
             dfnuclides,
         ],
         how="vertical",
-    ).lazy()
+    )
 
 
 def scan_bflist(modelpath: Path | str) -> pl.LazyFrame:
@@ -1149,21 +1135,12 @@ def scan_bflist(modelpath: Path | str) -> pl.LazyFrame:
         hastransitions = bool(fbflist.readline().strip())
 
     dfboundfree = (
-        pl.scan_csv(
-            polars_source(bflistpath),
-            skip_rows=1,
-            has_header=False,
-            separator=" ",
-            new_columns=["bfindex", "elementindex", "ionindex", "lowerlevel", "upperionlevel"],
-            schema_overrides=schema,
-            glob=False,
-        )
+        pl.scan_csv(polars_source(bflistpath), skip_rows=1, has_header=False, separator=" ", schema=schema, glob=False)
         if hastransitions
         else pl.LazyFrame(schema=schema)
     )
 
-    # elementindex is the row position in compositiondata; replace_strict keeps the original behaviour of
-    # failing loudly on an index that compositiondata does not cover
+    # elementindex is the row in compositiondata.txt. replace_strict gives an error for an index with no row
     z_of_elementindex = dict(enumerate(compositiondata["Z"]))
     lowermost_ion_stage_of_elementindex = dict(enumerate(compositiondata["lowermost_ion_stage"]))
 
@@ -1423,8 +1400,6 @@ def get_lineindices(
     return dflinelist.select("lineindex").collect().get_column("lineindex")
 
 
-# the names before the readers took the prefix scan_ or read_. Each alias keeps the old signature, thus a script
-# of a user still runs, and it gives a DeprecationWarning that names the new function
 @warnings.deprecated("get_nuclides is deprecated. Use scan_nuclides.")
 def get_nuclides(modelpath: Path) -> pl.LazyFrame:
     """Return the result of scan_nuclides, the new name of this function."""

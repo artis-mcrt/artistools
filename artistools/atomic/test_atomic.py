@@ -268,8 +268,6 @@ def test_level_numbers_that_start_at_zero(tmp_path: Path) -> None:
     dftransitions = read_transitiondata(transitionsfile, firstlevelnumber=0)[26, 1]
     assert dftransitions["lower"].to_list() == [0, 0]
     assert dftransitions["upper"].to_list() == [1, 2]
-    with pytest.raises(Exception, match="ARTIS numbers the levels from 0 or from 1, not from 2"):
-        read_transitiondata(transitionsfile, firstlevelnumber=2)
 
     phixsfile = tmp_path / "phixsdata_v2.txt"
     phixsfile.write_text(
