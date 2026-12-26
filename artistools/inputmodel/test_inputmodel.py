@@ -2249,6 +2249,7 @@ def test_from_e2e_model_2d_equatorial_symmetry_contributions_name_the_cells_with
 
     The contributions numbered the rows of the half grid from the equator, but the model reflects that grid in z.
     Thus every contribution named a cell below the equator, which was not its mirror cell, and the upper half had none.
+    The fractions took the weights of the density, thus the particles of a cell near the axis gave another composition.
     """
     from artistools.inputmodel.from_e2e_model import z_reflect
 
@@ -2256,13 +2257,24 @@ def test_from_e2e_model_2d_equatorial_symmetry_contributions_name_the_cells_with
     isopath = tmp_path / "iso_table.npy"
     write_e2e_model(datpath, isopath, maxpolarangle=1.4)
 
-    _rgrid, _zgrid, rhoint, _xint, _iso, _q, _ye, eqsymfac, dfcontribs = get_cylindrical_e2e_grid(datpath, isopath)
+    _rgrid, _zgrid, rhoint, xint, _iso, _q, _ye, eqsymfac, dfcontribs = get_cylindrical_e2e_grid(datpath, isopath)
 
     assert eqsymfac == 2
     # map_to_artis reflects the half grid in z, and the cell numbers follow that full grid in Fortran order
     rhofull = z_reflect(rhoint).flatten(order="F")
     cellswithmass = {int(index) + 1 for index in np.nonzero(rhofull > 0.0)[0]}
     assert set(dfcontribs["cellindex"].to_list()) == cellswithmass
+
+    # the mass numbers of the two isotopes are 4 and 56
+    numberfractions = np.load(datpath)["nz"]
+    particlemassfractions = numberfractions[dfcontribs["particleid"].to_numpy() - 1] * np.array([4.0, 56.0])
+    for isotope, massfractions in enumerate(xint):
+        cellmassfractions = np.bincount(
+            dfcontribs["cellindex"].to_numpy() - 1,
+            weights=dfcontribs["frac_of_cellmass"].to_numpy() * particlemassfractions[:, isotope],
+            minlength=rhofull.size,
+        )
+        assert np.allclose(cellmassfractions, z_reflect(massfractions).flatten(order="F"), rtol=1e-6, atol=0.0)
 
 
 @pytest.mark.parametrize(("ncoordgrid", "isaligned"), [(None, True), ((25, 40, 128), False)])

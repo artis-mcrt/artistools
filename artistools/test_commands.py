@@ -1222,6 +1222,14 @@ def test_v_keeps_the_meaning_that_each_command_gave_it() -> None:
     assert seen == set(olddestof), f"a command changed its name: {set(olddestof) - seen}"
 
 
+def test_each_command_with_verbose_reads_it() -> None:
+    """A module that adds --verbose reads args.verbose. Three plot commands took the flag, and it had no effect."""
+    sources = [path.read_text(encoding="utf-8") for path in at.get_path("artistools_dir").rglob("*.py")]
+    verbosesources = [source for source in sources if "    addarg_verbose(parser)\n" in source]
+    assert verbosesources
+    assert all("args.verbose" in source for source in verbosesources)
+
+
 def test_a_flag_of_another_command_names_the_mistake(capsys: pytest.CaptureFixture[str]) -> None:
     """Argparse joins a value to a flag of one letter, thus a long name of another command misparses.
 

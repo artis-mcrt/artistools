@@ -39,7 +39,6 @@ from artistools.misc import addarg_notitle
 from artistools.misc import addarg_output
 from artistools.misc import addarg_positional_items
 from artistools.misc import addarg_show
-from artistools.misc import addarg_verbose
 from artistools.misc import CellListAction
 from artistools.misc import CommaJoinAction
 from artistools.misc import exit_with_error
@@ -1207,7 +1206,6 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     addarg_legend(parser)
     addarg_show(parser)
     addarg_darkmode(parser)
-    addarg_verbose(parser)
 
     addarg_labelfontsize(parser)
 
