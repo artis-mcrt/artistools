@@ -2306,6 +2306,7 @@ def test_from_e2e_model_2d_equatorial_symmetry_contributions_name_the_cells_with
 
     The contributions numbered the rows of the half grid from the equator, but the model reflects that grid in z.
     Thus every contribution named a cell below the equator, which was not its mirror cell, and the upper half had none.
+    The fractions took the weights of the density, thus the particles of a cell near the axis gave another composition.
     """
     from artistools.inputmodel.from_e2e_model import get_grid
     from artistools.inputmodel.from_e2e_model import t_model_init_s
@@ -2316,6 +2317,7 @@ def test_from_e2e_model_2d_equatorial_symmetry_contributions_name_the_cells_with
     ntimes = 8
     datpath = tmp_path / "e2emodel.npz"
     isopath = tmp_path / "iso_table.npy"
+    numberfractions = rng.uniform(0.01, 0.2, size=(ntraj, 2))
     # every polar angle is below pi / 2, thus the model takes equatorial symmetry
     np.savez(
         datpath,
@@ -2326,12 +2328,12 @@ def test_from_e2e_model_2d_equatorial_symmetry_contributions_name_the_cells_with
         qdot=np.full((ntraj, ntimes), 1e10),
         hnuloss=np.zeros((ntraj, ntimes)),
         time=np.linspace(0.0, 2.0 * t_model_init_s, ntimes),
-        nz=rng.uniform(0.01, 0.2, size=(ntraj, 2)),
+        nz=numberfractions,
         t5out=np.column_stack([np.zeros((ntraj, 4)), np.full(ntraj, 0.3)]),
     )
     np.save(isopath, np.array([[2.0, 2.0], [30.0, 26.0]]))
 
-    _rgrid, _zgrid, rhoint, _xint, _iso, _q, _ye, eqsymfac, dfcontribs = get_grid(
+    _rgrid, _zgrid, rhoint, xint, _iso, _q, _ye, eqsymfac, dfcontribs = get_grid(
         datpath,
         isopath,
         0.4,
@@ -2348,6 +2350,16 @@ def test_from_e2e_model_2d_equatorial_symmetry_contributions_name_the_cells_with
     rhofull = z_reflect(rhoint).flatten(order="F")
     cellswithmass = {int(index) + 1 for index in np.nonzero(rhofull > 0.0)[0]}
     assert set(dfcontribs["cellindex"].to_list()) == cellswithmass
+
+    # the mass numbers of the two isotopes are 4 and 56
+    particlemassfractions = numberfractions[dfcontribs["particleid"].to_numpy() - 1] * np.array([4.0, 56.0])
+    for isotope, massfractions in enumerate(xint):
+        cellmassfractions = np.bincount(
+            dfcontribs["cellindex"].to_numpy() - 1,
+            weights=dfcontribs["frac_of_cellmass"].to_numpy() * particlemassfractions[:, isotope],
+            minlength=rhofull.size,
+        )
+        assert np.allclose(cellmassfractions, z_reflect(massfractions).flatten(order="F"), rtol=1e-6, atol=0.0)
 
 
 @pytest.mark.parametrize(("ncoordgrid", "isaligned"), [(None, True), ((25, 40, 128), False)])

@@ -43,7 +43,6 @@ from artistools.misc import addarg_show
 from artistools.misc import addarg_timedays
 from artistools.misc import addarg_timeminmax
 from artistools.misc import addarg_timestep
-from artistools.misc import addarg_verbose
 from artistools.misc import addarg_viewingangle
 from artistools.misc import addarg_yscale
 from artistools.misc import apply_time_range_args
@@ -2676,7 +2675,6 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help="Open a window with controls for the time, the x range, and the emission plot, and show the command",
     )
-    addarg_verbose(parser)
 
     parser.add_argument(
         "--output_spectra", "--write_spectra", action="store_true", help="Write out all timestep spectra to text files"

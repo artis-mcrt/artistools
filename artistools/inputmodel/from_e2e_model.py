@@ -495,7 +495,7 @@ def get_grid(
     gridrcyl_flat, gridz_flat = np.ravel(gridrcyl), np.ravel(gridz)
     bsinterpol, hint, rho2d, qinterpol, yeinterpol, sumwallmass = (np.empty(ncells) for _ in range(6))
     xint = np.empty((ncomp, ncells))
-    # the flat index of the cell, the index of the tracer, and wloc of each pair with wloc > 1e-20
+    # the flat index of the cell, the index of the tracer, and the fraction of each pair above 1e-20
     contribcells: list[npt.NDArray[np.intp]] = []
     contribtrajs: list[npt.NDArray[np.intp]] = []
     contribfracs: list[npt.NDArray[np.float64]] = []
@@ -521,20 +521,19 @@ def get_grid(
         qinterpol[cells] = np.sum(weinor * qtraj, axis=1)
         yeinterpol[cells] = np.sum(weinor * yetraj, axis=1)
 
-        # wloc is the weight of each particle in each cell, normalised over the particles of the cell. The mass of the
-        # particle is a factor of the cell density, thus wloc must also hold it
-        wloc = wall * mtraj * rho2dtraj / rho2dhat
-        rho2d[cells] = np.sum(wloc, axis=1)
-        with np.errstate(divide="ignore", invalid="ignore"):
-            wloc /= rho2d[cells, np.newaxis]
-        blockcells, blocktrajs = np.nonzero(wloc > 1.0e-20)
-        contribcells.append(blockcells + firstcell)
-        contribtrajs.append(blocktrajs)
-        contribfracs.append(wloc[blockcells, blocktrajs])
-
         wallmass = wall * mtraj
+        rho2d[cells] = np.sum(wallmass * rho2dtraj / rho2dhat, axis=1)
         xint[:, cells] = np.tensordot(xtraj.T, wallmass, axes=(1, 1))
         sumwallmass[cells] = np.sum(wallmass, axis=1)
+
+        # the fractions take the weights of the composition, thus the particles of a cell give its composition. The
+        # factor rho2dtraj / rho2dhat of the density corrects the kernel near the symmetry axis
+        with np.errstate(divide="ignore", invalid="ignore"):
+            cellmassfrac = wallmass / sumwallmass[cells, np.newaxis]
+        blockcells, blocktrajs = np.nonzero(cellmassfrac > 1.0e-20)
+        contribcells.append(blockcells + firstcell)
+        contribtrajs.append(blocktrajs)
+        contribfracs.append(cellmassfrac[blockcells, blocktrajs])
 
     bsinterpol, hint, rho2d, qinterpol, yeinterpol, sumwallmass = (
         values.reshape(gridshape) for values in (bsinterpol, hint, rho2d, qinterpol, yeinterpol, sumwallmass)

@@ -31,7 +31,6 @@ from artistools.misc import addarg_output
 from artistools.misc import addarg_show
 from artistools.misc import addarg_timedays
 from artistools.misc import addarg_timestep
-from artistools.misc import addarg_verbose
 from artistools.misc import exit_with_error
 from artistools.misc import firstexisting_or_none
 from artistools.misc import format_frame_path
@@ -347,7 +346,6 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     addarg_legend(parser)
     addarg_show(parser)
     addarg_darkmode(parser)
-    addarg_verbose(parser)
 
     parser.add_argument("--nobandaverage", action="store_true", help="Suppress the band-average line")
 
