@@ -4322,7 +4322,13 @@ def test_deltalogx_refuses_invalid_factors(width: str) -> None:
 
 @pytest.mark.parametrize(
     ("xmin", "xmax", "width"),
-    [(3000.0, math.inf, 0.1), (3000.0, 9000.0, 1e-15), (5e-324, 1e-323, 0.1), (1e307, 1e308, 3.0)],
+    [
+        (3000.0, math.inf, 0.1),
+        (3000.0, 9000.0, 1e-15),
+        (3000.0, 9000.0, 1e-7),
+        (5e-324, 1e-323, 0.1),
+        (1e307, 1e308, 3.0),
+    ],
 )
 def test_deltalogx_refuses_invalid_grids(xmin: float, xmax: float, width: float) -> None:
     with pytest.raises(ValueError, match="deltalogx"):

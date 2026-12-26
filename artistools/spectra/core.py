@@ -327,9 +327,10 @@ def get_lambda_bin_edges(
                 f"--deltalogx {deltalogx} needs positive finite bin edges. Check the limits {xmin_plot} and {xmax_plot}"
             )
             raise ValueError(msg)
-        # get_bin_index_expr uses Int32 for the bin indices.
-        if (math.log(xmax) - math.log(xbin_lower)) / math.log(ratio) >= np.iinfo(np.int32).max - 1:
-            msg = f"--deltalogx {deltalogx} gives too many bins. Increase the bin width or decrease the x range"
+        # A spectrum needs far fewer bins, and a much larger grid can use all of the memory.
+        maxbins = 10_000_000
+        if (math.log(xmax) - math.log(xbin_lower)) / math.log(ratio) > maxbins:
+            msg = f"--deltalogx {deltalogx} gives more than {maxbins} bins. Give a larger width or a smaller x range"
             raise ValueError(msg)
         list_x_bin_edges = [xbin_lower]
         while list_x_bin_edges[-1] <= xmax:

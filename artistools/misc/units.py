@@ -91,7 +91,8 @@ def time_days_range_arg(text: str) -> str:
     days = [time_days_arg(part) for part in parts]
     if not any(split_value_and_unit(part)[1] for part in parts):
         return text
-    return "-".join(str(value).removesuffix(".0") for value in days)
+    # 15 digits remove the rounding error of the conversion, e.g. 0.09999999999999999 for 2.4h
+    return "-".join(f"{value:.15g}" for value in days)
 
 
 def wavelength_angstroms_arg(text: str) -> float:
