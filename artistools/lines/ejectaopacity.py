@@ -138,8 +138,6 @@ def get_selected_timesteps(
     --timestep reads the text of parse_range_list, in which "last" names the final timestep. Each time of --timedays
     selects the timestep that holds it.
     """
-    if timestep is not None and timedays is not None:
-        exit_with_error("Specify only one of --timestep and --timedays")
     if timedays is not None:
         return sorted({get_timestep_of_timedays(modelpath, item) for item in str(timedays).split(",")})
     if timestep is None:
@@ -238,7 +236,7 @@ def get_binned_table(dfbinnedopacities: pl.DataFrame, lambda_bin_edges: Sequence
         lower.alias("lambda_angstroms_lower"),
         (lower + deltalambda).alias("lambda_angstroms_upper"),
         *(pl.col(column).alias(f"{column}_cm2_per_g") for column in get_opacity_columns(DEFAULT_TAUCAPS)),
-    ).select(get_binned_columns())
+    )
 
 
 def get_method_lines(temperaturecolumn: str, lambda_bin_edges: Sequence[float]) -> list[str]:

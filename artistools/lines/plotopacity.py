@@ -452,8 +452,7 @@ def plot_opacities(
     set_plot_title(ax, title, args)
     set_legend(ax, args, title=get_smoothing_text(dfopacities, args.movingaveragewidth), alignment="left")
 
-    if getattr(args, "print_data", False) or getattr(args, "write_data", False):
-        output_data(args, get_opacity_tables(dfopacities, dfmovingaverages, planckmean, ratios, args), args.outputfile)
+    output_data(args, get_opacity_tables(dfopacities, dfmovingaverages, planckmean, ratios, args), args.outputfile)
     save_figure(fig, args.outputfile, args=args)
 
 
@@ -478,8 +477,7 @@ def get_opacity_tables(
         *(pl.col(column).alias(f"{column}_cm2_per_g") for column in opacitycolumns),
         *(["linecount"] if args.showlinecount else []),
     )
-    # the Planck mean is a line of the plot only with --showplanckmean
-    if args.showplanckmean and math.isfinite(planckmean):
+    if math.isfinite(planckmean):
         dfbins = dfbins.with_columns(planckmean_exopac_cm2_per_g=pl.lit(planckmean))
     ratiocolumns = {f"ratio_{column}_to_exopac": values for column, values in ratios.items()}
     if dfmovingaverages is None:
@@ -510,14 +508,6 @@ def get_smoothing_text(dfopacities: pl.DataFrame, movingaveragewidth: float) -> 
     deltalambda = dfopacities["lambda_angstroms_upper"][0] - dfopacities["lambda_angstroms_lower"][0]
     windowbins = get_window_bins(movingaveragewidth, deltalambda)
     return rf"Lines: moving average of {windowbins * deltalambda:g} $\mathrm{{\AA}}$ ({windowbins} bins)"
-
-
-def get_velocity_bounds_text(
-    vmin: tuple[float, t.Literal["kmps", "c"]] | None, vmax: tuple[float, t.Literal["kmps", "c"]] | None
-) -> str:
-    """Return the bounds of the velocity range in the unit of the user, e.g. "vmin = 0.1c and vmax = 60000 km/s"."""
-    bounds = [f"{name} = {get_velocity_label(*v)}" for name, v in (("vmin", vmin), ("vmax", vmax)) if v is not None]
-    return " and ".join(bounds)
 
 
 def select_cells_in_ranges(
@@ -557,7 +547,7 @@ def get_selection_bounds_text(
     directionrange: CellDirectionRange | None,
 ) -> str:
     """Return the bounds of the velocity and the direction of the cells, e.g. "vmin = 0.1c and 0.8 ≤ cos θ ≤ 1"."""
-    bounds = [get_velocity_bounds_text(vmin, vmax)] if vmin is not None or vmax is not None else []
+    bounds = [f"{name} = {get_velocity_label(*v)}" for name, v in (("vmin", vmin), ("vmax", vmax)) if v is not None]
     if directionrange is not None:
         bounds.append(format_cell_direction_range(directionrange))
     return " and ".join(bounds)

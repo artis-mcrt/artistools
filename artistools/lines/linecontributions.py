@@ -776,7 +776,7 @@ def get_lines_that_can_reach_tau(
             * populationbound
         )
         lineframes.append(dfionlines.filter(pl.Series(taubound >= taumin)))
-    dfkept = pl.concat(lineframes) if lineframes else dflines.clear()
+    dfkept = pl.concat(lineframes)
     print_detail(
         f"--taumin {taumin:g} leaves out {dflines.height - dfkept.height} of {dflines.height} lines. A left-out line"
         " has an upper bound of tau_sobolev below --taumin in each cell. For an ion with LTE populations, the bound is"
