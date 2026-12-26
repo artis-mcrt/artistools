@@ -990,9 +990,7 @@ def batched_by_one(ranks: Sequence[int], _batchsize: int, *, strict: bool) -> li
     return [(rank,) for rank in ranks]
 
 
-def get_ranks_of_two_cells(
-    modelfolder: Path, modelgridindex: Sequence[int] | None = None, **_kwargs: t.Any
-) -> Sequence[int]:
+def get_ranks_of_two_cells(modelfolder: Path, modelgridindex: Sequence[int] | None = None) -> Sequence[int]:
     """Return the ranks of a model that gives cell 0 to rank 0 and cell 1 to rank 1."""
     assert (modelfolder / "input.txt").is_file()
     return (0, 1) if modelgridindex is None else modelgridindex
@@ -6772,10 +6770,10 @@ def test_averageexcitation_spreads_the_superlevel_over_the_kept_levels(monkeypat
     """The superlevel holds the levels that ARTIS keeps, thus a level above nlevelsmax takes no part."""
     keptlevelcount = 80
 
-    def get_kept_level_counts_of_fe(_modelpath: Path | str) -> dict[int, int | None]:
+    def get_keptlevelcount_of_fe(_modelpath: Path | str) -> dict[int, int | None]:
         return {26: keptlevelcount}
 
-    monkeypatch.setattr(at.estimators.core, "get_kept_level_counts", get_kept_level_counts_of_fe)
+    monkeypatch.setattr(at.estimators.core, "get_keptlevelcount_of_element", get_keptlevelcount_of_fe)
 
     Texc = 20000.0
     levelcount = 21
@@ -6817,11 +6815,11 @@ def patch_ion_levels(monkeypatch: pytest.MonkeyPatch, energies_ev: Sequence[floa
     def get_ion_levels(_modelpath: Path, _atomic_number: int, _ion_stage: int) -> pl.DataFrame:
         return pl.DataFrame({"levelindex": range(len(energies_ev)), "energy_ev": energies_ev, "g": g})
 
-    def get_kept_level_counts(_modelpath: Path | str) -> dict[int, int | None]:
+    def get_keptlevelcount_of_element(_modelpath: Path | str) -> dict[int, int | None]:
         return {26: None}
 
     monkeypatch.setattr(at.estimators.core, "get_ion_levels", get_ion_levels)
-    monkeypatch.setattr(at.estimators.core, "get_kept_level_counts", get_kept_level_counts)
+    monkeypatch.setattr(at.estimators.core, "get_keptlevelcount_of_element", get_keptlevelcount_of_element)
 
 
 @pytest.mark.parametrize("excitationusestj", [None, "false", "true"])
@@ -7000,6 +6998,7 @@ def test_dirbin_on_the_host_of_a_remote_model_reads_no_model_again() -> None:
         costhetamin=None,
         costhetamax=None,
         modelpath="nohost:/no/model",
+        average_over_theta_angle=False,
     )
     estimators = pl.LazyFrame({
         "modelgridindex": [0, 1],

@@ -36,8 +36,8 @@ from artistools.atomic import get_boltzmann_factor_expr
 from artistools.atomic import get_elsymbol
 from artistools.atomic import get_elsymbolset
 from artistools.atomic import get_ion_levels
-from artistools.atomic import get_kept_level_counts
 from artistools.atomic import get_kept_levels
+from artistools.atomic import get_keptlevelcount_of_element
 from artistools.atomic import roman_numerals
 from artistools.codecomparison import add_shell_velocities
 from artistools.codecomparison import read_reference_estimators
@@ -674,7 +674,7 @@ def get_estimator_cache_only_copy_state(
     elif rankmin is not None and rankmax is not None:
         mpiranks = range(int(rankmin), int(rankmax) + 1)
     else:
-        mpiranks = get_mpiranklist(modelpath, only_ranks_withgridcells=True)
+        mpiranks = get_mpiranklist(modelpath)
 
     if runfolder not in rankfilestats:
         rankfilestats[runfolder] = get_rankfile_stats(runfolder)
@@ -994,7 +994,7 @@ def get_folder_textfile(folderpath: Path, modelfolder: Path, rankfile_stats: Map
 def get_ranks_of_model_folder(modelfolder: Path) -> Sequence[int]:
     """Return the ranks that write estimators, or no rank for a folder with no input files, e.g. a copied job folder."""
     try:
-        return get_mpiranklist(modelfolder, only_ranks_withgridcells=True)
+        return get_mpiranklist(modelfolder)
     except FileNotFoundError:
         return ()
 
@@ -1945,9 +1945,7 @@ def get_estimator_batch_states(
     if not runfolders:
         return []
     selectedranks = (
-        set(get_mpiranklist(modelpath, modelgridindex=match_modelgridindex, only_ranks_withgridcells=True))
-        if match_modelgridindex
-        else None
+        set(get_mpiranklist(modelpath, modelgridindex=match_modelgridindex)) if match_modelgridindex else None
     )
 
     def get_state(
@@ -2151,9 +2149,7 @@ def select_estimator_batch_caches(
     get_estimator_batch_states gives the same caches for a selection, thus a scan of these caches reads the same rows.
     """
     runfolders = set(get_runfolders(modelpath, timesteps=match_timestep))
-    mpiranks_matched = set(
-        get_mpiranklist(modelpath, modelgridindex=match_modelgridindex or None, only_ranks_withgridcells=True)
-    )
+    mpiranks_matched = set(get_mpiranklist(modelpath, modelgridindex=match_modelgridindex or None))
     return [
         batchcache
         for batchcache in batchcaches
@@ -2261,11 +2257,7 @@ def get_averageexcitation(
     if dfionlevels is None:
         msg = f"No level data for Z={atomic_number} ion_stage={ion_stage}"
         raise ValueError(msg)
-    try:
-        keptlevelcount = get_kept_level_counts(modelpath).get(atomic_number)
-    except FileNotFoundError:
-        print_warning(f"{modelpath} holds no compositiondata.txt, thus each superlevel holds all the levels above it")
-        keptlevelcount = None
+    keptlevelcount = get_keptlevelcount_of_element(modelpath).get(atomic_number)
     dflevels = (
         get_kept_levels(dfionlevels, keptlevelcount)
         .lazy()

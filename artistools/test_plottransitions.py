@@ -314,7 +314,15 @@ def test_transition_superlevel_uses_only_the_kept_levels(tmp_path: Path) -> None
 @pytest.mark.parametrize(("option", "expected"), [("true", 8000.0), ("false", 5000.0)])
 def test_transitions_take_the_model_excitation_temperature(tmp_path: Path, option: str, expected: float) -> None:
     (tmp_path / "artisoptions.h").write_text(f"constexpr bool LTEPOP_EXCITATION_USE_TJ = {option};\n", encoding="utf-8")
-    nltepops = pl.DataFrame({"modelgridindex": [0], "Z": [26], "ion_stage": [2], "level": [0], "n_NLTE": [10.0]})
+    (tmp_path / "nlte_0000.out").touch()
+    nltepops = pl.DataFrame({
+        "timestep": [0],
+        "modelgridindex": [0],
+        "Z": [26],
+        "ion_stage": [2],
+        "level": [0],
+        "n_NLTE": [10.0],
+    })
     cell = at.plottransitions.CellConditions(
         modelgridindex=0,
         timestep=0,
@@ -322,7 +330,7 @@ def test_transitions_take_the_model_excitation_temperature(tmp_path: Path, optio
         velocity=1000.0,
         estimators={"Te": 5000.0, "TR": 6000.0, "TJ": 8000.0},
     )
-    with mock.patch.object(at.plottransitions, "read_nltepops", return_value=nltepops):
+    with mock.patch.object(at.lines.linecontributions, "read_nltepops", return_value=nltepops):
         conditions = at.plottransitions.get_model_conditions(tmp_path, cell, [(26, 2)], [])
     assert conditions.vardict["T_exc"] == pytest.approx(expected)
 
@@ -334,7 +342,9 @@ def test_transitions_of_an_ion_with_no_nlte_row_take_the_ion_density_estimator(t
     no NLTE solution in the cell. Thus the population of such an ion was zero, and its lines were not in the plot.
     """
     (tmp_path / "artisoptions.h").write_text("constexpr bool LTEPOP_EXCITATION_USE_TJ = true;\n", encoding="utf-8")
+    (tmp_path / "nlte_0000.out").touch()
     nltepops = pl.DataFrame({
+        "timestep": [0, 0],
         "modelgridindex": [0, 0],
         "Z": [28, 28],
         "ion_stage": [2, 2],
@@ -348,7 +358,7 @@ def test_transitions_of_an_ion_with_no_nlte_row_take_the_ion_density_estimator(t
         velocity=1000.0,
         estimators={"Te": 5000.0, "TR": 6000.0, "TJ": 8000.0, "nnion_Fe_II": 100.0, "nnion_Ni_II": 7.0},
     )
-    with mock.patch.object(at.plottransitions, "read_nltepops", return_value=nltepops):
+    with mock.patch.object(at.lines.linecontributions, "read_nltepops", return_value=nltepops):
         conditions = at.plottransitions.get_model_conditions(tmp_path, cell, [(26, 2), (28, 2)], [])
     # Ni II keeps the sum of its NLTE rows, and not its estimator
     assert conditions.ionpopdict == pytest.approx({(26, 2): 100.0, (28, 2): 6.0})
@@ -373,6 +383,7 @@ def test_transitions_of_an_lte_timestep_take_the_ion_density_estimators(tmp_path
     with no NLTE row still stops, because the NLTE output then lacks data.
     """
     # the NLTE file of a run with only LTE timesteps holds only its header line, thus each column is text
+    (tmp_path / "nlte_0000.out").touch()
     headeronly = pl.DataFrame(schema=dict.fromkeys(["modelgridindex", "Z", "ion_stage", "level", "n_NLTE"], pl.String))
     estimators = {"Te": 5000.0, "TR": 6000.0, "TJ": 8000.0, "nnion_Fe_II": 100.0}
     ltecell = at.plottransitions.CellConditions(
@@ -382,8 +393,8 @@ def test_transitions_of_an_lte_timestep_take_the_ion_density_estimators(tmp_path
         modelgridindex=3, timestep=10, time_days=5.0, velocity=1000.0, estimators=estimators
     )
     with (
-        mock.patch.object(at.plottransitions, "read_nltepops", return_value=headeronly),
-        mock.patch.object(at.plottransitions, "get_num_lte_timesteps", return_value=10),
+        mock.patch.object(at.lines.linecontributions, "read_nltepops", return_value=headeronly),
+        mock.patch.object(at.lines.linecontributions, "get_num_lte_timesteps", return_value=10),
     ):
         conditions = at.plottransitions.get_model_conditions(tmp_path, ltecell, [(26, 2)], [])
         with pytest.raises(SystemExit):

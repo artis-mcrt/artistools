@@ -32,6 +32,7 @@ from artistools.misc import addarg_action
 from artistools.misc import addarg_modelpath
 from artistools.misc import addarg_table_output
 from artistools.misc import check_local_path
+from artistools.misc import COMPRESSED_EXTENSION_PATTERN
 from artistools.misc import confirm_deletion
 from artistools.misc import exit_with_error
 from artistools.misc import firstexisting_or_none
@@ -74,7 +75,7 @@ CACHE_NAME_PATTERN: t.Final = re.compile(rf"{CACHE_BASENAME}(?:\.tmp)?")
 # writes its parts into a temporary folder. A conversion that stops, e.g. at the time limit of a job, can leave them.
 # The reader of a cut rank file, e.g. nlte_0000.out.zst, writes the complete lines into such a folder
 LEFTOVER_NAME_PATTERN: t.Final = re.compile(
-    rf"\.{CACHE_BASENAME}\.(?:partial\w+\.partial|parts\w+)|\.\w+_(?:\d+|allranks)\.out\.(?:gz|xz|zst)\.parts\w+"
+    rf"\.{CACHE_BASENAME}\.(?:partial\w+\.partial|parts\w+)|\.\w+_(?:\d+|allranks)\.out{COMPRESSED_EXTENSION_PATTERN}\.parts\w+"
 )
 
 

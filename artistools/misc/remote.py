@@ -14,9 +14,11 @@ import argparse
 import contextlib
 import functools
 import inspect
+import io
 import os
 import pickle
 import re
+import sys
 import threading
 import typing as t
 from collections.abc import Callable
@@ -289,8 +291,6 @@ def to_server_arguments(value: t.Any) -> tuple[str | None, t.Any]:
 
 def get_ipc_bytes(df: "pl.DataFrame") -> bytes:
     """Return the Arrow IPC data of a DataFrame."""
-    import io
-
     buffer = io.BytesIO()
     df.write_ipc(buffer)
     return buffer.getvalue()
@@ -311,8 +311,6 @@ def reduce_lazyframe(lf: "pl.LazyFrame") -> tuple[type[tuple[t.Any, ...]], tuple
 
 def restore_frames(value: t.Any) -> t.Any:
     """Return the value of a message with a polars frame in place of each tuple of FRAME_MARKER."""
-    import io
-
     if type(value) is tuple and len(value) == 3 and value[0] == FRAME_MARKER and isinstance(value[1], bytes):
         df = pl.read_ipc(io.BytesIO(value[1]))
         return df.lazy() if value[2] else df
@@ -335,7 +333,6 @@ def dump_message(value: t.Any) -> bytes:
     a different polars than the client, thus a frame goes as Arrow IPC data, which does not change.
     """
     import copyreg
-    import io
 
     buffer = io.BytesIO()
     pickler = pickle.Pickler(buffer, protocol=pickle.HIGHEST_PROTOCOL)
@@ -390,8 +387,6 @@ class ReplyUnpickler(pickle.Unpickler):
         The import of a module runs its code, thus the unpickler imports no module. A name with a dot reads an
         attribute of a different object, thus the unpickler refuses it.
         """
-        import sys
-
         # a server on Python 3.13 gives a Path the module pathlib._local, and a later Python does not load that module
         module = "pathlib" if module == "pathlib._local" else module
         loadedmodule = sys.modules.get(module)
@@ -407,8 +402,6 @@ class ReplyUnpickler(pickle.Unpickler):
 
 def load_reply(data: bytes) -> t.Any:
     """Return the value of a reply of the server, with the polars frames that it holds."""
-    import io
-
     return restore_frames(ReplyUnpickler(io.BytesIO(data)).load())
 
 
@@ -705,7 +698,6 @@ def forget_server(host: str, process: "subprocess.Popen[bytes] | None" = None) -
 
 def close_server_pipes(process: "subprocess.Popen[bytes]") -> None:
     """Close the pipes of a server, and wait a short time for its exit. The server stops at the end of its input."""
-    import contextlib
     import subprocess  # ruff:ignore[suspicious-subprocess-import]
 
     with contextlib.suppress(OSError):
@@ -854,8 +846,6 @@ def output_is_hidden() -> bool:
     The ThreadOutput of a viewer gives the target of each thread. Without --quiet, run_command sends the progress
     messages to the standard error, thus the output is then not hidden.
     """
-    import sys
-
     stream: object = sys.stdout
     if (get_target := getattr(stream, "get_target", None)) is not None:
         stream = get_target()
@@ -864,8 +854,6 @@ def output_is_hidden() -> bool:
 
 def call_on_host(host: str, modulename: str, qualname: str, args: tuple[t.Any, ...], kwargs: dict[str, t.Any]) -> t.Any:
     """Run the function on the artistools server of the host, and return its result."""
-    import sys
-
     process, lock = get_server(host)
     assert process.stdin is not None
     assert process.stdout is not None
@@ -1005,8 +993,6 @@ def run_function(request: tuple[str, str, tuple[t.Any, ...], dict[str, t.Any], b
 
     With quiet, the function prints nothing to the standard output, and its standard error goes to errorstream.
     """
-    import contextlib
-
     modulename, qualname, args, kwargs, quiet = request
     func = get_server_function(modulename, qualname)
     with contextlib.ExitStack() as stack:
@@ -1022,8 +1008,6 @@ def run_request(request: bytes) -> bytes:
 
     The error text holds the standard error of a quiet request, which the client writes to its own standard error.
     """
-    import contextlib
-    import io
     import traceback
 
     errorstream = io.StringIO()
@@ -1072,9 +1056,6 @@ def addargs(parser: argparse.ArgumentParser) -> None:
 
 def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None = None, **kwargs: t.Any) -> None:
     """Run the requests that an artistools client sends through ssh. A path host:path starts this server."""
-    import io
-    import sys
-
     from artistools.misc.cliutils import parse_cli_args
 
     parse_cli_args(addargs, __doc__, args, argsraw, kwargs)

@@ -166,9 +166,9 @@ def get_button_colours() -> tuple[tuple[str, ...], tuple[str, ...]]:
     """Return the two rows of colour buttons of the popup: C0 to C7 of the plot style, then SAFE_COLOURS."""
     import matplotlib.colors as mplcolors
 
-    from artistools.plottools import read_mpl_style
+    from artistools.plottools import get_style_colors
 
-    cyclecolours = read_mpl_style()["axes.prop_cycle"].by_key()["color"][: len(SAFE_COLOURS)]
+    cyclecolours = get_style_colors()[: len(SAFE_COLOURS)]
     return tuple(mplcolors.to_hex(colour) for colour in cyclecolours), SAFE_COLOURS
 
 

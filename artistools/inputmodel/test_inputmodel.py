@@ -3142,7 +3142,13 @@ def test_dirbin_selects_the_cells_that_the_packet_binning_puts_in_the_bin(tmp_pa
     )
     dfbinned = get_packet_bins_of_cells(dfcells)
     for dirbin in (5, 34, 50, 59, 90, 93, 99):
-        args = argparse.Namespace(dirbin=dirbin, costhetamin=None, costhetamax=None, average_over_phi_angle=False)
+        args = argparse.Namespace(
+            dirbin=dirbin,
+            costhetamin=None,
+            costhetamax=None,
+            average_over_phi_angle=False,
+            average_over_theta_angle=False,
+        )
         directionrange = at.misc.get_cell_direction_range(args, quiet=True)
         assert directionrange is not None
         selected = dfcells.filter(get_cell_direction_selection(directionrange, dfcells.columns))["modelgridindex"]
@@ -3152,7 +3158,9 @@ def test_dirbin_selects_the_cells_that_the_packet_binning_puts_in_the_bin(tmp_pa
         if dirbin == 93:
             assert at.misc.format_cell_direction_range(directionrange) == "0.8 ≤ cos θ ≤ 1.0, 6π/5 < ϕ ≤ 7π/5"
 
-    args = argparse.Namespace(dirbin=90, costhetamin=None, costhetamax=None, average_over_phi_angle=True)
+    args = argparse.Namespace(
+        dirbin=90, costhetamin=None, costhetamax=None, average_over_phi_angle=True, average_over_theta_angle=False
+    )
     directionrange = at.misc.get_cell_direction_range(args, quiet=True)
     assert directionrange is not None
     assert directionrange.phibin is None
@@ -3160,13 +3168,17 @@ def test_dirbin_selects_the_cells_that_the_packet_binning_puts_in_the_bin(tmp_pa
     assert sorted(selected) == sorted(dfbinned.filter(pl.col("costhetabin") == 9)["modelgridindex"])
 
     write_2d_model(tmp_path, ncoordgridrcyl=4, ncoordgridz=6, vmax_cmps=1.0e9, t_model_days=1.0)
-    args = argparse.Namespace(dirbin=93, costhetamin=None, costhetamax=None, average_over_phi_angle=False)
+    args = argparse.Namespace(
+        dirbin=93, costhetamin=None, costhetamax=None, average_over_phi_angle=False, average_over_theta_angle=False
+    )
     directionrange = at.inputmodel.resolve_cell_direction_range(args, tmp_path, quiet=True)
     assert directionrange is not None
     assert directionrange.phibin is None
     assert at.misc.format_cell_direction_range(directionrange) == "0.8 ≤ cos θ ≤ 1.0"
     # a 2D model has no ϕ, thus a ϕ bin at each cos θ would select each cell
-    args = argparse.Namespace(dirbin=3, costhetamin=None, costhetamax=None, average_over_theta_angle=True)
+    args = argparse.Namespace(
+        dirbin=3, costhetamin=None, costhetamax=None, average_over_theta_angle=True, average_over_phi_angle=False
+    )
     with pytest.raises(SystemExit):
         at.inputmodel.resolve_cell_direction_range(args, tmp_path, quiet=True)
     directionrange = at.inputmodel.resolve_cell_direction_range(args, modelpath_3d, quiet=True)
@@ -3208,7 +3220,13 @@ def test_dirbin_puts_each_cell_of_an_odd_grid_in_one_bin() -> None:
 
         selectedbins: dict[int, list[int]] = {}
         for dirbin in range(at.misc.get_viewingdirectionbincount()):
-            args = argparse.Namespace(dirbin=dirbin, costhetamin=None, costhetamax=None, average_over_phi_angle=False)
+            args = argparse.Namespace(
+                dirbin=dirbin,
+                costhetamin=None,
+                costhetamax=None,
+                average_over_phi_angle=False,
+                average_over_theta_angle=False,
+            )
             directionrange = at.misc.get_cell_direction_range(args, quiet=True)
             assert directionrange is not None
             for cell in dfcells.filter(get_cell_direction_selection(directionrange, dfcells.columns))["modelgridindex"]:
@@ -3219,7 +3237,13 @@ def test_dirbin_puts_each_cell_of_an_odd_grid_in_one_bin() -> None:
         # --average-over-theta-angle selects the ϕ bin at each cos θ, e.g. the cells on the z axis are in ϕ bin 5
         selectedphibins: dict[int, list[int]] = {}
         for dirbin in range(at.misc.get_viewingdirection_phibincount()):
-            args = argparse.Namespace(dirbin=dirbin, costhetamin=None, costhetamax=None, average_over_theta_angle=True)
+            args = argparse.Namespace(
+                dirbin=dirbin,
+                costhetamin=None,
+                costhetamax=None,
+                average_over_theta_angle=True,
+                average_over_phi_angle=False,
+            )
             directionrange = at.misc.get_cell_direction_range(args, quiet=True)
             assert directionrange is not None
             for cell in dfcells.filter(get_cell_direction_selection(directionrange, dfcells.columns))["modelgridindex"]:

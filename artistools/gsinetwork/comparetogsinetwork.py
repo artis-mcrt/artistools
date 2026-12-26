@@ -408,7 +408,7 @@ def plot_qdot(
                 get_series_table("ARTIS", channel, depdata["tmid_days"], depdata[artiscol], "qdot_erg_per_s_per_g")
             )
 
-    set_legend(axis, args, ncol=3)
+    set_legend(axis, args, ncols=3)
 
     axis.autoscale(enable=True, axis="both")
     axis.set_xmargin(0.02)

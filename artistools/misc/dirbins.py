@@ -228,9 +228,7 @@ def get_phibin_rank_ascending(phibin: int) -> int:
     scale or an axis that ascends with phi needs this rank and not the bin index. See get_phi_bins
     for the range of each bin.
     """
-    nphibins = get_viewingdirection_phibincount()
-    halfbins = nphibins // 2
-    return phibin - halfbins if phibin >= halfbins else nphibins - 1 - phibin
+    return get_viewingdirection_phibincount() - 1 - get_phi_bin_steps()[phibin]
 
 
 def get_phi_bin_steps() -> list[int]:
@@ -584,8 +582,8 @@ def get_cell_direction_range(args: argparse.Namespace, quiet: bool = False) -> C
     --dirbin uses the bins of ARTIS, thus each cell is in one bin. The range of --costhetamin and --costhetamax
     includes both edges. With quiet, the function does not log the range of --dirbin.
     """
-    averageoverphi = getattr(args, "average_over_phi_angle", False)
-    averageovertheta = getattr(args, "average_over_theta_angle", False)
+    averageoverphi = args.average_over_phi_angle
+    averageovertheta = args.average_over_theta_angle
     if args.dirbin is not None:
         if args.costhetamin is not None or args.costhetamax is not None:
             exit_with_error(

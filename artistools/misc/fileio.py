@@ -24,6 +24,7 @@ from artistools.misc.remote import model_path_from_text
 from artistools.misc.remote import on_model_host
 
 COMPRESSED_EXTENSIONS = (".zst", ".gz", ".xz")
+COMPRESSED_EXTENSION_PATTERN = rf"(?:{'|'.join(re.escape(ext) for ext in COMPRESSED_EXTENSIONS)})"
 
 # polars can read these compressed formats directly from a path
 POLARS_READABLE_EXTENSIONS = (".zst", ".gz")

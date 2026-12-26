@@ -39,7 +39,7 @@ from artistools.misc import get_phi_bin_edges_ascending
 from artistools.misc import get_timestep_times
 from artistools.misc import output_data
 from artistools.misc import parse_cli_args
-from artistools.misc import parse_range_list
+from artistools.misc import parse_timesteps
 from artistools.misc import positive_int_arg
 from artistools.misc import print_theta_phi_definitions
 from artistools.misc import print_warning
@@ -593,12 +593,7 @@ def get_requested_time_ranges(args: argparse.Namespace) -> list[tuple[float | No
     tstarts = get_timestep_times(args.modelpath, loc="start")
     tends = get_timestep_times(args.modelpath, loc="end")
     if args.timestep is not None:
-        timesteps = parse_range_list(str(args.timestep), dictvars={"last": len(tstarts) - 1})
-        if outofrange := [ts for ts in timesteps if not 0 <= ts < len(tstarts)]:
-            exit_with_error(
-                f"--timestep gives {outofrange}, but the model has the timesteps 0 to {len(tstarts) - 1}",
-                "Give timesteps in that range",
-            )
+        timesteps = parse_timesteps(args.modelpath, args.timestep)
     elif args.makegif:
         timesteps = [
             ts

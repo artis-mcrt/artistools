@@ -29,7 +29,6 @@ from artistools.misc.console import print_detail
 from artistools.misc.console import print_heading
 from artistools.misc.dirbins import get_dirbin_labels
 from artistools.misc.dirbins import get_viewingdirectionbincount
-from artistools.misc.general import flatten_list
 from artistools.misc.general import format_range_list
 from artistools.misc.general import parse_range_list
 from artistools.misc.modelpaths import folder_is_artis_model
@@ -52,7 +51,7 @@ if t.TYPE_CHECKING:
     from collections.abc import Collection
 
 # a path argument arrives as a scalar or as a sequence
-type PathArg = Path | str | Sequence[PathArg] | None
+type PathArg = Path | str | Sequence[Path | str] | None
 
 
 # an error message names the model folders that are near. A folder of models can hold many,
@@ -1381,7 +1380,7 @@ def set_args_from_dict(parser: argparse.ArgumentParser, kwargs: dict[str, t.Any]
 
 
 def normalize_path_list(paths: PathArg) -> list[Path]:
-    """Return a flat list of Paths from one path or a nested sequence of paths, or the working folder for no path.
+    """Return a flat list of Paths from one path or a sequence of paths, or the working folder for no path.
 
     A remote path gets the canonical form of get_canonical_path, thus its parent keeps the host.
     """
@@ -1393,4 +1392,4 @@ def normalize_path_list(paths: PathArg) -> list[Path]:
         return [Path()]
     if isinstance(paths, str | Path):
         return [to_path(paths)]
-    return [to_path(p) for p in flatten_list(list(paths))]
+    return [to_path(path) for path in paths]

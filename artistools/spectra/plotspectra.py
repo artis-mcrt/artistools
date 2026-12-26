@@ -98,8 +98,8 @@ from artistools.plottools import FRAMEHEIGHT_INCHES
 from artistools.plottools import FRAMEWIDTH_INCHES
 from artistools.plottools import get_drawn_values
 from artistools.plottools import get_next_color
+from artistools.plottools import get_style_colors
 from artistools.plottools import get_summary_table
-from artistools.plottools import glasbey_category20_nogreys
 from artistools.plottools import label_dirbin_series
 from artistools.plottools import make_frame_figure
 from artistools.plottools import make_frame_figure_with_residuals
@@ -2287,7 +2287,7 @@ def draw_plot(
         frameon=False,
         handlelength=1 if args.showemission or args.showabsorption else 2,
         # an ncol of None makes set_legend fit the columns
-        ncol=2 if args.showemission or args.showabsorption else None,
+        ncols=2 if args.showemission or args.showabsorption else None,
         numpoints=1,
         columnspacing=1.0,
     )
@@ -3394,7 +3394,7 @@ def sort_and_reduce_flux_contribution_list(
     rgb_candidates: list[mplt.ColorType] = [(float(r), float(g), float(b)) for r, g, b, _a in tab20_rgba]
     # the first nine glasbey colours repeat the tab10 colours that tab20 already supplies. The slice also omits the
     # tenth colour, which keeps the colour of every series that a published figure already used
-    rgb_candidates.extend(glasbey_category20_nogreys[10:])
+    rgb_candidates.extend(get_style_colors()[10:])
 
     color_list: list[mplt.ColorType] = remove_greys(rgb_candidates)
 

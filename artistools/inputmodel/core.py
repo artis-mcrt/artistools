@@ -3059,6 +3059,13 @@ def save_modeldata(
     print_detail(f"Took {time.perf_counter() - timestart:.1f} seconds")
 
 
+def get_cell_velocities_kmps(modelpath: Path | str) -> pl.Series:
+    """Return the mid-point radial velocity [km/s] of each cell, for a model of any dimension."""
+    dfmodel, modelmeta = scan_modeldata(modelpath)
+    dfcells = add_derived_cols_to_modeldata(dfmodel, modelmeta).select(pl.col("vel_r_mid") / km_to_cm).collect()
+    return dfcells["vel_r_mid"]
+
+
 def get_mgi_of_velocity_kms(modelpath: Path, velocity: float) -> int:
     """Return the modelgridindex of the first cell of a 1D model with an outer velocity [km/s] of velocity or above."""
     # searchsorted takes a negative velocity as the first cell

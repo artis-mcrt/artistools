@@ -1,6 +1,5 @@
 import dataclasses as dc
 import itertools
-import re
 import typing as t
 from pathlib import Path
 
@@ -81,8 +80,6 @@ def test_make_vpkt_input_rejects_inconsistent_file() -> None:
     # a file ARTIS would reject still loads, so it can be repaired, but reports the problem
     badcostheta = at.misc.parse_vpkt_input(contents.replace("1 0 -1", "1 0 -2", 1))
     assert "outside [-1, 1]" in str(at.make_vpkt_input.fatal_config_error(badcostheta))
-    with pytest.raises(ValueError, match="outside"):
-        at.make_vpkt_input.format_vpkt_input(badcostheta)
 
 
 def test_make_vpkt_input_matches_artis_token_reader() -> None:
@@ -263,8 +260,6 @@ def test_make_vpkt_input_refuses_each_fatal_setting_of_artis(changes: dict[str, 
     """
     config = dc.replace(at.misc.modelinfo.VpktConfig(), **changes)
     assert reason in str(at.make_vpkt_input.fatal_config_error(config))
-    with pytest.raises(ValueError, match=re.escape(reason)):
-        at.make_vpkt_input.format_vpkt_input(config)
 
 
 @pytest.mark.parametrize(

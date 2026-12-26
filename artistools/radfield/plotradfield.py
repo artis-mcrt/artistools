@@ -14,9 +14,8 @@ from matplotlib import ticker
 
 from artistools.constants import c_ang_per_s
 from artistools.constants import day_to_s
-from artistools.constants import km_to_cm
 from artistools.constants import megaparsec_to_cm
-from artistools.inputmodel import add_derived_cols_to_modeldata
+from artistools.inputmodel import get_cell_velocities_kmps
 from artistools.inputmodel import get_mgi_of_velocity_kms
 from artistools.inputmodel import scan_modeldata
 from artistools.misc import addarg_axislimits
@@ -59,7 +58,6 @@ from artistools.radfield.core import get_fitted_field
 from artistools.radfield.core import get_fullspecfittedfield
 from artistools.radfield.core import get_multibin_radfield_first_timestep
 from artistools.radfield.core import read_radfield
-from artistools.radfield.core import select_radfield_subset
 from artistools.spectra import scan_spectra
 
 if t.TYPE_CHECKING:
@@ -67,20 +65,14 @@ if t.TYPE_CHECKING:
 
 
 def plot_line_estimators(
-    axis: mplax.Axes,
-    radfielddata: pl.DataFrame,
-    modelgridindex: int | None = None,
-    timestep: int | None = None,
-    **plotkwargs: t.Any,
+    axis: mplax.Axes, radfielddata: pl.DataFrame, **plotkwargs: t.Any
 ) -> tuple[npt.NDArray[np.floating], npt.NDArray[np.floating]]:
     """Plot the Jblue_lu values from the detailed line estimators on a spectrum, and return the drawn points.
 
-    The points are the wavelengths in Angstroms and J_lambda.
+    The points are the wavelengths in Angstroms and J_lambda. radfielddata holds one cell and one timestep.
     """
     # the detailed line estimators have bin_num < -1
-    radfielddataselected = select_radfield_subset(
-        radfielddata, pl.col("bin_num") < -1, modelgridindex, timestep
-    ).select("nu_upper", "J_nu_avg")
+    radfielddataselected = radfielddata.filter(pl.col("bin_num") < -1).select("nu_upper", "J_nu_avg")
     if radfielddataselected.is_empty():
         print("No line estimators to plot")
         return np.array([]), np.array([])
@@ -170,7 +162,7 @@ def plot_celltimestep(
     fig, axesgrid = make_frame_figure(args)
     axis = axesgrid[0][0]
 
-    xlist, yvalues = get_fullspecfittedfield(radfielddata, xmin, xmax, modelgridindex=modelgridindex, timestep=timestep)
+    xlist, yvalues = get_fullspecfittedfield(radfielddata, xmin, xmax)
 
     label = "Dilute blackbody model"
     axis.plot(xlist, yvalues, label=label, color="purple", linewidth=1.5)
@@ -178,7 +170,7 @@ def plot_celltimestep(
     ymax = float(np.max(yvalues))
 
     if not args.nobandaverage:
-        arr_lambda, yvalues = get_binaverage_field(radfielddata, modelgridindex=modelgridindex, timestep=timestep)
+        arr_lambda, yvalues = get_binaverage_field(radfielddata)
         axis.step(arr_lambda, yvalues, where="pre", label="Band-average field", color="green", linewidth=1.5)
         drawnseries.append(("Band-average field", arr_lambda, yvalues))
         ymax = np.max(
@@ -195,10 +187,7 @@ def plot_celltimestep(
             " timestep"
         )
     arr_lambda_fitted, j_lambda_fitted = get_fitted_field(
-        radfielddata,
-        modelgridindex=modelgridindex,
-        timestep=timestep,
-        usebinfits=firstmultibin is None or timestep >= firstmultibin[0],
+        radfielddata, usebinfits=firstmultibin is None or timestep >= firstmultibin[0]
     )
     ymax = max(
         [ymax] + [yval for xval, yval in zip(arr_lambda_fitted, j_lambda_fitted, strict=True) if xmin <= xval <= xmax]
@@ -207,9 +196,7 @@ def plot_celltimestep(
     axis.plot(arr_lambda_fitted, j_lambda_fitted, label="Radiation field model", alpha=0.8, color="blue", linewidth=1.5)
     drawnseries.append(("Radiation field model", arr_lambda_fitted, j_lambda_fitted))
 
-    arr_lambda_lines, jb_lambda_lines = plot_line_estimators(
-        axis, radfielddata, modelgridindex=modelgridindex, timestep=timestep, zorder=-2, color="red"
-    )
+    arr_lambda_lines, jb_lambda_lines = plot_line_estimators(axis, radfielddata, zorder=-2, color="red")
     drawnseries.append(("Line estimators", arr_lambda_lines, jb_lambda_lines))
 
     lineisvisible = (arr_lambda_lines >= xmin) & (arr_lambda_lines <= xmax)
@@ -427,16 +414,8 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
     frameset, framepaths = get_frame_paths(args.outputfile, modelgridindexlist, timesteplist)
 
     # one query before the loop serves every cell and timestep
-    dfmodel, modelmeta = scan_modeldata(modelpath)
-    dfcellvelocities = (
-        add_derived_cols_to_modeldata(dfmodel, modelmeta=modelmeta)
-        .filter(pl.col("modelgridindex").is_in(modelgridindexlist))
-        .select("modelgridindex", "vel_r_mid")
-        .collect()
-    )
-    velocity_kmps_of_cell = dict(
-        zip(dfcellvelocities["modelgridindex"], dfcellvelocities["vel_r_mid"] / km_to_cm, strict=True)
-    )
+    _, modelmeta = scan_modeldata(modelpath)
+    velocity_kmps_of_cell = dict(enumerate(get_cell_velocities_kmps(modelpath)))
 
     for modelgridindex in modelgridindexlist:
         radfielddata_cell = radfielddata_allcells.filter(pl.col("modelgridindex") == modelgridindex)

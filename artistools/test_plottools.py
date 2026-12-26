@@ -677,8 +677,8 @@ def test_set_legend_takes_columns_for_a_long_legend(labelwidth: int, legendcols:
     ax = axesgrid[0][0]
     for index in range(16):
         ax.plot([0.0, 1.0], [index, index], label=f"{index}".ljust(labelwidth, "x"))
-    # an ncol of None asks for the rule, as plotspectra and plotestimators give for a plot of one column
-    legend = at.plottools.set_legend(ax, argparse.Namespace(legendcols=legendcols), loc="upper right", ncol=None)
+    # an ncols of None asks for the rule, as plotspectra and plotestimators give for a plot of one column
+    legend = at.plottools.set_legend(ax, argparse.Namespace(legendcols=legendcols), loc="upper right", ncols=None)
     assert legend is not None
     assert ax.get_legend() is legend
     assert [child for child in ax.get_children() if isinstance(child, mpllegend.Legend)] == [legend]

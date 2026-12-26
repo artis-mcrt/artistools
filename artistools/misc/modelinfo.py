@@ -1025,23 +1025,9 @@ def read_runfolder_timesteps(folderpath: Path, modelfolder: Path) -> Sequence[in
     cachetimesteps = {timestep for batchcache in currentcaches for timestep in get_parquet_timesteps(batchcache)}
     if currentcaches and len(currentcaches) == len(get_batch_caches(folderpath)):
         return sorted(cachetimesteps)
-    # a leftover sibling such as estimators_0000.out.bak sorts before estimators_0000.out.zst, thus
-    # the glob alone cannot pick the file. firstexisting_or_none applies the precedence that zopen reads
-    # the estimator file of all ranks, estimators_allranks.out, has no rank number and is not a file of a rank
-    estimstems = sorted({
-        name[: name.index(".out") + len(".out")]
-        for name in (path.name for path in Path(folderpath).glob("estimators_*.out*"))
-        if ".out" in name and name[len("estimators_") : name.index(".out")].isdigit()
-    })
-    estimfilepath = next(
-        (
-            found
-            for stem in estimstems
-            if (found := firstexisting_or_none(stem, folder=folderpath, tryzipped=True, search_subfolders=False))
-            is not None
-        ),
-        None,
-    )
+    # estimators_allranks.out, the estimator file of all ranks, has no rank number and is not a file of a rank
+    rankfiles = get_rank_outputfiles(Path(folderpath), "estimators_{mpirank:04d}.out").values()
+    estimfilepath = next((path for path in rankfiles if path.is_file()), None)
     if estimfilepath is not None:
         # estimtimesteps reads a compressed file that a stopped job cut, as the parser does. Thus such a file stops no
         # command that looks for the job folders
@@ -1085,28 +1071,18 @@ def get_runfolders(
     ]
 
 
-def get_mpiranklist(
-    modelpath: Path | str, modelgridindex: Iterable[int] | int | None = None, only_ranks_withgridcells: bool = False
-) -> Sequence[int]:
-    """Get a list of rank ids.
+def get_mpiranklist(modelpath: Path | str, modelgridindex: Iterable[int] | int | None = None) -> Sequence[int]:
+    """Return the ranks that update cells. A rank that only updates packets writes no estimators.
 
     - modelpath:
         pathlib.Path() to ARTIS model folder
     - modelgridindex:
         give a cell number to only return the rank number that updates this cell (and outputs its estimators)
-    - only_ranks_withgridcells:
-        set True to skip ranks that only update packets (i.e. that don't update any grid cells/output estimators).
     """
 
     def all_ranks() -> range:
-        if only_ranks_withgridcells:
-            return range(
-                min(
-                    get_nprocs(modelpath),
-                    get_mpirankofcell(modelpath=modelpath, modelgridindex=get_npts_model(modelpath) - 1) + 1,
-                )
-            )
-        return range(get_nprocs(modelpath))
+        lastrank = get_mpirankofcell(modelpath=modelpath, modelgridindex=get_npts_model(modelpath) - 1)
+        return range(min(get_nprocs(modelpath), lastrank + 1))
 
     if modelgridindex is None:
         return all_ranks()
@@ -1354,7 +1330,7 @@ def get_ranks_with_matter(modelpath: Path | str, modelgridindex: Sequence[int] |
     nonemptycounts = get_nonempty_cellcounts(modelpath)
     return [
         rank
-        for rank in get_mpiranklist(modelpath, modelgridindex=modelgridindex, only_ranks_withgridcells=True)
+        for rank in get_mpiranklist(modelpath, modelgridindex=modelgridindex)
         if nonemptycounts is None or nonemptycounts.get(rank) != 0
     ]
 

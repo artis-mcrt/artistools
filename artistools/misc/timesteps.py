@@ -251,34 +251,51 @@ def get_selected_timestep(
 
 def check_time_range_is_valid(modelpath: Path, timemin: float, timemax: float, allow_invalid: bool) -> None:
     """Warn, or raise unless allow_invalid, when the times are outside the valid range of the arrival times."""
-    with contextlib.suppress(FileNotFoundError):
+    try:
         timesteplast, validrange_start_days, validrange_end_days = get_escaped_arrivalrange(modelpath)
-        problem_messages: list[str] = []
-        if validrange_start_days is validrange_end_days is None:
-            problem_messages.append("The model has no valid range of the arrival times")
-        if validrange_start_days is not None and timemin < validrange_start_days:
-            problem_messages.append(
-                f"timemin {timemin} days is before the start of the valid range at {validrange_start_days:.2f} days"
-            )
-        if validrange_end_days is not None and timemax > validrange_end_days:
-            problem_messages.append(
-                f"timemax {timemax} days is after the end of the valid range at {validrange_end_days:.2f} days"
-            )
+    except FileNotFoundError:
+        print_warning(
+            f"{get_model_logname(modelpath)} has no input.txt or no model.txt, thus the valid range of the arrival"
+            " times is not available"
+        )
+        return
 
-        if problem_messages and not allow_invalid:
-            lastend_days = get_timestep_times(modelpath, loc="end")[timesteplast]
-            if timemin > lastend_days:
-                # ARTIS wrote no output after the last timestep of the model, thus --plotinvalidpart gives no plot
-                problem_messages.append(
-                    f"ARTIS calculated the timesteps up to {timesteplast}, which ends at"
-                    f" {lastend_days:.2f} days. Thus the model has no output at this time"
-                )
-            else:
-                problem_messages.append("To override this error and plot anyway, run with --plotinvalidpart")
-            raise ValueError("\n".join(problem_messages))
+    problem_messages: list[str] = []
+    if validrange_start_days is validrange_end_days is None:
+        problem_messages.append("The model has no valid range of the arrival times")
+    if validrange_start_days is not None and timemin < validrange_start_days:
+        problem_messages.append(
+            f"timemin {timemin} days is before the start of the valid range at {validrange_start_days:.2f} days"
+        )
+    if validrange_end_days is not None and timemax > validrange_end_days:
+        problem_messages.append(
+            f"timemax {timemax} days is after the end of the valid range at {validrange_end_days:.2f} days"
+        )
 
-        for message in problem_messages:
-            print_warning(message)
+    if problem_messages and not allow_invalid:
+        lastend_days = get_timestep_times(modelpath, loc="end")[timesteplast]
+        if timemin > lastend_days:
+            # ARTIS wrote no output after the last timestep of the model, thus --plotinvalidpart gives no plot
+            problem_messages.append(
+                f"ARTIS calculated the timesteps up to {timesteplast}, which ends at"
+                f" {lastend_days:.2f} days. Thus the model has no output at this time"
+            )
+        else:
+            problem_messages.append("To override this error and plot anyway, run with --plotinvalidpart")
+        raise ValueError("\n".join(problem_messages))
+
+    for message in problem_messages:
+        print_warning(message)
+
+
+def parse_timesteps(modelpath: Path | str, timestep: str | int) -> list[int]:
+    """Return the timesteps that --timestep names, e.g. "3-5" or "last". A timestep outside the model gives an error."""
+    lasttimestep = len(get_timestep_times(modelpath, loc="mid")) - 1
+    timesteps = parse_range_list(str(timestep), dictvars={"last": lasttimestep})
+    if outsidetimesteps := [ts for ts in timesteps if not 0 <= ts <= lasttimestep]:
+        msg = get_bad_timestep_message(modelpath, outsidetimesteps[0])
+        raise ValueError(msg)
+    return timesteps
 
 
 def get_single_timestep(timestep: str | int | None, modelpath: Path | str) -> int | None:
@@ -290,17 +307,13 @@ def get_single_timestep(timestep: str | int | None, modelpath: Path | str) -> in
     if timestep is None:
         return None
 
-    lasttimestep = len(get_timestep_times(modelpath, loc="mid")) - 1
-    timesteps = parse_range_list(str(timestep), dictvars={"last": lasttimestep})
+    timesteps = parse_timesteps(modelpath, timestep)
     if len(timesteps) > 1:
         msg = (
             f"--timestep '{timestep}' names {len(timesteps)} timesteps, and this command plots one. "
             "Give one timestep, e.g. --ts 40 or --ts last"
         )
         raise ValueError(msg)
-
-    if not 0 <= timesteps[0] <= lasttimestep:
-        raise ValueError(get_bad_timestep_message(modelpath, timesteps[0]))
 
     return timesteps[0]
 

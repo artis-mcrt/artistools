@@ -1630,7 +1630,7 @@ def test_server_protocol_changes_with_the_readers(package_modules: list[Path]) -
     digest = hashlib.sha256("\n".join(hashedlines).encode()).hexdigest()[:16]
 
     # each release keeps its server protocol, thus give each new digest a new number
-    assert (remote.SERVER_PROTOCOL, digest) == (53, "e077c469e0b08808"), (
+    assert (remote.SERVER_PROTOCOL, digest) == (53, "933893e4f4aba8c6"), (
         f"The readers on the server have the digest {digest}. Increase SERVER_PROTOCOL in remote.py. Then write the"
         " new number and the digest in this test"
     )
@@ -3703,7 +3703,7 @@ def test_get_file_metadata_follows_the_working_folder_and_takes_an_empty_file(
 
 
 def test_get_mpiranklist_takes_a_numpy_array_of_cells() -> None:
-    """A numpy array of cells must give the same ranks as a list, and an empty array gives all the ranks.
+    """A numpy array of cells must give the same ranks as a list, and an empty array gives all the ranks with cells.
 
     A comparison of a numpy array with an empty list raises, thus the function stopped before it read the cells.
     """

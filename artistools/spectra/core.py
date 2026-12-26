@@ -43,6 +43,7 @@ from artistools.misc import add_help_note
 from artistools.misc import average_direction_bins
 from artistools.misc import check_averaging_angles
 from artistools.misc import clear_at_reload
+from artistools.misc import COMPRESSED_EXTENSION_PATTERN
 from artistools.misc import df_filter_minmax_bracketed
 from artistools.misc import drop_trailing_null_column
 from artistools.misc import firstexisting
@@ -1165,7 +1166,7 @@ def make_averaged_vspecfiles(modelpaths: Sequence[Path]) -> None:
     observer_indices = {
         int(match.group(1))
         for vspecfile in Path(modelpaths[0]).glob("vspecpol_total-*.out*")
-        if (match := re.fullmatch(r"vspecpol_total-(\d+)\.out(?:\.gz|\.xz|\.zst)?", vspecfile.name))
+        if (match := re.fullmatch(rf"vspecpol_total-(\d+)\.out{COMPRESSED_EXTENSION_PATTERN}?", vspecfile.name))
     }
     if not observer_indices or Path(modelpaths[0], "vpkt.txt").is_file():
         vpktconfig = get_vpkt_config(Path(modelpaths[0]))

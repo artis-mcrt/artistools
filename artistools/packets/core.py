@@ -32,6 +32,7 @@ from artistools.inputmodel import scan_modeldata
 from artistools.misc import arggroup
 from artistools.misc import check_local_path
 from artistools.misc import clear_at_reload
+from artistools.misc import COMPRESSED_EXTENSION_PATTERN
 from artistools.misc import COMPRESSED_EXTENSIONS
 from artistools.misc import drop_trailing_null_column
 from artistools.misc import firstexisting
@@ -845,10 +846,9 @@ class PacketsTextState(t.NamedTuple):
     compression: str
     mtime: float
     size: int
-    # a move of the file in one file system, e.g. by mv, keeps the device and the inode. A record of an earlier
-    # commit of artistools has neither
-    device: int | None = None
-    inode: int | None = None
+    # a move of the file in one file system, e.g. by mv, keeps the device and the inode
+    device: int
+    inode: int
 
 
 def get_packets_text_state(modelpath: Path, textfile: Path, filestat: os.stat_result) -> PacketsTextState:
@@ -870,11 +870,11 @@ def is_moved_text_file(stamped: PacketsTextState, current: PacketsTextState) -> 
     of the time check. A file system can give the inode of a deleted file to a new file. Thus the check needs the
     same device, the same inode, the same time, and the same size.
     """
-    return (
-        bool(stamped.inode)
-        and stamped.device is not None
-        and (stamped.device, stamped.inode, stamped.mtime, stamped.size)
-        == (current.device, current.inode, current.mtime, current.size)
+    return bool(stamped.inode) and (stamped.device, stamped.inode, stamped.mtime, stamped.size) == (
+        current.device,
+        current.inode,
+        current.mtime,
+        current.size,
     )
 
 
@@ -893,8 +893,8 @@ def read_packets_text_record(parquetfilepath: Path) -> list[PacketsTextState] | 
                 str(state["compression"]),
                 float(state["mtime"]),
                 int(state["size"]),
-                device=None if state.get("device") is None else int(state["device"]),
-                inode=None if state.get("inode") is None else int(state["inode"]),
+                device=int(state["device"]),
+                inode=int(state["inode"]),
             )
             for state in json.loads(record)
         ]
@@ -1092,8 +1092,8 @@ def select_packets_caches_without_text(
     mpirank_groups: Sequence[tuple[int, Sequence[int]]],
     virtual: bool,
     folderlistings: dict[Path, dict[str, os.DirEntry[str]]],
-) -> tuple[list[Path], list[Path]] | None:
-    """Return the cache of each batch for a model with no text files, and the other folders of the records.
+) -> tuple[list[Path], Path, list[Path]] | None:
+    """Return the cache of each batch for a model with no text files, their record folder, and the other folders.
 
     A model with no text files can hold caches in the cache folder, e.g. packets/, and beside the text files that it
     had. The record of each cache gives the folder of its text files. The function takes the caches of one such folder
@@ -1134,6 +1134,7 @@ def select_packets_caches_without_text(
             selectedfolder = max(completefolders, key=get_folder_order)
             return (
                 [caches_of_folder[selectedfolder][batchindex] for batchindex in readbatches],
+                selectedfolder,
                 [folder for folder in caches_of_folder if folder != selectedfolder],
             )
     return None
@@ -1237,7 +1238,7 @@ def count_packets_textfiles(modelpath: Path) -> tuple[int, int]:
         (folder, int(namematch.group(1)))
         for folder in (modelpath, *subfolders)
         for name in get_folder_listing(folder, folderlistings)
-        if (namematch := re.fullmatch(r"packets00_(\d+)\.out(?:\.gz|\.xz|\.zst)?", name)) is not None
+        if (namematch := re.fullmatch(rf"packets00_(\d+)\.out{COMPRESSED_EXTENSION_PATTERN}?", name)) is not None
         and int(namematch.group(1)) >= nprocs
     }
     return readcount, len(otherrankfiles)
@@ -1650,14 +1651,13 @@ def check_packets_batch_parquet_paths(
             " these caches and does not read it. The caches of the text files in"
             f" {get_foldername(modelpath, textfolder)} are in that folder."
         )
-    if selection is not None and selection[1]:
-        recordfolder = get_packets_record_folder(modelpath, selection[0][0])
+    if selection is not None and (otherfolders := selection[2]):
         print_warning(
             f"{modelpath} holds no {'virtual packets' if virtual else 'packets'} text files, and it holds caches of the"
             " text files of more than one folder. artistools reads the caches of the text files in"
-            f" {get_foldername(modelpath, recordfolder) if recordfolder is not None else 'one folder'}, because these"
-            " text files are the newest. It does not read the caches of the text files in"
-            f" {', '.join(get_foldername(modelpath, folder) for folder in selection[1])}."
+            f" {get_foldername(modelpath, selection[1])}, because these text files are the newest."
+            " It does not read the caches of the text files in"
+            f" {', '.join(get_foldername(modelpath, folder) for folder in otherfolders)}."
         )
     if textfolder is None:
         # with text files, the check of each batch compares the folder of the record with the folder of the text files

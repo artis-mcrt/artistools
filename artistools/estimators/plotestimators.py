@@ -146,9 +146,9 @@ from artistools.nltepops import read_nltepops
 from artistools.nltepops import texifyconfiguration
 from artistools.plottools import get_drawn_values
 from artistools.plottools import get_next_color
+from artistools.plottools import get_style_colors
 from artistools.plottools import get_summary_table
 from artistools.plottools import get_unused_colors
-from artistools.plottools import glasbey_category20_nogreys
 from artistools.plottools import log_axis_limit
 from artistools.plottools import make_frame_figure
 from artistools.plottools import plain_label
@@ -213,7 +213,7 @@ def get_unreserved_elemcolors() -> tuple["mplt.ColorType", ...]:
 
     get_unused_colors compares by value, because the glasbey palette holds rounded copies of the reserved colours.
     """
-    palette = [*colors_tab10, *glasbey_category20_nogreys]
+    palette = [*colors_tab10, *get_style_colors()]
 
     return tuple(get_unused_colors(palette, [mc.to_hex(rgba) for rgba in elementcolors.values()]))
 
