@@ -638,7 +638,7 @@ def plot_decay_powers(
         ax0.axhline(y=barnesfraction, color=colour, linestyle="dotted", label=f"Barnes+16 {label}")
     for particle, _, colour, label in particles:
         ax0.plot(arr_t_day, fractions[particle], color=colour, linestyle="-", label=f"Traj {labelfull} {label}")
-    ax0.set_ylabel("energy release rate / Qdot")
+    ax0.set_ylabel("Fraction of the beta-decay power")
     ax1 = axes[1]
     ax1.plot(arr_t_day, decay_powers["Qdot"], linestyle="-", linewidth=3, label=f"Traj {labelfull} Qdot")
     ax1.plot(

@@ -885,7 +885,7 @@ def addargs(parser: argparse.ArgumentParser) -> None:
             "Cu66",
             "Cf254",
         ],
-        nargs="*",
+        nargs="+",
         help=("Element symbols or isotope names to plot abundances for, e.g., Sr Sr89 Y Zr"),
     )
 

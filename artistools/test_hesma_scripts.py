@@ -46,21 +46,17 @@ def test_hesma_plots_take_the_times_and_the_tables_of_each_file(
     for specfile in specfiles:
         specfile.write_text("0.0000 11.7935 12.3456\n3000.0 1.0 2.0\n4000.0 3.0 4.0\n", encoding="utf-8")
     at.hesma_scripts.main(
-        argsraw=[
-            "plotspectrum",
-            "-hesmafile",
-            *map(str, specfiles),
-            "-timedays",
-            "12",
-            "-plotfile",
-            str(tmp_path / "b.pdf"),
-        ]
+        argsraw=["plotspectrum", "-hesmafile", *map(str, specfiles), "-timedays", "12", "-o", str(tmp_path / "plots")]
     )
+    assert (tmp_path / "plots" / "hesma_plotspectrum.pdf").is_file()
     assert [callargs.kwargs["label"] for callargs in mockplot.call_args_list] == ["HESMA a_spec", "HESMA b_spec"]
     for callargs in mockplot.call_args_list:
         xarr, yarr = get_plot_xy(callargs)
         assert np.allclose(xarr, [3000.0, 4000.0])
         assert np.allclose(yarr, np.array([1.0, 3.0]) * 1e-10, rtol=1e-6, atol=0.0)
+        axis = callargs.args[0]
+        assert "Wavelength" in axis.get_xlabel()
+        assert "at 1 Mpc" in axis.get_ylabel()
 
 
 def test_hesma_vspecfiles_hold_each_virtual_spectrum(tmp_path: Path) -> None:
@@ -75,6 +71,27 @@ def test_hesma_vspecfiles_hold_each_virtual_spectrum(tmp_path: Path) -> None:
     assert len(set(labels)) == len(labels) == 10
     # the header line of each table starts with the column name 0
     assert sum(line.startswith("0 ") for line in lines) == 10
+
+
+@pytest.mark.parametrize(
+    ("action", "modelname", "outputname"),
+    [
+        (["vspecfiles"], "vspecpolmodel", "W7 w_ mixing_vspec_res.dat"),
+        (["bollightcurve", "-timemin", "250", "-timemax", "300"], "testmodel", "doubledet_2021_W7 w_ mixing.dat"),
+    ],
+)
+def test_hesma_files_take_a_model_name_with_a_slash(
+    tmp_path: Path, action: list[str], modelname: str, outputname: str
+) -> None:
+    """A slash in plotlabel.txt gave the path of a folder that does not exist."""
+    modelfolder = tmp_path / "model"
+    modelfolder.mkdir()
+    for path in (at.get_path("testdata") / modelname).iterdir():
+        if path.name != "plotlabel.txt":
+            (modelfolder / path.name).symlink_to(path)
+    (modelfolder / "plotlabel.txt").write_text("W7 w/ mixing\n", encoding="utf-8")
+    at.hesma_scripts.main(argsraw=[*action, "--modelpath", str(modelfolder), "-o", str(tmp_path / "out")])
+    assert (tmp_path / "out" / outputname).is_file()
 
 
 def test_hesma_width_luminosity_roundtrip(tmp_path: Path) -> None:

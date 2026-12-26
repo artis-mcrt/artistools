@@ -101,7 +101,7 @@ def plothesmaresspec(ax: mplax.Axes, specfiles: Sequence[Path | str], timedays: 
     return pl.concat(plottedtables)
 
 
-def make_hesma_vspecfiles(modelpath: Path, outpath: Path) -> None:
+def make_hesma_vspecfiles(modelpath: Path, outputfile: Path) -> None:
     """Write each virtual packet spectrum of a model in HESMA format.
 
     vpkt.txt names one observer direction for each group of nspectraperobs spectra. The spectra of one
@@ -141,7 +141,7 @@ def make_hesma_vspecfiles(modelpath: Path, outpath: Path) -> None:
             )
         insidebintimes.append([allbintimes[index] for index in insidebins])
 
-    with (outpath / f"{modelname}_vspec_res.dat").open("w", encoding="utf-8") as fout:
+    with outputfile.open("w", encoding="utf-8") as fout:
         fout.write(
             f"# File contains spectra at observer angles {angle_names} for Model {modelname}.\n# A header line"
             " containing spectra time is repeated at the beginning of each observer angle. Column 0 gives wavelength."
@@ -167,16 +167,13 @@ def make_hesma_vspecfiles(modelpath: Path, outpath: Path) -> None:
             vspecdata.write_csv(fout, separator=" ")
 
 
-def make_hesma_bol_lightcurve(modelpath: Path, outpath: Path, timemin: float, timemax: float) -> None:
+def make_hesma_bol_lightcurve(modelpath: Path, outputfile: Path, timemin: float, timemax: float) -> None:
     """UVOIR bolometric light curve (angle-averaged)."""
     lightcurvedataframe = get_bol_lc_from_lightcurveout(modelpath)
     print(lightcurvedataframe)
     lightcurvedataframe = lightcurvedataframe.filter((pl.col("time") > timemin) & (pl.col("time") < timemax))
 
-    modelname = get_model_name(modelpath)
-    outfilename = f"doubledet_2021_{modelname}.dat"
-
-    lightcurvedataframe.write_csv(outpath / outfilename, separator=" ", include_header=False)
+    lightcurvedataframe.write_csv(outputfile, separator=" ", include_header=False)
 
 
 def get_width_luminosity_filename(modelname: str) -> str:
@@ -277,11 +274,11 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         ),
     )
     addarg_modelpath(parser, positional=True, helptext="Path of the ARTIS model (vspecfiles, bollightcurve)")
-    addarg_output(parser, kind="folder", helptext="The folder for the written HESMA files", default=Path())
+    addarg_output(parser, kind="folder", helptext="The folder for the output files", default=Path())
     addarg_force(parser)
     # not -outputfile/-o, because addarg_outputpath above already claims -o for the folder
     parser.add_argument(
-        "-plotfile", type=Path, help="Path for the plot. Default: hesma_<action>.pdf in the working folder"
+        "-plotfile", type=Path, help="Path for the plot. Default: hesma_<action>.pdf in the folder of --outputfile"
     )
     addarg_show(parser)
     addarg_data_output(parser)
@@ -327,19 +324,21 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
 
     outputpath = Path(args.outputfile)
     # each plot action saves a file, and --show opens it in a window first
-    plotfile = resolve_outputfile(args.plotfile, f"hesma_{args.action}.pdf")
+    plotfile = resolve_outputfile(args.plotfile or outputpath, f"hesma_{args.action}.pdf")
 
     if args.action == "vspecfiles":
         modelpath = require(args.modelpath, "-modelpath", args.action)
-        confirm_overwrite([outputpath], (f"{get_model_name(modelpath)}_vspec_res.dat",), force=args.force)
-        make_hesma_vspecfiles(modelpath, outputpath)
+        outputfile = outputpath / f"{get_filename_part(get_model_name(modelpath))}_vspec_res.dat"
+        confirm_overwrite([outputpath], (outputfile.name,), force=args.force)
+        make_hesma_vspecfiles(modelpath, outputfile)
 
     elif args.action == "bollightcurve":
         modelpath = require(args.modelpath, "-modelpath", args.action)
-        confirm_overwrite([outputpath], (f"doubledet_2021_{get_model_name(modelpath)}.dat",), force=args.force)
+        outputfile = outputpath / f"doubledet_2021_{get_filename_part(get_model_name(modelpath))}.dat"
+        confirm_overwrite([outputpath], (outputfile.name,), force=args.force)
         make_hesma_bol_lightcurve(
             modelpath,
-            outputpath,
+            outputfile,
             require(args.timemin, "-timemin", args.action),
             require(args.timemax, "-timemax", args.action),
         )
@@ -364,6 +363,8 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
             if args.action == "plotspectrum"
             else plothesmaresspec(axis, hesmafiles, timedays)
         )
+        axis.set_xlabel(r"Wavelength ($\mathrm{{\AA}}$)")
+        axis.set_ylabel(r"F$_\lambda$ at 1 Mpc [erg/s/cm$^2$/$\mathrm{{\AA}}$]")
         set_legend(axis, args)
         output_data(args, {"": plotteddata}, plotfile)
         save_figure(fig, plotfile, args=args)
