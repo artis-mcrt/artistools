@@ -5106,7 +5106,12 @@ def test_makeartismodelfromshen2018(tmp_path: Path) -> None:
     inputpath = tmp_path / "shen.dat"
     inputpath.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
-    shen2018.main(argsraw=["-i", str(inputpath), "-o", str(tmp_path / "out")])
+    outfolder = tmp_path / "out"
+    outfolder.mkdir()
+    (outfolder / "gridcontributions.txt").write_text(
+        "particleid cellindex frac_of_cellmass\n7 1 1.0\n", encoding="utf-8"
+    )
+    shen2018.main(argsraw=["-i", str(inputpath), "-o", str(outfolder), "--force"])
 
     dfmodel = get_derived_modeldata(tmp_path / "out", get_elemabundances=True)[0].collect()
     assert dfmodel.height == 2
@@ -5117,6 +5122,12 @@ def test_makeartismodelfromshen2018(tmp_path: Path) -> None:
     assert dfmodel["X_N"].to_list() == pytest.approx([0.0, 0.0])
     assert dfmodel["X_P"].to_list() == pytest.approx([0.0, 0.0])
     assert dfmodel["X_Ni"].to_list() == pytest.approx([0.21, 0.21])
+
+    # sn3d would read the Ye.txt of an earlier model for the new cells
+    assert not (outfolder / "gridcontributions.txt").exists()
+    (outfolder / "Ye.txt").write_text("2\n1 0.1\n2 0.1\n", encoding="utf-8")
+    with pytest.raises(SystemExit):
+        shen2018.main(argsraw=["-i", str(inputpath), "-o", str(outfolder), "--force"])
 
 
 def test_make1dslicefrom3dmodel(tmp_path: Path) -> None:
