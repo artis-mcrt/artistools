@@ -883,13 +883,7 @@ def test_chianti_data_takes_the_quantity_of_the_axis(
 
     fig, ax = plt.subplots()
     ((columnname, levels, values),) = plot_reference_data(
-        ax,
-        28,
-        2,
-        {"nne": 1e5, "Te": 6000.0, "TR": 5000.0, "W": 0.0},
-        dfpopthision,
-        annotatelines=False,
-        departuremode=departuremode,
+        ax, 28, 2, {"nne": 1e5, "Te": 6000.0, "TR": 5000.0, "W": 0.0}, dfpopthision, departuremode=departuremode
     )
     plt.close(fig)
 
