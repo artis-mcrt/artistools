@@ -87,7 +87,7 @@ def get_drawn_values(ax: "AxesTree") -> "tuple[npt.NDArray[np.float64], npt.NDAr
                 xvalues = np.log10(np.where(xvalues > 0.0, xvalues, np.nan))
             # a point with no finite x covers no part of the axis
             gaps = np.nan_to_num(np.abs(np.diff(xvalues)), nan=0.0, posinf=0.0)
-            # a line with no point, e.g. a curve that ends before --timemin, and then it has no width
+            # a line with no point, e.g. a curve that ends before --timemin, has no width
             widths = 0.5 * (np.concatenate([gaps, [0.0]]) + np.concatenate([[0.0], gaps])) if xvalues.size else gaps
             widthcolumns.append(widths)
 
