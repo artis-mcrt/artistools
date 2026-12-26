@@ -149,7 +149,7 @@ fn sum_bins<T: Copy + Into<f64> + Sync>(
 }
 
 fn check_edges(edges: &[f64]) -> PolarsResult<()> {
-    if edges.len() < 2 || edges.windows(2).any(|pair| pair[0] >= pair[1]) {
+    if edges.len() < 2 || !edges.windows(2).all(|pair| pair[0] < pair[1]) {
         polars_bail!(ComputeError: "the bin edges must be two or more values in increasing order");
     }
     Ok(())
