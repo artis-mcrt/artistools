@@ -387,8 +387,7 @@ def get_modelgridindex_from_velocity_expr(velocity: pl.Expr, dfmodel: pl.LazyFra
     """Return the index of the cell of a 1D model that holds a radial velocity [cm/s], or null outside the grid.
 
     A cell holds the velocities from its inner edge up to its outer edge, and the outer edge belongs to the next
-    cell. A velocity of NaN gives null. A bin index alone gave the index -1 to a velocity of zero. A velocity above the
-    outer edge of the grid got the index of a cell that does not exist.
+    cell. A velocity of NaN gives null.
     """
     velbins = [0.0, *(dfmodel.select(pl.col("vel_r_max_kmps") * km_to_cm).collect().to_series().to_list())]
     index = get_bin_index_expr(velocity, velbins)
@@ -434,8 +433,8 @@ def get_modelgridindex_expr(
 ) -> pl.Expr:
     """Return the index of the model cell that holds the last interaction (em) or the last thermal emission (trueem).
 
-    A position outside the grid and a position of NaN give null. A cast alone rounds toward zero, and a sum of
-    the axis indices with no range check gave a real cell, e.g. the cell at x = 0 of the next row.
+    A position outside the grid and a position of NaN give null. A cast alone rounds toward zero, thus the index of an
+    axis takes the floor first.
     """
     coordinates = get_model_coordinates(modelmeta)
     if coordinates == "spherical1d":
@@ -465,10 +464,6 @@ def get_modelgridindex_expr(
         zfromlowestedge = velocity("z").abs() if has_mirror_plane(modelmeta) else velocity("z") + vmax
         coordz = axisindex(zfromlowestedge / vwidthz, int(modelmeta["ncoordgridz"]))
         return coordz * ncoordgridrcyl + coordrcyl
-
-    if coordinates != "cartesian3d":
-        msg = f"The coordinates {coordinates!r} are not known"
-        raise ValueError(msg)
 
     vwidth = float(modelmeta["wid_init"]) / t_model_s
     ncoordgrid = {axis: int(modelmeta[f"ncoordgrid{axis}"]) for axis in ("x", "y", "z")}
@@ -517,7 +512,6 @@ def add_derived_columns_lazy(dfpackets: pl.LazyFrame | pl.DataFrame, modelpath: 
 
 def get_packets_text_columns(packetsfile: Path | str, modelpath: Path | str = ".") -> list[str]:
     """Return the column names of a packets file, from its header, the ARTIS source, or the historical defaults."""
-    column_names: list[str] = []
     with zopen(packetsfile, mode="rt", encoding="utf-8") as fpackets:
         firstline = fpackets.readline()
 
@@ -656,8 +650,6 @@ def read_virtual_packets_text_file(vpacketsfiletext: Path | str, column_names: l
         col: pl.Int32 if col in integercolumns else pl.Float32 if col.endswith("_t_arrive_d") else pl.Float64
         for col in column_names
     }
-    # the caller resolves the path with tryzipped=True, thus polars_source only has to open the
-    # .xz case, which polars cannot read from a path
     with polars_error_note(vpacketsfiletext):
         dfvpackets = pl.read_csv(
             polars_source(vpacketsfiletext),
@@ -819,9 +811,7 @@ def warn_of_other_packets_textfolders(
 
 
 def find_packets_textsources(
-    textfolder: Path | None,
-    filenames: Sequence[str],
-    folderlistings: dict[Path, dict[str, os.DirEntry[str]]] | None = None,
+    textfolder: Path | None, filenames: Sequence[str], folderlistings: dict[Path, dict[str, os.DirEntry[str]]]
 ) -> dict[str, os.DirEntry[str]]:
     """Return the text file of each file name in the folder that select_packets_textfolder gives.
 
@@ -830,8 +820,6 @@ def find_packets_textsources(
     """
     if textfolder is None:
         return {}
-    if folderlistings is None:
-        folderlistings = {}
 
     entries = get_folder_listing(textfolder, folderlistings)
     found: dict[str, os.DirEntry[str]] = {}
@@ -945,7 +933,7 @@ def get_packets_text_change(parquetfilepath: Path, textstates: Sequence[PacketsT
     """
     try:
         stampedstates = read_packets_text_record(parquetfilepath)
-    except (FileNotFoundError, pl.exceptions.PolarsError, OSError) as exc:
+    except (pl.exceptions.PolarsError, OSError) as exc:
         return f"the file is not a readable parquet file ({type(exc).__name__}: {exc})"
     except ValueError as exc:
         return str(exc)
@@ -976,13 +964,11 @@ def get_packets_cache_missing_ranks(
 ) -> tuple[list[int], Path | None]:
     """Return the ranks of a batch cache with an absent text file, and the folder of its text files.
 
-    No conversion can make a cache with such a rank again. The name of the cache gives its kind and its ranks, e.g.
-    vpacketsbatch00_0000_0099.out.parquet. The record of the cache gives the text file of each rank. A different job
-    folder can hold the files of the same ranks. These files do not hold the packets of the cache.
+    No conversion can make a cache with such a rank again. The record of the cache gives the text file of each rank. A
+    different job folder can hold the files of the same ranks. These files do not hold the packets of the cache.
 
     The check examines only whether each file exists. A file that changed at the same path is the usual cause of a
-    stale cache. Thus such a cache is not an only copy. A user can move the text files, e.g. into packets/ for exspec.
-    The folder of the read then holds the files of the record, and the cache is not an only copy.
+    stale cache, thus it counts as present. A file that a user moved with no change also counts as present.
 
     A cache of an earlier artistools version has no record. The check then uses the folder that
     select_packets_textfolder gives for the ranks of input.txt, which is None for a model with no text file. The text
@@ -1319,7 +1305,7 @@ def get_packets_rankbatch_parquetfile(
     batchindex: int,
     virtual: bool,
     textfolder: Path | None,
-    folderlistings: dict[Path, dict[str, os.DirEntry[str]]] | None = None,
+    folderlistings: dict[Path, dict[str, os.DirEntry[str]]],
     cachepath_without_text: Path | None = None,
 ) -> Path:
     """Return the path of the parquet file of the packets of a batch of MPI ranks.
@@ -1332,21 +1318,18 @@ def get_packets_rankbatch_parquetfile(
     modelpath = Path(modelpath)
     text_filenames = [get_packets_textfilename(rank, virtual) for rank in batch_mpiranks]
 
-    # the check of the cache and the conversion use one scan of the folder
-    if folderlistings is None:
-        folderlistings = {}
-
     parquetfilepath = select_packets_rankbatch_parquetpath(
         modelpath, batch_mpiranks, batchindex, virtual, textfolder, folderlistings, cachepath_without_text
     )
 
+    # the check of the cache and the conversion use one scan of the folder
+    textsources = find_packets_textsources(textfolder, text_filenames, folderlistings)
     conversion_needed = True
     outdatedparquet: tuple[int, int] | None = None
     if parquetfilepath.is_file():
         parquetstat = parquetfilepath.stat()
         # the file of one rank can change alone, e.g. while a copy of the job folder is not complete. Thus the check
         # uses each file of the batch. The folder listings give each state with one stat call and no new scan
-        textsources = find_packets_textsources(textfolder, text_filenames, folderlistings)
         textstates = [
             get_packets_text_state(modelpath, Path(entry.path), entry.stat())
             for filename in text_filenames
@@ -1404,11 +1387,8 @@ def get_packets_rankbatch_parquetfile(
         time_start_load = time.perf_counter()
         print(f"  Generating {parquetfilepath.relative_to(modelpath)}...")
 
-        # the check of the cache scanned the folder one time, thus the scan gives the files. A search of each file
-        # ran a glob of every subfolder for each rank. A file that the scan did not find gives the error of
-        # firstexisting, which names each form of the file that it looked for. The error names the folder of the
-        # other ranks, because the reader must not take the file of a rank from a different run
-        textsources = find_packets_textsources(textfolder, text_filenames, folderlistings)
+        # firstexisting gives the error of an absent file, which names each form of the file. It searches only
+        # textfolder, because the reader must not take the file of a rank from a different run
         text_file_paths = [
             Path(textsources[filename].path)
             if filename in textsources
@@ -1654,7 +1634,6 @@ def check_packets_batch_parquet_paths(
         )
         for batchnumber, (batchindex, batch_mpiranks) in enumerate(mpirank_groups)
     )
-    assert bool(parquetpacketsfiles)
     keptcaches = [
         cachefolderpath
         for (batchindex, batch_mpiranks), parquetfile in zip(mpirank_groups, parquetpacketsfiles, strict=True)
@@ -1780,7 +1759,7 @@ def scan_packets(
 
     Before it returns, the reader writes a parquet cache for each batch of 100 packets files that has no current cache.
     On a large model, this takes many minutes. get_packets_column_names gives the columns and writes no cache. The
-    reader stops with an error for a remote model. docs/data.md gives each column.
+    reader stops with an error for a remote model.
     """
     if escape_type not in {None, "TYPE_RPKT", "TYPE_GAMMA"}:
         msg = f"Unknown escape type {escape_type}"
@@ -2001,16 +1980,15 @@ def sum_packets_by_dirbin(
         return {-1: DirbinSums(dfsums["sum"].to_numpy(), squaresums, dfsums["count"].to_numpy(), 1.0)}
 
     # each packet has one group, thus a group holds the packets of a direction bin or of an averaged set of them
+    groupofdirbin = {dirbin: dirbin for dirbin in directional}
     if average_over_phi:
         assert not average_over_theta
         groupcolumn, ngroups = "costhetabin", get_viewingdirection_costhetabincount()
         groupofdirbin = {dirbin: dirbin // get_viewingdirection_phibincount() for dirbin in directional}
     elif average_over_theta:
         groupcolumn, ngroups = "phibin", get_viewingdirection_phibincount()
-        groupofdirbin = {dirbin: dirbin for dirbin in directional}
     else:
         groupcolumn, ngroups = "dirbin", get_viewingdirectionbincount()
-        groupofdirbin = {dirbin: dirbin for dirbin in directional}
 
     # all directions need every packet, and a few direction bins need only their own packets. The filter comes
     # before the cast of the group column, thus polars applies it while it reads the files
@@ -2115,8 +2093,6 @@ def addarg_maxpacketfiles(parser: argparse.ArgumentParser) -> None:
     )
 
 
-# the names before the readers took the prefix scan_ or read_. Each alias keeps the old signature, thus a script
-# of a user still runs, and it gives a DeprecationWarning that names the new function
 @warnings.deprecated("get_packets is deprecated. Use scan_packets.")
 def get_packets(
     modelpath: str | Path,

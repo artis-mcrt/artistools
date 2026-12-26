@@ -157,11 +157,7 @@ def bin_packets_by_direction(
         return (pl.col(var) * pl.col("e_rf")).sum() / weight.sum()
 
     def energyweightedstd(var: str) -> pl.Expr:
-        """Return the standard deviation of a column over a direction bin, with the energy as the weight.
-
-        The mean of each bin uses the energy as the weight, thus the standard deviation must use the
-        same weight. A plain std() gave each packet the same weight, which does not agree with the mean.
-        """
+        """Return the standard deviation of a column over a direction bin, with the energy as the weight."""
         weight = pl.col("e_rf").filter(pl.col(var).is_not_null())
         meansquare = (pl.col(var).pow(2) * pl.col("e_rf")).sum() / weight.sum()
         squaremean = energyweightedmean(var).pow(2)
@@ -170,9 +166,8 @@ def bin_packets_by_direction(
         # NaN, but clip keeps it, thus a bin with no value stays blank
         return (meansquare - squaremean).clip(lower_bound=0.0).sqrt()
 
-    aggs = []
-    if nnelement_vars := [var for var in plotvars if var.startswith("nnelement_")]:
-        aggs += [energyweightedmean(var).alias(var) for var in nnelement_vars]
+    nnelement_vars = [var for var in plotvars if var.startswith("nnelement_")]
+    aggs = [energyweightedmean(var).alias(var) for var in nnelement_vars]
 
     if "emvelocityoverc" in plotvars:
         aggs.append((energyweightedmean("emission_velocity") / C_cm_per_s).alias("emvelocityoverc"))
@@ -339,11 +334,10 @@ def plot_spherical(
 
     phigrid, column_phibins = get_map_columns(nphibins)
     if phireverse:
-        phigrid = -phigrid  # reverse the phi direction
+        phigrid = -phigrid
 
-    # costhetabin zero is (0,0,-1) so theta angle
     costhetagrid = np.linspace(-1, 1, ncosthetabins + 1, endpoint=True, dtype=np.float64)
-    # for Molleweide projection, theta range is [-pi/2, +pi/2]
+    # for Mollweide projection, theta range is [-pi/2, +pi/2]
     thetagrid = np.pi / 2 - np.arccos(costhetagrid)
 
     meshgrid_phi, meshgrid_theta = np.meshgrid(phigrid, thetagrid)
@@ -464,7 +458,7 @@ def write_frames(
 
     framepaths gives the path of each frame. The tables are empty unless --print-data or --write-data asks for them.
     """
-    makestables = getattr(args, "print_data", False) or getattr(args, "write_data", False)
+    makestables = args.print_data or args.write_data
     outputfilenames: list[str] = []
     dfmaptables: list[pl.DataFrame] = []
     ndecimals = get_time_decimals(timeranges)
@@ -506,8 +500,7 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     addarg_timeminmax(parser)
     # --explain reads this value, because the command selects the exact days of the user
     parser.set_defaults(clamptimerange=False)
-    # the old spellings stay as aliases, because a script and a note hold them. SUPPRESS keeps the
-    # help text to one spelling
+    # the older spellings of --timemin and --timemax
     parser.add_argument("-tmin", dest="timemin", type=time_days_arg, help=argparse.SUPPRESS)
     parser.add_argument("-tmax", dest="timemax", type=time_days_arg, help=argparse.SUPPRESS)
     parser.add_argument("-nphibins", type=positive_int_arg, default=64, help="The number of azimuthal bins")
@@ -693,11 +686,10 @@ def main(args: argparse.Namespace | None = None, argsraw: list[str] | None = Non
     dfpackets = add_derived_columns_lazy(dfpackets, modelpath=args.modelpath)
 
     time_ranges = get_requested_time_ranges(args)
-    outformat = "png" if args.makegif else args.format or "pdf"
+    outformat = "png" if args.makegif else args.format
 
     print_theta_phi_definitions()
 
-    # tstart and tend are requested, but the actual plotted time range may be different
     timeranges = [resolve_time_range(args.modelpath, dfpackets, tstart, tend) for tstart, tend, _ in time_ranges]
     frameset, framepaths = get_frame_paths(args, timeranges, outformat)
 

@@ -180,10 +180,7 @@ def get_timesteps_in_valid_range(modelpath: Path, timesteps: Sequence[int]) -> l
     """Return the timesteps inside the valid range of the arrival times, and log the timesteps that it leaves out."""
     tstarts = get_timestep_times(modelpath, loc="start")
     tends = get_timestep_times(modelpath, loc="end")
-    try:
-        _, validstart_days, validend_days = get_escaped_arrivalrange(modelpath)
-    except FileNotFoundError:
-        return list(timesteps)
+    _, validstart_days, validend_days = get_escaped_arrivalrange(modelpath)
     validtimesteps = [
         timestep
         for timestep in timesteps

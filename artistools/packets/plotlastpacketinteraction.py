@@ -36,14 +36,13 @@ from artistools.misc import check_dirbin
 from artistools.misc import check_time_range_is_valid
 from artistools.misc import CommaJoinAction
 from artistools.misc import exit_with_error
-from artistools.misc import get_costheta_bins
+from artistools.misc import get_dirbin_centre_direction
 from artistools.misc import get_dirbin_labels
 from artistools.misc import get_model_name
 from artistools.misc import get_selected_timestep
 from artistools.misc import get_timestep_of_timedays
 from artistools.misc import get_timestep_time
 from artistools.misc import get_timestep_times
-from artistools.misc import get_viewingdirection_phibincount
 from artistools.misc import output_data
 from artistools.misc import parse_cli_args
 from artistools.misc import positive_int_arg
@@ -223,7 +222,7 @@ def packets_2d_hist_bin_and_ejecta_vel(
     trueem: bool,
     lambdarange: tuple[float, float] | None,
     outputfile: Path | None,
-    args: argparse.Namespace | None,
+    args: argparse.Namespace,
     absorption: bool,
 ) -> None:
     """Plot the observed luminosity per unit volume at the last interaction of the packets, and save the figure.
@@ -234,7 +233,7 @@ def packets_2d_hist_bin_and_ejecta_vel(
     interactions. unit is the unit of the axes. An outputfile of None or of a folder gives the file a name from the
     selection of the packets. With absorption, the wavelength range applies to the wavelength of the last absorption.
     """
-    averageoverphi: bool = getattr(args, "average_over_phi_angle", False)
+    averageoverphi: bool = args.average_over_phi_angle
     start_of_filename = "" if modelpath == Path() else f"{modelpath.name}_"
     if lambdarange is not None:
         # the slice of absorption selects different packets, thus its files must not replace the files of the escape
@@ -256,7 +255,7 @@ def packets_2d_hist_bin_and_ejecta_vel(
         srII_triplet=srIItriplet,
         absorption=absorption,
         averageoverphi=averageoverphi,
-        maxpacketfiles=getattr(args, "maxpacketfiles", None),
+        maxpacketfiles=args.maxpacketfiles,
     )
 
     # the last thermal emission and the last interaction give different images, thus the files must not replace each
@@ -355,8 +354,7 @@ def packets_2d_hist_bin_and_ejecta_vel(
     # an image with a colorbar keeps plt.subplots: fig.colorbar takes space that the
     # Divider of make_frame_figure gives back at draw time, and the two then overlap
     set_mpl_style()
-    figscale = getattr(args, "figscale", 1.0)
-    fig, ax = plt.subplots(figsize=(3.5 * figscale, 4.5 * figscale), layout="constrained")
+    fig, ax = plt.subplots(figsize=(3.5 * args.figscale, 4.5 * args.figscale), layout="constrained")
     z = heatmap.T
 
     kmpsperunit = KMPS_PER_VELOCITYUNIT[unit]
@@ -377,8 +375,7 @@ def packets_2d_hist_bin_and_ejecta_vel(
 
     dirbinpart = get_dirbin_filename_part(dirbin, averageoverphi=averageoverphi)
     outfilename = resolve_outputfile(outputfile, f"{start_of_filename}ts{timestep}_{dirbinpart}.pdf")
-    if getattr(args, "print_data", False) or getattr(args, "write_data", False):
-        assert args is not None
+    if args.print_data or args.write_data:
         valuecolumn = (
             "log10_escaped_luminosity_erg_per_s_per_cm3" if logcolorscale else "escaped_luminosity_erg_per_s_per_cm3"
         )
@@ -404,9 +401,7 @@ def packets_2d_hist_bin_and_ejecta_vel(
 
 def draw_observer_direction(ax: "mplax.Axes", dirbin: int, length: float) -> None:
     """Draw an arrow from the origin towards the observer, at the mean cos θ of the direction bin."""
-    costhetalower, costhetaupper, _ = get_costheta_bins(usedegrees=False)
-    costhetaindex = dirbin // get_viewingdirection_phibincount()
-    costheta = (costhetalower[costhetaindex] + costhetaupper[costhetaindex]) / 2.0
+    costheta = float(get_dirbin_centre_direction(dirbin)[2])
     sintheta = math.sqrt(1.0 - costheta**2)
     head = (length * sintheta, length * costheta)
     ax.annotate("", xy=head, xytext=(0.0, 0.0), arrowprops={"arrowstyle": "->", "color": "red"})
@@ -485,7 +480,7 @@ def get_group_velocity_profiles(
     typecolumn: str,
     dflabels: pl.DataFrame,
     velocityedges_kmps: Sequence[float],
-    maxseriescount: int | None,
+    maxseriescount: int,
 ) -> tuple[pl.DataFrame, list[str]]:
     """Return the packet energy and the number of packets of each group in each velocity bin, and the drawn groups.
 
@@ -539,13 +534,13 @@ def plot_velocity_profiles_by_group(
     groupby: str,
     velocityedges_kmps: Sequence[float],
     *,
-    trueem: bool = False,
-    absorption: bool = False,
-    velocitykind: t.Literal["radial", "lineofsight"] = "radial",
-    lambdarange: tuple[float, float] | None = None,
-    maxseriescount: int | None = 8,
-    unit: t.Literal["kmps", "c"] = "kmps",
-    outputfile: Path | None = None,
+    trueem: bool,
+    absorption: bool,
+    velocitykind: t.Literal["radial", "lineofsight"],
+    lambdarange: tuple[float, float] | None,
+    maxseriescount: int,
+    unit: t.Literal["kmps", "c"],
+    outputfile: Path | None,
     args: argparse.Namespace,
 ) -> None:
     """Plot the luminosity per unit velocity against the velocity of the last interaction, for each group.

@@ -254,7 +254,7 @@ def test_packets_cache_goes_stale_when_any_rank_file_changes(tmp_path: Path) -> 
 
     def get_stamp() -> float:
         parquetpath = get_packets_rankbatch_parquetfile(
-            tmp_path, batch_mpiranks=[0, 1], batchindex=0, virtual=False, textfolder=tmp_path
+            tmp_path, batch_mpiranks=[0, 1], batchindex=0, virtual=False, textfolder=tmp_path, folderlistings={}
         )
         return float(pl.read_parquet_metadata(parquetpath)["textsource_mtime"])
 
@@ -287,7 +287,7 @@ def test_packets_cache_goes_stale_when_a_rank_file_changes_below_the_newest_time
 
     def get_cache() -> Path:
         return get_packets_rankbatch_parquetfile(
-            tmp_path, batch_mpiranks=[0, 1], batchindex=0, virtual=False, textfolder=tmp_path
+            tmp_path, batch_mpiranks=[0, 1], batchindex=0, virtual=False, textfolder=tmp_path, folderlistings={}
         )
 
     write_rank_file(textfiles[0], packetlines[:1], 100000.0)
@@ -324,7 +324,7 @@ def test_cut_rank_file_of_a_batch_gives_an_error_that_names_the_file(tmp_path: P
 
     with pytest.raises(pl.exceptions.PanicException) as excinfo:
         get_packets_rankbatch_parquetfile(
-            tmp_path, batch_mpiranks=[0, 1], batchindex=0, virtual=False, textfolder=tmp_path
+            tmp_path, batch_mpiranks=[0, 1], batchindex=0, virtual=False, textfolder=tmp_path, folderlistings={}
         )
 
     assert any(str(cutfile) in note for note in excinfo.value.__notes__ or [])
@@ -359,7 +359,7 @@ def test_virtual_packets_file_with_no_data_lines_gives_no_rows(tmp_path: Path) -
     (tmp_path / "vpackets_0001.out").write_text(headerline, encoding="utf-8")
 
     parquetpath = get_packets_rankbatch_parquetfile(
-        tmp_path, batch_mpiranks=[0, 1], batchindex=0, virtual=True, textfolder=tmp_path
+        tmp_path, batch_mpiranks=[0, 1], batchindex=0, virtual=True, textfolder=tmp_path, folderlistings={}
     )
     dfvpkt = pl.read_parquet(parquetpath)
 
@@ -377,7 +377,9 @@ def test_read_of_absent_packets_makes_no_cache_folder(tmp_path: Path, virtual: b
     empty folder vpackets, and it enabled the observers of the virtual packets for a model that had none.
     """
     with pytest.raises(FileNotFoundError):
-        get_packets_rankbatch_parquetfile(tmp_path, batch_mpiranks=[0], batchindex=0, virtual=virtual, textfolder=None)
+        get_packets_rankbatch_parquetfile(
+            tmp_path, batch_mpiranks=[0], batchindex=0, virtual=virtual, textfolder=None, folderlistings={}
+        )
 
     assert list(tmp_path.iterdir()) == []
 
@@ -395,7 +397,7 @@ def test_packets_cache_without_stamps_is_stale_when_the_text_files_exist(tmp_pat
     pl.DataFrame({"unstampedcolumn": [0]}).write_parquet(cachepath)
 
     parquetpath = get_packets_rankbatch_parquetfile(
-        tmp_path, batch_mpiranks=[0, 1], batchindex=0, virtual=False, textfolder=tmp_path
+        tmp_path, batch_mpiranks=[0, 1], batchindex=0, virtual=False, textfolder=tmp_path, folderlistings={}
     )
 
     assert parquetpath == cachepath
@@ -430,7 +432,12 @@ def test_packets_cache_scans_each_folder_once(tmp_path: Path, virtual: bool) -> 
 
     with mock.patch("os.scandir", wraps=os.scandir) as scandir:
         result = get_packets_rankbatch_parquetfile(
-            tmp_path, batch_mpiranks=range(32), batchindex=0, virtual=virtual, textfolder=sourcefolder
+            tmp_path,
+            batch_mpiranks=range(32),
+            batchindex=0,
+            virtual=virtual,
+            textfolder=sourcefolder,
+            folderlistings={},
         )
 
     assert result == cachepath
@@ -948,8 +955,12 @@ def test_lastpacketinteraction_takes_the_start_of_the_timestep_and_ignores_a_pac
     The window of the arrival time included its right edge, thus it took a packet of the next timestep. A packet with
     no thermal emission record gave a large negative weight, which removed the innermost bin.
     """
+    import argparse
+
     from artistools.packets import plotlastpacketinteraction
 
+    parser = argparse.ArgumentParser()
+    plotlastpacketinteraction.addargs(parser)
     tdays = 300.0
     timestep = at.misc.get_timestep_of_timedays(modelpath, tdays)
     t_start = at.get_timestep_times(modelpath, loc="start")[timestep]
@@ -984,7 +995,7 @@ def test_lastpacketinteraction_takes_the_start_of_the_timestep_and_ignores_a_pac
             trueem=True,
             lambdarange=None,
             outputfile=None,
-            args=None,
+            args=parser.parse_args([]),
             absorption=False,
         )
 
@@ -1321,7 +1332,7 @@ def test_scan_packets_reads_a_batch_of_each_cache_version(tmp_path: Path) -> Non
     for rank in (0, 1):
         shutil.copy(sourcedir / f"packets00_{rank:04d}.out.zst", tmp_path)
     newcache = get_packets_rankbatch_parquetfile(
-        tmp_path, batch_mpiranks=[0, 1], batchindex=0, virtual=False, textfolder=tmp_path
+        tmp_path, batch_mpiranks=[0, 1], batchindex=0, virtual=False, textfolder=tmp_path, folderlistings={}
     )
     assert pl.read_parquet_metadata(newcache)["cacheversion"] == "2"
     newcolumns = list(pl.read_parquet_schema(newcache))
@@ -2176,7 +2187,7 @@ def test_packet_search_does_not_read_a_nested_model(tmp_path: Path) -> None:
     (jobfolder / "packets00_0000.out").write_text("")
     textfolder, _ = select_packets_textfolder(modelfolder, 1, virtual=False, folderlistings={})
     assert textfolder == jobfolder
-    found = find_packets_textsources(textfolder, ["packets00_0000.out"])
+    found = find_packets_textsources(textfolder, ["packets00_0000.out"], {})
     assert Path(found["packets00_0000.out"].path) == jobfolder / "packets00_0000.out"
     assert has_packet_files(modelfolder, virtual=False)
 
