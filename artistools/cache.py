@@ -38,9 +38,12 @@ from artistools.misc import firstexisting_or_none
 from artistools.misc import folder_is_artis_model
 from artistools.misc import format_range_list
 from artistools.misc import get_decompress_errors
+from artistools.misc import get_file_copies
 from artistools.misc import get_model_folder
 from artistools.misc import get_run_subfolders
 from artistools.misc import get_runfolders
+from artistools.misc import get_text_compression
+from artistools.misc import is_remote_path
 from artistools.misc import parse_cli_args
 from artistools.misc import path_is_dir
 from artistools.misc import print_detail
@@ -223,7 +226,6 @@ def make_caches(modelfolder: Path) -> pl.DataFrame:
     Each kind of data has a separate conversion, thus an error in one kind gives the status "error", and the others
     still convert. The status is "ok", "no data", or "error".
     """
-    # each step gives None when the model has no text files of its kind
     steps: list[tuple[str, Callable[[], str | None], str]] = [
         ("input model", lambda: make_inputmodel_caches(modelfolder), "the model folder holds no model.txt"),
         ("line list", lambda: make_linelist_cache(modelfolder), "the model folder holds no linelist.out"),
@@ -283,10 +285,31 @@ def get_cache_only_copy_state(
     if cachepath.name.startswith(("estimbatch", "estimators_allranks")):
         missingranks, text_is_older = get_estimator_cache_only_copy_state(modelfolder, cachepath, rankfilestats)
         return CacheOnlyCopyState(missingranks, cachepath.parent, text_is_older)
-    if cachepath.name == NLTE_CACHE_FILENAME:
-        missingranks, text_is_older = get_nltepops_cache_only_copy_state(modelfolder, cachepath.parent)
+    if cachepath.name.removesuffix(".tmp") == NLTE_CACHE_FILENAME:
+        missingranks, text_is_older = get_nltepops_cache_only_copy_state(modelfolder, cachepath.parent, cachepath.name)
         return CacheOnlyCopyState(missingranks, cachepath.parent, text_is_older)
     return CacheOnlyCopyState([], None, text_is_older=False)
+
+
+def input_cache_only_copy_reason(cachepath: Path, source: str, metadata: dict[str, str]) -> str | None:
+    """Return the reason to keep an input cache if the original text is absent or too old."""
+    if source == "linelist.out":
+        source = metadata.get("textsource", source)
+        if source not in {"linelist.out", "linestat.out"}:
+            return "the cache names an unknown line list"
+    textfile = next((p for p in get_file_copies(cachepath.parent / source) if p.is_file()), None)
+    if textfile is None:
+        return f"the text file {source} is absent"
+    stat = textfile.stat()
+    if not stat.st_size or (
+        metadata.get("textsource_compression") == get_text_compression([textfile])
+        and stat.st_size < int(metadata.get("textsource_size", "0"))
+    ):
+        return f"the text file {source} can be incomplete"
+    stamp = metadata.get("textsource_mtime")
+    if stamp is not None and stat.st_mtime < float(stamp):
+        return f"the text file {source} is older than the text of the cache"
+    return None
 
 
 def get_only_copies(modelfolder: Path, caches: Sequence[Path]) -> dict[Path, str]:
@@ -303,7 +326,7 @@ def get_only_copies(modelfolder: Path, caches: Sequence[Path]) -> dict[Path, str
     onlycopies: dict[Path, str] = {}
     for cachepath in caches:
         try:
-            pl.read_parquet_metadata(cachepath)
+            metadata = pl.read_parquet_metadata(cachepath)
         except FileNotFoundError:
             continue
         except PermissionError:
@@ -316,11 +339,16 @@ def get_only_copies(modelfolder: Path, caches: Sequence[Path]) -> dict[Path, str
             # e.g. a timeout of a network drive. The file can hold data
             onlycopies[cachepath] = f"artistools cannot read it. {type(exc).__name__}: {exc}"
             continue
+        source = cachepath.name.removesuffix(".tmp").removesuffix(".parquet")
         try:
+            if source in {"model.txt", "abundances.txt", "linelist.out"}:
+                if reason := input_cache_only_copy_reason(cachepath, source, metadata):
+                    onlycopies[cachepath] = reason
+                continue
             missingranks, textfolder, text_is_older = get_cache_only_copy_state(
                 modelfolder, cachepath, folderlistings, rankfilestats
             )
-        except (OSError, ValueError, EOFError, IndexError, pl.exceptions.PolarsError) as exc:
+        except (OSError, ValueError, EOFError, IndexError, pl.exceptions.PolarsError, *get_decompress_errors()) as exc:
             # e.g. an input.txt with too few lines, or an empty model.txt
             onlycopies[cachepath] = f"artistools cannot identify its text files. {type(exc).__name__}: {exc}"
             continue
@@ -337,7 +365,7 @@ def get_only_copies(modelfolder: Path, caches: Sequence[Path]) -> dict[Path, str
                 foldertext = f" from {textfolder.relative_to(modelfolder)}"
             else:
                 foldertext = f" from {textfolder}"
-            onlycopies[cachepath] = f"the text files of {ranktext} are absent{foldertext}"
+            onlycopies[cachepath] = f"the text files of {ranktext} are absent{foldertext} or incomplete"
         elif text_is_older:
             onlycopies[cachepath] = "its text files are older than the text of the cache and cannot hold newer data"
     return onlycopies
@@ -402,6 +430,8 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
     """Make, list, or delete the parquet caches that artistools reads in place of the text output of a model."""
     args = parse_cli_args(addargs, __doc__, args, argsraw, kwargs)
     require_action(args)
+    if is_remote_path(args.modelpath):
+        exit_with_error("The cache command needs a local model folder", "Run the command on the model host")
     modelfolder = get_model_folder(args.modelpath)
     if not path_is_dir(modelfolder):
         exit_with_error(f"The model folder {modelfolder} does not exist", "Give a model folder")

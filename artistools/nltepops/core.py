@@ -241,12 +241,12 @@ NLTE_CACHE_FILENAME = "nltepops_allranks.out.parquet"
 NLTE_RANK_FILENAME_FORMAT = "nlte_{mpirank:04d}.out"
 
 
-def get_nltepops_cache_only_copy_state(modelpath: Path, runfolder: Path) -> tuple[list[int], bool]:
+def get_nltepops_cache_only_copy_state(modelpath: Path, runfolder: Path, cachefilename: str) -> tuple[list[int], bool]:
     """Return each rank with no NLTE text, and whether the text is older than the text of the cache.
 
     No conversion can make the cache again in each of the two cases.
     """
-    return get_rank_text_cache_only_copy_state(modelpath, runfolder, NLTE_RANK_FILENAME_FORMAT, NLTE_CACHE_FILENAME)
+    return get_rank_text_cache_only_copy_state(modelpath, runfolder, NLTE_RANK_FILENAME_FORMAT, cachefilename)
 
 
 def read_nltepops(
@@ -272,7 +272,6 @@ def read_nltepops(
     if timestep is None:
         timesteps = None
     elif isinstance(timestep, Sequence):
-        # a list of one timestep stays a list, because only a list reads the cells of each job folder that holds it
         timesteps = tuple(sorted({int(ts) for ts in timestep}))
     else:
         timesteps = int(timestep)
@@ -330,20 +329,20 @@ def read_nlte_solution_states(modelpath: Path) -> pl.DataFrame:
     times the density as the population of each excited level. A later ARTIS writes no rows. The rows of a ground level
     alone give no result, because an ARTIS before April 2024 wrote them also for an element with no NLTE levels.
     """
+    # A ground level counts for the choice of a job after a restart. Only excited levels show a solution.
+    excited = pl.col("level") != 0
     dfstates = read_rank_outputfiles(
         modelpath,
         NLTE_RANK_FILENAME_FORMAT,
         cachefilename=NLTE_CACHE_FILENAME,
-        reducerows=lambda rows: (
-            rows
-            .filter(pl.col("level") != 0)
-            .group_by("timestep", "modelgridindex", "Z")
-            .agg(holdssolution=(pl.col("n_NLTE") >= 0).all())
+        reducerows=lambda rows: rows.group_by("timestep", "modelgridindex", "Z").agg(
+            sourcerowcount=pl.len(),
+            holdssolution=pl.when(excited.any()).then((pl.col("n_NLTE").filter(excited) >= 0).all()),
         ),
     )
     # files with no row keep the columns of the text
     return (
-        dfstates
+        dfstates.drop_nulls("holdssolution").drop("sourcerowcount")
         if "holdssolution" in dfstates.columns
         else pl.DataFrame(
             schema={"timestep": pl.Int64, "modelgridindex": pl.Int64, "Z": pl.Int64, "holdssolution": pl.Boolean}

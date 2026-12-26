@@ -67,6 +67,7 @@ from artistools.misc import polars_source
 from artistools.misc import print_detail
 from artistools.misc import print_warning
 from artistools.misc import raise_if_cut_line
+from artistools.misc import raise_if_no_final_line_end
 from artistools.misc import rankbatch_parquet_staleness
 from artistools.misc import SPHERICAL_EDGE_COORDINATES
 from artistools.misc import without_compressed_extension
@@ -517,15 +518,12 @@ def add_derived_columns_lazy(dfpackets: pl.LazyFrame | pl.DataFrame, modelpath: 
 
 def get_packets_text_columns(packetsfile: Path | str, modelpath: Path | str = ".") -> list[str]:
     """Return the column names of a packets file, from its header, the ARTIS source, or the historical defaults."""
-    column_names: list[str] = []
     with zopen(packetsfile, mode="rt", encoding="utf-8") as fpackets:
         firstline = fpackets.readline()
 
         if firstline.lstrip().startswith("#"):
             column_names = firstline.lstrip("#").split()
-            assert column_names is not None
 
-            # get the column count from the first data line to check header matched
             dataline = fpackets.readline()
             inputcolumncount = len(dataline.split())
             assert inputcolumncount == len(column_names)
@@ -698,7 +696,6 @@ CACHE_OLDVERSIONS: t.Final = (1,)
 # packets, thus an older artistools keeps each cache of the virtual packets
 VIRTUAL_CACHEVERSION: t.Final = 1
 
-# the number of ranks in each parquet cache of the packets
 RANKS_PER_BATCH: t.Final = 100
 
 # the number of rank files that a conversion reads at one time. 100 files of 5 MB (.zst) took 12.6 s with one thread,
@@ -785,7 +782,6 @@ def select_packets_textfolder(
         )
         if rankcount > 0:
             rankcounts[folder] = rankcount
-    # max gives the first folder of the largest count
     return max(rankcounts, key=rankcounts.__getitem__, default=None), rankcounts
 
 
@@ -838,10 +834,9 @@ def find_packets_textsources(
     for filename in filenames:
         # the compression order of the source reader
         for suffix in ("", *COMPRESSED_EXTENSIONS):
-            if (entry := entries.get(f"{filename}{suffix}")) is None:
+            if (entry := entries.get(f"{filename}{suffix}")) is None or not entry_is_file(entry):
                 continue
-            # the reader does not read a link to an absent file, or a link into a folder that the user cannot search.
-            # The entry keeps the stat result
+            # A folder can permit a scan but prevent access to the files.
             with contextlib.suppress(OSError):
                 entry.stat()
                 found[filename] = entry
@@ -972,7 +967,10 @@ def get_packets_text_change(parquetfilepath: Path, textstates: Sequence[PacketsT
 
 
 def get_packets_cache_missing_ranks(
-    modelpath: Path, parquetfilepath: Path, folderlistings: dict[Path, dict[str, os.DirEntry[str]]]
+    modelpath: Path,
+    parquetfilepath: Path,
+    folderlistings: dict[Path, dict[str, os.DirEntry[str]]],
+    textfolder: Path | None = None,
 ) -> tuple[list[int], Path | None]:
     """Return the ranks of a batch cache with an absent text file, and the folder of its text files.
 
@@ -980,8 +978,8 @@ def get_packets_cache_missing_ranks(
     vpacketsbatch00_0000_0099.out.parquet. The record of the cache gives the text file of each rank. A different job
     folder can hold the files of the same ranks. These files do not hold the packets of the cache.
 
-    The check examines only whether each file exists. A file that changed at the same path is the usual cause of a
-    stale cache. Thus such a cache is not an only copy. A user can move the text files, e.g. into packets/ for exspec.
+    A shorter file with the same compression can lack packets. The check treats it as an absent file.
+    A user can move the text files, e.g. into packets/ for exspec.
     The folder of the read then holds the files of the record, and the cache is not an only copy.
 
     A cache of an earlier artistools version has no record. The check then uses the folder that
@@ -999,16 +997,18 @@ def get_packets_cache_missing_ranks(
     recordstates = read_packets_text_record(parquetfilepath)
     if recordstates is not None:
         missingranks, recordfolder = get_packets_record_missing_ranks(modelpath, ranks, recordstates, folderlistings)
-        if not missingranks:
+        if not missingranks or recordfolder == textfolder:
             return missingranks, recordfolder
         # a user can move the text files, e.g. into packets/ for exspec. The reader then still reads the cache
-        textfolder, _ = select_packets_textfolder(modelpath, get_nprocs(modelpath), virtual, folderlistings)
+        if textfolder is None:
+            textfolder, _ = select_packets_textfolder(modelpath, get_nprocs(modelpath), virtual, folderlistings)
         if textfolder is not None and is_moved_record(modelpath, recordstates, textfolder, folderlistings):
             return [], textfolder
         return missingranks, recordfolder
 
     filenames = {get_packets_textfilename(rank, virtual): rank for rank in ranks}
-    textfolder, _ = select_packets_textfolder(modelpath, get_nprocs(modelpath), virtual, folderlistings)
+    if textfolder is None:
+        textfolder, _ = select_packets_textfolder(modelpath, get_nprocs(modelpath), virtual, folderlistings)
     textsources = find_packets_textsources(textfolder, list(filenames), folderlistings)
     missingranks = [rank for filename, rank in filenames.items() if filename not in textsources]
     if textfolder is None or missingranks:
@@ -1058,7 +1058,14 @@ def get_packets_record_missing_ranks(
     textsources = find_packets_textsources(
         recordfolder if recordfolder.is_dir() else None, [path.name for path in recordpaths], folderlistings
     )
-    return [rank for rank, path in zip(ranks, recordpaths, strict=True) if path.name not in textsources], recordfolder
+    missingranks = []
+    for rank, path, state in zip(ranks, recordpaths, recordstates, strict=True):
+        entry = textsources.get(path.name)
+        if entry is None or (
+            entry.stat().st_size < state.size and get_text_compression([Path(entry.path)]) == state.compression
+        ):
+            missingranks.append(rank)
+    return missingranks, recordfolder
 
 
 def get_packets_rankbatch_parquetname(batch_mpiranks: Sequence[int], batchindex: int, virtual: bool) -> str:
@@ -1153,6 +1160,21 @@ def select_packets_caches_without_text(
     return None
 
 
+def get_packets_cache_protection_reason(
+    modelpath: Path, cachepath: Path, textfolder: Path, folderlistings: dict[Path, dict[str, os.DirEntry[str]]]
+) -> str | None:
+    """Return the reason to keep a cache of a different run, or None if the reader can use the path."""
+    if not cachepath.is_file() or cachepath.stat().st_size == 0:
+        return None
+    try:
+        missingranks, recordfolder = get_packets_cache_missing_ranks(modelpath, cachepath, folderlistings, textfolder)
+    except (pl.exceptions.PolarsError, OSError, ValueError) as exc:
+        return f"artistools cannot identify its text files. {exc}"
+    if missingranks and recordfolder != textfolder:
+        return f"one or more text files in {recordfolder} are absent or incomplete"
+    return None
+
+
 def select_packets_rankbatch_parquetpath(
     modelpath: Path,
     batch_mpiranks: Sequence[int],
@@ -1172,9 +1194,8 @@ def select_packets_rankbatch_parquetpath(
     its text files, e.g. 200.slurm/packetsbatch00_0000_0099.out.parquet. The reader takes that cache also when the
     cache folder holds none.
 
-    The reader, the fingerprint of the caches, and filterpackets use this path. A cache with no record keeps the path
-    in the cache folder. A batch with an absent text file in textfolder takes the same path as a complete batch. Thus
-    it does not take the packets of a different folder.
+    The reader and filterpackets use the same path. For a cache with no record, the stamp must agree with the time
+    of the newest text file of a complete batch. An incomplete batch cannot replace a cache.
 
     A cache whose text files a user moved into textfolder with no change, e.g. by mv, stays in use.
 
@@ -1194,43 +1215,47 @@ def select_packets_rankbatch_parquetpath(
             and get_packets_record_folder(modelpath, cachefolderpath) != textfolder
         ):
             return textfolder / cachename
-    if not cachefolderpath.is_file():
+    reason = get_packets_cache_protection_reason(modelpath, cachefolderpath, textfolder, folderlistings)
+    if reason is None:
         return cachefolderpath
 
-    if os.access(cachefolderpath, os.R_OK):
-        try:
-            recordstates = read_packets_text_record(cachefolderpath)
-            # the usual cache is from the text files in textfolder, and the check of the cache compares each path
-            if not recordstates or (modelpath / recordstates[0].path).parent == textfolder:
-                return cachefolderpath
-            missingranks, recordfolder = get_packets_record_missing_ranks(
-                modelpath, batch_mpiranks, recordstates, folderlistings
-            )
-            if not missingranks or is_moved_record(modelpath, recordstates, textfolder, folderlistings):
-                return cachefolderpath
-        except (pl.exceptions.PolarsError, OSError, ValueError):
-            # the check of the cache gives the reason, and a conversion then replaces the cache
-            return cachefolderpath
-        reason = f"the only copy of the packets of the text files in {recordfolder}, which are absent"
-    else:
-        reason = "a cache that the user cannot read, thus artistools cannot examine it"
+    cachepath = cachefolderpath
+    if textfolder != cachefolderpath.parent:
+        cachepath = textfolder / cachename
+        reason = get_packets_cache_protection_reason(modelpath, cachepath, textfolder, folderlistings)
+        if reason is None:
+            return cachepath
 
-    if textfolder == cachefolderpath.parent:
-        filenames = [get_packets_textfilename(rank, virtual) for rank in batch_mpiranks]
-        if len(find_packets_textsources(textfolder, filenames, folderlistings)) < len(filenames):
-            # no conversion can write a cache, and the reader gives the error of the absent text files
-            return cachefolderpath
-        msg = (
-            f"{cachefolderpath} is {reason}. The cache of the text files in {textfolder} has the same path. Move"
-            f" {cachefolderpath} to a different folder, or delete it."
-        )
-        raise FileExistsError(msg)
-    return textfolder / cachename
+    filenames = [get_packets_textfilename(rank, virtual) for rank in batch_mpiranks]
+    if len(find_packets_textsources(textfolder, filenames, folderlistings)) < len(filenames):
+        # No conversion can write a cache. The reader gives the error for the absent text files.
+        return cachepath
+    msg = f"artistools keeps {cachepath} because {reason}. Move the cache to a different folder."
+    raise FileExistsError(msg)
 
 
 def get_packets_textfilename(rank: int, virtual: bool) -> str:
     """Return the name of the text file of the packets of a rank."""
     return f"vpackets_{rank:04d}.out" if virtual else f"packets00_{rank:04d}.out"
+
+
+def get_cached_packet_counts(cachepaths: Collection[Path]) -> dict[int, int]:
+    """Return the packet count of each rank in the caches."""
+    files = [path for path in cachepaths if path.is_file() and path.stat().st_size > 0]
+    if not files:
+        return {}
+    dfcounts = pl.scan_parquet(files, glob=False).group_by("mpirank").len().collect()
+    return dict(zip(dfcounts["mpirank"], dfcounts["len"], strict=True))
+
+
+def check_packet_count(textfile: Path, count: int, cachepath: Path, cachedcount: int) -> None:
+    """Keep the cache if the text file lost complete lines."""
+    if count < cachedcount:
+        msg = (
+            f"The file {textfile} holds {count} packets. The cache {cachepath} holds {cachedcount} packets for this"
+            " rank. Check the text file before you replace the cache."
+        )
+        raise ValueError(msg)
 
 
 def count_packets_textfiles(modelpath: Path) -> tuple[int, int]:
@@ -1431,8 +1456,20 @@ def get_packets_rankbatch_parquetfile(
 
         ftextreader = read_virtual_packets_text_file if virtual else readfile_text
 
-        def read_lazyframe(text_file_path: Path) -> pl.LazyFrame:
-            return ftextreader(text_file_path, column_names=column_names).lazy()
+        cachedcounts = (
+            get_cached_packet_counts([parquetfilepath])
+            if outdatedparquet is not None
+            and get_packets_record_folder(modelpath, parquetfilepath) in {None, textfolder}
+            else {}
+        )
+
+        def read_lazyframe(rank: int, text_file_path: Path) -> pl.LazyFrame:
+            if rank in cachedcounts:
+                # A cut inside the last number can keep the packet count and change the value.
+                raise_if_no_final_line_end(text_file_path)
+            dfpackets = ftextreader(text_file_path, column_names=column_names)
+            check_packet_count(text_file_path, dfpackets.height, parquetfilepath, cachedcounts.get(rank, 0))
+            return dfpackets.lazy()
 
         # each reader releases the GIL and a process would copy each frame back, thus the code uses threads.
         # map gives the results in the order of the ranks, thus the order of the rows does not change
@@ -1440,7 +1477,7 @@ def get_packets_rankbatch_parquetfile(
             pldf_batch = pl.concat(
                 list(
                     get_progress_class()(
-                        executor.map(read_lazyframe, text_file_paths),
+                        executor.map(read_lazyframe, batch_mpiranks, text_file_paths),
                         total=len(text_file_paths),
                         desc="Reading packet files",
                         unit="file",
@@ -1654,18 +1691,22 @@ def check_packets_batch_parquet_paths(
         )
         for batchnumber, (batchindex, batch_mpiranks) in enumerate(mpirank_groups)
     )
-    assert bool(parquetpacketsfiles)
     keptcaches = [
         cachefolderpath
         for (batchindex, batch_mpiranks), parquetfile in zip(mpirank_groups, parquetpacketsfiles, strict=True)
         if (cachefolderpath := get_packets_rankbatch_parquetpath(modelpath, batch_mpiranks, batchindex, virtual))
         != parquetfile
+        and cachefolderpath.is_file()
     ]
     if keptcaches and textfolder is not None:
         recordfolder = get_packets_record_folder(modelpath, keptcaches[0])
+        reason = (
+            f"one or more text files in {get_foldername(modelpath, recordfolder)} are absent or incomplete"
+            if recordfolder is not None
+            else "artistools cannot identify its text files"
+        )
         print_warning(
-            f"{keptcaches[0].relative_to(modelpath)} is the only copy of its packets, because its text files are"
-            f" absent from {get_foldername(modelpath, recordfolder) if recordfolder is not None else 'their folder'}."
+            f"{keptcaches[0].relative_to(modelpath)} can be the only copy of its packets because {reason}."
             f" This applies to {len(keptcaches)} of {len(parquetpacketsfiles)} batches. artistools keeps each of"
             " these caches and does not read it. The caches of the text files in"
             f" {get_foldername(modelpath, textfolder)} are in that folder."

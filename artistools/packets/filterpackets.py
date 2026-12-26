@@ -5,6 +5,8 @@ import stat
 import typing as t
 from pathlib import Path
 
+import polars as pl
+
 from artistools.misc import addarg_force
 from artistools.misc import addarg_modelpath
 from artistools.misc import confirm_overwrite
@@ -23,7 +25,9 @@ from artistools.misc import without_compressed_extension
 from artistools.misc import write_file_atomic
 from artistools.misc import write_zstd_lines
 from artistools.misc import zopen
+from artistools.packets.core import check_packet_count
 from artistools.packets.core import find_packets_textsources
+from artistools.packets.core import get_cached_packet_counts
 from artistools.packets.core import get_packets_mpirank_groups
 from artistools.packets.core import get_packets_text_columns
 from artistools.packets.core import get_packets_textfilename
@@ -252,30 +256,45 @@ def write_filtered_packets_file(packetsfile: Path, modelfolder: Path) -> Path:
     write_file_atomic(outpath, lambda fout: filter_packets_file(packetsfile, modelfolder, fout), mode=filemode)
     # another copy of the rank, e.g. a .gz file, still holds the removed packets
     for filecopy in get_file_copies(outpath):
-        if filecopy != outpath:
+        if filecopy != outpath and filecopy.is_file():
             filecopy.unlink(missing_ok=True)
     return outpath
 
 
-def get_rebuildable_packets_caches(modelfolder: Path, packetsfiles: dict[int, Path]) -> dict[int, Path]:
-    """Return the path of the parquet cache of the batch of each rank, for the batches that the text files rebuild.
+def get_rebuildable_packets_caches(
+    modelfolder: Path, packetsfiles: dict[int, Path], countsofrank: dict[int, PacketCounts]
+) -> dict[int, Path | None]:
+    """Return each rank that the filter can change and the cache to remove, if applicable.
 
-    The readers compare the times of the text files with a tolerance. Thus a cache from a time just before the filter
-    can stay in use, and the filter must remove it. A batch that has no text file for a rank is not in the result,
-    because only its cache holds the packets of that rank. The path is the path that the reader reads. Thus the
-    filter keeps a cache that is the only copy of the packets of a different folder.
+    The reader continues to use the cache of an incomplete batch. A change to the text files has no effect on
+    the data that the reader returns. Check the counts of all ranks before the filter removes the first cache.
     """
     folderlistings: dict[Path, dict[str, os.DirEntry[str]]] = {}
-    # get_packets_files gives the files of one folder
     textfolder = next((path.parent for path in packetsfiles.values()), None)
-    return {
-        rank: select_packets_rankbatch_parquetpath(
+    caches: dict[int, Path | None] = {}
+    for batchindex, batch_mpiranks in get_packets_mpirank_groups(modelfolder, maxpacketfiles=None):
+        ranks = [rank for rank in batch_mpiranks if rank in packetsfiles]
+        if not ranks:
+            continue
+        cachepath = select_packets_rankbatch_parquetpath(
             modelfolder, batch_mpiranks, batchindex, virtual=False, textfolder=textfolder, folderlistings=folderlistings
         )
-        for batchindex, batch_mpiranks in get_packets_mpirank_groups(modelfolder, maxpacketfiles=None)
-        if all(rank in packetsfiles for rank in batch_mpiranks)
-        for rank in batch_mpiranks
-    }
+        if len(ranks) < len(batch_mpiranks):
+            if cachepath.is_file():
+                print_warning(
+                    f"The filter skips ranks {batch_mpiranks[0]} to {batch_mpiranks[-1]} because a text file is absent."
+                    f" The reader continues to use {cachepath}."
+                )
+                continue
+            caches.update(dict.fromkeys(ranks))
+        else:
+            caches.update(dict.fromkeys(ranks, cachepath))
+
+    cachedcounts = get_cached_packet_counts({path for path in caches.values() if path is not None})
+    for rank, path in caches.items():
+        if path is not None:
+            check_packet_count(packetsfiles[rank], countsofrank[rank].packets_in, path, cachedcounts.get(rank, 0))
+    return caches
 
 
 def remove_packets_cache(parquetcache: Path | None) -> None:
@@ -362,7 +381,6 @@ def filter_packets_of_models(modelfolders: "Sequence[Path]", dry_run: bool, forc
         return
 
     if not dry_run:
-        # the filter replaces each packets file with a zstd file of the same name
         confirm_overwrite(
             sorted({path.parent for path in packetsfiles}),
             sorted({without_compressed_extension(path).name for path in packetsfiles}),
@@ -376,10 +394,15 @@ def filter_packets_of_models(modelfolders: "Sequence[Path]", dry_run: bool, forc
         if countsofrank is None:
             skippedmodels.append(modelfolder)
             continue
-        parquetcaches = get_rebuildable_packets_caches(modelfolder, packetsfiles_of_rank)
-        for rank, packetsfile in packetsfiles_of_rank.items():
+        try:
+            parquetcaches = get_rebuildable_packets_caches(modelfolder, packetsfiles_of_rank, countsofrank)
+        except (OSError, ValueError, pl.exceptions.PolarsError) as exc:
+            print_warning(str(exc))
+            skippedmodels.append(modelfolder)
+            continue
+        for rank, parquetcache in parquetcaches.items():
             result = filter_and_report_packets_file(
-                packetsfile, modelfolder, countsofrank[rank], dry_run, parquetcaches.get(rank)
+                packetsfiles_of_rank[rank], modelfolder, countsofrank[rank], dry_run, parquetcache
             )
             if result is not None:
                 results.append(result)
@@ -388,7 +411,7 @@ def filter_packets_of_models(modelfolders: "Sequence[Path]", dry_run: bool, forc
     if skippedmodels:
         exit_with_error(
             f"The filter changed no file of {', '.join(str(folder) for folder in skippedmodels)}",
-            "Replace or delete each packets file that is not complete, then run the command again",
+            "Check the text files and the caches before you run the command again",
         )
 
 
