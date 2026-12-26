@@ -35,9 +35,7 @@ from artistools.misc import write_text_file_atomic
 itable = 40000  # wie fein Kernelfkt interpoliert wird
 itab = itable + 5
 
-#
 # --maximum interaction length and step size
-#
 v2max = 4.0
 dvtable = v2max / itable
 i1 = int(1.0 // dvtable)
@@ -45,9 +43,7 @@ i1 = int(1.0 // dvtable)
 
 def get_wij() -> npt.NDArray[np.float64]:
     """Return a lookup table of the normalised cubic spline kernel sampled on a grid of v^2."""
-    #
     # --normalisation constant
-    #
     cnormk = 1.0 / math.pi
     # build the tables. The entries above itable stay zero
     wij = np.zeros(itab + 1)
@@ -315,8 +311,6 @@ def get_spherical_grid_edges(
         )
         raise ValueError(msg)
     phi_edges = np.linspace(0.0, 2.0 * math.pi, ngridphi + 1)
-    # the last value of linspace can differ from 2 pi in the last bit
-    phi_edges[-1] = 2.0 * math.pi
     return np.linspace(0.0, r_outer, ngridr + 1), np.linspace(-1.0, 1.0, ngridcostheta + 1), phi_edges
 
 
@@ -647,7 +641,6 @@ def maptogrid(
     if not outputfolderpath.exists():
         outputfolderpath.mkdir(parents=True)
 
-    # save the printed output to a log file
     logprint = savetologfile(outputfolderpath=outputfolderpath, logfilename="maptogridlog.txt")
 
     wij = get_wij()
@@ -678,7 +671,6 @@ def maptogrid(
 
     npart = len(dfsnapshot)
 
-    # Propagate particles to dtextra using velocities
     logprint(f"Propagating particles for dtextra_seconds={dtextra_seconds}")
     dtextra = dtextra_seconds / geometric_time_to_s
     dfsnapshot = (
@@ -694,7 +686,10 @@ def maptogrid(
         )
         .with_columns(dis=(pl.col("x") ** 2 + pl.col("y") ** 2 + pl.col("z") ** 2).sqrt())
         .with_columns(
-            h=pl.col("h") / pl.col("dis_orig") * pl.col("dis"),
+            h=pl
+            .when(pl.col("dis_orig") == 0)
+            .then(pl.col("h"))
+            .otherwise(pl.col("h") / pl.col("dis_orig") * pl.col("dis")),
             vrad=(pl.col("vx") * pl.col("x") + pl.col("vy") * pl.col("y") + pl.col("vz") * pl.col("z")) / pl.col("dis"),
             vtot=(pl.col("vx") ** 2 + pl.col("vy") ** 2 + pl.col("vz") ** 2).sqrt(),
         )
@@ -705,6 +700,11 @@ def maptogrid(
             .otherwise(0.0)
         )
     )
+
+    # A particle that stays at the origin keeps its kernel. A move to or from the origin gives no valid scale.
+    if dfsnapshot.select(((pl.col("dis_orig") == 0) != (pl.col("dis") == 0)).any()).item():
+        msg = "The map cannot scale the kernel of a particle that moves to or from the origin"
+        raise ValueError(msg)
 
     particleid = dfsnapshot["id"].to_numpy()
     x = dfsnapshot["x"].to_numpy()
@@ -725,6 +725,9 @@ def maptogrid(
     assert isinstance(hmin, float)
     rmax = dfsnapshot["dis"].max()
     assert isinstance(rmax, float)
+    if rmax == 0.0:
+        msg = "All particles are at the origin. The grid needs an outer radius above zero"
+        raise ValueError(msg)
     with Path(outputfolderpath, "ejectapartanalysis.dat").open(mode="w", encoding="utf-8") as fpartanalysis:
         fpartanalysis.writelines(
             f"{dis} {hpart} {h_on_dis} {vrad} {vperp} {vtot}\n"
@@ -739,11 +742,6 @@ def maptogrid(
     logprint(f"Smoothing length min {hmin} mean {hmean}")
     logprint("Mean ratio of vperp to vrad", dfsnapshot.select(pl.col("vperp") / pl.col("vrad")).mean().item(0, 0))
 
-    # check maybe cm and correct by shifting
-
-    # ...
-
-    # set up grid
     logprint(
         f"setgrid_fractionrmax={setgrid_fractionrmax}: gridmax is set to {setgrid_fractionrmax}*rmax"
         " of the SPH particles"
@@ -844,7 +842,13 @@ def maptogrid(
 
         wtij = kernelvals2(dis2box[boxi, boxj, boxk], float(h[n]), wij)
 
-        # this particle's contribution to mass density (rho) in each cell
+        # A pair at the edge of the kernel gives no mass and cannot count as a tracer.
+        hasweight = wtij > 0
+        if not hasweight.all():
+            if not hasweight.any():
+                continue
+            boxi, boxj, boxk = boxi[hasweight], boxj[hasweight], boxk[hasweight]
+            wtij = wtij[hasweight]
         grho_contrib = pmass[n] * rho[n] / rho_rst[n] * wtij
 
         # the cells of one particle are all different, thus an add with an index array is correct without np.add.at
@@ -854,7 +858,6 @@ def maptogrid(
         # mass-weighted electron fraction (needs to be normalised by cell density afterwards)
         gye[cells] += grho_contrib * Ye[n]
 
-        # count number of particles contributing to each grid cell
         gparticlecounter[cells] += 1
         particlesused.add(n)
 
@@ -873,7 +876,6 @@ def maptogrid(
         loc_i = math.floor((x[n] - x0) / dx)
         loc_j = math.floor((y[n] - y0) / dy)
         loc_k = math.floor((z[n] - z0) / dz)
-        # ignore particles outside grid boundary
         if min(loc_i, loc_j, loc_k) < 0 or max(loc_i, loc_j, loc_k) > ncellsperaxis - 1:
             continue
         logprint(f"Particle {n} is totally unused but located in cell {loc_i} {loc_j} {loc_k}")
@@ -909,8 +911,6 @@ def maptogrid(
         )
         logprint(f"Saved {gridcontribpath}")
 
-    # check some stuff on the grid
-
     gmass = np.sum(grho) * dx * dy * dz
 
     isempty = grho == 0.0
@@ -941,8 +941,6 @@ def maptogrid(
     )
 
     logprint("Probably we want to choose grid size, i.e. x0, as compromise between mapped mass and rho=0 cells")
-
-    # output grid - adapt as you need output
 
     with Path(outputfolderpath, "grid.dat").open("w", encoding="utf-8") as fgrid:
         fgrid.write(f"{ncellsperaxis**3} # ncoordgrid\n")

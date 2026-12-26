@@ -18,6 +18,7 @@ from unittest import mock
 
 import matplotlib.axes as mplax
 import numpy as np
+import numpy.typing as npt
 import polars as pl
 import polars.selectors as cs
 import polars.testing as pltest
@@ -2242,43 +2243,40 @@ def test_from_e2e_model_interpolation_weights_of_an_empty_cell() -> None:
 
     dfweights = get_model_interpolation_weights(dens_3D=pl.Series([2.0, 0.0]), dens_2D=pl.Series([6.0, 0.0]))
 
-    assert not any(dfweights.select(cs.float().is_nan().any()).row(0))
     assert dfweights["rho"].to_list() == [8.0, 0.0]
     assert dfweights["beta_3D"].to_list() == [0.25, 0.0]
     assert dfweights["beta_2D"].to_list() == [0.75, 0.0]
 
 
-def test_from_e2e_model_2d_equatorial_symmetry_contributions_name_the_cells_with_mass(tmp_path: Path) -> None:
-    """The particle contributions of a 2D model with equatorial symmetry must name the cells of both halves.
-
-    The contributions numbered the rows of the half grid from the equator, but the model reflects that grid in z.
-    Thus every contribution named a cell below the equator, which was not its mirror cell, and the upper half had none.
-    """
-    from artistools.inputmodel.from_e2e_model import get_grid
+def write_constant_heating_tracers(
+    datpath: Path,
+    *,
+    pos: npt.NDArray[np.float64],
+    idx: npt.NDArray[np.float64],
+    state: npt.NDArray[np.float64],
+    nz: npt.NDArray[np.float64],
+) -> None:
     from artistools.inputmodel.from_e2e_model import t_model_init_s
-    from artistools.inputmodel.from_e2e_model import z_reflect
 
-    rng = np.random.default_rng(seed=1)
-    ntraj = 40
-    ntimes = 8
-    datpath = tmp_path / "e2emodel.npz"
-    isopath = tmp_path / "iso_table.npy"
-    # every polar angle is below pi / 2, thus the model takes equatorial symmetry
+    ntraj, ntimes = len(idx), 8
     np.savez(
         datpath,
-        pos=np.column_stack([rng.uniform(0.05, 0.3, ntraj), rng.uniform(0.2, 1.4, ntraj)]),
-        idx=np.arange(1, ntraj + 1, dtype=float),
-        state=np.zeros(ntraj),
+        pos=pos,
+        idx=idx,
+        state=state,
         mass=np.full(ntraj, 1e-3),
         qdot=np.full((ntraj, ntimes), 1e10),
         hnuloss=np.zeros((ntraj, ntimes)),
         time=np.linspace(0.0, 2.0 * t_model_init_s, ntimes),
-        nz=rng.uniform(0.01, 0.2, size=(ntraj, 2)),
+        nz=nz,
         t5out=np.column_stack([np.zeros((ntraj, 4)), np.full(ntraj, 0.3)]),
     )
-    np.save(isopath, np.array([[2.0, 2.0], [30.0, 26.0]]))
 
-    _rgrid, _zgrid, rhoint, _xint, _iso, _q, _ye, eqsymfac, dfcontribs = get_grid(
+
+def get_e2e_grid_2d(datpath: Path, isopath: Path) -> tuple[t.Any, ...]:
+    from artistools.inputmodel.from_e2e_model import get_grid
+
+    return get_grid(
         datpath,
         isopath,
         0.4,
@@ -2289,6 +2287,31 @@ def test_from_e2e_model_2d_equatorial_symmetry_contributions_name_the_cells_with
         notorus=False,
         no_nu_trapping=False,
     )
+
+
+def test_from_e2e_model_2d_equatorial_symmetry_contributions_name_the_cells_with_mass(tmp_path: Path) -> None:
+    """The particle contributions of a 2D model with equatorial symmetry must name the cells of both halves.
+
+    The contributions numbered the rows of the half grid from the equator, but the model reflects that grid in z.
+    Thus every contribution named a cell below the equator, which was not its mirror cell, and the upper half had none.
+    """
+    from artistools.inputmodel.from_e2e_model import z_reflect
+
+    rng = np.random.default_rng(seed=1)
+    ntraj = 40
+    datpath = tmp_path / "e2emodel.npz"
+    isopath = tmp_path / "iso_table.npy"
+    # every polar angle is below pi / 2, thus the model takes equatorial symmetry
+    write_constant_heating_tracers(
+        datpath,
+        pos=np.column_stack([rng.uniform(0.05, 0.3, ntraj), rng.uniform(0.2, 1.4, ntraj)]),
+        idx=np.arange(1, ntraj + 1, dtype=float),
+        state=np.zeros(ntraj),
+        nz=rng.uniform(0.01, 0.2, size=(ntraj, 2)),
+    )
+    np.save(isopath, np.array([[2.0, 2.0], [30.0, 26.0]]))
+
+    _, _, rhoint, _, _, _, _, eqsymfac, dfcontribs = get_e2e_grid_2d(datpath, isopath)
 
     assert eqsymfac == 2
     # map_to_artis reflects the half grid in z, and the cell numbers follow that full grid in Fortran order
@@ -2364,20 +2387,14 @@ def test_from_e2e_model_3d_grid_takes_the_arguments(tmp_path: Path) -> None:
 
     rng = np.random.default_rng(seed=1)
     ntraj = 4
-    ntimes = 8
     datpath = tmp_path / "e2emodel.npz"
     isopath = tmp_path / "iso_table.npy"
-    np.savez(
+    write_constant_heating_tracers(
         datpath,
         pos=np.column_stack([np.array([0.10, 0.15, 0.20, 0.25]), np.array([0.5, 1.0, 2.0, 2.5])]),
         idx=np.arange(1, ntraj + 1, dtype=float),
         state=np.array([-1.0, 0.0, 0.0, 1.0]),
-        mass=np.full(ntraj, 1e-3),
-        qdot=np.full((ntraj, ntimes), 1e10),
-        hnuloss=np.zeros((ntraj, ntimes)),
-        time=np.linspace(0.0, 2.0 * t_model_init_s, ntimes),
         nz=rng.uniform(0.01, 0.2, size=(ntraj, 2)),
-        t5out=np.column_stack([np.zeros((ntraj, 4)), np.full(ntraj, 0.3)]),
     )
     np.save(isopath, np.array([[2.0, 2.0], [30.0, 26.0]]))
 
@@ -3396,7 +3413,6 @@ def test_from_e2e_model_3d_equatorial_symmetry_with_nodyn(tmp_path: Path, capsys
 
     rng = np.random.default_rng(seed=2)
     ntraj = 40
-    ntimes = 8
     state = np.where(np.arange(ntraj) < 20, -1.0, 0.0)
     # the dynamical tracers hold Zn56 alone, and the torus tracers hold He4 alone
     numberfractions = np.zeros((ntraj, 2))
@@ -3404,18 +3420,13 @@ def test_from_e2e_model_3d_equatorial_symmetry_with_nodyn(tmp_path: Path, capsys
     numberfractions[state == 0, 0] = 1.0 / 4
     datpath = tmp_path / "e2emodel.npz"
     isopath = tmp_path / "iso_table.npy"
-    np.savez(
+    write_constant_heating_tracers(
         datpath,
         # every polar angle is below pi/2, thus the model has equatorial symmetry
         pos=np.column_stack([rng.uniform(0.05, 0.3, ntraj), rng.uniform(0.2, 1.4, ntraj)]),
         idx=np.arange(1, ntraj + 1, dtype=float),
         state=state,
-        mass=np.full(ntraj, 1e-3),
-        qdot=np.full((ntraj, ntimes), 1e10),
-        hnuloss=np.zeros((ntraj, ntimes)),
-        time=np.linspace(0.0, 2.0 * t_model_init_s, ntimes),
         nz=numberfractions,
-        t5out=np.column_stack([np.zeros((ntraj, 4)), np.full(ntraj, 0.3)]),
     )
     np.save(isopath, np.array([[2, 2], [26, 30]]))
 
@@ -3447,7 +3458,7 @@ def test_from_e2e_model_3d_equatorial_symmetry_with_nodyn(tmp_path: Path, capsys
 
 
 # the bin state of each cell of the 2x2x2 grid of map_grid_with_donor, in the order of the cell ids
-DONOR_TEST_BIN_STATES = [0.0, 0.25, 0.5, 0.75, 1.0, 0.5, 0.5, 0.5]
+DONOR_TEST_BIN_STATES = (0.0, 0.25, 0.5, 0.75, 1.0, 0.5, 0.5, 0.5)
 
 
 def map_grid_with_donor(
@@ -3457,16 +3468,20 @@ def map_grid_with_donor(
     bs_thr: float = 0.5,
     dfgridcontributions: pl.DataFrame | None = None,
     dfdonorcontributions: pl.DataFrame | None = None,
-    emptydonor: bool = False,
+    donor_density_factor: float = 1.0,
     donorcolswithoutdata: tuple[str, ...] = (),
+    bin_states: tuple[float, ...] = DONOR_TEST_BIN_STATES,
+    local_dyn_scale: tuple[float, float] | None = None,
 ) -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame | None]:
     """Return the cells, the abundances, and the particle contributions of a 2x2x2 grid with a model of --replacedyn.
 
     map_to_artis mixes the grid with the model of --replacedyn. Each cell of the grid holds He4 and Zn56 with mass
-    fractions of 0.5. The model of --replacedyn holds He4 with 0.75, and its element abundances give O with 0.25. Each
-    of its cells has the density of the grid, thus its weight in a cell is the bin state of the cell. If emptydonor is
-    true, each of its cells is empty. dfdonorcontributions gives its gridcontributions.txt, with the cell ids of the
-    grid. Its model.txt does not hold the columns of donorcolswithoutdata.
+    fractions of 0.5. The model of --replacedyn holds He4 with 0.75, and its element abundances give O with 0.25.
+    Its density is the density of the grid times donor_density_factor. At the default factor of 1, the bin state
+    gives its weight in each cell.
+
+    dfdonorcontributions gives its gridcontributions.txt with the cell identifiers of the grid.
+    Its model.txt omits the columns in donorcolswithoutdata.
     """
     from artistools.constants import C_cm_per_s
     from artistools.inputmodel.from_e2e_model import map_to_artis
@@ -3483,7 +3498,7 @@ def map_grid_with_donor(
     at.inputmodel.save_modeldata(
         lzdonor
         .collect()
-        .with_columns(rho=pl.lit(0.0 if emptydonor else rho), q=pl.lit(1e13), Ye=pl.lit(0.3), X_He4=pl.lit(0.75))
+        .with_columns(rho=pl.lit(donor_density_factor * rho), q=pl.lit(1e13), Ye=pl.lit(0.3), X_He4=pl.lit(0.75))
         .drop(donorcolswithoutdata),
         modelmeta=donormeta,
         outpath=donorfolder,
@@ -3520,7 +3535,8 @@ def map_grid_with_donor(
         y3d=y3d,
         z3d=z3d,
         # the first index of the grid changes fastest in the cell ids
-        bin_state=np.array(DONOR_TEST_BIN_STATES).reshape(tuple(dims), order="F"),
+        bin_state=np.array(bin_states).reshape(tuple(dims), order="F"),
+        local_dyn_scale=np.array(local_dyn_scale) if local_dyn_scale is not None else None,
         replacedyn=str(donorfolder),
         bs_thr=bs_thr,
         interpolate=interpolate,
@@ -3528,6 +3544,20 @@ def map_grid_with_donor(
         dfgridcontributions=dfgridcontributions,
     )
     return dfmodel, dfelabundances, dfgridcontributions_out
+
+
+def test_from_e2e_model_local_scale_includes_the_cells_just_above_the_threshold(tmp_path: Path) -> None:
+    """Check the local scale when Float32 rounds the bin state to the threshold."""
+    dfmodel, _, _ = map_grid_with_donor(
+        tmp_path,
+        1,
+        interpolate=False,
+        donor_density_factor=2.0,
+        bin_states=(0.50000001,) * 8,
+        local_dyn_scale=(0.0, 0.99),
+    )
+    np.testing.assert_allclose(dfmodel["X_He4"], 0.75)
+    np.testing.assert_allclose(dfmodel["rho"], 2.0**-33, rtol=1e-6)
 
 
 @pytest.mark.parametrize("donorformatversion", [1, 2])
@@ -3707,7 +3737,7 @@ def test_from_e2e_model_replacedyn_gives_the_cells_the_particles_of_the_donor(
         donorformatversion,
         interpolate=False,
         dfgridcontributions=dfgridcontributions,
-        emptydonor=True,
+        donor_density_factor=0.0,
     )
     replacedcellids = [
         cellid for cellid, binstate in zip(cellids, DONOR_TEST_BIN_STATES, strict=True) if binstate > 0.5
@@ -3836,7 +3866,6 @@ def test_from_e2e_model_split_trajectory_pieces_give_the_same_heating(tmp_path: 
     The merge summed the specific heating rate of the pieces, which counted the heating one time for each
     piece. The mass fractions, Ye, and the velocity of the pieces were mass-averaged, and q now is too.
     """
-    from artistools.inputmodel.from_e2e_model import get_grid
     from artistools.inputmodel.from_e2e_model import t_model_init_s
 
     rng = np.random.default_rng(seed=1)
@@ -3867,27 +3896,14 @@ def test_from_e2e_model_split_trajectory_pieces_give_the_same_heating(tmp_path: 
     write_dat(datpath_whole, idx=[7], masses=[6e-3], qdots=[17.0 / 6.0 * 1e10])
     write_dat(datpath_split, idx=[7, 10007, 20007], masses=[1e-3, 2e-3, 3e-3], qdots=[1e10, 2e10, 4e10])
 
-    results = [
-        get_grid(
-            datpath,
-            isopath,
-            0.4,
-            model_dim=2,
-            grid_dims=np.array([4, 8]),
-            nodynej=False,
-            nohmns=False,
-            notorus=False,
-            no_nu_trapping=False,
-        )
-        for datpath in (datpath_whole, datpath_split)
-    ]
-    (_, _, rho_whole, _, _, q_whole, _, _, _), (_, _, rho_split, _, _, q_split, _, _, _) = results
+    _, _, rho_whole, _, _, q_whole, _, _, contribs_whole = get_e2e_grid_2d(datpath_whole, isopath)
+    _, _, rho_split, _, _, q_split, _, _, contribs_split = get_e2e_grid_2d(datpath_split, isopath)
 
     assert np.amax(rho_whole) > 0.0
     np.testing.assert_allclose(rho_split, rho_whole, rtol=1e-10)
     np.testing.assert_allclose(q_split, q_whole, rtol=1e-10)
-    for result in results:
-        assert result[-1]["particleid"].unique().to_list() == [7]
+    for contributions in (contribs_whole, contribs_split):
+        assert contributions["particleid"].unique().to_list() == [7]
 
 
 @pytest.mark.parametrize(
@@ -3903,7 +3919,6 @@ def test_from_e2e_model_integrates_the_heating_to_the_model_time(
     The integral ended at the network time nearest to T, which is 1.1 T here. A constant qdot then gave 0.605 qdot T
     and not qdot T / 2.
     """
-    from artistools.inputmodel.from_e2e_model import get_grid
     from artistools.inputmodel.from_e2e_model import t_model_init_s
 
     qdot_ergpergps = 1e10
@@ -3926,18 +3941,7 @@ def test_from_e2e_model_integrates_the_heating_to_the_model_time(
         )
 
     def get_q(datpath: Path) -> list[float]:
-        result = get_grid(
-            datpath,
-            isopath,
-            0.4,
-            model_dim=2,
-            grid_dims=np.array([4, 8]),
-            nodynej=False,
-            nohmns=False,
-            notorus=False,
-            no_nu_trapping=False,
-        )
-        rho, q = result[2], result[5]
+        _, _, rho, _, _, q, _, _, _ = get_e2e_grid_2d(datpath, isopath)
         assert np.any(rho > 0.0)
         qvalues: list[float] = q[rho > 0.0].tolist()
         return qvalues
@@ -3981,6 +3985,43 @@ def write_e2e_tracers(datpath: Path, dftracers: pl.DataFrame) -> None:
     )
     # the neutron number and the atomic number of He4 and W190
     np.save(datpath.parent / "iso_table.npy", np.array([[2, 2], [116, 74]]))
+
+
+def test_from_e2e_model_particle_fractions_give_the_2d_abundances(tmp_path: Path) -> None:
+    """Compare particle fractions and abundances for two tracers with different kernel corrections."""
+    from artistools.inputmodel.from_e2e_model import get_grid
+
+    datpath = tmp_path / "tracers.npz"
+    write_e2e_tracers(
+        datpath,
+        pl.DataFrame({
+            "idx": [1, 2],
+            "state": [0, 0],
+            "vel_on_c": [0.1, 0.3],
+            "theta": [0.1, 1.7],
+            "mass_msun": [1e-3, 1e-3],
+            "ye": [0.5, 0.3],
+            "qdot0": [1e18, 1e18],
+            "X_W190": [0.0, 1.0],
+        }),
+    )
+    _, _, rho, abundances, _, _, _, _, contributions = get_grid(
+        datpath,
+        tmp_path / "iso_table.npy",
+        0.4,
+        2,
+        np.array([4, 8]),
+        nodynej=False,
+        nohmns=False,
+        notorus=False,
+        no_nu_trapping=False,
+    )
+    np.testing.assert_allclose(abundances.sum(axis=0), 1.0, rtol=1e-12)
+    for particleid, abundance in enumerate(abundances, start=1):
+        fractions = np.zeros(rho.size)
+        rows = contributions.filter(pl.col("particleid") == particleid)
+        fractions[rows["cellindex"].to_numpy() - 1] = rows["frac_of_cellmass"].to_numpy()
+        np.testing.assert_allclose(fractions, abundance.ravel(order="F"), rtol=1e-12, atol=1e-20)
 
 
 @pytest.mark.parametrize("excludedstates", [(-1,), (0, 1)], ids=["nodyn", "nohmns-notorus"])
@@ -4184,6 +4225,62 @@ def test_from_e2e_model_equatorial_symmetry_gives_the_model_of_the_mirrored_trac
         )
 
 
+def snapshotline(particleid: int, position: tuple[float, float, float], h: float, vx: float = 0.0) -> str:
+    values = [0.0] * 31
+    values[0] = particleid
+    values[1] = h
+    values[2:5] = position
+    values[5] = vx
+    for column in (14, 15, 16, 17):  # pmass, rho, p, rho_rst
+        values[column] = 1.0
+    values[20] = 0.3  # ye
+    return " ".join(str(value) for value in values) + "\n"
+
+
+def map_two_particles(snapshot: Path) -> pl.DataFrame:
+    from artistools.inputmodel.maptogrid import maptogrid
+
+    maptogrid(
+        snapshot,
+        snapshot.parent,
+        ncoordgrid=(2, 2, 2),
+        dtextra_seconds=0.0,
+        setgrid_fractionrmax=1.0,
+        modifysmoothinglength="none",
+    )
+    return at.misc.read_wsv(snapshot.parent / "grid.dat", skip_rows=3)
+
+
+def test_maptogrid_keeps_the_kernel_at_the_origin(tmp_path: Path) -> None:
+    from artistools.inputmodel.maptogrid import maptogrid
+
+    snapshot = tmp_path / "ejectasnapshot.dat"
+    snapshot.write_text(
+        snapshotline(1, (0.0, 0.0, 0.0), h=1.0, vx=0.1) + snapshotline(2, (2.0, 0.0, 0.0), h=0.25), encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="origin"):
+        maptogrid(snapshot, tmp_path, ncoordgrid=(2, 2, 2), dtextra_seconds=1.0)
+
+    grid = map_two_particles(snapshot)
+    assert grid["tracercount"].to_list() == [1] * 8
+    # Each centre is at a distance of sqrt(3) from the particle. Its kernel has h = 1.
+    expected = 0.25 * (2.0 - math.sqrt(3.0)) ** 3 / math.pi
+    assert np.allclose(grid["rho"], expected, atol=0, rtol=1e-6)
+
+
+def test_maptogrid_skips_the_edge_of_the_kernel(tmp_path: Path) -> None:
+    # The two nearest cell centres are at a distance of 2h from particle 1.
+    snapshot = tmp_path / "ejectasnapshot.dat"
+    snapshot.write_text(
+        snapshotline(1, (0.0, 1.0, 1.0), h=0.5) + snapshotline(2, (2.0, 0.0, 0.0), h=1.0), encoding="utf-8"
+    )
+    grid = map_two_particles(snapshot)
+    assert grid["tracercount"].to_list() == [0, 1] * 4
+    pairs = at.inputmodel.rprocess_from_trajectory.get_gridparticlecontributions(tmp_path)
+    assert pairs["particleid"].to_list() == [2] * 4
+    assert pairs["frac_of_cellmass"].to_list() == pytest.approx([1.0] * 4)
+
+
 def test_maptogrid_keeps_the_mirror_symmetry_of_the_particles(tmp_path: Path) -> None:
     """Two equal particles at x = -1000 and x = +1000 give a grid that is symmetric under x, y, z -> -x, -y, -z.
 
@@ -4192,18 +4289,10 @@ def test_maptogrid_keeps_the_mirror_symmetry_of_the_particles(tmp_path: Path) ->
     """
     from artistools.inputmodel.maptogrid import maptogrid
 
-    def snapshotline(particleid: int, x: float) -> str:
-        values = [0.0] * 31
-        values[0] = particleid
-        values[1] = 300.0  # h
-        values[2] = x
-        for column in (14, 15, 16, 17):  # pmass, rho, p, rho_rst
-            values[column] = 1.0
-        values[20] = 0.3  # ye
-        return " ".join(str(value) for value in values)
-
     snapshotpath = tmp_path / "ejectasnapshot.dat"
-    snapshotpath.write_text(snapshotline(1, -1000.0) + "\n" + snapshotline(2, 1000.0) + "\n", encoding="utf-8")
+    snapshotpath.write_text(
+        snapshotline(1, (-1000.0, 0.0, 0.0), h=300.0) + snapshotline(2, (1000.0, 0.0, 0.0), h=300.0), encoding="utf-8"
+    )
 
     ncoordgrid = 4
     maptogrid(
@@ -5030,24 +5119,16 @@ def test_makeartismodelfromsingletrajectory(
 
 def write_e2e_model(datpath: Path, isopath: Path) -> None:
     """Write a small end-to-end model of 40 tracers with dynamical and torus ejecta, and its nuclide table."""
-    from artistools.inputmodel.from_e2e_model import t_model_init_s
-
     rng = np.random.default_rng(seed=3)
     ntraj = 40
-    ntimes = 8
-    np.savez(
+    write_constant_heating_tracers(
         datpath,
         # the polar angles reach below the equator, thus the model has no equatorial symmetry
         pos=np.column_stack([rng.uniform(0.05, 0.3, ntraj), rng.uniform(0.2, 2.9, ntraj)]),
         idx=np.arange(1, ntraj + 1, dtype=float),
         state=np.where(np.arange(ntraj) < 20, -1.0, 0.0),
-        mass=np.full(ntraj, 1e-3),
-        qdot=np.full((ntraj, ntimes), 1e10),
-        hnuloss=np.zeros((ntraj, ntimes)),
-        time=np.linspace(0.0, 2.0 * t_model_init_s, ntimes),
         # number fractions whose mass fractions sum to less than 1, because sn3d stops for a larger sum
         nz=rng.uniform(0.01, 0.2, size=(ntraj, 2)) * np.array([0.5, 0.01]),
-        t5out=np.column_stack([np.zeros((ntraj, 4)), np.full(ntraj, 0.3)]),
     )
     # the neutron number and the atomic number of He4 and Zn56
     np.save(isopath, np.array([[2, 2], [26, 30]]))
@@ -5443,45 +5524,27 @@ def test_cone_shells_of_a_hollow_core_start_with_an_empty_shell() -> None:
     [
         # two non-dynamical tracers with the same id modulo 10000 merged, and the merge lost the mass of one
         ([1, 10001], [0, 0]),
+        ([-1, 9999], [0, 0]),
         # a non-dynamical id equal to a dynamical id took the mass of the dynamical pieces
         ([1, 1, 10001], [0, -1, -1]),
     ],
 )
 def test_from_e2e_model_refuses_tracer_ids_that_merge(tmp_path: Path, idx: list[int], state: list[int]) -> None:
     """get_grid stops with an error for tracer ids that id % 10000 merges, because the merge loses mass."""
-    from artistools.inputmodel.from_e2e_model import get_grid
-    from artistools.inputmodel.from_e2e_model import t_model_init_s
-
     ntraj = len(idx)
-    ntimes = 8
     datpath = tmp_path / "e2emodel.npz"
     isopath = tmp_path / "iso_table.npy"
-    np.savez(
+    write_constant_heating_tracers(
         datpath,
         pos=np.column_stack([np.full(ntraj, 0.1), np.full(ntraj, 1.0)]),
         idx=np.array(idx, dtype=float),
         state=np.array(state, dtype=float),
-        mass=np.full(ntraj, 1e-3),
-        qdot=np.full((ntraj, ntimes), 1e10),
-        hnuloss=np.zeros((ntraj, ntimes)),
-        time=np.linspace(0.0, 2.0 * t_model_init_s, ntimes),
         nz=np.full((ntraj, 2), 0.1),
-        t5out=np.column_stack([np.zeros((ntraj, 4)), np.full(ntraj, 0.3)]),
     )
     np.save(isopath, np.array([[2.0, 2.0], [30.0, 26.0]]))
 
-    with pytest.raises(ValueError, match="unique id below 10000"):
-        get_grid(
-            datpath,
-            isopath,
-            0.4,
-            model_dim=2,
-            grid_dims=np.array([4, 8]),
-            nodynej=False,
-            nohmns=False,
-            notorus=False,
-            no_nu_trapping=False,
-        )
+    with pytest.raises(ValueError, match="unique identifier from 0 to 9999"):
+        get_e2e_grid_2d(datpath, isopath)
 
 
 def test_describeinputmodel_1d_model_without_grid_out_warns(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -5694,6 +5757,24 @@ def test_random_density_perturbations_preserve_each_slice_mass(empty_slice: bool
     np.testing.assert_allclose(rho_perturbed.sum(axis=1), rho.sum(axis=1), rtol=1e-12)
     assert not np.allclose(rho_perturbed, rho)
     assert np.all(np.isfinite(rho_perturbed))
+
+
+@pytest.mark.parametrize(("nr", "nz", "mergecells"), [(5, 8, 4), (4, 7, 4), (4, 8, 2), (4, 8, 0), (4, 8, -1)])
+def test_from_e2e_model_checks_mergecells_before_the_map(tmp_path: Path, nr: int, nz: int, mergecells: int) -> None:
+    with pytest.raises(ValueError, match="--mergecells"):
+        at.inputmodel.from_e2e_model.main(
+            argsraw=[
+                "--npz",
+                str(tmp_path / "absent.npz"),
+                "--ncoordgrid",
+                str(nr),
+                str(nz),
+                "--mergecells",
+                str(mergecells),
+                "-o",
+                str(tmp_path / "model"),
+            ]
+        )
 
 
 def test_from_e2e_model_rejects_unequal_3d_dimensions_before_a_write(tmp_path: Path) -> None:
@@ -6007,6 +6088,16 @@ def get_mirrored_model_and_twin(
     return mirrorcells, mirrormeta, twincells, twinmeta, halfcell
 
 
+def get_spherical_packet_cells(
+    velocities: npt.NDArray[np.float64], modelmeta: dict[str, t.Any]
+) -> npt.NDArray[np.integer]:
+    dfpackets = pl.DataFrame({"vel_x": velocities[:, 0], "vel_y": velocities[:, 1], "vel_z": velocities[:, 2]})
+    vx, vy, vz = pl.col("vel_x"), pl.col("vel_y"), pl.col("vel_z")
+    vel_r = (vx**2 + vy**2 + vz**2).sqrt()
+    cellindex = at.packets.get_spherical_modelgridindex_expr(vel_r, vx, vy, vz, modelmeta)
+    return dfpackets.select(cellindex.fill_null(-1)).to_series().to_numpy()
+
+
 @pytest.mark.parametrize("coordinates", ["cylindrical2d", "spherical3d"])
 def test_mirrored_model_has_the_masses_and_the_cells_of_its_full_twin(tmp_path: Path, coordinates: str) -> None:
     """A model with the key mirror_plane z=0 gives the masses and the cell search of the full model of both halves.
@@ -6052,18 +6143,7 @@ def test_mirrored_model_has_the_masses_and_the_cells_of_its_full_twin(tmp_path: 
             )
             for name, meta in (("mirror", metamirror), ("twin", metatwin))
         }
-        dfvelocities = pl.DataFrame({"vel_x": velocities[:, 0], "vel_y": velocities[:, 1], "vel_z": velocities[:, 2]})
-        vel_r = (pl.col("vel_x") ** 2 + pl.col("vel_y") ** 2 + pl.col("vel_z") ** 2).sqrt()
-        packetcells = (
-            dfvelocities
-            .select(
-                at.packets.get_spherical_modelgridindex_expr(
-                    vel_r, pl.col("vel_x"), pl.col("vel_y"), pl.col("vel_z"), metamirror
-                ).fill_null(-1)
-            )
-            .to_series()
-            .to_numpy()
-        )
+        packetcells = get_spherical_packet_cells(velocities, metamirror)
         assert np.array_equal(packetcells, cellsof["mirror"])
     isingrid = cellsof["twin"] >= 0
     assert isingrid.sum() > 100
@@ -6120,14 +6200,7 @@ def test_spherical_cell_search_of_an_image_agrees_with_the_cell_search_of_the_pa
     cellindices = at.inputmodel.get_spherical_cell_index_of_velocities(
         velocities[:, 0], velocities[:, 1], velocities[:, 2], modelmeta
     )
-    dfpackets = pl.DataFrame({"vel_x": velocities[:, 0], "vel_y": velocities[:, 1], "vel_z": velocities[:, 2]})
-    vel_r = (pl.col("vel_x") ** 2 + pl.col("vel_y") ** 2 + pl.col("vel_z") ** 2).sqrt()
-    packetcells = dfpackets.select(
-        at.packets
-        .get_spherical_modelgridindex_expr(vel_r, pl.col("vel_x"), pl.col("vel_y"), pl.col("vel_z"), modelmeta)
-        .fill_null(-1)
-        .alias("cellindex")
-    )["cellindex"].to_numpy()
+    packetcells = get_spherical_packet_cells(velocities, modelmeta)
     assert np.array_equal(cellindices, packetcells)
     # a part of the points is outside the grid, and the points inside it find each cell
     assert (cellindices == -1).sum() > 100
@@ -7747,18 +7820,8 @@ def test_spherical_map_gives_each_particle_the_cell_of_its_direction(tmp_path: P
     """
     from artistools.inputmodel.maptogrid import maptogrid
 
-    def snapshotline(particleid: int, position: tuple[float, float, float]) -> str:
-        values = [0.0] * 31
-        values[0] = particleid
-        values[1] = 1.0  # h
-        values[2:5] = position
-        for column in (14, 15, 16, 17):  # pmass, rho, p, rho_rst
-            values[column] = 1.0
-        values[20] = 0.3  # ye
-        return " ".join(str(value) for value in values)
-
     (tmp_path / "ejectasnapshot.dat").write_text(
-        snapshotline(1, (0.0, 0.0, 1000.0)) + "\n" + snapshotline(2, (100.0, -1000.0, 100.0)) + "\n", encoding="utf-8"
+        snapshotline(1, (0.0, 0.0, 1000.0), h=1.0) + snapshotline(2, (100.0, -1000.0, 100.0), h=1.0), encoding="utf-8"
     )
     # the snapshot is 20000 time units after the merger, thus the velocities are below the speed of light
     (tmp_path / "test_info.dat").write_text("0 0 20000.0\n", encoding="utf-8")
@@ -7957,24 +8020,17 @@ def test_from_e2e_model_spherical_grid_holds_both_halves_of_a_symmetric_model(tm
     spherical grid has no reflection: the map reads each cell at |z|, and the normalisation takes two times the
     tracer mass. The contributions of the particles then name each cell of both halves.
     """
-    from artistools.inputmodel.from_e2e_model import t_model_init_s
-
     rng = np.random.default_rng(seed=5)
-    ntraj, ntimes = 60, 8
+    ntraj = 60
     datpath = tmp_path / "e2emodel.npz"
-    np.savez(
+    write_constant_heating_tracers(
         datpath,
         # each polar angle is below pi / 2, thus the model has equatorial symmetry
         pos=np.column_stack([rng.uniform(0.05, 0.3, ntraj), rng.uniform(0.2, 1.5, ntraj)]),
         idx=np.arange(1, ntraj + 1, dtype=float),
         state=np.zeros(ntraj),
-        mass=np.full(ntraj, 1e-3),
-        qdot=np.full((ntraj, ntimes), 1e10),
-        hnuloss=np.zeros((ntraj, ntimes)),
-        time=np.linspace(0.0, 2.0 * t_model_init_s, ntimes),
         # number fractions whose mass fractions sum to less than 1, because sn3d stops for a larger sum
         nz=rng.uniform(0.01, 0.2, size=(ntraj, 2)) * np.array([0.5, 0.01]),
-        t5out=np.column_stack([np.zeros((ntraj, 4)), np.full(ntraj, 0.3)]),
     )
     np.save(tmp_path / "iso_table.npy", np.array([[2, 2], [26, 30]]))
 

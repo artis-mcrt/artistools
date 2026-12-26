@@ -42,6 +42,8 @@ def test_decayproducts(mockplot: mock.MagicMock, tmp_path: Path, trajectory_copy
         [2.25673577e38],
         [2.25563208e38],
     ]
+    for call in mockplot.call_args_list[5::6]:
+        assert "total decay power" in call.kwargs["label"]
     for x, expected_y_arr in zip(mockplot.call_args_list, expected_y_arrays, strict=True):
         x_arr = x[0][1]
         assert len(x_arr) == 1
@@ -166,6 +168,27 @@ def test_decayproducts_process_trajectory_takes_no_plot_times(trajectory_copy: P
     assert all(len(values) == 0 for values in decay_powers.values())
 
 
+def test_total_decay_power_includes_alpha_decay(trajectory_copy: Path) -> None:
+    from artistools.gsinetwork import decayproducts
+
+    ra223 = decayproducts.get_nuc_data("Hotokezaka").filter(pl.col("Z") == 88, pl.col("A") == 223)
+    times = decayproducts.get_network_timesteps_table(trajectory_copy, 109215, ("hbeta", "htot"))
+    time_s = times.filter(pl.col("nstep") == 434)["time_s"].item()
+    powers = decayproducts.process_trajectory(
+        ra223,
+        trajectory_copy,
+        {109215: 1.0},
+        np.array([time_s / day_to_s]),
+        nuclide_contrib=False,
+        traj_parquet_dir=None,
+        traj_ID=109215,
+    )
+    assert powers is not None
+    assert powers["abundweighted_Qdot"][0] == pytest.approx(4.032795e6, rel=1e-6)
+    assert np.isclose(powers["abundweighted_elec"][0], 0.0)
+    assert np.isclose(powers["abundweighted_nu"][0], 0.0)
+
+
 def test_alpha_emitters_have_no_neutrino_energy() -> None:
     """A nuclide with only an alpha branch gives no neutrino, and a nuclide with a beta-minus branch keeps its value.
 
@@ -186,8 +209,6 @@ def test_electroncapture_betaplus_energies_sum_to_the_q_value() -> None:
 
     The Mn52 gamma energy was 5.857 MeV, which was above the Q value of 4.711 MeV.
     """
-    import polars as pl
-
     from artistools.gsinetwork.decayproducts import append_electroncapture_betaplus_nuclei
 
     colnames = ["A", "Z", "Q[MeV]", "Egamma[MeV]", "Eelec[MeV]", "Eneutrino[MeV]", "tau[s]"]
@@ -269,58 +290,64 @@ def test_comparetogsinetwork_species_take_the_symbols_of_artis() -> None:
             get_species_names([name])
 
 
-def test_particledata_holds_the_last_abundance_after_the_network_ends(tmp_path: Path) -> None:
+def test_particledata_holds_the_last_abundance_after_the_network_ends(trajectory_copy: Path) -> None:
     """A time after the last network step has no step above it, and the abundance must then stay at its end value.
 
     get_closest_network_timesteps gives None for such a time, and the sort of the steps stopped with a TypeError.
     """
-    import shutil
-
     from artistools.gsinetwork import comparetogsinetwork
 
-    shutil.copy(at.get_path("testdata") / "kilonova" / "trajectories" / "114511.tar.xz", tmp_path)
     # the test tar holds the abundances of step 223 alone, thus the network ends at that step here
-    dfsteps = at.inputmodel.rprocess_from_trajectory.get_traj_network_timesteps(tmp_path, 114511)
+    dfsteps = at.inputmodel.rprocess_from_trajectory.get_traj_network_timesteps(trajectory_copy, 114511)
     laststep_time_s = dfsteps.filter(pl.col("nstep") == 223)["timesec"].item()
 
-    def get_steps_to_223(
-        traj_root: Path, particleid: int, timesec: list[float], cond: str = "nearest"
-    ) -> list[int | None]:
-        assert (traj_root, particleid) == (tmp_path, 114511)
-        return [223 if cond == "lessorequal" else None for _ in timesec]
-
-    with mock.patch.object(comparetogsinetwork, "get_closest_network_timesteps", side_effect=get_steps_to_223):
-        particledata = comparetogsinetwork.get_particledata(
-            [laststep_time_s * 2, laststep_time_s * 10], [("Sr", 38, None)], tmp_path, 114511
-        )
+    particledata = comparetogsinetwork.get_particledata(
+        [laststep_time_s * 2, laststep_time_s * 10], [("Sr", 38, None)], trajectory_copy, 114511
+    )
 
     abundances = particledata["Sr"][0].to_numpy()
     assert abundances[0] > 0.0
     assert np.isclose(abundances[0], abundances[1], rtol=1e-6, atol=0.0)
 
 
-def test_particledata_reads_the_exact_step_at_the_time_of_a_network_step(tmp_path: Path) -> None:
+def test_particledata_reads_the_exact_step_at_the_time_of_a_network_step(trajectory_copy: Path) -> None:
     """A time that equals the time of a network step must read the abundances of that step alone.
 
     The bracket held only the steps strictly before and after the time, thus it read the two neighbour steps.
     """
-    import shutil
-
     from artistools.gsinetwork import comparetogsinetwork
     from artistools.inputmodel.rprocess_from_trajectory import get_traj_network_timesteps
     from artistools.inputmodel.rprocess_from_trajectory import get_trajectory_timestepfile_nuc_abund
 
-    shutil.copy(at.get_path("testdata") / "kilonova" / "trajectories" / "114511.tar.xz", tmp_path)
     # the test tar holds the abundances of step 223 alone, and not the abundances of steps 222 and 224
-    dfsteps = get_traj_network_timesteps(tmp_path, 114511)
+    dfsteps = get_traj_network_timesteps(trajectory_copy, 114511)
     step_time_s = dfsteps.filter(pl.col("nstep") == 223)["timesec"].item()
 
-    particledata = comparetogsinetwork.get_particledata([step_time_s], [("Sr", 38, None)], tmp_path, 114511)
+    particledata = comparetogsinetwork.get_particledata([step_time_s], [("Sr", 38, None)], trajectory_copy, 114511)
 
-    dfnucabund, _ = get_trajectory_timestepfile_nuc_abund(tmp_path, 114511, "nz-plane00223")
+    dfnucabund, _ = get_trajectory_timestepfile_nuc_abund(trajectory_copy, 114511, "nz-plane00223")
     expected_sr = float(dfnucabund.filter(pl.col("Z") == 38)["massfrac"].sum())
     assert expected_sr > 0.0
     assert np.isclose(particledata["Sr"][0][0], expected_sr, rtol=1e-6, atol=0.0)
+
+
+def get_decay_power_by_ye_bin(tmp_path: Path, trajectory_copy: Path) -> dict[str, float]:
+    """Return the total decay power of each bin of electron fraction at 0.1 days."""
+    from artistools.gsinetwork import decayproducts
+
+    with mock.patch.object(decayproducts, "plot_decay_powers") as plot:
+        decayproducts.main(
+            argsraw=[],
+            trajectoryroot=trajectory_copy,
+            timemin=0.1,
+            timemax=0.1,
+            nsteps=1,
+            yemax=0.75,
+            outputpath=tmp_path,
+        )
+    return {
+        call.kwargs["outfilepath"].stem.split("_Ye")[-1]: float(call.args[1]["Qdot"][0]) for call in plot.call_args_list
+    }
 
 
 def test_decayproducts_counts_each_trajectory_in_one_ye_bin(tmp_path: Path, trajectory_copy: Path) -> None:
@@ -329,8 +356,6 @@ def test_decayproducts_counts_each_trajectory_in_one_ye_bin(tmp_path: Path, traj
     The bins included both ends, thus such a trajectory was summed into two bins. A trajectory of summary-all.dat
     with no network data stopped the whole run.
     """
-    from artistools.gsinetwork import decayproducts
-
     summarylines = (trajectory_copy / "summary-all.dat").read_text(encoding="utf-8").splitlines()
     # trajectory 109215 takes Ye 0.25, which is the boundary of the low and the mid bin for -yemax 0.75
     rows = [line.split() for line in summarylines[1:]]
@@ -341,24 +366,7 @@ def test_decayproducts_counts_each_trajectory_in_one_ye_bin(tmp_path: Path, traj
         "\n".join([summarylines[0], *(" ".join(row) for row in rows)]) + "\n", encoding="utf-8"
     )
 
-    qdot_of_bin: dict[str, float] = {}
-
-    def record_decay_powers(*callargs: t.Any, outfilepath: Path) -> None:
-        # plot_decay_powers takes args, decay_powers, and labelfull by position
-        decay_powers: dict[str, np.ndarray] = callargs[1]
-        qdot_of_bin[outfilepath.stem.split("_Ye")[-1]] = float(decay_powers["Qdot"][0])
-
-    with mock.patch.object(decayproducts, "plot_decay_powers", side_effect=record_decay_powers):
-        decayproducts.main(
-            argsraw=[],
-            trajectoryroot=trajectory_copy,
-            timemin=0.1,
-            timemax=0.1,
-            nsteps=1,
-            yemax=0.75,
-            outputpath=tmp_path,
-        )
-
+    qdot_of_bin = get_decay_power_by_ye_bin(tmp_path, trajectory_copy)
     # the low bin holds no trajectory below Ye 0.25, thus the trajectory on the boundary is in the mid bin alone
     assert qdot_of_bin.keys() == {"all", "mid", "high"}
     assert qdot_of_bin["all"] > 0.0
@@ -372,8 +380,6 @@ def test_decayproducts_skips_a_ye_bin_with_no_network_data(
 
     The sum of no trajectory gave zero rates, and the ratios of the plot then divided zero by zero.
     """
-    from artistools.gsinetwork import decayproducts
-
     summarylines = (trajectory_copy / "summary-all.dat").read_text(encoding="utf-8").splitlines()
     rows = [line.split() for line in summarylines[1:]]
     # trajectory 109215 moves to the mid bin. A trajectory with no tar file has no network data, and Ye 0.05 puts it
@@ -384,23 +390,7 @@ def test_decayproducts_skips_a_ye_bin_with_no_network_data(
         "\n".join([summarylines[0], *(" ".join(row) for row in rows)]) + "\n", encoding="utf-8"
     )
 
-    plottedbins: list[str] = []
-
-    def record_bin(*callargs: t.Any, outfilepath: Path) -> None:
-        del callargs
-        plottedbins.append(outfilepath.stem.split("_Ye")[-1])
-
-    with mock.patch.object(decayproducts, "plot_decay_powers", side_effect=record_bin):
-        decayproducts.main(
-            argsraw=[],
-            trajectoryroot=trajectory_copy,
-            timemin=0.1,
-            timemax=0.1,
-            nsteps=1,
-            yemax=0.75,
-            outputpath=tmp_path,
-        )
-
+    plottedbins = get_decay_power_by_ye_bin(tmp_path, trajectory_copy)
     assert "low" not in plottedbins
     assert "all" in plottedbins
     assert "has network data" in capsys.readouterr().err
@@ -477,7 +467,7 @@ def test_artis_abundance_removes_the_scale_of_the_map_from_the_initial_mass_that
             tmp_path, pl.DataFrame({"timestep": [0, 1]}), [0], ["Sr91", "He4"], {"Sr91": factor, "He4": factor}
         )
 
-    assert abund_of_mgi[0]["X_Sr91"].to_list() == pytest.approx([0.5, 1.0e-12 * factor], rel=1e-9)
+    assert abund_of_mgi[0]["X_Sr91"].to_list() == pytest.approx([0.5, 1.0e-12 * factor], rel=1e-9, abs=0)
     assert abund_of_mgi[0]["X_He4"].to_list() == pytest.approx([0.1, 0.1 + 0.2], rel=1e-9)
 
 
