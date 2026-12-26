@@ -113,15 +113,12 @@ def write_spectra(modelpath: str | Path, selected_timesteps: Sequence[int], outf
             )
 
 
-def get_nonempty_cells(
-    modelpath: str | Path, allnonemptymgilist: Sequence[int]
-) -> tuple[pl.DataFrame, dict[str, t.Any]]:
-    """Return the model data of the cells that hold estimator data, with the mid-point velocity of each one."""
+def get_cell_modeldata(modelpath: str | Path) -> tuple[pl.DataFrame, dict[str, t.Any]]:
+    """Return the model data of each cell, with its mid-point velocity."""
     # write_phys reads rho, which a 1D model.txt does not contain. The derivation calculates it from logrho
     lzmodeldata, modelmeta = scan_modeldata(modelpath)
     return (
         add_derived_cols_to_modeldata(lzmodeldata, modelmeta=modelmeta)
-        .filter(pl.col("modelgridindex").is_in(allnonemptymgilist))
         .select("modelgridindex", "vel_r_mid", "rho")
         .collect()
     ), modelmeta
@@ -248,10 +245,10 @@ def write_ionfracts(
 ) -> list[Path]:
     """Write the ion fractions of every element in code comparison workshop format, one file per element.
 
-    Return the path of each file that the function keeps.
+    Return the path of each file that the function writes.
     """
     dfcomposition = get_composition_data(modelpath).select("Z", "nions", "lowermost_ion_stage")
-    keptpaths = []
+    writtenpaths = []
     for atomic_number, nions, lowermost_ion_stage in dfcomposition.iter_rows():
         elsymb = get_elsymbol(atomic_number)
         # ARTIS accepts an element with nions 0, e.g. helium in a kilonova model. Such an element has no ion fractions
@@ -279,6 +276,9 @@ def write_ionfracts(
                 for ionstr in ionstrs
             ),
         )
+        if dfionfracs.select(pl.max_horizontal(ionstrs).max()).item() <= 0.0:
+            print(f"The export writes no ion fractions for {elsymb}, because they are all zeros")
+            continue
         pathfileout = Path(outputpath, f"ionfrac_{elsymb.lower()}_{model_id}_artisnebular.txt")
         write_timestep_blocks(
             pathfileout,
@@ -288,16 +288,9 @@ def write_ionfracts(
             f"#vel_mid[km/s] {' '.join([f'{elsymb.lower()}{stage}' for stage in range(nstages)])}",
             headerlines=[f"#NSTAGES: {nstages}\n"],
         )
+        writtenpaths.append(pathfileout)
 
-        # a file of zeros says nothing about the model, thus the writer takes it away again
-        maxionfrac = float(dfionfracs.select(pl.max_horizontal(ionstrs).max().fill_null(0.0)).item())
-        if maxionfrac <= 0.0:
-            print(f"Deleting {pathfileout} because it is all zeros")
-            pathfileout.unlink()
-        else:
-            keptpaths.append(pathfileout)
-
-    return keptpaths
+    return writtenpaths
 
 
 def write_phys(
@@ -462,14 +455,7 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
     for modelpath, model_id in zip(modelpathlist, modelids, strict=True):
         print(f"{model_id=}")
 
-        allnonemptymgilist = (
-            scan_estimators(modelpath=modelpath, timestep=(selected_timesteps[0],))
-            .select(pl.col("modelgridindex").unique())
-            .collect()
-            .get_column("modelgridindex")
-            .to_list()
-        )
-        modeldata, modelmeta = get_nonempty_cells(modelpath, allnonemptymgilist)
+        modeldata, modelmeta = get_cell_modeldata(modelpath)
         dfestimators = read_cell_estimators(modelpath, selected_timesteps, modeldata, modelmeta)
 
         # with no estimator files, the scan gives only the columns of the model, thus each select of Te stops
