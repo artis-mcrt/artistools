@@ -129,6 +129,7 @@ from artistools.misc.fileio import get_decompress_errors as get_decompress_error
 from artistools.misc.fileio import get_decompress_open as get_decompress_open
 from artistools.misc.fileio import get_file_copies as get_file_copies
 from artistools.misc.fileio import get_file_metadata as get_file_metadata
+from artistools.misc.fileio import get_filename_part as get_filename_part
 from artistools.misc.fileio import get_metadata_label as get_metadata_label
 from artistools.misc.fileio import get_metadata_path as get_metadata_path
 from artistools.misc.fileio import get_text_compression as get_text_compression

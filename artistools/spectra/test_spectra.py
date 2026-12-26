@@ -2141,14 +2141,14 @@ def test_writespectra_gives_two_models_of_one_name_two_folders(tmp_path: Path) -
 
 def test_writespectra_folder_names_stay_unique_when_a_model_has_a_name_with_an_index(tmp_path: Path) -> None:
     """Give the models foo, foo_2, and foo three folders. The third model took foo_2, the folder of the second."""
-    names = {Path("a"): "foo", Path("b"): "foo_2", Path("c"): "foo"}
+    names = {Path("a"): "/foo", Path("b"): "_foo_2", Path("c"): "_foo", Path("d"): ".."}
     with (
         mock.patch.object(at.spectra.writespectra, "get_model_name", side_effect=names.__getitem__),
         mock.patch.object(at.spectra.writespectra, "write_flambda_spectra") as mockwrite,
     ):
         at.spectra.writespectra.write_flambda_spectra_of_models(list(names), tmp_path, force=False)
     folders = [call.args[1] for call in mockwrite.call_args_list]
-    assert len(set(folders)) == 3
+    assert folders == [tmp_path / name for name in ("_foo", "_foo_2", "_foo_3", "_")]
 
 
 def test_writespectra_makes_no_folder_for_a_bundled_reference_spectrum(

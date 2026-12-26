@@ -10,7 +10,6 @@ import polars as pl
 import polars.selectors as cs
 
 from artistools.constants import c_ang_per_s
-from artistools.lightcurve import get_filename_part
 from artistools.lightcurve.viewingangleanalysis import get_viewing_angle_data_filename
 from artistools.lightcurve.writebollightcurvedata import get_bol_lc_from_lightcurveout
 from artistools.misc import addarg_action
@@ -26,6 +25,7 @@ from artistools.misc import addarg_timeminmax
 from artistools.misc import addarg_unsupported
 from artistools.misc import confirm_overwrite
 from artistools.misc import exit_with_error
+from artistools.misc import get_filename_part
 from artistools.misc import get_model_name
 from artistools.misc import get_standard_flag
 from artistools.misc import get_viewingdirectionbincount
@@ -141,7 +141,7 @@ def make_hesma_vspecfiles(modelpath: Path, outpath: Path) -> None:
             )
         insidebintimes.append([allbintimes[index] for index in insidebins])
 
-    with (outpath / f"{modelname}_vspec_res.dat").open("w", encoding="utf-8") as fout:
+    with (outpath / f"{get_filename_part(modelname)}_vspec_res.dat").open("w", encoding="utf-8") as fout:
         fout.write(
             f"# File contains spectra at observer angles {angle_names} for Model {modelname}.\n# A header line"
             " containing spectra time is repeated at the beginning of each observer angle. Column 0 gives wavelength."
@@ -174,7 +174,7 @@ def make_hesma_bol_lightcurve(modelpath: Path, outpath: Path, timemin: float, ti
     lightcurvedataframe = lightcurvedataframe.filter((pl.col("time") > timemin) & (pl.col("time") < timemax))
 
     modelname = get_model_name(modelpath)
-    outfilename = f"doubledet_2021_{modelname}.dat"
+    outfilename = f"doubledet_2021_{get_filename_part(modelname)}.dat"
 
     lightcurvedataframe.write_csv(outpath / outfilename, separator=" ", include_header=False)
 
@@ -291,7 +291,6 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "-hesmafile", type=Path, nargs="+", help="HESMA spectrum file(s) to plot (plotspectrum, plotresspec)"
     )
-    # this command declares no -timestep, thus the -t alias would read that word as a value
     addarg_timedays(
         parser,
         kind="float",
@@ -331,12 +330,16 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
 
     if args.action == "vspecfiles":
         modelpath = require(args.modelpath, "-modelpath", args.action)
-        confirm_overwrite([outputpath], (f"{get_model_name(modelpath)}_vspec_res.dat",), force=args.force)
+        confirm_overwrite(
+            [outputpath], (f"{get_filename_part(get_model_name(modelpath))}_vspec_res.dat",), force=args.force
+        )
         make_hesma_vspecfiles(modelpath, outputpath)
 
     elif args.action == "bollightcurve":
         modelpath = require(args.modelpath, "-modelpath", args.action)
-        confirm_overwrite([outputpath], (f"doubledet_2021_{get_model_name(modelpath)}.dat",), force=args.force)
+        confirm_overwrite(
+            [outputpath], (f"doubledet_2021_{get_filename_part(get_model_name(modelpath))}.dat",), force=args.force
+        )
         make_hesma_bol_lightcurve(
             modelpath,
             outputpath,

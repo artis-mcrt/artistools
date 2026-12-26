@@ -13,6 +13,7 @@ from artistools.misc import addarg_output
 from artistools.misc import confirm_overwrite_matches
 from artistools.misc import exit_with_error
 from artistools.misc import get_escaped_arrivalrange
+from artistools.misc import get_filename_part
 from artistools.misc import get_model_name
 from artistools.misc import get_timestep_times
 from artistools.misc import normalize_path_list
@@ -73,17 +74,12 @@ def write_flambda_spectra(modelpath: Path, outdirectory: Path) -> None:
     for fileprefix, average_over_phi, dirbin in (("spectrum", False, -1), ("spectrum_polar00", True, 0)):
         lzspectra_of_timestep = [
             scan_spectra(
-                modelpath=modelpath,
-                timestepmin=timestep,
-                timestepmax=timestep,
-                average_over_phi=average_over_phi,
-                directionbins=[dirbin],
+                modelpath=modelpath, timestepmin=timestep, average_over_phi=average_over_phi, directionbins=[dirbin]
             )
             for timestep in timesteps
         ]
         if dirbin not in lzspectra_of_timestep[0]:
             continue
-        # one collect_all call evaluates the queries of all the timesteps together
         dfspectra = pl.collect_all([lzspectra[dirbin] for lzspectra in lzspectra_of_timestep])
         # a path that is not a model, e.g. the name of a bundled reference spectrum, gives an error before this line.
         # Thus it leaves no folder that hides the bundled file
@@ -103,14 +99,15 @@ def write_flambda_spectra_of_models(modelpaths: Sequence[Path], outdirectory: Pa
     """
     subfoldernames: list[str] = []
     for modelindex, modelpath in enumerate(modelpaths):
-        modelname = get_model_name(modelpath)
+        basename = get_filename_part(get_model_name(modelpath))
+        modelname = basename
         # the second model would replace the files of the first, and the check of the overwrite saw no file. A name
         # with the index can also be the name of a model, e.g. mymodel_2, thus the index grows until the name is new
         suffixindex = modelindex
-        while modelname in subfoldernames:
-            modelname = f"{get_model_name(modelpath)}_{suffixindex}"
+        while any(modelname.casefold() == name.casefold() for name in subfoldernames):
+            modelname = f"{basename}_{suffixindex}"
             suffixindex += 1
-        if modelname != get_model_name(modelpath) and outdirectory is not None and len(modelpaths) > 1:
+        if modelname != basename and outdirectory is not None and len(modelpaths) > 1:
             print_warning(f"{modelpath} has the name of an earlier model, thus its folder is {modelname}")
         subfoldernames.append(modelname)
     modeloutdirectories = [

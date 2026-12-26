@@ -13,6 +13,7 @@ import polars as pl
 
 from artistools.atomic import get_composition_data
 from artistools.atomic import get_elsymbol
+from artistools.atomic import get_elsymbolset
 from artistools.atomic import get_ionstring
 from artistools.constants import c_ang_per_s
 from artistools.constants import km_to_cm
@@ -114,23 +115,7 @@ def write_spectra(modelpath: str | Path, selected_timesteps: Sequence[int], outf
             )
 
 
-def get_nonempty_cells(
-    modelpath: str | Path, allnonemptymgilist: Sequence[int]
-) -> tuple[pl.DataFrame, dict[str, t.Any]]:
-    """Return the model data of the cells that hold estimator data, with the mid-point velocity of each one."""
-    # write_phys reads rho, which a 1D model.txt does not contain. The derivation calculates it from logrho
-    lzmodeldata, modelmeta = scan_modeldata(modelpath)
-    return (
-        add_derived_cols_to_modeldata(lzmodeldata, modelmeta=modelmeta)
-        .filter(pl.col("modelgridindex").is_in(allnonemptymgilist))
-        .select("modelgridindex", "vel_r_mid", "rho")
-        .collect()
-    ), modelmeta
-
-
-def read_cell_estimators(
-    modelpath: str | Path, selected_timesteps: Sequence[int], modeldata: pl.DataFrame, modelmeta: dict[str, t.Any]
-) -> pl.DataFrame:
+def read_cell_estimators(modelpath: str | Path, selected_timesteps: Sequence[int]) -> pl.DataFrame:
     """Return the estimators of the selected timesteps, joined to the model data of each non-empty cell.
 
     The frame holds one row for each pair of cell and timestep. The rows of one timestep keep the order
@@ -143,9 +128,11 @@ def read_cell_estimators(
         schema={"timestep": pl.Int32, "time_days": pl.Float64},
     )
 
+    # A cell can first appear after the first timestep. The inner join selects its rows at each timestep.
+    modeldata, modelmeta = scan_modeldata(modelpath)
     return (
-        modeldata
-        .lazy()
+        add_derived_cols_to_modeldata(modeldata, modelmeta=modelmeta)
+        .select("modelgridindex", "vel_r_mid", "rho")
         .join(
             scan_estimators(modelpath=modelpath, timestep=tuple(selected_timesteps)),
             on="modelgridindex",
@@ -391,11 +378,13 @@ def get_comparison_files(outputfolder: Path, model_id: str) -> dict[Path, str]:
     ignores the letter case, and the file system decides if the export name opens the same file.
     """
     comparisonfilename = re.compile(
-        rf"(edep|lbol_edep|phys|spectra|ionfrac_[a-z]+)_{re.escape(model_id)}_artisnebular\.txt", re.IGNORECASE
+        rf"(edep|lbol_edep|phys|spectra|ionfrac_([a-z]+))_{re.escape(model_id)}_artisnebular\.txt", re.IGNORECASE
     )
     comparisonfiles: dict[Path, str] = {}
     for path in sorted(outputfolder.iterdir()):
         if (match := comparisonfilename.fullmatch(path.name)) is None or not path.is_file():
+            continue
+        if match[2] and match[2].capitalize() not in get_elsymbolset():
             continue
         exportname = f"{match[1].lower()}_{model_id}_artisnebular.txt"
         # on a case-sensitive file system, a name in a different letter case is the file of a different identifier
@@ -438,7 +427,6 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
     modelpathlist = args.modelpath
     selected_timesteps = args.selected_timesteps
     if not selected_timesteps:
-        # for an empty list, the loop below writes a valid file with no rows. Raise an error before the loop
         msg = "Give at least one timestep with --selected-timesteps"
         raise ValueError(msg)
 
@@ -459,7 +447,6 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
             "Run the command for one model at a time, with a different output folder for each model",
         )
 
-    args.outputfile.mkdir(parents=True, exist_ok=True)
     # the export overwrites or removes each code comparison file of its identifiers, thus the question lists these files
     confirm_overwrite_of_files(
         [path for model_id in modelids for path in get_comparison_files(args.outputfile, model_id)], force=args.force
@@ -468,15 +455,7 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
     for modelpath, model_id in zip(modelpathlist, modelids, strict=True):
         print(f"{model_id=}")
 
-        allnonemptymgilist = (
-            scan_estimators(modelpath=modelpath, timestep=(selected_timesteps[0],))
-            .select(pl.col("modelgridindex").unique())
-            .collect()
-            .get_column("modelgridindex")
-            .to_list()
-        )
-        modeldata, modelmeta = get_nonempty_cells(modelpath, allnonemptymgilist)
-        dfestimators = read_cell_estimators(modelpath, selected_timesteps, modeldata, modelmeta)
+        dfestimators = read_cell_estimators(modelpath, selected_timesteps)
 
         # with no estimator files, the scan gives only the columns of the model, thus each select of Te stops
         if "Te" not in dfestimators.columns:
