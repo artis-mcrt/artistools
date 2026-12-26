@@ -23,7 +23,7 @@ def test_report_holds_each_part_and_its_figures(tmp_path: Path) -> None:
         "detail": ["light_curve.out has 30 timesteps", "121 cells <at MAXTEMP>"],
     })
     reportfolder = tmp_path / "report"
-    with mock.patch("artistools.report.get_check_results_table", return_value=dfchecks) as mockcheck:
+    with mock.patch("artistools.check.get_check_results", return_value=dfchecks) as mockcheck:
         main(argsraw=[], modelpath=modelpath_classic_3d, outputfile=reportfolder)
     mockcheck.assert_called_once()
 
@@ -43,9 +43,7 @@ def test_report_holds_each_part_and_its_figures(tmp_path: Path) -> None:
     assert '<tr class="status-warning"><td>estimators</td><td>warning</td><td>121 cells &lt;at MAXTEMP&gt;</td>' in page
     assert "model.txt: 3D, 1000 cells, 695 cells with matter" in page
     # the grey opacity of a cell in one timestep gives a grey update in the next timestep
-    assert (
-        "an LTE or a grey update of every cell: 0 to 4. Timesteps with such an update of some cells: 5 to 29." in page
-    )
+    assert "an LTE or a grey update of every cell: 0-4. Timesteps with such an update of some cells: 5-29." in page
     assert "call_T_e_finder: heating bigger than cooling" in page
 
     imagenames = re.findall(r'<img src="([^"]+)" alt="[^"]+">', page)
@@ -159,7 +157,7 @@ def test_report_of_model_with_no_estimators_names_each_error(
     modelfolder.mkdir()
     copy_model_inputs(modelpath_classic_3d, modelfolder, ["light_curve.out", "spec.out", "deposition.out"])
     reportfolder = tmp_path / "report"
-    with mock.patch("artistools.report.get_check_results_table", side_effect=ValueError("no check")):
+    with mock.patch("artistools.check.get_check_results", side_effect=ValueError("no check")):
         main(argsraw=[], modelpath=modelfolder, outputfile=reportfolder)
 
     page = (reportfolder / "index.html").read_text(encoding="utf-8")

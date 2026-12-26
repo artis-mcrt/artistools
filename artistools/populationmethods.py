@@ -4,7 +4,6 @@ The methods come from artisoptions.h. The count of the solutions that fell back 
 (LTE) comes from the nlte files and the estimators.
 """
 
-import itertools
 import re
 from collections.abc import Mapping
 from pathlib import Path
@@ -441,12 +440,3 @@ def get_population_tables(modelpath: Path) -> tuple[pl.DataFrame, pl.DataFrame |
         orient="row",
     )
     return dfelements, dftimesteps
-
-
-def get_timestep_ranges_text(timesteps: list[int]) -> str:
-    """Return the timesteps with each run of consecutive timesteps as a range, e.g. "0 to 4, 7"."""
-    ranges: list[str] = []
-    for _, group in itertools.groupby(enumerate(timesteps), key=lambda pair: pair[1] - pair[0]):
-        members = [timestep for _, timestep in group]
-        ranges.append(f"{members[0]} to {members[-1]}" if len(members) > 1 else str(members[0]))
-    return ", ".join(ranges) or "none"
