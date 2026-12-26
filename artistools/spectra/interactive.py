@@ -72,6 +72,7 @@ from artistools.viewertools.core import get_row_values
 from artistools.viewertools.core import get_series_model_folders
 from artistools.viewertools.core import get_short_limits
 from artistools.viewertools.core import get_stepped_range
+from artistools.viewertools.core import get_text_option_tokens
 from artistools.viewertools.core import join_command
 from artistools.viewertools.core import keep_figwidthscale
 from artistools.viewertools.core import make_command_tokens
@@ -751,7 +752,6 @@ class SpectrumViewer:
         countfromlist = bool(args.fixedionlist) and args.maxseriescount is None
         resolve_plot_args(args)
         check_viewer_args(args)
-        self.args = args
         # the results of the tests of the choices of the controls, which load_models clears. See get_choice_rejections
         self.rejections: dict[ControlValues, tuple[list[str | None], list[str | None], str | None, str | None]] = {}
         # the option that makes Auto read the packets files, for the values without the time. See get_auto_reason
@@ -927,10 +927,7 @@ class SpectrumViewer:
             options.append("--logscalex")
         if values.yscale != self.defaultyscale:
             options += ["--yscale", values.yscale]
-        if values.ymin:
-            options += get_option_tokens("--ymin", values.ymin)
-        if values.ymax:
-            options += get_option_tokens("--ymax", values.ymax)
+        options += get_text_option_tokens({"--ymin": values.ymin, "--ymax": values.ymax})
         if values.showemission:
             options.append("--showemission")
         if values.showabsorption:
@@ -1070,12 +1067,7 @@ class SpectrumViewer:
         return plotargs, None
 
     def render(self, values: ControlValues, *, quiet: bool = True) -> "Callable[[], str | None]":
-        """Draw the plot of the values on a new figure, and return the function that shows it in the canvas.
-
-        The function returns the reason for the status line if plotspectra rejects the values, and the old plot then
-        stays. A worker thread can run this method, because it changes nothing that the window reads. The function
-        that it returns must run in the thread of the window.
-        """
+        """Draw the plot of the values on a new figure, and return the function that shows it, see render_command."""
 
         def draw(fig: mplfig.Figure) -> RenderedSpectrum | str:
             plotargs, rejection = self.parse_plot_args(values)
@@ -1633,7 +1625,6 @@ def open_window(
     from PySide6 import QtGui
     from PySide6 import QtWidgets
 
-    # the Settings window can give a new window options, e.g. -figscale, that the command does not give
     viewer = SpectrumViewer(add_default_options(make_parser(addargs), tokens) if newwindow else tokens, mplfig.Figure())
 
     def get_document() -> tuple[Path, str]:
@@ -1654,8 +1645,7 @@ def open_window(
     helptexts = viewer.helptexts
     logtrange, widthmax, dlogtmax, nvalid = get_time_slider_ranges(viewer.grid, viewer.values)
 
-    # the models and the reference spectra come first, as the light curves do in the light curve viewer. The settings
-    # keep the open state of the section by its key, which the older heading of the section gave
+    # the models and the reference spectra come first, as the light curves do in the light curve viewer
     _, spectragrid = add_section(panellayout, "Data sources", key="Spectra")
     _, timegrid = add_section(panellayout, "Time")
     # the index of a segment: 0 snaps the time range to whole timesteps, and 1 gives --notimeclamp
@@ -1667,7 +1657,6 @@ def open_window(
         ],
     )
     timegrid.addWidget(modesegments, 0, 0, 1, 3, QtCore.Qt.AlignmentFlag.AlignLeft)
-    # a continuous range takes this box in place of the label of the width
     widthmodebox = QtWidgets.QComboBox()
     for widthmode, widthmodetext, widthmodetip in (
         (
@@ -1725,7 +1714,6 @@ def open_window(
     gridrow.addWidget(validtimeslabel)
     timegrid.addLayout(gridrow, 4, 0, 1, -1)
 
-    # the settings keep the open state of the section by its key, which the older heading of the section gave
     # the heading gives the quantity and the unit of the x axis, e.g. "Horizontal axis: Rest-frame energy [keV]", as
     # the light curves give the time
     xheader, xgrid = add_section(panellayout, "Horizontal axis", key="x axis")
@@ -1736,8 +1724,6 @@ def open_window(
     add_row(xgrid, 0, [QtWidgets.QLabel("--xunit"), xunitbox, QtWidgets.QLabel("x scale:"), xscalebox])
     xrangeslider, set_xrange_positions, connect_xrange, _ = make_range_slider(SLIDER_STEPS)
     xminedit, xmaxedit = QtWidgets.QLineEdit(), QtWidgets.QLineEdit()
-    # the label gives the quantity and the unit of the x axis, e.g. "Rest-frame wavelength [Å]". A new unit changes
-    # the label
     xrangelabel = QtWidgets.QLabel()
     zoomtip = " Drag across the plot to select a range. Double-click the plot to get the default range."
     xrangeslider.setToolTip("The minimum and the maximum of the x axis." + zoomtip)
@@ -1770,7 +1756,6 @@ def open_window(
     binwidthbox.setStepType(QtWidgets.QAbstractSpinBox.StepType.AdaptiveDecimalStepType)
     add_row(xgrid, 2, [QtWidgets.QLabel("Bins:"), binmodebox, binwidthbox])
 
-    # the settings keep the open state of the section by its key, which the older heading of the section gave
     _, axesgrid = add_section(panellayout, "Vertical axis", key="y-axis")
     yscalebox = make_yscale_box(viewer.parser, helptexts)
     # the handlers come later in this function, thus the lambdas read them at the time of a change
@@ -1816,6 +1801,8 @@ def open_window(
     absorptioncheck = QtWidgets.QCheckBox("--showabsorption")
     groupbybox = QtWidgets.QComboBox()
     groupbybox.addItems(viewer.groupbychoices)
+    groupbymodel = groupbybox.model()
+    assert isinstance(groupbymodel, QtGui.QStandardItemModel)
     countlabel = QtWidgets.QLabel("--maxseriescount")
     countbox = QtWidgets.QSpinBox()
     countbox.setRange(1, 200)
@@ -1994,10 +1981,7 @@ def open_window(
     shownmodels: tuple[tuple[str, ...], str, bool] | None = None
 
     def show_model_ranges() -> None:
-        """Set the ranges of the time controls and the direction bins from the models of the plot, e.g. after Add Model.
-
-        The ranges of the sliders and the direction bins came from the models of the command only.
-        """
+        """Set the ranges of the time controls and the direction bins from the models, e.g. after Add Model."""
         nonlocal logtrange, widthmax, dlogtmax, nvalid, slidermode, shownmodels
         grid = viewer.grid
         logtrange, widthmax, dlogtmax, nvalid = get_time_slider_ranges(grid, viewer.values)
@@ -2006,8 +1990,7 @@ def open_window(
         set_direction_model(grid.modelfolders[0])
         set_window_document(window, *get_document())
         shownmodels = grid.loadkey
-        # Reload Data calls this function outside show_values, and a clear of the box without the blocker selected a
-        # time grid with no model
+        # Reload Data calls this function outside show_values, thus block the signal that a clear of the box sends
         with QtCore.QSignalBlocker(timegridbox):
             timegridbox.clear()
             # two models can have one name, thus each choice gives the place of the model in the list of spectra
@@ -2053,27 +2036,25 @@ def open_window(
     def show_rejections() -> None:
         """Disable each choice that plotspectra rejects, and give the reason in its tooltip."""
         groupbys, events, emission, absorption = get_choice_rejections(viewer)
-        model = groupbybox.model()
-        if isinstance(model, QtGui.QStandardItemModel):
-            for index, reason in enumerate(groupbys):
-                if (item := model.item(index)) is not None:
-                    item.setEnabled(reason is None)
-                    item.setToolTip(reason or "")
+        for index, reason in enumerate(groupbys):
+            item = groupbymodel.item(index)
+            item.setEnabled(reason is None)
+            item.setToolTip(reason or "")
         values = viewer.values
         for index, ((emissionevent, _, dest), rejection) in enumerate(zip(EMISSION_EVENT_ITEMS, events, strict=True)):
             # plotspectra accepts the last thermal emission when it changes nothing, thus the window tests that case
             reason = rejection or (get_thermal_emission_reason(values) if emissionevent == "thermal" else None)
-            if (item := emissioneventmodel.item(index)) is not None:
-                # the current choice stays available, thus the user can switch back from it
-                item.setEnabled(reason is None or emissionevent == values.emissionevent)
-                item.setToolTip(
-                    reason
-                    or (
-                        f"{get_standard_flag(f'--{dest}')}: {helptexts.get(dest, '')}"
-                        if dest
-                        else "The last emission or scattering of each packet"
-                    )
+            item = emissioneventmodel.item(index)
+            # the current choice stays available, thus the user can switch back from it
+            item.setEnabled(reason is None or emissionevent == values.emissionevent)
+            item.setToolTip(
+                reason
+                or (
+                    f"{get_standard_flag(f'--{dest}')}: {helptexts.get(dest, '')}"
+                    if dest
+                    else "The last emission or scattering of each packet"
                 )
+            )
         for checkbox, reason, dest in (
             (emissioncheck, emission, "showemission"),
             (absorptioncheck, absorption, "showabsorption"),

@@ -959,6 +959,8 @@ def test_viewer_shift_drag_selects_a_y_range_in_one_frame() -> None:
         on_reset=lambda: None,
         can_select=lambda: True,
         on_select_y=lambda index, low, high: yselections.append((index, low, high)),
+        on_menu=mock.MagicMock(),
+        show_tag=mock.MagicMock(),
     )
 
     def drag(startframe: int, starty: float, endframe: int, endy: float) -> None:

@@ -152,7 +152,7 @@ def reload_models(
         if message is not None:
             show_error(f"The viewer cannot reload the models: {message}")
             return
-        # an error in the thread of the window, e.g. for a folder that went away, showed only in the terminal
+        # a user of the application sees no terminal, thus an error of the controls goes to the status bar
         if (message := run_command_step(on_reloaded, quiet=False)) is not None:
             show_error(f"The viewer cannot reload the models: {message}")
             return
@@ -255,7 +255,6 @@ class CommandSections(t.NamedTuple):
 def add_command_sections(
     viewerwindow: ViewerWindow,
     viewer: "PlotViewer[t.Any]",
-    parser: "SuggestingArgumentParser",
     table: "tuple[Collection[str], OptionRows, Callable[[OptionRows], None]]",
 ) -> CommandSections:
     """Add the Figure section, the table of the other options, the command, the Python code, and the status bar.
@@ -263,11 +262,11 @@ def add_command_sections(
     table gives the options that the table hides, the rows of the table, and the function that receives new rows.
     """
     window, panellayout = viewerwindow.window, viewerwindow.panellayout
-    defaultdpi: int = parser.get_default("dpi")
+    defaultdpi: int = viewer.parser.get_default("dpi")
     figuresection = add_figure_section(window, panellayout, viewer.values.dpi or defaultdpi)
     _, optiongrid = add_section(panellayout, "Other options", closed=True)
     hiddendests, rows, on_rows = table
-    optiontable, set_option_rows = make_option_table(window, parser, hiddendests, rows, on_rows)
+    optiontable, set_option_rows = make_option_table(window, viewer.parser, hiddendests, rows, on_rows)
     optiongrid.addWidget(optiontable, 0, 0, 1, 2)
     commandtext, copybutton = add_copy_box(
         panellayout, "Command", f"Copy the command to the clipboard ({get_menu_shortcut_texts()['Copy Command']})"
@@ -305,9 +304,7 @@ def add_command_sections_with_figscale(
     figscalebox, show_figscale = make_figscale_box(
         viewer.parser, helptexts, lambda: viewer.values.otheroptions, on_option_rows
     )
-    sections = add_command_sections(
-        viewerwindow, viewer, viewer.parser, (hiddendests, viewer.values.otheroptions, on_option_rows)
-    )
+    sections = add_command_sections(viewerwindow, viewer, (hiddendests, viewer.values.otheroptions, on_option_rows))
     add_row(sections.figuresection.grid, 1, [QtWidgets.QLabel("--figscale"), figscalebox])
     return sections, figscalebox, show_figscale
 
@@ -886,9 +883,9 @@ def connect_plot_mouse(
     on_select: "Callable[[float, float], None]",
     on_reset: "Callable[[], None]",
     can_select: "Callable[[], bool]",
-    on_select_y: "Callable[[int, float, float], None] | None" = None,
-    on_menu: "Callable[[int, MouseEvent], None] | None" = None,
-    show_tag: "Callable[[t.Any, str], None] | None" = None,
+    on_select_y: "Callable[[int, float, float], None]",
+    on_menu: "Callable[[int, MouseEvent], None]",
+    show_tag: "Callable[[t.Any, str], None]",
     on_click: "Callable[[int, MouseEvent], None] | None" = None,
     get_click_hint: "Callable[[int, MouseEvent], str | None] | None" = None,
 ) -> "Callable[[], None]":
@@ -928,8 +925,7 @@ def connect_plot_mouse(
         if frameindex is None or event.xdata is None:
             return
         if event.button == 3:
-            if on_menu is not None:
-                on_menu(frameindex, event)
+            on_menu(frameindex, event)
             return
         if event.button != 1:
             return
@@ -939,7 +935,7 @@ def connect_plot_mouse(
         clickstart = (frameindex, event.x, event.y)
         dragframeindex = frameindex
         # the canvas has no keyboard focus, thus matplotlib gives no key, and the modifiers hold the Shift key
-        dragvertical = "shift" in event.modifiers and on_select_y is not None
+        dragvertical = "shift" in event.modifiers
         if dragvertical:
             dragstart = (event.ydata, event.y)
             dragspan = event.inaxes.axhspan(event.ydata, event.ydata, color="0.5", alpha=0.3)
@@ -964,8 +960,7 @@ def connect_plot_mouse(
             showshand = hint is not None
             canvas.set_cursor(Cursors.HAND if showshand else Cursors.POINTER)
         readoutlabel.setText(readout)
-        if show_tag is not None:
-            show_tag(event, readout)
+        show_tag(event, readout)
         if dragstart is None or dragspan is None or event.xdata is None or frameindex is None:
             return
         # the frames share the x axis but not the y axis, thus a y value of a different frame does not apply
@@ -1006,7 +1001,7 @@ def connect_plot_mouse(
             return
         # a movement of a few pixels is a click and not a selection
         if dragvertical:
-            if on_select_y is not None and get_frame_index(event) == dragframeindex and abs(event.y - start[1]) > 5:
+            if get_frame_index(event) == dragframeindex and abs(event.y - start[1]) > 5:
                 on_select_y(dragframeindex, *sorted((start[0], event.ydata)))
         elif abs(event.x - start[1]) > 5:
             on_select(*sorted((start[0], event.xdata)))
@@ -1021,8 +1016,7 @@ def connect_plot_mouse(
         canvas.mpl_connect("button_press_event", on_press)
         canvas.mpl_connect("motion_notify_event", on_motion)
         canvas.mpl_connect("button_release_event", on_release)
-        if show_tag is not None:
-            canvas.mpl_connect("figure_leave_event", lambda event: show_tag(event, ""))
+        canvas.mpl_connect("figure_leave_event", lambda event: show_tag(event, ""))
 
     connect_to_figure()
     return connect_to_figure
@@ -1194,7 +1188,7 @@ def show_flag_labels(window: "QtWidgets.QWidget") -> None:
             # a label names the control after it and ends with a colon, as in Keynote. A checkbox has no colon
             widget.setText(f"{text}:" if isinstance(widget, QtWidgets.QLabel) else text)
             tooltip = widget.toolTip()
-            # a label whose text changes later, e.g. -xmin with a unit, already gives the flag in its tooltip
+            # a label whose text changes later, e.g. --xmin with a unit, already gives the flag in its tooltip
             if tooltip != flag and not tooltip.endswith(f"({flag})"):
                 widget.setToolTip(f"{tooltip} ({flag})" if tooltip else flag)
 
@@ -1223,8 +1217,7 @@ def show_window(window: "QtWidgets.QMainWindow", on_screen: "Callable[[], None]"
     if not isfirstsize and isinstance(splitterstate, QtCore.QByteArray):
         splitter.restoreState(splitterstate)
     if isfirstsize:
-        # a large first window gives the plot more space beside the sidebar. A figure at 100 dpi gave a window of only
-        # 1399 x 700 on a screen of 2560 x 1440
+        # a large first window gives the plot more space beside the sidebar
         screen = window.screen().availableGeometry()
         # the minimum size is less important than the screen, thus a narrow screen still holds the whole window
         windowwidth = min(max(round(0.8 * screen.width()), SIDEBAR_WIDTH + 600), screen.width())

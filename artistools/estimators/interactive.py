@@ -100,11 +100,10 @@ from artistools.viewertools.core import get_given_dpi
 from artistools.viewertools.core import get_nearest_range
 from artistools.viewertools.core import get_nearest_range_start
 from artistools.viewertools.core import get_option_row_tokens
-from artistools.viewertools.core import get_option_tokens
 from artistools.viewertools.core import get_resized_range
 from artistools.viewertools.core import get_row_values
-from artistools.viewertools.core import get_short_limits
 from artistools.viewertools.core import get_stepped_range
+from artistools.viewertools.core import get_text_option_tokens
 from artistools.viewertools.core import join_command
 from artistools.viewertools.core import keep_figwidthscale
 from artistools.viewertools.core import make_parser
@@ -579,8 +578,7 @@ def get_slice_text(plane: str, offset: str) -> str:
 
 def get_line_axis(slicetext: str) -> str:
     """Return the axis along a --slice line, which is the axis that the line gives no condition for."""
-    conditionaxes = {condition.partition("=")[0].strip() for condition in slicetext.lower().split(",")}
-    return next((axis for axis in "xyz" if axis not in conditionaxes), "x")
+    return next((axis for axis in "xyz" if axis not in get_slice_conditions(slicetext)), "x")
 
 
 def get_slice_conditions(slicetext: str) -> dict[str, str]:
@@ -763,9 +761,6 @@ class EstimatorViewer:
     always agrees with the command.
     """
 
-    # the data of the model that the controls need, which read_model_data reads and Reload Data reads again
-    modeldata: ModelData
-
     def __init__(self, tokens: "Sequence[str]", fig: mplfig.Figure) -> None:
         """Read the arguments of the user, and take the first values of the controls from them."""
         # the paths are the variables of the first subplot and the folder, which args holds
@@ -822,12 +817,11 @@ class EstimatorViewer:
         # the names of the NLTE levels of the model, or None until a card of a subplot reads them
         self.levelnames: list[str] | None = None
         timegiven = time_is_given(args)
-        isimage = args.slice is not None or args.dimensionreduce == 2 or args.projection is not None
         # plotestimators plots all the cells against time when the command gives no time. On a large model that plot
         # is slow, thus the window starts with a snapshot unless the command selects a cell
         xvariable: str = args.x or (
             "time"
-            if not timegiven and args.modelgridindex is not None and not isimage
+            if not timegiven and args.modelgridindex is not None
             else self.get_default_xvariable(otheroptions, timegiven=True)
         )
         if timegiven:
@@ -939,16 +933,14 @@ class EstimatorViewer:
         tokens += timetokens
         if givex or values.x != self.get_default_xvariable(values.otheroptions, timegiven=bool(timetokens)):
             tokens += ["-x", values.x]
-        if values.cells:
-            tokens += get_option_tokens("--cell", values.cells)
-        if values.xmin:
-            tokens += get_option_tokens("--xmin", values.xmin)
-        if values.xmax:
-            tokens += get_option_tokens("--xmax", values.xmax)
+        tokens += get_text_option_tokens({
+            "--cell": values.cells,
+            "--xmin": values.xmin,
+            "--xmax": values.xmax,
+            "--xbins": values.xbins,
+        })
         if values.logscalex:
             tokens.append("--logscalex")
-        if values.xbins:
-            tokens += get_option_tokens("--xbins", values.xbins)
         if values.markers:
             tokens.append("--markers")
         if values.histogram:
@@ -1059,12 +1051,7 @@ class EstimatorViewer:
         return values
 
     def render(self, values: ControlValues, *, quiet: bool = True) -> "Callable[[], str | None]":
-        """Draw the plot of the values on a new figure, and return the function that shows it in the canvas.
-
-        The function returns the reason for the status line if plotestimators rejects the values, and the old plot
-        then stays. A worker thread can run this method, because it changes nothing that the window reads. The
-        function that it returns must run in the thread of the window.
-        """
+        """Draw the plot of the values on a new figure, and return the function that shows it, see render_command."""
 
         def draw(fig: mplfig.Figure) -> RenderedPlot:
             plotargs = parse_cli_args(addargs, None, None, self.get_plot_tokens(values))
@@ -1102,7 +1089,6 @@ class EstimatorViewer:
             self.isimage, self.xlimitscale, self.plotxbins, self.plotmarkers, self.plotcolorbyion = plot[:5]
             self.swatches, self.elementcolourrows = plot.swatches, plot.elementcolourrows
             self.lastdata = plot.keyeddata
-            # a plot with the data of the last plot printed none of its warnings, e.g. of an ion that the model lacks
             if plot.reuseddata:
                 self.warning = self.warning or self.datawarning
             else:
@@ -1123,10 +1109,6 @@ class EstimatorViewer:
         ncols = get_subplot_grid(len(self.values.subplots), get_subplots_per_row(self.values.otheroptions))[1]
         marginwidth = ncols * LABELWIDTH_INCHES + RIGHTMARGIN_INCHES
         return get_fitted_figwidthscale(self.figsize, drawnfigwidthscale, marginwidth, areawidth, areaheight)
-
-    def get_xlimit_texts(self, low: float, high: float) -> tuple[str, str] | None:
-        """Return the --xmin and --xmax texts of two positions on the x axis, or None if the positions have no width."""
-        return get_short_limits(low * self.xlimitscale, high * self.xlimitscale)
 
 
 def get_python_arguments(
@@ -1286,8 +1268,7 @@ def open_window(
     from PySide6 import QtGui
     from PySide6 import QtWidgets
 
-    # the Settings window can give a new window options, e.g. -figscale, that the command does not give
-    # a window of the last session keeps its command, and a new window takes the options of the Settings window
+    # a new window takes the options of the Settings window, and a window of the last session keeps its command
     viewer = EstimatorViewer(
         add_default_options(make_parser(addargs), tokens) if newwindow else tokens, mplfig.Figure()
     )
@@ -1380,9 +1361,7 @@ def open_window(
 
     def make_parameter_row(widgets: "Sequence[QtWidgets.QWidget]") -> QtWidgets.QWidget:
         row = QtWidgets.QWidget()
-        rowlayout = make_row_layout(widgets)
-        rowlayout.setContentsMargins(0, 0, 0, 0)
-        row.setLayout(rowlayout)
+        row.setLayout(make_row_layout(widgets))
         return row
 
     axisparameters = make_parameter_row([QtWidgets.QLabel("--axis"), axisbox, coneanglelabel, coneanglebox])
@@ -1486,11 +1465,9 @@ def open_window(
 
     _, appearancegrid = add_section(panellayout, "Appearance", closed=True)
     actionsbyflag = get_actions_by_flag(viewer.parser)
-    # a flag that this version of plotestimators does not have gives no control
     appearancechecks = {
         flag: QtWidgets.QCheckBox(flag)
         for flag in ("--notitle", "--nolegend", "--legendframe", "--legend-above", "--hidexlabel")
-        if flag in actionsbyflag
     }
     for flag, check in appearancechecks.items():
         check.setToolTip(helptexts.get(actionsbyflag[flag].dest, ""))
@@ -1514,7 +1491,7 @@ def open_window(
     linewidthscalebox.setSingleStep(0.25)
     linewidthscalebox.setDecimals(2)
     linewidthscalebox.setToolTip(helptexts.get("linewidthscale", ""))
-    for box in (fontsizebox, figscalebox, subplotsperrowbox, linewidthscalebox):
+    for box in (fontsizebox, subplotsperrowbox, linewidthscalebox):
         box.setKeyboardTracking(False)
     add_row(appearancegrid, 0, list(appearancechecks.values()))
     add_row(
@@ -1546,10 +1523,7 @@ def open_window(
         queue.apply(replace_option_rows(viewer, viewer.values, (*rows, *modelformatrows)))
 
     commandsections = add_command_sections(
-        viewerwindow,
-        viewer,
-        viewer.parser,
-        (tablehiddendests, get_table_rows(viewer.values.otheroptions), on_option_rows),
+        viewerwindow, viewer, (tablehiddendests, get_table_rows(viewer.values.otheroptions), on_option_rows)
     )
     figuresection, statusbar = commandsections.figuresection, commandsections.statusbar
 
@@ -1744,7 +1718,6 @@ def open_window(
         # the field shows a rounded time, thus a Return in the field with no edit keeps the range
         if not timeedit.isModified():
             return
-        # a later plot can show new text in the field only when the field has no edit of the user
         timeedit.setModified(False)
         try:
             days = read_finite_number(timeedit.text())
@@ -1922,9 +1895,9 @@ def open_window(
     def on_select(low: float, high: float) -> None:
         if not plot_shows_values():
             show_error(WAIT_FOR_PLOT_MESSAGE)
-        elif (limits := viewer.get_xlimit_texts(low, high)) is None:
-            show_error("The selected x range has no width. Drag across a wider range")
-        else:
+        elif (
+            limits := read_selected_range(low * viewer.xlimitscale, high * viewer.xlimitscale, "x", show_error)
+        ) is not None:
             apply(dc.replace(viewer.values, xmin=limits[0], xmax=limits[1]))
 
     def get_subplot_row(frameindex: int) -> int | None:
@@ -2008,8 +1981,7 @@ def open_window(
         if menu.actions():
             menu.addSeparator()
         add_figure_actions(menu)
-        if menu.actions():
-            menu.exec(QtGui.QCursor.pos())
+        menu.exec(QtGui.QCursor.pos())
         # the window is the parent of the menu, thus without this the window keeps each menu until it closes
         menu.deleteLater()
 

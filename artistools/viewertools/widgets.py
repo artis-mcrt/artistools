@@ -50,7 +50,8 @@ def add_section(
 
     The heading has the form of a section of an inspector in the apps of macOS: a thin line above a bold title. A click
     on the heading closes or opens the section, and the pointer over it shows "Show" or "Hide" at the right. The
-    settings keep the state of each section by its key, which is the title if the caller gives no key. A section that
+    settings keep the state of each section by its key, which is the title if the caller gives no key. A section
+    with a new title gives its old title as the key, thus it keeps the state that a user saved. A section that
     a user needs less often than the plot controls starts closed with closed=True, until the user opens it.
     """
     from PySide6 import QtWidgets
@@ -95,7 +96,7 @@ def add_section(
 def get_section_header_class() -> "Callable[[str], QtWidgets.QToolButton]":
     """Return the class of the section headings, which show "Show" or "Hide" at the right under the pointer.
 
-    PySide keeps memory for each class, thus the viewers make the class one time.
+    PySide keeps about 1.5 KB of memory for each class, thus the viewers make the class one time.
     """
     from PySide6 import QtCore
     from PySide6 import QtGui
@@ -377,7 +378,7 @@ def get_wrap_row_class() -> "Callable[[list[QtWidgets.QWidget]], QtWidgets.QWidg
 
         def set_lines(self, lines: list[list[int]]) -> None:
             layout = self.layout()
-            assert layout is not None
+            assert isinstance(layout, QtWidgets.QBoxLayout)
             while (item := layout.takeAt(0)) is not None:
                 if (line := item.layout()) is not None:
                     while line.takeAt(0) is not None:
@@ -389,7 +390,6 @@ def get_wrap_row_class() -> "Callable[[list[QtWidgets.QWidget]], QtWidgets.QWidg
                 for index in indices:
                     line.addWidget(self.groups[index])
                 line.addStretch(1)
-                assert isinstance(layout, QtWidgets.QBoxLayout)
                 layout.addLayout(line)
             self.lines = lines
 
@@ -429,11 +429,7 @@ def make_flow_layout() -> "QtWidgets.QLayout":
 
 @cache
 def get_flow_layout_class() -> "type[QtWidgets.QLayout]":
-    """Return the class of the layouts of make_flow_layout.
-
-    PySide keeps about 1.5 KB of memory for each class, thus the viewers make the class one time and not for each
-    layout.
-    """
+    """Return the class of the layouts of make_flow_layout."""
     import shiboken6
     from PySide6 import QtCore
     from PySide6 import QtWidgets
@@ -552,7 +548,7 @@ def get_elided_label_class() -> "type[QtWidgets.QLabel]":
     from PySide6 import QtWidgets
 
     class ElidedLabel(QtWidgets.QLabel):
-        """A label with a text that ends in the middle with "…" if the label is too narrow for it."""
+        """A label that shows "…" in place of the middle of its text if the label is too narrow for it."""
 
         def __init__(self) -> None:
             super().__init__()
@@ -684,17 +680,13 @@ def send_move_key(widget: "QtWidgets.QWidget", event: "QtGui.QKeyEvent") -> bool
 
 @cache
 def get_drag_header_class() -> "type[QtWidgets.QWidget]":
-    """Return the class of the headers of make_drag_header.
-
-    PySide keeps about 1.5 KB of memory for each class, thus the viewers make the class one time and not for each
-    header.
-    """
+    """Return the class of the headers of make_drag_header."""
     from PySide6 import QtCore
     from PySide6 import QtGui
     from PySide6 import QtWidgets
 
     class DragHeader(QtWidgets.QWidget):
-        """A widget that sends the positions of a drag with the left mouse button to its two callbacks."""
+        """A widget that gives the drags, the clicks, and the Alt-Up and Alt-Down keys to its callbacks."""
 
         def __init__(self) -> None:
             super().__init__()
@@ -702,8 +694,7 @@ def get_drag_header_class() -> "type[QtWidgets.QWidget]":
             self.dragging = False
 
         def send(self, name: str, position: QtCore.QPoint) -> None:
-            if callable(callback := self.property(name)):
-                callback(position)
+            self.property(name)(position)
 
         @t.override
         def mousePressEvent(self, event: QtGui.QMouseEvent, /) -> None:
@@ -846,8 +837,7 @@ def make_range_slider(
 
         @t.override
         def mouseMoveEvent(self, event: QtGui.QMouseEvent) -> None:
-            if self.draghandle is not None:
-                self.move_handle(event.position().x())
+            self.move_handle(event.position().x())
 
         @t.override
         def mouseReleaseEvent(self, event: QtGui.QMouseEvent) -> None:
@@ -1033,12 +1023,11 @@ def get_segments_in_box(
     isinside = np.isfinite(xstart) & np.isfinite(ystart) & np.isfinite(dx) & np.isfinite(dy)
     tlow, thigh = np.zeros(len(dx)), np.ones(len(dx))
     for direction, distance in ((-dx, xstart - xlow), (dx, xhigh - xstart), (-dy, ystart - ylow), (dy, yhigh - ystart)):
-        isparallel = direction == 0
-        isinside &= ~(isparallel & (distance < 0))
+        isinside &= ~((direction == 0) & (distance < 0))
         with np.errstate(divide="ignore", invalid="ignore"):
             ratio = distance / direction
-        tlow = np.where(~isparallel & (direction < 0), np.maximum(tlow, ratio), tlow)
-        thigh = np.where(~isparallel & (direction > 0), np.minimum(thigh, ratio), thigh)
+        tlow = np.where(direction < 0, np.maximum(tlow, ratio), tlow)
+        thigh = np.where(direction > 0, np.minimum(thigh, ratio), thigh)
     return np.logical_and(isinside, tlow <= thigh)
 
 
@@ -1108,11 +1097,7 @@ def set_plot_busy(window: "QtCore.QObject", *, busy: bool) -> None:
 
 @cache
 def get_spinner_class() -> "type[QtWidgets.QWidget]":
-    """Return the class of the spinner over the plot, which turns while it shows.
-
-    PySide keeps about 1.5 KB of memory for each class, thus the viewers make the class one time and not for each
-    window.
-    """
+    """Return the class of the spinner over the plot, which turns while it shows."""
     from PySide6 import QtCore
     from PySide6 import QtGui
     from PySide6 import QtWidgets
@@ -1419,10 +1404,7 @@ def make_completer(names: "Sequence[str]", parent: "QtWidgets.QWidget") -> "QtWi
 
 @cache
 def get_search_completer_classes() -> "tuple[type[QtWidgets.QCompleter], type[QtCore.QStringListModel]]":
-    """Return the class of the completers of make_search_completer, and the class of the models of their popups.
-
-    PySide keeps approximately 1.5 KB of memory for each class, thus the viewers make each class one time.
-    """
+    """Return the class of the completers of make_search_completer, and the class of the models of their popups."""
     from PySide6 import QtCore
     from PySide6 import QtWidgets
 
@@ -1431,10 +1413,9 @@ def get_search_completer_classes() -> "tuple[type[QtWidgets.QCompleter], type[Qt
 
         @t.override
         def data(self, index: QtCore.QModelIndex | QtCore.QPersistentModelIndex, /, role: int = 0) -> t.Any:
-            name = super().data(index, QtCore.Qt.ItemDataRole.EditRole)
             if role in {QtCore.Qt.ItemDataRole.DisplayRole, QtCore.Qt.ItemDataRole.ToolTipRole}:
-                return self.property("describe_name")(name)
-            return name if role == QtCore.Qt.ItemDataRole.EditRole else super().data(index, role)
+                return self.property("describe_name")(super().data(index, QtCore.Qt.ItemDataRole.EditRole))
+            return super().data(index, role)
 
     class SearchCompleter(QtWidgets.QCompleter):
         """A completer that completes the word at the end of a text, or else the whole text."""
@@ -1818,7 +1799,6 @@ def make_status_bar(window: "QtWidgets.QMainWindow") -> StatusBar:
 
     statusbar = window.statusBar()
     messagelabel = QtWidgets.QLabel()
-    messagelabel.setStyleSheet(f"color: {get_message_colours()[0]}")
     readoutlabel = QtWidgets.QLabel()
     drawtimelabel = QtWidgets.QLabel()
     helpbutton = QtWidgets.QToolButton()
@@ -1983,8 +1963,6 @@ def align_section_labels(window: "QtCore.QObject") -> None:
     """
     from PySide6 import QtWidgets
 
-    if not isinstance(window, QtWidgets.QWidget):
-        return
     for content in window.findChildren(QtWidgets.QWidget, SECTION_CONTENT_NAME):
         grid = content.layout()
         if not isinstance(grid, QtWidgets.QGridLayout):

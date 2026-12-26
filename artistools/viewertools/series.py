@@ -53,7 +53,7 @@ if t.TYPE_CHECKING:
     from PySide6 import QtWidgets
 
 
-# the line styles of the popup of the line properties: the value of -linestyle and the text of the button
+# the line styles of the popup of the line properties: the value of --linestyle and the text of the button
 LINESTYLE_CHOICES: t.Final = tuple(zip(LINESTYLE_NAMES, ("Solid", "Dashed", "Dotted", "Dash-dot"), strict=True))
 SWATCH_WIDTH: t.Final = 36
 SWATCH_HEIGHT: t.Final = 14
@@ -68,7 +68,7 @@ def get_dash_pattern(linestyle: str | None, dashes: str | None) -> list[float] |
     import matplotlib as mpl
 
     if dashes:
-        with contextlib.suppress(ValueError, argparse.ArgumentTypeError):
+        with contextlib.suppress(argparse.ArgumentTypeError):
             return list(dashes_arg(dashes))
     match LINESTYLE_ALIASES.get(linestyle or "", linestyle or "solid"):
         case "dashed":
@@ -149,8 +149,7 @@ def get_label_error(label: str) -> str | None:
     """Return why the command cannot give a label to one series of several, or None if it can.
 
     A list option reads a word that starts with "-" as the next flag, and it reads SERIES_DEFAULT as the automatic label
-    of its series. The command then rejected the plot with a message that did not name the label, or it gave the
-    automatic label.
+    of its series.
     """
     if label.startswith("-"):
         return 'The command reads a label that starts with "-" as a flag. Start the label with a different character'
@@ -199,7 +198,7 @@ def get_popup_class() -> "type[QtWidgets.QDialog]":
     """Return the class of the popup of the line properties, which records the Escape key and handles Return.
 
     A click outside a popup and the Escape key both close it, and only Escape reverts the changes. A shortcut of the
-    popup took Return from a field. Thus the function in the property "on_return" gets each Return that a field does
+    popup takes Return from a field. Thus the function in the property "on_return" gets each Return that a field does
     not take. PySide keeps memory for each class, thus the viewers make the class one time.
     """
     from PySide6 import QtCore
@@ -559,8 +558,8 @@ def edit_series_properties(
     shownchanges: list[dict[str, str | None] | None] = [None]
     madestep = [False]
 
-    def show_plot_changes(*, lenient: bool = False) -> None:
-        changes = get_changes(lenient=lenient)
+    def show_plot_changes() -> None:
+        changes = get_changes(lenient=True)
         if changes is None or changes == shownchanges[0]:
             return
         show_changes(changes, not madestep[0])
@@ -571,7 +570,7 @@ def edit_series_properties(
     previewtimer = QtCore.QTimer(dialog)
     previewtimer.setSingleShot(True)
     previewtimer.setInterval(PREVIEW_MILLISECONDS)
-    previewtimer.timeout.connect(partial(show_plot_changes, lenient=True))
+    previewtimer.timeout.connect(show_plot_changes)
 
     def on_return() -> None:
         # the colour field takes its own Return, which applies the typed colour. An empty field has no colour to apply
@@ -592,7 +591,7 @@ def edit_series_properties(
         previewtimer.stop()
         try:
             if not getattr(dialog, "cancelled", False):
-                show_plot_changes(lenient=True)
+                show_plot_changes()
             elif madestep[0]:
                 # the old values revert the step of the first change, thus show_changes makes no new step of Undo
                 newstep = False
@@ -636,20 +635,15 @@ def edit_series_properties(
             min(max(position.y(), area.top()), area.bottom() - dialog.height()),
         )
     dialog.move(position)
-    # exec() blocked a click outside the popup on macOS, and its event loop ran in the handler of a deleted chip. Thus
+    # exec() blocks a click outside the popup on macOS, and its event loop runs in the handler of a deleted chip. Thus
     # the popup is not modal, and on_finished ends it
     dialog.show()
     labeledit.setFocus()
 
 
 def get_short_item_text(itemtext: str) -> str:
-    """Return the kind and the name of the last folder or file of an item text, e.g. "Model: mymodel".
-
-    A full path took most of the width of a row, and a long path showed only its start and its end.
-    """
-    kind, separator, path = itemtext.partition(": ")
-    if not separator:
-        return itemtext
+    """Return the kind and the name of the last folder or file of an item text, e.g. "Model: mymodel"."""
+    kind, _, path = itemtext.partition(": ")
     name = path.rstrip("/").rpartition("/")[2] or path
     return f"{kind}: {name}"
 
@@ -663,7 +657,7 @@ HOVER_WIDGET_NAME: t.Final = "rowhoverwidget"
 def get_hover_row_class() -> "type[QtWidgets.QWidget]":
     """Return the class of a row of the series list, which shows its buttons only under the pointer or if selected.
 
-    The buttons of each row took the attention from the names. The context menu and the keys give the same actions,
+    The buttons take the attention from the names. The context menu and the keys give the same actions,
     thus the keyboard and VoiceOver reach them while the buttons are hidden.
     """
     from PySide6 import QtCore
@@ -731,8 +725,6 @@ def make_path_menu_action(menu: "QtWidgets.QMenu", folder: str, width: int) -> "
     layout.setSpacing(0)
     item.setMinimumWidth(width)
     namelabel = QtWidgets.QLabel(Path(folder).name)
-    # the label shortens the path to the width that the menu gives it, and a path that a fixed width shortened left a
-    # space at the right of a wider menu
     pathlabel = make_elided_label(get_menu_parent_text(folder))
     pathlabel.setToolTip(folder)
     font = pathlabel.font()
@@ -848,7 +840,7 @@ class SeriesRow(t.NamedTuple):
     """One row of the list of series of a viewer, which is an ARTIS model or a file of reference data."""
 
     path: str
-    # the name of the series in the legend, and True if -label gives it
+    # the name of the series in the legend, and True if --label gives it
     name: str
     labelled: bool
     # the kind and the full path of the series, e.g. "Model: /data/mymodel"
@@ -1161,7 +1153,7 @@ def add_series_list(
         rowlayout.setContentsMargins(4, 0, 2, 0)
         rowlayout.setSpacing(2)
         rowlayout.addWidget(QtWidgets.QLabel(f"<b>{index + 1}</b>"))
-        # the new list replaces this row, thus each action of a button waits until the click ends
+        # the new list replaces this row, thus each action waits until the click or the menu ends
         swatch = make_swatch_button(
             name, SWATCH_WIDTH, partial(QtCore.QTimer.singleShot, 0, window, partial(edit_properties, index))
         )
@@ -1201,7 +1193,6 @@ def add_series_list(
         grip = make_grip("Drag the row to move the series")
         rowlayout.addWidget(grip)
         make_hover_widget(grip)
-        # the context menu gives each action, thus the keyboard and VoiceOver can also reach them
         row.setContextMenuPolicy(QtCore.Qt.ContextMenuPolicy.CustomContextMenu)
         row.customContextMenuRequested.connect(partial(on_row_menu, row))
         for text, enabled, action in (
@@ -1215,7 +1206,6 @@ def add_series_list(
         ):
             rowaction = QtGui.QAction(text, row)
             rowaction.setEnabled(enabled)
-            # the new list replaces this row, thus each action waits until the menu closes
             rowaction.triggered.connect(partial(QtCore.QTimer.singleShot, 0, window, action))
             row.addAction(rowaction)
         return row
@@ -1263,8 +1253,7 @@ def add_series_list(
             serieslist.addItem(item)
             serieslist.setItemWidget(item, row)
         for index in range(serieslist.count()):
-            if (item := serieslist.item(index)) is not None:
-                item.setSizeHint(QtCore.QSize(0, rowheight))
+            serieslist.item(index).setSizeHint(QtCore.QSize(0, rowheight))
         # the list has the height of its series, from 2 to 4 rows, and a longer list scrolls
         shownrows = min(max(serieslist.count(), 2), 4)
         serieslist.setFixedHeight(shownrows * rowheight + 2 * serieslist.frameWidth() + 4)
@@ -1309,7 +1298,7 @@ def add_series_list(
             add_model_folder(folder)
 
     def show_recent_models() -> None:
-        """Fill the menu of Add Model with the recent models that the list does not hold."""
+        """Fill the menu of the Recent button with the recent models that the list does not hold."""
         recentmodelsmenu.clear()
         fullpaths = {get_series_full_path(reference, path) for path in actions.get_paths()}
         # a test of a remote folder starts ssh, thus the menu keeps each remote model and leaves out a missing local

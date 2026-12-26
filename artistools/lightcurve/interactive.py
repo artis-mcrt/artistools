@@ -50,9 +50,9 @@ from artistools.viewertools.core import get_direction_kinds
 from artistools.viewertools.core import get_figure_option_tokens
 from artistools.viewertools.core import get_given_dpi
 from artistools.viewertools.core import get_option_row_tokens
-from artistools.viewertools.core import get_option_tokens
 from artistools.viewertools.core import get_residual_counts
 from artistools.viewertools.core import get_series_model_folders
+from artistools.viewertools.core import get_text_option_tokens
 from artistools.viewertools.core import join_command
 from artistools.viewertools.core import keep_figwidthscale
 from artistools.viewertools.core import make_command_tokens
@@ -500,7 +500,6 @@ class LightCurveViewer:
                 "The window shows the UVOIR light curve or the gamma-ray light curve, and not both. It starts with the"
                 " UVOIR light curve"
             )
-        self.args = args
 
         if not get_artis_model_folders(args.modelpath):
             exit_with_error(
@@ -575,14 +574,12 @@ class LightCurveViewer:
         if values is None:
             values = self.values
         options: list[str] = []
-        for flag, limit in (
-            ("--timemin", values.timemin),
-            ("--timemax", values.timemax),
-            ("--ymin", values.ymin),
-            ("--ymax", values.ymax),
-        ):
-            if limit:
-                options += get_option_tokens(flag, limit)
+        options += get_text_option_tokens({
+            "--timemin": values.timemin,
+            "--timemax": values.timemax,
+            "--ymin": values.ymin,
+            "--ymax": values.ymax,
+        })
         options += [flag for unit, _, flag in LUMUNITS if unit == values.lumunit and flag]
         if values.yscale != self.defaultyscale:
             options += ["--yscale", values.yscale]
@@ -682,12 +679,7 @@ class LightCurveViewer:
         return None
 
     def render(self, values: ControlValues, *, quiet: bool = True) -> "Callable[[], str | None]":
-        """Draw the plot of the values on a new figure, and return the function that shows it in the canvas.
-
-        The function returns the reason for the status line if plotlightcurves rejects the values, and the old plot
-        then stays. A worker thread can run this method, because it changes nothing that the window reads. The
-        function that it returns must run in the thread of the window.
-        """
+        """Draw the plot of the values on a new figure, and return the function that shows it, see render_command."""
 
         def draw(fig: mplfig.Figure) -> RenderedLightCurve:
             plotargs = parse_cli_args(addargs, None, None, self.get_plot_tokens(values))
@@ -756,7 +748,6 @@ def open_window(
     window, canvas, plotarea, panellayout, fittimer = viewerwindow
     helptexts = viewer.helptexts
 
-    # the settings keep the open state of the section by its key, which the older heading of the section gave
     _, lightcurvegrid = add_section(panellayout, "Data sources", key="Light curves")
     # the index of an item: 0 for the UVOIR light curve of the r-packets, and 1 for the gamma packets (--gamma)
     packetbox = QtWidgets.QComboBox()

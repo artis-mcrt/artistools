@@ -222,8 +222,8 @@ def add_direction_section(
             binchecks[dirbin] = check
         checklayout.addStretch(1)
         # the list shows up to 12 bins, and a longer list scrolls
-        shownbins = min(max(len(binchecks), 1), 12)
-        lineheight = max((check.sizeHint().height() for check in binchecks.values()), default=20)
+        shownbins = min(len(binchecks), 12)
+        lineheight = max(check.sizeHint().height() for check in binchecks.values())
         binbox.setFixedHeight(shownbins * (lineheight + 2) + 10)
         binbox.setWidget(checklist)
         shownlist = (kind, usedegrees, onebin)
@@ -369,8 +369,7 @@ def read_selected_range(
 ) -> tuple[str, str] | None:
     """Return the limits of a range that a drag across the plot selects, for a short command.
 
-    A range with no width gives the reason to show_error and None. Without a message, the user saw no change and no
-    reason.
+    A range with no width gives the reason to show_error and None.
     """
     if (limits := get_short_limits(low, high)) is None:
         show_error(f"The selected {axisname} range has no width. Drag across a wider range")
@@ -460,7 +459,7 @@ def add_y_limits_row(
             show_error(WAIT_FOR_PLOT_MESSAGE)
             return
         # the limits of the plot on the screen become the limits of the command, thus the plot does not change. An
-        # inverted axis, e.g. of a magnitude, gives the lower number to -ymin
+        # inverted axis, e.g. of a magnitude, gives the lower number to --ymin
         if (limits := get_short_limits(*sorted(drawnlimits))) is None:
             show_error("The y axis on the screen has no range. Give the limits in the fields")
             return
@@ -512,7 +511,7 @@ def make_figscale_box(
 def make_xscale_box(helptexts: "Mapping[str, str]") -> "QtWidgets.QComboBox":
     """Return a box with the choices Linear and Log for the x axis. The index 1 gives --logscalex.
 
-    The commands have no -xscale, thus the box has no automatic scale as the y scale box has.
+    The commands have no --xscale, thus the box has no automatic scale as the y scale box has.
     """
     from PySide6 import QtCore
     from PySide6 import QtWidgets

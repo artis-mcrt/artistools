@@ -161,8 +161,7 @@ def add_menus(
         action = menus[menuname].addAction(text)
         action.setShortcut(keys)
         action.triggered.connect(allcallbacks[text])
-        # the role of an application item puts Settings… in the menu of the application on macOS with this text.
-        # The role of Preferences gave the old text "Preferences..."
+        # this role puts Settings… in the application menu of macOS and keeps the text. PreferencesRole changes the text
         if text == "Settings…":
             action.setMenuRole(QtGui.QAction.MenuRole.ApplicationSpecificRole)
         elif text == "About":
@@ -755,7 +754,6 @@ def export_animation(
         with tempfile.TemporaryDirectory() as folder:
             framepaths: list[Path] = []
             for index in range(framecount):
-                # the default -dpi suits a printed page, e.g. 600 dpi, and it gave frames larger than a screen
                 tokens = [*remove_options(command.parser, get_frametokens(index), {"dpi"}), "--dpi", str(ANIMATION_DPI)]
                 framepath = Path(folder) / f"frame{index:04d}.png"
                 command.main(argsraw=[*tokens, "-o", str(framepath)])
@@ -951,7 +949,7 @@ def add_window_actions[ValuesT: PlotValues](
         return get_figure_format(), viewer.values.dpi or defaultdpi
 
     def get_figure_tokens() -> list[str]:
-        # the Figure section gives the resolution, thus the arguments of the plot have no -dpi
+        # the Figure section gives the resolution, thus the arguments of the plot have no --dpi
         return viewer.get_plot_tokens(dc.replace(viewer.values, dpi=None))
 
     def on_copy_figure() -> None:
