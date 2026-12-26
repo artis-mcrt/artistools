@@ -144,7 +144,7 @@ audit-command = ""
 [tool.coverage.run]
 # a test module runs almost all of its own lines, thus the coverage of the package omits the test modules
 source = ["artistools"]
-omit = ["*/test_*.py", "*/conftest.py"]
+omit = ["*/test_*.py"]
 branch = true
 
 [tool.coverage.report]
@@ -298,7 +298,6 @@ useLibraryCodeForTypes = true
 pythonVersion = "3.13"
 
 [tool.pytest]
-minversion = "9.0"
 addopts = [
     "--durations=0",
     "--durations-min=1.0",
@@ -354,8 +353,7 @@ ignore = [
     "print",
 ]
 unfixable = [
-    "commented-out-code", # (will just delete it!)
-    "unused-import",      # (can be annoying to have import disappear while editing)
+    "unused-import",   # (can be annoying to have import disappear while editing)
     "unused-variable",
     "expr-or-true",
     "expr-and-false",
@@ -368,24 +366,20 @@ unfixable = [
 # files and start processes, because it tests the readers of such files and the work in several processes
 "**/test_*.py" = [
     "undocumented-public-module",
-    "undocumented-public-class",
     "undocumented-public-function",
     "banned-api",
     "suspicious-subprocess-import",
 ]
-"**/conftest.py" = ["undocumented-public-module", "undocumented-public-function"]
+"**/conftest.py" = ["undocumented-public-module"]
 # a test compares floats with a tolerance, thus the rule applies to the tests alone
 "!**/test_*.py" = ["float-equality-comparison"]
 "set_version.py" = ["suspicious-subprocess-import", "start-process-with-partial-path"]
 
 [tool.ruff.lint.flake8-import-conventions.extend-aliases]
 "artistools" = "at"
-"matplotlib" = "mpl"
 "matplotlib.axes" = "mplax"
 "matplotlib.figure" = "mplfig"
-"matplotlib.pyplot" = "plt"
 "matplotlib.typing" = "mplt"
-"numpy.typing" = "npt"
 "polars" = "pl"
 "polars.selectors" = "cs"
 "polars.testing" = "pltest"
@@ -435,7 +429,6 @@ disjoint-cast = "error"
 division-by-zero = "error"
 dynamic-function-decorator-return = "error"
 invalid-legacy-positional-parameter = "error"
-incompatible-mutable-override = "error"
 mismatched-sentinel-name = "error"
 missing-override-decorator = "error"
 missing-type-argument = "error"
@@ -452,7 +445,6 @@ include = ["artistools/**/__init__.py"]
 deprecated = "ignore"
 
 [tool.vulture]
-exclude = [".*", "build/", ".eggs/", ".venv", "venv"]
 paths = ["artistools"]
 sort_by_size = true
 # a deprecated alias keeps an old name for the scripts of the users, thus no code of artistools calls it
@@ -462,25 +454,18 @@ ignore_names = [
     "get_artistools_path",
     "show_python",
     "show_version",
-    # NamedTuple field
-    "ion_pot",
     # attributes set on pyvista plotters and matplotlib axis objects
     "camera_position",
     "azimuth",
     "elevation",
-    "locator",
-    "formatter",
     # methods that Qt, argparse, or pickle call on a subclass
     "textFromValue",
     "expandingDirections",
     "hasHeightForWidth",
     "dragEnterEvent",
     "dropEvent",
-    "paintEvent",
-    "_check_value",
     "find_class",
-    # attributes that argparse and importlib read
-    "_max_help_position",
+    # an attribute that importlib reads
     "__loader__",
     # keys of the TypedDict SubplotSettings, which the code reads with a string
     "ylim",
@@ -490,6 +475,6 @@ ignore_names = [
     # names that only a quoted annotation uses. Python 3.13 evaluates an annotation with no quotes at import time
     "FigureCanvasBase",
     "mpllegendhandler",
-    # the value that a mock returns, which a test sets
-    "return_value",
+    # a name that pytest reads in each test module
+    "pytestmark",
 ]
