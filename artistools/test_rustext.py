@@ -17,9 +17,11 @@ import artistools as at
 
 modelpath = at.get_path("testdata") / "testmodel"
 
+type ReadRankEstimators = Callable[[Path, int, int], pl.DataFrame]
+
 
 def test_estimparse_drops_a_cell_that_a_cut_file_ends_inside(
-    tmp_path: Path, get_cell_texts: Callable[[str], list[str]]
+    tmp_path: Path, get_cell_texts: Callable[[str], list[str]], read_rank_estimators: ReadRankEstimators
 ) -> None:
     """The file of a rank can end inside a cell when a job stops during the write.
 
@@ -28,7 +30,7 @@ def test_estimparse_drops_a_cell_that_a_cut_file_ends_inside(
     """
     celltexts = get_cell_texts((modelpath / "estimators_0000.out").read_text(encoding="utf-8"))
     (tmp_path / "estimators_0000.out").write_text("".join(celltexts), encoding="utf-8")
-    dfcomplete = at.rustext.estimparse(tmp_path, 0, 0)
+    dfcomplete = read_rank_estimators(tmp_path, 0, 0)
     assert dfcomplete.height == len(celltexts) == 100
 
     lastcell = celltexts[-1]
@@ -42,13 +44,15 @@ def test_estimparse_drops_a_cell_that_a_cut_file_ends_inside(
     }
     for cutname, cutcell in cutcells.items():
         (tmp_path / "estimators_0000.out").write_text("".join(celltexts[:-1]) + cutcell, encoding="utf-8")
-        dfrank = at.rustext.estimparse(tmp_path, 0, 0)
+        dfrank = read_rank_estimators(tmp_path, 0, 0)
         assert dfrank.height == 99, cutname
         pltest.assert_frame_equal(dfrank, dfcomplete.head(99).select(dfrank.columns), abs_tol=0.0)
 
 
 def test_parallel_zstd_reader_gives_the_text_in_the_order_of_the_file(
-    tmp_path: Path, write_zstd_frames: Callable[[Path, Sequence[str]], None]
+    tmp_path: Path,
+    write_zstd_frames: Callable[[Path, Sequence[str]], None],
+    read_allranks_estimators: Callable[[Path], pl.DataFrame],
 ) -> None:
     """The reader of a zstd file decompresses groups of frames in parallel, and it must keep the order of the file.
 
@@ -71,21 +75,25 @@ def test_parallel_zstd_reader_gives_the_text_in_the_order_of_the_file(
     plainfile.parent.mkdir()
     plainfile.write_text("".join(frametexts), encoding="utf-8")
 
-    dfzstd = at.rustext.estimparse_allranks(zstdfile)
+    dfzstd = read_allranks_estimators(zstdfile)
     assert dfzstd["modelgridindex"].is_sorted()
-    pltest.assert_frame_equal(dfzstd, at.rustext.estimparse_allranks(plainfile), check_column_order=False, abs_tol=0.0)
+    pltest.assert_frame_equal(dfzstd, read_allranks_estimators(plainfile), check_column_order=False, abs_tol=0.0)
 
 
-def test_estimparse_gives_no_row_for_a_text_with_no_complete_cell(tmp_path: Path) -> None:
+def test_estimparse_gives_no_row_for_a_text_with_no_complete_cell(
+    tmp_path: Path, read_rank_estimators: ReadRankEstimators
+) -> None:
     """A text that ends inside the first cell gives a frame with no column, as the file of all ranks does."""
     (tmp_path / "estimators_0000.out").write_text(
         "timestep 0 modelgridindex 0 TR 2000 Te 3000 W 1 TJ 2000 nne 1.0e5\n", encoding="utf-8"
     )
-    dfrank = at.rustext.estimparse(tmp_path, 0, 0)
+    dfrank = read_rank_estimators(tmp_path, 0, 0)
     assert dfrank.shape == (0, 0)
 
 
-def test_estimparse_gives_the_index_columns_for_a_text_of_empty_cells(tmp_path: Path) -> None:
+def test_estimparse_gives_the_index_columns_for_a_text_of_empty_cells(
+    tmp_path: Path, read_rank_estimators: ReadRankEstimators, read_allranks_estimators: Callable[[Path], pl.DataFrame]
+) -> None:
     """A text whose cells are all empty is complete, thus it gives the index columns and no row.
 
     Such a text gave a frame with no column, as a cut text does. The conversion then gave a warning about a cut text.
@@ -93,14 +101,16 @@ def test_estimparse_gives_the_index_columns_for_a_text_of_empty_cells(tmp_path: 
     emptycells = "timestep 0 modelgridindex 0 EMPTYCELL\n\ntimestep 0 modelgridindex 1 EMPTYCELL\n\n"
     (tmp_path / "estimators_0000.out").write_text(emptycells, encoding="utf-8")
     (tmp_path / "estimators_allranks.out").write_text(emptycells, encoding="utf-8")
-    dfrank = at.rustext.estimparse(tmp_path, 0, 0)
-    dfallranks = at.rustext.estimparse_allranks(tmp_path / "estimators_allranks.out")
+    dfrank = read_rank_estimators(tmp_path, 0, 0)
+    dfallranks = read_allranks_estimators(tmp_path / "estimators_allranks.out")
     for dfempty in (dfrank, dfallranks):
         assert dfempty.height == 0
         assert dict(dfempty.schema) == {"timestep": pl.Int32, "modelgridindex": pl.Int32}
 
 
-def test_estimparse_missing_values_within_and_across_ranks(tmp_path: Path) -> None:
+def test_estimparse_missing_values_within_and_across_ranks(
+    tmp_path: Path, read_rank_estimators: ReadRankEstimators, read_allranks_estimators: Callable[[Path], pl.DataFrame]
+) -> None:
     """Use zero for an absent species and null for a scalar that a cell omits."""
     rank0 = (
         "timestep 0 modelgridindex 0 TR 1000\n\n"
@@ -124,23 +134,27 @@ def test_estimparse_missing_values_within_and_across_ranks(tmp_path: Path) -> No
         "nniso_Fe56": [0.0, 2.0, 0.0, 0.0, 0.0],
         "gamma_R_Fe_I": [0.0, 7.0, 0.0, 0.0, 0.0],
     }).cast(pl.Float32)
-    pltest.assert_frame_equal(at.rustext.estimparse(tmp_path, 0, 1).select(expected.columns), expected)
+    pltest.assert_frame_equal(read_rank_estimators(tmp_path, 0, 1).select(expected.columns), expected)
     allranks = tmp_path / "estimators_allranks.out"
     allranks.write_text(rank0 + rank1, encoding="utf-8")
-    pltest.assert_frame_equal(at.rustext.estimparse_allranks(allranks).select(expected.columns), expected)
+    pltest.assert_frame_equal(read_allranks_estimators(allranks).select(expected.columns), expected)
 
 
-def test_estimparse_rejects_values_after_an_empty_cell_header(tmp_path: Path) -> None:
+def test_estimparse_rejects_values_after_an_empty_cell_header(
+    tmp_path: Path, read_rank_estimators: ReadRankEstimators
+) -> None:
     """Reject a value after EMPTYCELL before it can change the previous cell."""
     (tmp_path / "estimators_0000.out").write_text(
         "timestep 0 modelgridindex 0 Te 2000\n\ntimestep 0 modelgridindex 1 EMPTYCELL\nheating: ff 123\n\n",
         encoding="utf-8",
     )
     with pytest.raises(Exception, match=r"estimators_0000\.out:4: the line gives a value after an EMPTYCELL header"):
-        at.rustext.estimparse(tmp_path, 0, 0)
+        read_rank_estimators(tmp_path, 0, 0)
 
 
-def test_estimparse_roman_numerals_agree_with_the_python_table(tmp_path: Path) -> None:
+def test_estimparse_roman_numerals_agree_with_the_python_table(
+    tmp_path: Path, read_rank_estimators: ReadRankEstimators
+) -> None:
     """The ion columns of the Rust reader must have the names that get_ionstring gives.
 
     The Rust table ended at XVI, and the Python table ended at XX. Thus an ion stage from 17 to 20 in an estimator file
@@ -154,7 +168,7 @@ def test_estimparse_roman_numerals_agree_with_the_python_table(tmp_path: Path) -
         "populations    Z=26 " + " ".join(f"{stage}: {stage}.0" for stage in stages) + "\n\n",
         encoding="utf-8",
     )
-    dfrank = at.rustext.estimparse(tmp_path, 0, 0)
+    dfrank = read_rank_estimators(tmp_path, 0, 0)
     for stage in stages:
         assert dfrank[f"nnion_{at.get_ionstring(26, stage, sep='_')}"].item() == pytest.approx(float(stage))
 
@@ -164,12 +178,14 @@ def test_estimparse_roman_numerals_agree_with_the_python_table(tmp_path: Path) -
         encoding="utf-8",
     )
     with pytest.raises(Exception, match=f"no roman numeral for ion stage {stages.stop}"):
-        at.rustext.estimparse(tmp_path, 0, 0)
+        read_rank_estimators(tmp_path, 0, 0)
     with pytest.raises(IndexError):
         at.get_ionstring(26, stages.stop)
 
 
-def test_estimparse_element_symbols_agree_with_the_python_table(tmp_path: Path) -> None:
+def test_estimparse_element_symbols_agree_with_the_python_table(
+    tmp_path: Path, read_rank_estimators: ReadRankEstimators
+) -> None:
     atomic_numbers = range(1, len(at.atomic.get_elsymbolslist()))
     (tmp_path / "estimators_0000.out").write_text(
         "timestep 0 modelgridindex 0 TR 2000 Te 2000 W 1 TJ 2000 nne 1.0\n"
@@ -177,7 +193,7 @@ def test_estimparse_element_symbols_agree_with_the_python_table(tmp_path: Path) 
         + "\n",
         encoding="utf-8",
     )
-    dfrank = at.rustext.estimparse(tmp_path, 0, 0)
+    dfrank = read_rank_estimators(tmp_path, 0, 0)
     for atomic_number in atomic_numbers:
         ioncolumn = f"nnion_{at.get_elsymbol(atomic_number)}_I"
         assert dfrank[ioncolumn].item() == pytest.approx(float(atomic_number))
@@ -191,7 +207,9 @@ def test_estimparse_element_symbols_agree_with_the_python_table(tmp_path: Path) 
         ("populations Z=26 1: 1.0 2:", 'estimators_0000.out:2: the line ends after "2:", which has no value'),
     ],
 )
-def test_estimparse_rejects_a_line_that_it_cannot_read_completely(tmp_path: Path, line: str, message: str) -> None:
+def test_estimparse_rejects_a_line_that_it_cannot_read_completely(
+    tmp_path: Path, line: str, message: str, read_rank_estimators: ReadRankEstimators
+) -> None:
     """The parser ignored a line of an unknown form, and a name with no value at the end of a line.
 
     The table then held no value of the line, or a zero for that name, and the parser gave no error.
@@ -200,7 +218,7 @@ def test_estimparse_rejects_a_line_that_it_cannot_read_completely(tmp_path: Path
         f"timestep 0 modelgridindex 0 TR 2000 Te 3000 W 1 TJ 2000 nne 1.0e5\n{line}\n\n", encoding="utf-8"
     )
     with pytest.raises(Exception, match=re.escape(message)):
-        at.rustext.estimparse(tmp_path, 0, 0)
+        read_rank_estimators(tmp_path, 0, 0)
 
 
 def test_sum_binned_line_opacities_gives_no_opacity_for_a_temperature_of_zero_or_below() -> None:
@@ -237,7 +255,7 @@ def test_sum_binned_line_opacities_gives_no_opacity_for_a_temperature_of_zero_or
 
 
 def test_estimtimesteps_ignores_a_header_line_that_a_cut_file_ends_inside(
-    tmp_path: Path, get_cell_texts: Callable[[str], list[str]]
+    tmp_path: Path, get_cell_texts: Callable[[str], list[str]], read_rank_estimators: ReadRankEstimators
 ) -> None:
     """The scan of the timesteps takes a cell header only when a newline ends its line.
 
@@ -249,7 +267,7 @@ def test_estimtimesteps_ignores_a_header_line_that_a_cut_file_ends_inside(
     estimfile = tmp_path / "estimators_0000.out"
     estimfile.write_text("".join(celltexts), encoding="utf-8")
     alltimesteps = at.rustext.estimtimesteps(estimfile)
-    assert alltimesteps == sorted(set(at.rustext.estimparse(tmp_path, 0, 0)["timestep"].to_list()))
+    assert alltimesteps == sorted(set(read_rank_estimators(tmp_path, 0, 0)["timestep"].to_list()))
     lasttimestep = int(celltexts[-1].split()[1])
     assert lasttimestep not in {int(celltext.split()[1]) for celltext in celltexts[:-1]}
 
@@ -266,7 +284,9 @@ def test_estimtimesteps_ignores_a_header_line_that_a_cut_file_ends_inside(
         at.rustext.estimtimesteps(estimfile)
 
 
-def test_estimator_io_errors_name_the_file_and_the_line(tmp_path: Path) -> None:
+def test_estimator_io_errors_name_the_file_and_the_line(
+    tmp_path: Path, read_rank_estimators: ReadRankEstimators, read_allranks_estimators: Callable[[Path], pl.DataFrame]
+) -> None:
     """An I/O error, e.g. a byte that is not UTF-8, names the file and the line.
 
     pyo3-polars gives Python only the text of the io::Error, thus the error named no file. A batch has many ranks.
@@ -274,15 +294,15 @@ def test_estimator_io_errors_name_the_file_and_the_line(tmp_path: Path) -> None:
     estimfile = tmp_path / "estimators_0000.out"
     estimfile.write_bytes(b"timestep 0 modelgridindex 0 TR 2000 Te 3000\n\ntimestep 1 modelgridindex 0 TR 2\xff\n\n")
     for read in (
-        lambda: at.rustext.estimparse(tmp_path, 0, 0),
-        lambda: at.rustext.estimparse_allranks(estimfile),
+        lambda: read_rank_estimators(tmp_path, 0, 0),
+        lambda: read_allranks_estimators(estimfile),
         lambda: at.rustext.estimtimesteps(estimfile),
     ):
         with pytest.raises(OSError, match=r"estimators_0000\.out:3: stream did not contain valid UTF-8"):
             read()
 
     with pytest.raises(OSError, match=r"estimators_allranks\.out: "):
-        at.rustext.estimparse_allranks(tmp_path / "estimators_allranks.out")
+        read_allranks_estimators(tmp_path / "estimators_allranks.out")
 
 
 @pytest.mark.parametrize(
@@ -292,14 +312,16 @@ def test_estimator_io_errors_name_the_file_and_the_line(tmp_path: Path) -> None:
         ("populations Z=26 1: 1.0\n\n", "estimators_0000.out:1: the line gives a value, but no cell header"),
     ],
 )
-def test_estimparse_rejects_a_cell_with_no_index(tmp_path: Path, text: str, message: str) -> None:
+def test_estimparse_rejects_a_cell_with_no_index(
+    tmp_path: Path, text: str, message: str, read_rank_estimators: ReadRankEstimators
+) -> None:
     """A cell header with no modelgridindex gave a ShapeError with no file, or the modelgridindex 0 with no message.
 
     A value before the first cell header gave the misleading error "a column was given two values for one cell".
     """
     (tmp_path / "estimators_0000.out").write_text(text, encoding="utf-8")
     with pytest.raises(Exception, match=re.escape(message)):
-        at.rustext.estimparse(tmp_path, 0, 0)
+        read_rank_estimators(tmp_path, 0, 0)
 
 
 def test_bin_kernels_reject_a_nan_edge() -> None:
