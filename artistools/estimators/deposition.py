@@ -388,7 +388,6 @@ def aggregate_deposition_rates(
         )
         .filter(pl.col("raterowcount") > 0)
         .with_columns(
-            # a rate in erg divided by erg per eV gives the rate in eV
             dep_ev_per_s_per_cm3=pl.col("dep_erg_per_s") / EV_to_erg / pl.col("volume"),
             dep_ev_per_s_per_ion=pl.col("dep_erg_per_s") / EV_to_erg / pl.col("ioncount"),
             dep_ev_per_s_per_g=pl.col("dep_erg_per_s") / EV_to_erg / pl.col("mass_g"),

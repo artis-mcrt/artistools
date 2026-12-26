@@ -12,6 +12,8 @@ import pytest
 
 import artistools as at
 
+REPOSITORY: t.Final = Path(at.__file__).parent.parent
+
 
 def run_fresh_python(code: str, *pythonflags: str) -> subprocess.CompletedProcess[str]:
     """Run code in a new interpreter, because the test session already holds the modules that a test examines."""
@@ -103,15 +105,18 @@ TOPLEVEL_API: t.Final[frozenset[str]] = frozenset({
 
 
 def test_top_level_api_is_the_documented_list() -> None:
-    """The top level holds the names that a user types in a script, and the README lists each of them.
+    """The top level holds the names that a user types in a script, and docs/python.md lists each of them.
 
     A different name stays in its package, e.g. at.misc.addarg_modelpath. To add a name to the top level,
-    add it here and to the table in the README.
+    add it here and to the table in docs/python.md. The Python reference of the site then also gives the name.
+
+    No page of the documentation and no file of the artis-data skill can name a different top-level name. The test
+    read only the README, thus the text that moved to docs/remote.md and the examples of the skill had no check.
     """
     import types
 
     # getattr and not vars: on Python 3.15 an entry of vars is a lazy proxy until its first use
-    # a deprecated alias keeps an old name for the scripts of the users, and the README does not list it
+    # a deprecated alias keeps an old name for the scripts of the users, and docs/python.md does not list it
     public = {
         name
         for name in vars(at)
@@ -121,17 +126,28 @@ def test_top_level_api_is_the_documented_list() -> None:
     }
     assert public == TOPLEVEL_API
 
-    readme = Path(at.__file__).parent.parent / "README.md"
-    if readme.is_file():
-        readmetext = readme.read_text(encoding="utf-8")
-        assert not [name for name in sorted(TOPLEVEL_API) if f"`at.{name}`" not in readmetext]
-        # a row of a name that left the top level tells the user to call a name that does not exist
-        readmenames = {
+    # an installed wheel has no documentation pages
+    pythonpage = REPOSITORY / "docs" / "python.md"
+    if pythonpage.is_file():
+        pagetext = pythonpage.read_text(encoding="utf-8")
+        assert not [name for name in sorted(TOPLEVEL_API) if f"`at.{name}`" not in pagetext]
+
+    pages = [
+        REPOSITORY / "README.md",
+        *sorted((REPOSITORY / "docs").glob("*.md")),
+        *sorted((Path(at.__file__).parent / "data" / "skills").rglob("*.md")),
+    ]
+    for page in pages:
+        if not page.is_file():
+            continue
+        # A name that left the top level tells the user to call a name that does not exist. The pattern also finds
+        # a call in a code block, e.g. at.scan_estimators(modelpath)
+        pagenames = {
             name
-            for name in re.findall(r"`at\.(\w+)`", readmetext)
+            for name in re.findall(r"(?<![\w.])at\.(\w+)", page.read_text(encoding="utf-8"))
             if not isinstance(getattr(at, name, None), types.ModuleType)
         }
-        assert readmenames <= TOPLEVEL_API, f"the README names {sorted(readmenames - TOPLEVEL_API)} at the top level"
+        assert pagenames <= TOPLEVEL_API, f"{page.name} names {sorted(pagenames - TOPLEVEL_API)} at the top level"
 
 
 def test_help_shows_the_top_level_names_and_the_readers() -> None:
@@ -167,17 +183,17 @@ def test_help_shows_the_top_level_names_and_the_readers() -> None:
         )
 
 
-def test_readme_python_examples_run_on_the_test_model(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Each Python block of the README must run, because a change of a reader can break a block and no other test fails.
+def test_python_page_examples_run_on_the_test_model(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each Python block of docs/python.md must run, because a change of a reader can break a block.
 
-    A test of the names alone passed an example that read all of spec_res.out for direction bin -1.
-    The blocks share one namespace, because a later block uses the modelpath of the first block.
+    No other test fails then. A test of the names alone passed an example that read all of spec_res.out for
+    direction bin -1. The blocks share one namespace, because a later block uses the modelpath of the first block.
     """
-    readme = Path(at.__file__).parent.parent / "README.md"
-    if not readme.is_file():
-        pytest.skip("an installed wheel has no README")
+    page = REPOSITORY / "docs" / "python.md"
+    if not page.is_file():
+        pytest.skip("an installed wheel has no documentation pages")
 
-    blocks = re.findall(r"```python\n(.*?)```", readme.read_text(encoding="utf-8"), re.DOTALL)
+    blocks = re.findall(r"```python\n(.*?)```", page.read_text(encoding="utf-8"), re.DOTALL)
     assert len(blocks) >= 2
     modelpath = at.get_path("testdata") / "testmodel"
     monkeypatch.chdir(tmp_path)
@@ -192,11 +208,98 @@ def test_readme_python_examples_run_on_the_test_model(tmp_path: Path, monkeypatc
     assert namespace["dflightcurve"].height > 0
 
 
+# the model folders that the commands of the documentation name, and the test model that stands for each of them
+DOCUMENTATION_MODELS: t.Final = {
+    "mymodel": "testmodel",
+    "modelA": "testmodel",
+    "modelB": "testmodel",
+    "testmodel": "testmodel",
+    "test-classicmode_3d": "test-classicmode_3d",
+}
+
+
+def get_documentation_commands() -> list[tuple[str, str]]:
+    """Return (page, command) for each artistools command of a sh block in a Markdown page of the repository.
+
+    The pages are README.md, CONTRIBUTING.md, and the pages of docs. commands.md and api.md stay out, because
+    docs/generatepages.py writes them from the code. test_help_examples_run runs the examples of the help text.
+    """
+    pages = [REPOSITORY / "README.md", REPOSITORY / "CONTRIBUTING.md", *sorted((REPOSITORY / "docs").glob("*.md"))]
+    return [
+        (page.name, line)
+        for page in pages
+        if page.is_file() and page.name not in {"commands.md", "api.md"}
+        for block in re.findall(r"```sh\n(.*?)```", page.read_text(encoding="utf-8"), re.DOTALL)
+        # a long command has a backslash at the end of each line except the last one
+        for line in block.replace("\\\n", " ").splitlines()
+        if line.startswith("artistools ")
+    ]
+
+
+def test_documentation_commands_parse(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each command of a page must parse, thus a page cannot name an argument that a later commit takes away.
+
+    The parser finds a model folder at the end of a command only if the folder exists. Thus each model folder of
+    the pages is a link to a test model. A model on a different host needs ssh, thus such a command stays out.
+    """
+    import shlex
+
+    import artistools.__main__
+
+    commands = get_documentation_commands()
+    if not (REPOSITORY / "docs").is_dir():
+        pytest.skip("an installed wheel has no documentation pages")
+
+    assert len(commands) > 30
+    for name, testmodel in DOCUMENTATION_MODELS.items():
+        (tmp_path / name).symlink_to(at.get_path("testdata") / testmodel, target_is_directory=True)
+    monkeypatch.chdir(tmp_path)
+
+    parser = artistools.__main__.build_parser()
+    for page, command in commands:
+        argv = shlex.split(command)[1:]
+        if any(at.misc.is_remote_path(word) for word in argv if not word.startswith("-")):
+            continue
+        try:
+            args = parser.parse_args(at.misc.separate_trailing_folders(argv))
+        except SystemExit as exc:
+            pytest.fail(f"{page}: the parser refused `{command}` with the exit status {exc.code}")
+        assert args.subcommand, f"{page}: `{command}` names no command"
+
+
+def test_each_deprecated_name_gives_its_replacement(package_modules: list[Path]) -> None:
+    """The message of a deprecated alias starts with "<old> is deprecated. Use <new>".
+
+    docs/changes.md shows a table of the old names and the new names. docs/generatepages.py reads the new name
+    from this form of the message. More text can come after the new name, e.g. ", which returns the same values.".
+    """
+    import ast
+
+    packagefolder = Path(at.__file__).parent
+    # two packages can each have a core.py with a deprecated function of the same name, e.g. get_from_packets
+    messages = {
+        f"{path.relative_to(packagefolder)}:{node.name}": str(decorator.args[0].value)
+        for path in package_modules
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if isinstance(node, ast.FunctionDef)
+        for decorator in node.decorator_list
+        if isinstance(decorator, ast.Call)
+        and ast.unparse(decorator.func) == "warnings.deprecated"
+        and isinstance(decorator.args[0], ast.Constant)
+    }
+    assert len(messages) > 10
+    assert not {
+        name: message
+        for name, message in messages.items()
+        if not re.fullmatch(rf"{name.rpartition(':')[2]} is deprecated\. Use [\w.]*\w([.,] .*|\.)", message)
+    }
+
+
 def test_reader_prefix_tells_lazy_from_eager(package_modules: list[Path]) -> None:
     """A reader with the prefix scan_ returns a LazyFrame, and a reader with the prefix read_ returns eager data.
 
-    The README gives this rule to the users. read_spec returned a LazyFrame, and get_spectra returned a dictionary of
-    them, thus the name did not tell a user when the reader read the data. The test read only the core modules and
+    docs/python.md gives this rule to the users. read_spec returned a LazyFrame, and get_spectra returned a dictionary
+    of them, thus the name did not tell a user when the reader read the data. The test read only the core modules and
     misc, thus it did not find scan_cell_estimators in writecomparisondata, which returned a DataFrame.
     """
     import ast
