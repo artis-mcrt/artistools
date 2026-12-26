@@ -1468,8 +1468,6 @@ def test_server_command_runs_the_code_of_this_artistools() -> None:
     # assignment, e.g. with an annotation, makes the server protocol of each release unknown
     thissource = Path(remote.__file__).read_text(encoding="utf-8")
     assert remote.parse_server_protocol(thissource) == remote.SERVER_PROTOCOL
-    # a release before the constant, e.g. 2026.10.13, gives its server protocol only in the start line
-    assert remote.parse_server_protocol('SERVER_START_LINE = SERVER_PROTOCOL_PREFIX + b"2\\n"\n') == 2
     assert remote.parse_server_protocol("") is None
 
 

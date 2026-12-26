@@ -537,14 +537,9 @@ def read_server_versions(process: "subprocess.Popen[bytes]") -> tuple[str, str]:
 
 
 def parse_server_protocol(source: str) -> int | None:
-    """Return the server protocol in the source code of this module, or None if the source gives no server protocol.
-
-    A release before the constant SERVER_PROTOCOL gives its server protocol only in SERVER_START_LINE.
-    """
-    for pattern in (r"^SERVER_PROTOCOL = (\d+)$", r'^SERVER_START_LINE = SERVER_PROTOCOL_PREFIX \+ b"(\d+)\\n"$'):
-        if (protocolmatch := re.search(pattern, source, re.MULTILINE)) is not None:
-            return int(protocolmatch[1])
-    return None
+    """Return the server protocol in the source code of this module, or None if the source gives no server protocol."""
+    protocolmatch = re.search(r"^SERVER_PROTOCOL = (\d+)$", source, re.MULTILINE)
+    return None if protocolmatch is None else int(protocolmatch[1])
 
 
 def without_url_credentials(url: str) -> str:
