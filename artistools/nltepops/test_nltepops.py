@@ -910,7 +910,7 @@ def test_nltepops_leaves_out_an_element_that_fell_back_to_lte(
         n_NLTE=pl.when((pl.col("Z") == 26) & (pl.col("level") != 0)).then(-1e-15).otherwise(pl.col("n_NLTE"))
     )
     outputfile = tmp_path / "{elsymbol}.pdf"
-    with mock.patch("artistools.nltepops.plotnltepops.read_nltepops", return_value=dffailed):
+    with mock.patch("artistools.nltepops.core.read_nltepops_cached", return_value=dffailed):
         at.nltepops.plot(
             argsraw=[],
             modelpath=modelpath,
@@ -923,7 +923,7 @@ def test_nltepops_leaves_out_an_element_that_fell_back_to_lte(
             write_data=True,
         )
 
-    assert "ARTIS found no NLTE solution of Fe in the cells 0 at the timesteps 40" in " ".join(
+    assert "ARTIS found no NLTE solution of Fe in one or more of the cells 0 at the timesteps 40" in " ".join(
         capsys.readouterr().err.split()
     )
     assert [path.name for path in tmp_path.glob("*.pdf")] == ["Co.pdf"]
