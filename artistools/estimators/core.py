@@ -710,6 +710,10 @@ SPECIES_COLUMN_PATTERN = r"_(?:n|[A-Z][a-z]{0,2})_[IVXLC]+$|^nnelement_|^nniso_"
 # cache file incorrect, e.g. a new column, a removed column, or a different data type.
 CACHEVERSION = 1
 
+# The reader also reads these versions. The code of #914 wrote the same format as version 2, and such a cache can hold
+# the only copy of its timesteps. Thus the next version of the format is 3
+CACHE_OTHERVERSIONS: t.Final = (2,)
+
 DEPOSITIONPREFIX = "deposition_"
 
 
@@ -753,7 +757,11 @@ def rankbatch_parquet_is_current(
     its text files again, thus only a current cache answers there.
     """
     staleness = rankbatch_parquet_staleness(
-        parquetfilepath, CACHEVERSION, textsource_mtime, textsource_complete=textsource_complete
+        parquetfilepath,
+        CACHEVERSION,
+        textsource_mtime,
+        textsource_complete=textsource_complete,
+        oldversions=CACHE_OTHERVERSIONS,
     )
     if staleness is None:
         return True
@@ -876,7 +884,7 @@ def text_is_older_than_cache(
     """
     if textsource_mtime is None or pqmetadata is None:
         return False
-    if pqmetadata.get("cacheversion", str(CACHEVERSION)) != str(CACHEVERSION):
+    if pqmetadata.get("cacheversion", str(CACHEVERSION)) not in {str(v) for v in (CACHEVERSION, *CACHE_OTHERVERSIONS)}:
         return False
     stampedmtime = get_stamped_mtime(pqmetadata)
     issameform = pqmetadata.get("textsource", get_textsource_name(None)) == get_textsource_name(textfile)
@@ -2026,7 +2034,9 @@ def get_estimator_batch_states(
         # the check saw. Thus a new cache that a different process writes after the check stays
         if not allranks:
             outdatedparquet = get_file_identity(cachepath)
-        stalereason = rankbatch_parquet_staleness(cachepath, CACHEVERSION, mtime, textsource_complete=complete)
+        stalereason = rankbatch_parquet_staleness(
+            cachepath, CACHEVERSION, mtime, textsource_complete=complete, oldversions=CACHE_OTHERVERSIONS
+        )
         if not allranks and stalereason is not None:
             pqmetadata = read_parquet_metadata_or_none(cachepath)
         if stalereason is None and allranks and complete:

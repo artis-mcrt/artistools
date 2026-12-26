@@ -1213,8 +1213,10 @@ def test_conversion_keeps_missing_temperatures_and_ratios_null(tmp_path: Path) -
     assert result["nnion_Fe_II"][1] == pytest.approx(0.0)
 
 
+@pytest.mark.parametrize("cacheversion", [1, 2])
 def test_an_older_text_does_not_replace_a_newer_cache(
     tmp_path: Path,
+    cacheversion: int,
     get_cell_texts: Callable[[str], list[str]],
     write_zstd_frames: Callable[[Path, Sequence[str]], None],
     copy_model_inputs: Callable[[Path, Path, Sequence[str]], None],
@@ -1222,6 +1224,7 @@ def test_an_older_text_does_not_replace_a_newer_cache(
     """The script of ARTIS combined the files of the ranks while the job still ran, and the user later removed them.
 
     The file of all ranks is then older than the text of the cache, and it holds fewer timesteps. The cache stays.
+    For a short time, the code on main wrote the same format with the version 2.
     """
     from artistools.misc import get_runfolder_timesteps
 
@@ -1229,6 +1232,12 @@ def test_an_older_text_does_not_replace_a_newer_cache(
     rankfile = tmp_path / "estimators_0000.out"
     os.utime(rankfile, (2000.0, 2000.0))
     ntimesteps = at.estimators.scan_estimators(tmp_path).collect()["timestep"].n_unique()
+    cachefile = tmp_path / "estimators_allranks.out.parquet"
+    metadata = pl.read_parquet_metadata(cachefile) | {"cacheversion": str(cacheversion)}
+    # write_parquet_atomic keeps a file that exists
+    dfcache = pl.read_parquet(cachefile)
+    cachefile.unlink()
+    at.misc.write_parquet_atomic(dfcache, cachefile, metadata=metadata)
 
     allranksfile = tmp_path / "estimators_allranks.out.zst"
     write_zstd_frames(allranksfile, get_cell_texts(rankfile.read_text(encoding="utf-8"))[:40])
@@ -1237,7 +1246,7 @@ def test_an_older_text_does_not_replace_a_newer_cache(
     get_runfolder_timesteps.cache_clear()
 
     assert at.estimators.scan_estimators(tmp_path).collect()["timestep"].n_unique() == ntimesteps
-    assert pl.read_parquet_metadata(tmp_path / "estimators_allranks.out.parquet")["textsource"] == "rank files"
+    assert pl.read_parquet_metadata(tmp_path / "estimators_allranks.out.parquet") == metadata
     assert len(get_runfolder_timesteps(tmp_path)) == ntimesteps
 
 
