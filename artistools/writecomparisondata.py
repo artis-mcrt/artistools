@@ -98,7 +98,6 @@ def write_spectra(modelpath: str | Path, selected_timesteps: Sequence[int], outf
     # area in cm^2 of a sphere of radius 1 Mpc
     area = 4.0 * math.pi * megaparsec_to_cm**2
 
-    # convert flux to power by multiplying by area
     lambdacolumn = lambdas[:, np.newaxis]
     lum_lambda = fluxes_nu * c_ang_per_s / lambdacolumn / lambdacolumn * area
 
@@ -217,9 +216,9 @@ def write_edep(
         .select("vel_r_mid", *(pl.col(str(timestep)).fill_null(0.0) for timestep in selected_timesteps))
     )
 
-    with Path(outfile).open("w", encoding="utf-8") as f:
+    with outfile.open("w", encoding="utf-8") as f:
         f.write(f"#NTIMES: {len(selected_timesteps)}\n")
-        # an empty cell has no estimators, thus the count of the model cells gave more lines than the file holds
+        # an empty cell has no estimators, thus the file holds fewer cells than the model
         f.write(f"#NVEL: {dfdeposition.height}\n")
         f.write(get_times_line(get_timestep_times(modelpath), selected_timesteps))
         f.write("#vel_mid[km/s] Edep_t0[erg/s/cm^3] Edep_t1[erg/s/cm^3] ... Edep_tn[erg/s/cm^3]\n")
@@ -322,8 +321,7 @@ def write_phys(
 
 def write_lbol_edep(modelpath: str | Path, selected_timesteps: Sequence[int], outputpath: Path) -> None:
     """Write the bolometric luminosity and energy deposition rate in code comparison workshop format."""
-    # light_curve.out has one row per timestep in order, and deposition.out names its timesteps, so join on the
-    # light curve's row index. The columns are time_days and luminosity_Lsun, not the time and lum this used to read
+    # light_curve.out names no timestep and has one row for each timestep in order, thus its row index is the timestep
     dflightcurve = (
         scan_lightcurve(find_lightcurve_file(modelpath))[-1]
         .with_row_index("timestep")
@@ -339,8 +337,7 @@ def write_lbol_edep(modelpath: str | Path, selected_timesteps: Sequence[int], ou
         print_warning(f"No light curve or deposition data for timesteps {missing}. They are left out of the file")
 
     with outputpath.open("w", encoding="utf-8") as f:
-        # the row count, not len(selected_timesteps): a selected timestep missing from either input is dropped by
-        # the join above, and a header promising more times than the file contains would misalign every reader
+        # the join drops a selected timestep that one of the inputs does not hold, thus the header counts the rows
         f.write(f"#NTIMES: {dflightcurve.height}\n")
         f.write("#time[d] Lbol[erg/s] Edep[erg/s] \n")
 
@@ -367,8 +364,8 @@ def write_comparison_files(
     lbolpath = Path(outputfolder, f"lbol_edep_{model_id}_artisnebular.txt")
     try:
         write_lbol_edep(modelpath, selected_timesteps, lbolpath)
-    except FileNotFoundError:
-        print("Can't write deposition because files are missing")
+    except FileNotFoundError as exc:
+        print_warning(f"{exc}. The command does not write the file {lbolpath.name}")
     else:
         writtenpaths.append(lbolpath)
 
@@ -432,18 +429,15 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
     """Write ARTIS model data out in code comparison workshop format."""
     args = parse_cli_args(addargs, __doc__, args, argsraw, kwargs)
 
-    args.modelpath = normalize_path_list(args.modelpath)
-
-    modelpathlist = args.modelpath
+    modelpathlist = normalize_path_list(args.modelpath)
     # a repeated timestep gives each file a repeated block
     selected_timesteps = list(dict.fromkeys(args.selected_timesteps))
     if not selected_timesteps:
-        # for an empty list, the loop below writes a valid file with no rows. Raise an error before the loop
         msg = "Give at least one timestep with --selected-timesteps"
         raise ValueError(msg)
 
     # the name of "." is empty, thus the model name comes from the absolute path of the folder
-    modelids = [Path(modelpath).absolute().name.split("_")[0] for modelpath in modelpathlist]
+    modelids = [modelpath.absolute().name.split("_")[0] for modelpath in modelpathlist]
     # each file name holds the identifier, thus a later model replaces the files of an earlier one.
     # some file systems ignore the letter case, thus "Model" and "model" can be one file
     filekeys = [model_id.casefold() for model_id in modelids]

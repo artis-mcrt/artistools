@@ -112,7 +112,7 @@ def append_electroncapture_betaplus_nuclei(df: pl.DataFrame, nuc_dataset: str) -
         "A": [48, 48, 52, 56, 56, 57, 57],
         "Z": [23, 24, 25, 27, 28, 27, 28],
         "Q[MeV]": [4.015, 1.657, 4.711, 4.566, 2.136, 0.836, 3.264],
-        # the Mn52 gamma energy is Q - Eelec - Eneutrino, like every other row. A value of 5.857 was above Q
+        # Egamma is Q - Eelec - Eneutrino
         "Egamma[MeV]": [2.919, 0.416, 3.600, 3.566, 1.728, 0.120, 1.928],
         "Eelec[MeV]": [0.147, 0.001365, 0.071, 0.122, 0.0, 0.0, 0.154],
         "Eneutrino[MeV]": [0.949, 1.240, 1.040, 0.878, 0.408, 0.716, 1.182],
@@ -173,9 +173,8 @@ def set_zero_neutrino_energy_of_alpha_emitters(dfnuc: pl.DataFrame) -> pl.DataFr
     )
 
 
-def get_nuc_data(nuc_dataset: str) -> pl.DataFrame:
+def get_nuc_data(nuc_dataset: t.Literal["Hotokezaka", "ENSDF"]) -> pl.DataFrame:
     """Return the decay energy per channel for every nuclide, from either the Hotokezaka or ENSDF dataset."""
-    assert nuc_dataset in {"Hotokezaka", "ENSDF"}
     hotokezaka_betaminus = (
         pl
         .read_csv(
@@ -447,7 +446,6 @@ def process_trajectory(
             decay_powers[col][plottimesteps_with_network] = global_sums[col].to_numpy()
 
         if nuclide_contrib:
-            # store all nuclide contributions in detail
             plottimesteps_of_nstep: dict[int, list[int]] = {}
             for plottimestep in plottimesteps_with_network.tolist():
                 plottimesteps_of_nstep.setdefault(int(arr_abundancestep[plottimestep]), []).append(plottimestep)
@@ -464,7 +462,6 @@ def process_trajectory(
                 decay_powers[f"({A},{Z})_gam"][plottimesteps] = Qg
                 decay_powers[f"({A},{Z})_nu"][plottimesteps] = Qn
 
-    # dump to parquet
     if traj_parquet_dir is not None:
         traj_df = pl.DataFrame(decay_powers)
 
@@ -513,7 +510,6 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
         npz_types = np.asarray(npz_dict["state"])
         trajids_of_ejectastate = {state: set(npz_idcs[npz_types == state].tolist()) for state in (-1, 0, 1)}
 
-    # get beta decay data
     nuc_data = get_nuc_data(nuc_dataset)
     parquet_dir: Path | None = None
     if args.parquet or args.trajparquet:
@@ -524,7 +520,6 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
 
     arr_t_day = get_plot_times_days(args.timemin, args.timemax, args.nsteps)
 
-    # get masses of trajectories
     summarypath = Path(args.trajectoryroot, "summary-all.dat")
     traj_summ_data = read_wsv(summarypath, comment_prefix="#", header_from_comment=True)
     if "Ye" not in traj_summ_data.collect_schema().names():

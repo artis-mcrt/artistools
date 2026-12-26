@@ -123,7 +123,10 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
     else:
         opacities = get_opacity_from_file(modelpath)
         print(f"opacity.txt: {len(opacities)} cells")
-        print(f"  kappa min {opacities.min():.4g}, max {opacities.max():.4g}, mean {opacities.mean():.4g} cm2/g")
+        print(
+            f"  kappa min {opacities.min():.4g}, max {opacities.max():.4g} cm2/g,"
+            f" mean over all cells (no weights) {opacities.mean():.4g} cm2/g"
+        )
 
 
 # the names before the rule non-lowercase-function-name. Each alias gives a DeprecationWarning that names the new

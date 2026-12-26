@@ -35,9 +35,7 @@ def rd_sn_hydro_data(file: str, quiet: bool = False) -> dict[str, t.Any]:
     MAX_POP_DIFF = 1e-5  # maximum absolute difference between sum(isofrac) and corresponding specfrac
     ncol = 8
 
-    # open file
     with pathlib.Path(file).open(encoding="utf-8") as f:
-        # read in header
         nd, nspec, niso = 0, 0, 0
         time = 0.0
         while True:
@@ -62,7 +60,6 @@ def rd_sn_hydro_data(file: str, quiet: bool = False) -> dict[str, t.Any]:
             print(" Number of isotopes:             " + str(niso))
             print(" Time(days) since explosion:     " + str(time))
 
-        # read in hydro grid vectors
         rad = np.zeros(nd)  # radius grid (10^10 cm)
         temp = np.zeros(nd)  # temperature (10^4 K)
         dens = np.zeros(nd)  # mass density (g/cm^3)
@@ -83,16 +80,21 @@ def rd_sn_hydro_data(file: str, quiet: bool = False) -> dict[str, t.Any]:
             elif "Electron density" in line:
                 ed = np.fromfile(f, count=nd, sep=" ", dtype=float)
             elif "mass fraction" in line:
-                if 0.0 in {rad[0], temp[0], atomdens[0], ed[0]}:
-                    sys.exit("Error reading SN hydro data: R or T is zero")
-                else:
-                    okhydro = 1
+                for quantity, values in (
+                    ("radius", rad),
+                    ("temperature", temp),
+                    ("density", dens),
+                    ("atom density", atomdens),
+                    ("electron density", ed),
+                ):
+                    if values[0] == 0.0:
+                        sys.exit(f"Error reading SN hydro data: the first value of the {quantity} is zero")
+                okhydro = 1
             if okhydro == 0:
                 line = ""
         if not quiet:
             print(" INFO - Read in hydro grid vectors")
 
-        # compute shell volumes and masses
         dvol = np.zeros(nd)  # cm^3
         dmass = np.zeros(nd)  # g
         rad_cgs = rad * 1e10  # rad in cm
@@ -107,7 +109,6 @@ def rd_sn_hydro_data(file: str, quiet: bool = False) -> dict[str, t.Any]:
         if not quiet:
             print(" INFO - Computed shell volumes and masses")
 
-        # read in mass fractions
         spec = []
         specfrac = np.zeros((nd, nspec))
         for ispec in range(nspec):
@@ -129,7 +130,6 @@ def rd_sn_hydro_data(file: str, quiet: bool = False) -> dict[str, t.Any]:
         if not quiet:
             print(" INFO - Read in species mass fractions")
 
-        # read in isotope mass fractions
         iso = []
         aiso = np.zeros(niso, dtype="int32")
         isofrac = np.zeros((nd, niso))
@@ -154,18 +154,10 @@ def rd_sn_hydro_data(file: str, quiet: bool = False) -> dict[str, t.Any]:
             print(" INFO - Read in isotope mass fractions")
 
     # check sum isotope mass fractions = species mass fractions
-    for s in list(set(iso)):
-        # find all indices of species name in iso list
-        idx = [i for i, x in enumerate(iso) if x == s]
-        # sum isotope mass fractions
-        sumisofrac = np.zeros(nd)
-        for iiso in range(len(idx)):
-            sumisofrac += isofrac[:, idx[iiso]]
-        # compare to corresponding species mass fraction
+    for s in set(iso):
+        sumisofrac = isofrac[:, [name == s for name in iso]].sum(axis=1)
         absdiff = np.abs(specfrac[:, spec.index(s)] - sumisofrac)
-        # a zone that holds no isotope of this species gives 0/0, which is NaN. np.max returns NaN
-        # then, and "NaN > MAX_POP_DIFF" is False, thus the check passed whatever the columns held.
-        # Such a zone compares the absolute difference, because a relative one has no meaning there
+        # 0/0 gives NaN, which passes the check, thus a zone with no isotope compares the absolute difference
         relabsdiff = np.divide(absdiff, sumisofrac, out=absdiff.copy(), where=sumisofrac > 0)
         if np.max(relabsdiff) > MAX_POP_DIFF:
             sys.exit(f"ERROR - Maximum relative difference > MAX_POP_DIFF for species {s:s}")

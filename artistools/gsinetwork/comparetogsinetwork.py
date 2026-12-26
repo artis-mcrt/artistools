@@ -137,14 +137,13 @@ def get_abundance_correction_factors(
             mass_g_mapped=10 ** pl.col("logrho").cast(pl.Float64) * wid_init**3 * pl.col("n_assoc_cells")
         )
         modelcolumns = lzdfmodel.collect_schema().names()
-        # an arr_strnuc entry is either a nuclide like "Sr89", naming one column, or an element like "Sr",
-        # covering every isotope column of that element. Selecting out of modelcolumns keeps the list free of
-        # duplicates when arr_strnuc holds both forms, and drops names the model does not carry
+        # a selection from modelcolumns gives no duplicates, and it omits a nuclide that the model does not hold
         nucisocols = [
             col
             for col in modelcolumns
             if any(
-                col == f"X_{strnuc}" if strnuc[-1].isdigit() else col.startswith(f"X_{strnuc}") for strnuc in arr_strnuc
+                col == f"X_{strnuc}" if strnuc[-1].isdigit() else col.removeprefix(f"X_{strnuc}").isdigit()
+                for strnuc in arr_strnuc
             )
         ]
 
@@ -341,9 +340,8 @@ def output_drawn_series(args: argparse.Namespace, drawnseries: Sequence[pl.DataF
 
     The series of ARTIS and of GSINET have different times, thus the table has one row for each drawn point.
     """
-    if not (getattr(args, "print_data", False) or getattr(args, "write_data", False)) or not drawnseries:
-        return
-    output_data(args, {"": pl.concat(drawnseries).filter(is_in_range("time_days", None, args.timemax))}, figurepath)
+    if drawnseries:
+        output_data(args, {"": pl.concat(drawnseries).filter(is_in_range("time_days", None, args.timemax))}, figurepath)
 
 
 def plot_qdot(
@@ -353,11 +351,12 @@ def plot_qdot(
     arr_time_gsi_days: Sequence[float] | None,
     pdfoutpath: Path | str,
     args: argparse.Namespace,
-    xmax: float | None = None,
 ) -> None:
     """Plot the ARTIS radioactive heating rate against the rate from the nuclear network trajectories."""
     try:
-        depdata = df_filter_minmax_bracketed(scan_deposition(modelpath=modelpath), "tmid_days", None, xmax).collect()
+        depdata = df_filter_minmax_bracketed(
+            scan_deposition(modelpath=modelpath), "tmid_days", None, args.timemax
+        ).collect()
 
     except (FileNotFoundError, ValueError) as exc:
         # a mismatched deposition.out belongs to a different model, thus the heating rate gives no plot, as with no file
@@ -728,16 +727,14 @@ def plot_qdot_abund_modelcells(
     mgiplotlist: Sequence[int],
     arr_species: list[str],
     args: argparse.Namespace,
-    timedaysmax: float | None = None,
-    nogsinet: bool = False,
-    outputfolder: Path | None = None,
+    outputfolder: Path | None,
 ) -> None:
     """Plot the heating rate and the abundance evolution of each cell in mgiplotlist.
 
     The plots go to outputfolder, or to the model folder if outputfolder is None.
     """
     outputfolder = modelpath if outputfolder is None else outputfolder
-    lzdfmodel, modelmeta = scan_modeldata(modelpath, get_elemabundances=True)
+    lzdfmodel, modelmeta = scan_modeldata(modelpath)
     lzdfmodel = add_derived_cols_to_modeldata(lzdfmodel, modelmeta=modelmeta)
 
     # default values, because early model.txt didn't specify this
@@ -753,7 +750,7 @@ def plot_qdot_abund_modelcells(
 
     griddata_root = Path(merger_root, mergermodelfolder, griddatafolder)
     traj_root = Path(merger_root, mergermodelfolder, trajfolder)
-    gsinet_available = griddata_root.is_dir() and traj_root.is_dir() and not nogsinet
+    gsinet_available = griddata_root.is_dir() and traj_root.is_dir() and not args.nogsinet
     if gsinet_available:
         print(f"model.txt traj_root: {traj_root}")
         print(f"model.txt griddata_root: {griddata_root}")
@@ -776,7 +773,7 @@ def plot_qdot_abund_modelcells(
     print(f"Model mass: {model_mass_grams / Msun_to_g:.3f} Msun")
 
     dftimesteps = df_filter_minmax_bracketed(
-        scan_timesteps(modelpath).select("timestep", "tmid_days"), "tmid_days", None, timedaysmax
+        scan_timesteps(modelpath).select("timestep", "tmid_days"), "tmid_days", None, args.timemax
     ).collect()
 
     arr_time_artis_days_alltimesteps = dftimesteps.select(pl.col("tmid_days")).to_series().to_numpy()
@@ -804,7 +801,6 @@ def plot_qdot_abund_modelcells(
         arr_time_gsi_days,
         pdfoutpath=outputfolder / "gsinetwork_global-qdot.pdf",
         args=args,
-        xmax=timedaysmax,
     )
 
     if mgiplotlist:
@@ -857,8 +853,6 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     # --explain reads this value, because the command selects the exact days of the user
     parser.set_defaults(clamptimerange=False)
 
-    # the help named a list such as 4,5,6, and nargs="*" with the type int took "4 5 6" and refused
-    # that list. One builder gives every command the same text: a number, a range 3-7, or a list 4,5,6
     addarg_modelgridindex(parser, helptext="Model grid cell to plot, or a list such as 4,5,6")
 
     parser.add_argument(
@@ -902,7 +896,5 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
         mgiplotlist=args.modelgridindex or [],
         arr_species=args.species,
         args=args,
-        timedaysmax=args.timemax,
-        nogsinet=args.nogsinet,
         outputfolder=Path(args.outputfile) if args.outputfile else None,
     )

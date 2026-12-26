@@ -26,11 +26,11 @@ from artistools.misc import addarg_modelpath
 from artistools.misc import addarg_output
 from artistools.misc import addarg_show
 from artistools.misc import confirm_overwrite
-from artistools.misc import get_model_coordinates
 from artistools.misc import model_path_from_text
 from artistools.misc import output_data
 from artistools.misc import output_path_from_text
 from artistools.misc import parse_cli_args
+from artistools.misc import require_cartesian3d_model
 from artistools.plottools import make_frame_figure
 from artistools.plottools import save_figure
 from artistools.plottools import set_legend
@@ -88,12 +88,7 @@ def slice_3dmodel(
     """
     require_no_ye_file_of_earlier_model(Path(outputfolder), inputfolder)
     dfmodel3d, modelmeta3d = scan_modeldata(inputfolder)
-    if get_model_coordinates(modelmeta3d) != "cartesian3d":
-        msg = (
-            f"The model in {inputfolder} has {get_model_coordinates(modelmeta3d)} coordinates, but the slice needs a"
-            " model with 3D Cartesian coordinates"
-        )
-        raise ValueError(msg)
+    require_cartesian3d_model(modelmeta3d, "The slice needs", "Give a model with 3D Cartesian coordinates")
     dfmodel3d = with_ye_of_column_or_yefile(dfmodel3d, inputfolder, modelmeta3d)
     t_model_s = modelmeta3d["t_model_init_days"] * day_to_s
     wid_init = modelmeta3d["wid_init"]

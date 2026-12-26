@@ -68,10 +68,7 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
     dfshells = (
         datain
         .with_row_index("cellid", offset=1)  # ARTIS cell ids count from one
-        .with_columns(
-            m_enc_outer=pl.col("m") * Msun_to_g,  # convert Solar masses to grams
-            v_outer=pl.col("v") / km_to_cm,
-        )
+        .with_columns(m_enc_outer=pl.col("m") * Msun_to_g, v_outer=pl.col("v") / km_to_cm)
         .with_columns(
             m_shell_grams=pl.col("m_enc_outer") - pl.col("m_enc_outer").shift(1, fill_value=0.0),
             r_outer=pl.col("v_outer") * km_to_cm * t_model_init_seconds,

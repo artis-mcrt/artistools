@@ -55,11 +55,10 @@ def plot_hesma_spectrum(timeavg: float, axis: mplax.Axes, hesmafile: Path | str)
     searchtimes = [float(x) for x in timecolumns]
     closest_time = match_closest_time(timeavg, searchtimes)
     timecolumn = timecolumns[searchtimes.index(closest_time)]
-    print(timecolumn)
+    print(f"{hesmafile}: the spectrum at {closest_time} d is closest to {timeavg} d")
 
-    # Scale distance to 1 Mpc
-    dist_mpc = 1e-5  # HESMA specta at 10 pc
-    hesma_spec = hesma_spec.with_columns(pl.col(timecolumn) * dist_mpc**2)  # refspecditance Mpc / 1 Mpc ** 2
+    # 1e-5 rescales 10 pc to 1 Mpc
+    hesma_spec = hesma_spec.with_columns(pl.col(timecolumn) * (1e-5) ** 2)
 
     label = f"HESMA {Path(hesmafile).stem}"
     axis.plot(hesma_spec[lambdacolumn], hesma_spec[timecolumn], label=label)
@@ -170,7 +169,6 @@ def make_hesma_vspecfiles(modelpath: Path, outputfile: Path) -> None:
 def make_hesma_bol_lightcurve(modelpath: Path, outputfile: Path, timemin: float, timemax: float) -> None:
     """UVOIR bolometric light curve (angle-averaged)."""
     lightcurvedataframe = get_bol_lc_from_lightcurveout(modelpath)
-    print(lightcurvedataframe)
     lightcurvedataframe = lightcurvedataframe.filter((pl.col("time") > timemin) & (pl.col("time") < timemax))
 
     lightcurvedataframe.write_csv(outputfile, separator=" ", include_header=False)
@@ -276,7 +274,7 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     addarg_modelpath(parser, positional=True, helptext="Path of the ARTIS model (vspecfiles, bollightcurve)")
     addarg_output(parser, kind="folder", helptext="The folder for the output files", default=Path())
     addarg_force(parser)
-    # not -outputfile/-o, because addarg_outputpath above already claims -o for the folder
+    # not -outputfile/-o, because addarg_output above already claims -o for the folder
     parser.add_argument(
         "-plotfile", type=Path, help="Path for the plot. Default: hesma_<action>.pdf in the folder of --outputfile"
     )
@@ -288,7 +286,6 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "-hesmafile", type=Path, nargs="+", help="HESMA spectrum file(s) to plot (plotspectrum, plotresspec)"
     )
-    # this command declares no -timestep, thus the -t alias would read that word as a value
     addarg_timedays(
         parser,
         kind="float",
