@@ -19,6 +19,7 @@ from artistools.constants import day_to_s
 from artistools.constants import km_to_cm
 from artistools.constants import Msun_to_g
 from artistools.inputmodel.core import add_derived_cols_to_modeldata
+from artistools.inputmodel.core import add_mapped_cell_masses
 from artistools.inputmodel.core import scan_modeldata
 from artistools.misc import addarg_modelgridindex
 from artistools.misc import addarg_modelpath
@@ -197,7 +198,7 @@ def describe_model(modelpath: Path | str, args: argparse.Namespace) -> None:
     if direct_model_propgrid_map:
         print_product(args, "  The map of the model cells to the propagation grid is direct")
     elif assoc_cells is not None:
-        print_mapped_masses(args, modelpath, dfmodel, assoc_cells, modelmeta, vmax, initial_energy, mass_msun_rho)
+        print_mapped_masses(args, modelpath, dfmodel, assoc_cells, modelmeta, initial_energy, mass_msun_rho)
 
     print_product(args, f"  {'M_tot_rho':19s} {mass_msun_rho:7.5f} MSun (density * volume)")
 
@@ -226,7 +227,6 @@ def print_mapped_masses(
     dfmodel: pl.LazyFrame,
     assoc_cells: dict[int, list[int]],
     modelmeta: dict[str, t.Any],
-    vmax: float,
     initial_energy: float,
     mass_msun_rho: float,
 ) -> None:
@@ -242,19 +242,7 @@ def print_mapped_masses(
         )
         return
     ncoordgridx = int(ncoordgridx_text)
-    t_model_init_seconds = modelmeta["t_model_init_days"] * day_to_s
-    wid_init = 2 * vmax * t_model_init_seconds / ncoordgridx
-
-    dfpropcellcounts = pl.LazyFrame(
-        {"modelgridindex": list(assoc_cells.keys()), "n_assoc_cells": [len(cells) for cells in assoc_cells.values()]},
-        schema={"modelgridindex": pl.Int32, "n_assoc_cells": pl.Int64},
-    )
-    dfmapped = (
-        dfmodel
-        .with_columns(pl.col("modelgridindex").cast(pl.Int32))
-        .join(dfpropcellcounts, on="modelgridindex", how="left", maintain_order="left")
-        .with_columns(mass_g_mapped=pl.col("n_assoc_cells").fill_null(0) * wid_init**3 * pl.col("rho"))
-    )
+    dfmapped = add_mapped_cell_masses(dfmodel, modelmeta, assoc_cells, ncoordgridx)
 
     if "q" in dfmodel.collect_schema().names():
         initial_energy_mapped = dfmapped.select(pl.col("q").dot(pl.col("mass_g_mapped"))).collect().item()

@@ -433,6 +433,23 @@ def describe_leftout_files(traj_root: Path, particleid: int) -> str:
     return "The archive has no file with it."
 
 
+def require_trajectory_columns(
+    dftimesteps: pl.DataFrame, columns: Sequence[str], traj_root: Path, particleid: int
+) -> None:
+    """Raise FileNotFoundError if the timesteps of a trajectory lack one of the columns.
+
+    The callers leave out a trajectory with no network data. A table that is absent, or that the cache left out as
+    corrupt, is the same case for a reader of its columns.
+    """
+    missingcol = next((col for col in columns if col not in dftimesteps.columns), None)
+    if missingcol is not None:
+        msg = (
+            f"The network data of particle {particleid} in {traj_root} has no column {missingcol}."
+            f" {describe_leftout_files(traj_root, particleid)}"
+        )
+        raise FileNotFoundError(msg)
+
+
 def get_network_timesteps_table(traj_root: Path, particleid: int, columns: tuple[str, ...]) -> pl.DataFrame:
     """Return the network timesteps of a trajectory that hold a value in each of the given columns.
 
@@ -440,15 +457,7 @@ def get_network_timesteps_table(traj_root: Path, particleid: int, columns: tuple
     raises FileNotFoundError, because the callers leave out a trajectory with no network data.
     """
     dftimesteps = get_trajectory_timesteps(traj_root, particleid)
-    missingcol = next((col for col in columns if col not in dftimesteps.columns), None)
-    if missingcol is not None:
-        # the callers leave out a trajectory with no network data, and a table that is absent, or that the cache
-        # left out as corrupt, is the same case for a reader of its columns
-        msg = (
-            f"The network data of particle {particleid} in {traj_root} has no column {missingcol}."
-            f" {describe_leftout_files(traj_root, particleid)}"
-        )
-        raise FileNotFoundError(msg)
+    require_trajectory_columns(dftimesteps, columns, traj_root, particleid)
 
     dftable = dftimesteps.filter(pl.all_horizontal(pl.col("nstep", "time_s", *columns).is_not_null())).select(
         "nstep", "time_s", *columns
@@ -588,12 +597,7 @@ def get_trajectory_qdotintegral(particleid: int, traj_root: Path, nts_max: int, 
     timestep would give an integral with no sign of the problem.
     """
     dftimesteps = get_trajectory_timesteps(Path(traj_root), particleid).filter(pl.col("nstep").is_not_null())
-    if "Qdot" not in dftimesteps.columns:
-        msg = (
-            f"The network data of particle {particleid} in {traj_root} has no column Qdot."
-            f" {describe_leftout_files(Path(traj_root), particleid)}"
-        )
-        raise FileNotFoundError(msg)
+    require_trajectory_columns(dftimesteps, ("Qdot",), Path(traj_root), particleid)
 
     dfrange = dftimesteps.filter((pl.col("time_s") >= 1.0) & (pl.col("nstep") <= nts_max))
     if dfrange.is_empty():

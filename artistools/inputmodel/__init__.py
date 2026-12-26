@@ -3,6 +3,7 @@
 # the core module comes first. A module of a different package imports these names from this package, and
 # the plot modules below import such modules, thus a name must exist before a cycle comes back here
 from artistools.inputmodel.core import add_derived_cols_to_modeldata as add_derived_cols_to_modeldata
+from artistools.inputmodel.core import add_mapped_cell_masses as add_mapped_cell_masses
 from artistools.inputmodel.core import dimension_reduce_model as dimension_reduce_model
 from artistools.inputmodel.core import find_abundance_file as find_abundance_file
 from artistools.inputmodel.core import get_cell_direction_selection as get_cell_direction_selection

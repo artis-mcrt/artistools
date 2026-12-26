@@ -11,6 +11,7 @@ import time
 import typing as t
 import warnings
 from collections.abc import Callable
+from collections.abc import Mapping
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -80,7 +81,6 @@ from artistools.paths import get_path
 
 if t.TYPE_CHECKING:
     from collections.abc import Iterator
-    from collections.abc import Mapping
 
     import numpy.typing as npt
 
@@ -1626,6 +1626,28 @@ def get_spherical_image_cell_indices(
         }
     vel_x, vel_y, vel_z = np.broadcast_arrays(velocities["x"], velocities["y"], velocities["z"])
     return get_spherical_cell_index_of_velocities(vel_x, vel_y, vel_z, modelmeta)
+
+
+def add_mapped_cell_masses(
+    dfmodel: pl.LazyFrame, modelmeta: dict[str, t.Any], assoc_cells: Mapping[int, Sequence[int]], ncoordgridx: int
+) -> pl.LazyFrame:
+    """Add the mass of each model cell on the cubic propagation grid of ARTIS (mass_g_mapped).
+
+    assoc_cells comes from get_grid_mapping. The propagation grid has ncoordgridx^3 cells. The volume of the
+    propagation cells of a model cell differs from the volume of a cell that is not Cartesian.
+    """
+    wid_init = 2.0 * modelmeta["vmax_cmps"] * modelmeta["t_model_init_days"] * day_to_s / ncoordgridx
+    dfpropcellcounts = pl.LazyFrame(
+        {"modelgridindex": list(assoc_cells.keys()), "n_assoc_cells": [len(cells) for cells in assoc_cells.values()]},
+        schema={"modelgridindex": pl.Int32, "n_assoc_cells": pl.Int64},
+    )
+    # rho is Float32, and the volume can be more than the largest Float32 value
+    return (
+        dfmodel
+        .with_columns(pl.col("modelgridindex").cast(pl.Int32))
+        .join(dfpropcellcounts, on="modelgridindex", how="left", maintain_order="left")
+        .with_columns(mass_g_mapped=pl.col("n_assoc_cells").fill_null(0) * wid_init**3 * pl.col("rho").cast(pl.Float64))
+    )
 
 
 def add_derived_cols_to_modeldata(dfmodel: pl.DataFrame | pl.LazyFrame, modelmeta: dict[str, t.Any]) -> pl.LazyFrame:
