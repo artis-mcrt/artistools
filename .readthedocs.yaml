@@ -5,6 +5,14 @@ version: 2
 
 build:
     os: ubuntu-26.04
+    # docs/make_examples.py opens the windows of --interactive with the offscreen platform of Qt, which needs these
+    # system libraries. Without them, the script writes an image with the reason in place of each window
+    apt_packages:
+        - libdbus-1-3
+        - libegl1
+        - libfontconfig1
+        - libgl1
+        - libxkbcommon0
     tools:
         python: '3.14'
         # maturin compiles artistools.rustext, and rust/Cargo.toml requires Rust 1.95.1 or later
@@ -17,11 +25,11 @@ build:
         create_environment:
             - uv venv --python 3.14 "${READTHEDOCS_VIRTUALENV_PATH}"
         # An optimised compile of polars took more than the limit of 900 s for a build. The site needs only the
-        # help text and the outputs of a small test model.
+        # help text, the docstrings, and the outputs of two small test models.
         install:
             - CARGO_PROFILE_RELEASE_OPT_LEVEL=0 CARGO_PROFILE_RELEASE_CODEGEN_UNITS=256 UV_PROJECT_ENVIRONMENT="${READTHEDOCS_VIRTUALENV_PATH}" uv sync
               --frozen --python 3.14 --no-default-groups --group docs
-        # The repository holds no example output, thus each build makes the example outputs from the test model.
+        # The repository holds no example output, thus each build makes the example outputs from the test models.
         pre_build:
             - cd tests/data && bash setuptestdata.sh
             - ${READTHEDOCS_VIRTUALENV_PATH}/bin/python docs/make_examples.py
