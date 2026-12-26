@@ -108,11 +108,7 @@ def test_check_restarts_takes_the_number_of_ranks_from_the_rank_0_log(tmp_path: 
         for rank in range(3):
             mpiline = f"  rank {rank} of [0..{rankcount - 1}] in MPI_COMM_WORLD\n"
             (folder / f"output_{rank}-0.txt").write_text(mpiline, encoding="utf-8")
-    with (
-        mock.patch("artistools.check.get_runfolders", return_value=runfolders),
-        mock.patch("artistools.check.get_run_versions", return_value={}),
-    ):
-        status, detail = check_restarts(tmp_path)
+    status, detail = check_restarts(tmp_path)
     assert status == "warning"
     assert "the number of ranks changes from 4 in 100.slurm to 3 in 200.slurm" in detail
     assert "100.slurm has no log of the ranks 3 of its 4 ranks" in detail
@@ -121,11 +117,7 @@ def test_check_restarts_takes_the_number_of_ranks_from_the_rank_0_log(tmp_path: 
     (runfolders[0] / "output_2-0.txt").unlink()
     for rank in (4, 5):
         (runfolders[0] / f"output_{rank}-0.txt").write_text("", encoding="utf-8")
-    with (
-        mock.patch("artistools.check.get_runfolders", return_value=runfolders[:1] * 2),
-        mock.patch("artistools.check.get_run_versions", return_value={}),
-    ):
-        status, detail = check_restarts(tmp_path)
+    status, detail = check_restarts(tmp_path)
     assert status == "warning"
     assert "100.slurm has no log of the ranks 2-3 of its 4 ranks" in detail
     assert "100.slurm holds logs of the ranks 4-5, above its 4 ranks" in detail
@@ -152,15 +144,12 @@ def test_check_restarts_gives_no_rank_count_from_the_names_of_the_logs(tmp_path:
     """With no line of MPI_COMM_WORLD, the number of the logs stood for the number of ranks, also with a log missing."""
     from artistools.check import check_restarts
 
-    runfolders = []
     for foldername in ("100.slurm", "200.slurm"):
         folder = tmp_path / foldername
         folder.mkdir()
-        runfolders.append(folder)
         for rank in range(3):
             (folder / f"output_{rank}-0.txt").write_text("git version: v1\n", encoding="utf-8")
-    with mock.patch("artistools.check.get_runfolders", return_value=runfolders):
-        status, detail = check_restarts(tmp_path)
+    status, detail = check_restarts(tmp_path)
     assert status == "warning"
     assert "gives no line of MPI_COMM_WORLD, thus the number of its ranks is not known" in detail
 
@@ -225,8 +214,8 @@ def test_check_katz_ratio_agrees_with_a_direct_integration(
     lumintegral = np.trapezoid(lightcurve[:, 1] * at.constants.Lsun_to_erg_per_s * lumtime_s, x=lumtime_s)
     depintegral = np.trapezoid(deposition[:, 3] * at.constants.Lsun_to_erg_per_s * deptime_s, x=deptime_s)
 
-    for model in (modelpath_classic_3d, tmp_path):
-        dfresults = get_check_results(model)
+    copyresults = get_check_results(tmp_path)
+    for dfresults in (get_check_results(modelpath_classic_3d), copyresults):
         status, detail = dfresults.filter(pl.col("check") == "energy").select("status", "detail").row(0)
         assert status == "warning"
         assert f"∫ t L dt = {lumintegral:.3e} erg s" in detail
@@ -234,8 +223,7 @@ def test_check_katz_ratio_agrees_with_a_direct_integration(
         assert f"L/Q = {lumintegral / depintegral:.3f}" in detail
         assert "gives a ratio far from 1 with no fault in the model" in detail
 
-    dfresults = get_check_results(tmp_path)
-    statusofcheck = dict(zip(dfresults["check"], dfresults["status"], strict=True))
+    statusofcheck = dict(zip(copyresults["check"], copyresults["status"], strict=True))
     assert statusofcheck["restarts"] == "not checked"
     assert statusofcheck["temperature limits"] == "not checked"
     assert statusofcheck["log messages"] == "not checked"

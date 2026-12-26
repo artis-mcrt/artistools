@@ -33,9 +33,7 @@ def pytest_configure(config: t.Any) -> None:
         return
 
     outputpath = get_path("testoutput")
-    assert isinstance(outputpath, Path)
     repopath = get_path("artistools_repository")
-    assert isinstance(repopath, Path)
 
     if outputpath.exists():
         # a command that writes a folder of frames keeps that folder, thus this loop reads
@@ -80,7 +78,6 @@ def trajectory_copy(tmp_path: Path) -> Path:
     from artistools.paths import get_path
 
     testdatapath = get_path("testdata")
-    assert isinstance(testdatapath, Path)
     trajectorypath = tmp_path / "trajectories"
     # CodSpeed runs a benchmark test more than one time in one process, with the same tmp_path
     trajectorypath.mkdir(exist_ok=True)
@@ -159,7 +156,6 @@ def write_packets_runfolder() -> "Callable[[Path, str, float], None]":
 
     def write_packets_runfolder(modelfolder: Path, runfolder: str, energy: float) -> None:
         testdatapath = get_path("testdata")
-        assert isinstance(testdatapath, Path)
         sourcemodel = testdatapath / "test-classicmode_3d"
         if not (modelfolder / "input.txt").exists():
             shutil.copy(sourcemodel / "input.txt", modelfolder)
@@ -192,7 +188,6 @@ def copy_vpktcontrib_model() -> "Callable[[Path, str, str], Path]":
 
     def copy_vpktcontrib_model(modelfolder: Path, timewindowline: str, rangesline: str) -> Path:
         testdatapath = get_path("testdata")
-        assert isinstance(testdatapath, Path)
         sourcedir = testdatapath / "vpktcontrib"
         modelfolder.mkdir()
         for filename in ("input.txt", "vpackets_0000.out.zst", "vpackets_0001.out.zst"):

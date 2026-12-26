@@ -30,8 +30,6 @@ def df_filter_minmax_bracketed(
 ) -> pl.LazyFrame:
     """Filter rows by bounds and include the nearest exterior row at each bound for interpolation."""
     df = df.lazy()
-    if minval is maxval is None:
-        return df
 
     if minval is not None:
         df = df.filter(
@@ -273,7 +271,6 @@ def parallel_map[IterableType, ResultType](
     progressclass = get_progress_class()
 
     executor: Executor
-    # a free-threaded build runs the threads of a pool in parallel
     if sys._is_gil_enabled():  # ruff:ignore[private-member-access]  # pyright: ignore[reportPrivateUsage]
         import multiprocessing as mp
 

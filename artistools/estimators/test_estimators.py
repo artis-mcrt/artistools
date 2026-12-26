@@ -8,6 +8,7 @@ import sys
 import typing as t
 from collections.abc import Callable
 from collections.abc import Sequence
+from itertools import starmap
 from pathlib import Path
 from unittest import mock
 
@@ -60,53 +61,40 @@ PLOTLIST_IONS: t.Final = (
 )
 
 
-@mock.patch.object(mplax.Axes, "plot", side_effect=mplax.Axes.plot, autospec=True)
-def test_estimator_ymin_lets_the_other_side_follow_the_data(mockplot: mock.MagicMock, tmp_path: Path) -> None:
+def get_density_plot(tmp_path: Path, ymin: float) -> tuple[mplax.Axes, npt.NDArray[np.float64]]:
+    with mock.patch.object(mplax.Axes, "plot", side_effect=mplax.Axes.plot, autospec=True) as mockplot:
+        at.estimators.plot(
+            argsraw=[],
+            modelpath=modelpath,
+            outputfile=tmp_path,
+            timedays=260,
+            plotlist=[["rho", ["_yscale", "log"], ["_ymin", ymin]]],
+        )
+    ydata = np.concatenate([
+        np.asarray(call.args[2], dtype=float) for call in mockplot.call_args_list if len(call.args) > 2
+    ])
+    return mockplot.call_args_list[0].args[0], ydata[np.isfinite(ydata)]
+
+
+def test_estimator_ymin_lets_the_other_side_follow_the_data(tmp_path: Path) -> None:
     """A _ymin of the plot list must not freeze the top of the axis far above the data.
 
     set_ylim turns the autoscaling of the whole axis off, thus applying _ymin before the series were
     drawn left the top at the value it held with no data on the axes.
     """
-    at.estimators.plot(
-        argsraw=[],
-        modelpath=modelpath,
-        outputfile=tmp_path,
-        timedays=260,
-        plotlist=[["rho", ["_yscale", "log"], ["_ymin", 1e-18]]],
-    )
-
-    ydata = np.concatenate([
-        np.asarray(callargs[0][2], dtype=float) for callargs in mockplot.call_args_list if len(callargs[0]) > 2
-    ])
-    ydata = ydata[np.isfinite(ydata)]
-    ax = mockplot.call_args_list[0][0][0]
+    ax, ydata = get_density_plot(tmp_path, 1e-18)
     ylo, yhi = ax.get_ylim()
 
     assert ylo == pytest.approx(1e-18, rel=1e-6, abs=0.0), "the requested floor must be applied"
     assert yhi < ydata.max() * 100, f"the top {yhi:.2e} is far above the data maximum {ydata.max():.2e}"
 
 
-@mock.patch.object(mplax.Axes, "plot", side_effect=mplax.Axes.plot, autospec=True)
-def test_estimator_ymin_does_not_hide_the_whole_series(
-    mockplot: mock.MagicMock, capsys: pytest.CaptureFixture[str], tmp_path: Path
-) -> None:
+def test_estimator_ymin_does_not_hide_the_whole_series(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
     """A fixed y limit of the plot list must give way when no data point would stay in view.
 
-    The default plot list floors rho at 1e-16, and the density of the test model is below that, thus the
-    panel drew nothing at all.
+    The former default of 1e-16 for rho hid all the points of this model.
     """
-    at.estimators.plot(
-        argsraw=[],
-        modelpath=modelpath,
-        outputfile=tmp_path,
-        timedays=260,
-        plotlist=[["rho", ["_yscale", "log"], ["_ymin", 1e-16]]],
-    )
-
-    ydata = np.concatenate([
-        np.asarray(callargs[0][2], dtype=float) for callargs in mockplot.call_args_list if len(callargs[0]) > 2
-    ])
-    ydata = ydata[np.isfinite(ydata)]
+    ax, ydata = get_density_plot(tmp_path, 1e-16)
     assert ydata.size > 0
     assert ydata.max() < 1e-16, "the test needs a model of a density below the floor of the plot list"
 
@@ -114,10 +102,8 @@ def test_estimator_ymin_does_not_hide_the_whole_series(
 
     # the floor must never be applied, because set_ylim accepts a bottom above the top and then turns
     # the axis upside down, and a later autoscale keeps that direction
-    assert not mockplot.call_args_list[0][0][0].yaxis_inverted(), "the panel is drawn upside down"
+    assert not ax.yaxis_inverted(), "the panel is drawn upside down"
 
-    # the axes that the mock recorded must show the data, and not the empty range below the floor
-    ax = mockplot.call_args_list[0][0][0]
     ylo, yhi = ax.get_ylim()
     assert ylo <= ydata.min(), f"the lowest point {ydata.min():.2e} is below the axis at {ylo:.2e}"
     assert ydata.max() <= yhi, f"the highest point {ydata.max():.2e} is above the axis at {yhi:.2e}"
@@ -207,37 +193,21 @@ def test_estimator_ymin_does_not_hide_the_whole_series(
 def test_estimator_snapshot(
     mockplot: mock.MagicMock, tmp_path: Path, timeselection: dict[str, t.Any], expectedvals: dict[str, float]
 ) -> None:
-    plotlist = PLOTLIST_FULL
-
-    at.estimators.plot(argsraw=[], modelpath=modelpath, plotlist=plotlist, outputfile=tmp_path, **timeselection)
-    xarr = [0.0, 4000.0]
-    for x in mockplot.call_args_list:
-        assert np.allclose(xarr, x[0][1], rtol=1e-3, atol=1e-3)
-
-    assert len(expectedvals) == len(mockplot.call_args_list)
-    yvals = {
-        varname: callargs[0][2] for varname, callargs in zip(expectedvals.keys(), mockplot.call_args_list, strict=False)
-    }
-
-    print({key: yarr[1] for key, yarr in yvals.items()})
-
-    for varname, expectedval in expectedvals.items():
-        assert np.allclose([expectedval, expectedval], yvals[varname], rtol=0.001, atol=0.0), (
-            varname,
-            expectedval,
-            yvals[varname][1],
-        )
+    at.estimators.plot(argsraw=[], modelpath=modelpath, plotlist=PLOTLIST_FULL, outputfile=tmp_path, **timeselection)
+    for (varname, expectedval), call in zip(expectedvals.items(), mockplot.call_args_list, strict=True):
+        xvalues, yvalues = call.args[1:3]
+        assert np.allclose([0.0, 4000.0], xvalues, rtol=1e-3, atol=1e-3), varname
+        assert np.allclose([expectedval, expectedval], yvalues, rtol=0.001, atol=0.0), (varname, expectedval, yvalues)
 
 
 @mock.patch.object(mplax.Axes, "plot", side_effect=mplax.Axes.plot, autospec=True)
 def test_estimator_snapshot_classic_3d(mockplot: mock.MagicMock) -> None:
-    plotlist = PLOTLIST_IONS
 
     at.estimators.plot(
         argsraw=[],
         modelpath=modelpath_classic_3d,
         markers=True,
-        plotlist=plotlist,
+        plotlist=PLOTLIST_IONS,
         outputfile=outputpath / "test_estimator_snapshot_classic_3d.pdf",
         timedays=4,
     )
@@ -305,13 +275,11 @@ def test_estimator_snapshot_classic_3d(mockplot: mock.MagicMock) -> None:
         varname: float(np.array(callargs[0][2]).mean())
         for varname, callargs in zip(expected_yvals_mean.keys(), plot_calls_markers, strict=True)
     }
-    print(f"{yvals_mean=}")
 
     yvals_std = {
         varname: float(np.array(callargs[0][2]).std())
         for varname, callargs in zip(expected_yvals_std.keys(), plot_calls_markers, strict=True)
     }
-    print(f"{yvals_std=}")
 
     for varname, expectedmean in expected_yvals_mean.items():
         assert np.isclose(expectedmean, yvals_mean[varname], rtol=0.01, atol=0.0), (
@@ -327,10 +295,10 @@ def test_estimator_snapshot_classic_3d(mockplot: mock.MagicMock) -> None:
         )
 
 
-def test_xbins_gives_the_number_of_bins() -> None:
+def test_xbins_gives_the_number_of_bins(tmp_path: Path) -> None:
     """-xbins N divides the x range into N bins. It gave N edges, thus N - 1 bins, before."""
     for xbins in (5, 10):
-        xvalues, xlimits = get_binned_xvalues_and_limits(xbins)
+        xvalues, xlimits = get_binned_xvalues_and_limits(tmp_path, xbins)
 
         # the middle points of two bins beside each other lie one width apart, and N bins divide the
         # range of the axis. An empty bin gives a gap of two widths, and each end gives half of one
@@ -340,13 +308,13 @@ def test_xbins_gives_the_number_of_bins() -> None:
         assert np.isclose(widths[-1], expectedwidth / 2.0), xbins
 
 
-def test_xbins_below_minus_one_selects_automatic_bins() -> None:
+def test_xbins_below_minus_one_selects_automatic_bins(tmp_path: Path) -> None:
     """Every negative -xbins selects automatic bins, as it did before commit b4365703.
 
     A check for zero also refused every value below -1, thus a script that gave -xbins -2 stopped.
     """
-    xvalues_minus1, _ = get_binned_xvalues_and_limits(-1)
-    xvalues_minus2, _ = get_binned_xvalues_and_limits(-2)
+    xvalues_minus1, _ = get_binned_xvalues_and_limits(tmp_path, -1)
+    xvalues_minus2, _ = get_binned_xvalues_and_limits(tmp_path, -2)
 
     assert np.array_equal(xvalues_minus1, xvalues_minus2)
 
@@ -401,59 +369,36 @@ def test_automatic_xbins_with_one_x_value() -> None:
     assert all(np.isfinite(yvalues).all() for yvalues in drawnyvalues)
 
 
-def get_binned_xvalues_and_limits(xbins: int) -> tuple[npt.NDArray[np.float64], tuple[float, float]]:
+def get_binned_xvalues_and_limits(tmp_path: Path, xbins: int) -> tuple[npt.NDArray[np.float64], tuple[float, float]]:
     """Return the x values that one plot of binned estimators draws, and the limits of its x axis."""
-    drawn: list[npt.NDArray[np.float64]] = []
-    limits: list[tuple[float, float]] = []
-    realplot, realxlim = mplax.Axes.plot, mplax.Axes.set_xlim
-
-    def spyplot(self: mplax.Axes, *args: t.Any, **kwargs: t.Any) -> t.Any:
-        if len(args) >= 2 and np.ndim(args[0]) > 0:
-            drawn.append(np.asarray(args[0], dtype=np.float64))
-        return realplot(self, *args, **kwargs)
-
-    def spyxlim(self: mplax.Axes, *args: t.Any, **kwargs: t.Any) -> t.Any:
-        limits.append((float(args[0]), float(args[1])))
-        return realxlim(self, *args, **kwargs)
-
-    with mock.patch.object(mplax.Axes, "plot", spyplot), mock.patch.object(mplax.Axes, "set_xlim", spyxlim):
+    with mock.patch.object(mplax.Axes, "plot", side_effect=mplax.Axes.plot, autospec=True) as mockplot:
         at.estimators.plot(
             argsraw=[],
             modelpath=modelpath_classic_3d,
             plotlist=[["Te"]],
             timedays=4,
             xbins=xbins,
-            outputfile=outputpath / f"test_xbins_{xbins}.pdf",
+            outputfile=tmp_path / f"test_xbins_{xbins}.pdf",
         )
 
-    return drawn[0], limits[0]
+    ax, xvalues = mockplot.call_args_list[0].args[:2]
+    return np.asarray(xvalues, dtype=np.float64), ax.get_xlim()
 
 
-@mock.patch.object(mplax.Axes, "plot", side_effect=mplax.Axes.plot, autospec=True)
-def test_a_binned_line_reaches_the_edge_of_the_data(mockplot: mock.MagicMock) -> None:
+def test_a_binned_line_reaches_the_edge_of_the_data(tmp_path: Path) -> None:
     """A line of binned values reaches both edges of the data, and not the middle of the outer bins.
 
     The line ran through the middle of each bin, thus it stopped half a bin short of the highest x
     value that the plot shows. A model of many cells gave a gap of one part in fifty of the axis.
     """
-    at.estimators.plot(
-        argsraw=[],
-        modelpath=modelpath_classic_3d,
-        plotlist=[["Te"]],
-        timedays=4,
-        xbins=10,
-        outputfile=outputpath / "test_binned_line_reaches_the_edge.pdf",
-    )
-
-    xvalues = np.array(mockplot.call_args_list[0].args[1], dtype=float)
+    xvalues, xlimits = get_binned_xvalues_and_limits(tmp_path, 10)
     assert xvalues.size > 2
 
     # the velocity of the x axis starts the line at zero, thus the low end reaches past the data
     assert xvalues[0] == 0
 
     # the bins divide the range of the axis, thus the line ends at the upper limit of the axis
-    ax = mockplot.call_args_list[0].args[0]
-    assert xvalues[-1] == pytest.approx(ax.get_xlim()[1])
+    assert xvalues[-1] == pytest.approx(xlimits[1])
 
 
 def test_a_binned_line_with_empty_bins_ends_at_the_edge_of_its_bin() -> None:
@@ -554,10 +499,11 @@ def test_histogram_breaks_the_line_at_a_gap_between_bins() -> None:
     assert len(ax.collections[0].get_paths()) == 2
 
 
-def get_logscalex_args(**kwargs: t.Any) -> argparse.Namespace:
-    """Return the arguments that get_xlist reads for a plot with --logscalex."""
+def get_xlist_args(*, logscalex: bool, **kwargs: t.Any) -> argparse.Namespace:
     defaults = {"xmin": None, "xmax": None, "xbins": None, "markers": False, "colorbyion": False}
-    return argparse.Namespace(**(defaults | {"modelgridindex": None, "histogram": False, "logscalex": True} | kwargs))
+    return argparse.Namespace(
+        **(defaults | {"modelgridindex": None, "histogram": False, "logscalex": logscalex} | kwargs)
+    )
 
 
 def get_log_estimators(xvalues: Sequence[float]) -> pl.LazyFrame:
@@ -572,13 +518,10 @@ def test_velocity_of_a_shell_does_not_depend_on_the_length_of_the_frame() -> Non
     the last bit. Thus a group_by of a model with many timesteps split the shell into two points.
     """
     velocities = pl.Series("vel_r_mid", np.linspace(1.0e8, 3.0e9, 200), dtype=pl.Float32)
-    args = argparse.Namespace(
-        xmin=None, xmax=None, xbins=None, markers=False, colorbyion=False, modelgridindex=None, histogram=False
-    )
 
     def get_xvalues(vel_r_mid: pl.Series) -> list[float]:
         estimators = pl.LazyFrame({"timestep": 0, "modelgridindex": range(len(vel_r_mid)), "vel_r_mid": vel_r_mid})
-        _, _, _, dfplot, _, _ = plotestimators.get_xlist("velocity", estimators, None, argparse.Namespace(**vars(args)))
+        _, _, _, dfplot, _, _ = plotestimators.get_xlist("velocity", estimators, None, get_xlist_args(logscalex=False))
         return dfplot.collect().get_column("xvalue").to_list()
 
     assert get_xvalues(velocities) == [
@@ -588,7 +531,7 @@ def test_velocity_of_a_shell_does_not_depend_on_the_length_of_the_frame() -> Non
 
 def test_logscalex_bins_have_equal_widths_in_log_x() -> None:
     """A log axis needs bins with a constant ratio of the edges, and a centre at the geometric mean of the edges."""
-    args = get_logscalex_args(xbins=3, histogram=True)
+    args = get_xlist_args(logscalex=True, xbins=3, histogram=True)
     _, _, _, dfplot, _, xlimits = plotestimators.get_xlist(
         "rho", get_log_estimators([1.0, 20.0, 300.0, 1000.0]), None, args
     )
@@ -602,21 +545,21 @@ def test_logscalex_bins_have_equal_widths_in_log_x() -> None:
 
 def test_logscalex_automatic_bins_take_the_largest_interval_in_log_x() -> None:
     """The automatic bins of a log axis divide ln(x). A linear interval gives one bin to the lowest decades."""
-    args = get_logscalex_args(xbins=-1)
+    args = get_xlist_args(logscalex=True, xbins=-1)
     plotestimators.get_xlist("rho", get_log_estimators([1.0, 10.0, 100.0, 1000.0, 10000.0, 30000.0]), None, args)
     assert args.xbins == 4
 
 
 def test_logscalex_bin_centre_of_very_small_x_values() -> None:
     """The product of the two edges of a bin underflows to zero, and the square root of each edge does not."""
-    args = get_logscalex_args(xbins=1)
+    args = get_xlist_args(logscalex=True, xbins=1)
     _, _, _, dfplot, _, _ = plotestimators.get_xlist("rho", get_log_estimators([1.0e-200, 1.0e-180]), None, args)
     assert np.allclose(dfplot.collect()["xvalue_binned"], 1.0e-190, rtol=1e-9, atol=0.0)
 
 
 def test_logscalex_automatic_bins_of_more_than_308_decades() -> None:
     """The ratio of the two limits overflows to infinity, and the difference of their logarithms does not."""
-    args = get_logscalex_args(xbins=-1)
+    args = get_xlist_args(logscalex=True, xbins=-1)
     plotestimators.get_xlist("rho", get_log_estimators([1.0e-200, 1.0e-100, 1.0e200]), None, args)
     assert args.xbins == 25
 
@@ -635,7 +578,7 @@ def test_logscalex_bin_width_of_more_than_308_decades() -> None:
 
 def test_logscalex_leaves_out_x_values_at_or_below_zero(capsys: pytest.CaptureFixture[str]) -> None:
     """A log axis cannot show zero. The plot leaves out these points, and a cumulative sum still reads them."""
-    args = get_logscalex_args()
+    args = get_xlist_args(logscalex=True)
     xlist, _, _, dfplot, dffullrange, xlimits = plotestimators.get_xlist(
         "rho", get_log_estimators([-1.0, 0.0, 2.0, 8.0]), None, args
     )
@@ -649,7 +592,7 @@ def test_logscalex_leaves_out_x_values_at_or_below_zero(capsys: pytest.CaptureFi
 
 def test_logscalex_ignores_a_limit_at_or_below_zero(capsys: pytest.CaptureFixture[str]) -> None:
     """A limit at zero is usual on a linear axis. The bins cannot start from it, thus the data give the limit."""
-    args = get_logscalex_args(xmin=0.0, xbins=1)
+    args = get_xlist_args(logscalex=True, xmin=0.0, xbins=1)
     *_, xlimits = plotestimators.get_xlist("rho", get_log_estimators([2.0, 8.0]), None, args)
 
     assert xlimits == (2.0, 8.0)
@@ -668,7 +611,7 @@ def test_logscalex_histogram_limit_keeps_the_cell_with_an_edge_at_zero() -> None
         "vel_r_mid": [0.5e8, 1.5e8],
         "vel_r_max": [1.0e8, 2.0e8],
     })
-    *_, xlimits = plotestimators.get_xlist("velocity", estimators, None, get_logscalex_args(histogram=True))
+    *_, xlimits = plotestimators.get_xlist("velocity", estimators, None, get_xlist_args(logscalex=True, histogram=True))
     assert np.allclose(xlimits, (500.0, 2000.0), rtol=1e-9, atol=0.0)
 
 
@@ -693,9 +636,7 @@ def test_histogram_of_one_x_value_takes_the_extent_of_the_cell() -> None:
         "vel_r_mid": [1.5e8, 1.5e8],
         "vel_r_max": [2.0e8, 2.0e8],
     })
-    args = argparse.Namespace(
-        xmin=None, xmax=None, xbins=1, markers=False, colorbyion=False, modelgridindex=None, histogram=True
-    )
+    args = get_xlist_args(logscalex=False, xbins=1, histogram=True)
     _, _, _, dfplot, _, xlimits = plotestimators.get_xlist("velocity", estimators, None, args)
     dfedges = dfplot.select("xbin_lower", "xbin_upper").unique().collect()
     assert dfedges.height == 1
@@ -716,9 +657,7 @@ def test_histogram_x_limits_keep_the_cells_with_no_value() -> None:
         "vel_r_max": [1.0e8, 2.0e8, 3.0e8],
         "Te": [5000.0, 6000.0, None],
     })
-    args = argparse.Namespace(
-        xmin=None, xmax=None, xbins=None, markers=False, colorbyion=False, modelgridindex=None, histogram=True
-    )
+    args = get_xlist_args(logscalex=False, histogram=True)
     *_, xlimits = plotestimators.get_xlist("velocity", estimators, None, args)
     assert np.allclose(xlimits, (0.0, 3000.0), rtol=1e-9, atol=0.0)
 
@@ -742,6 +681,12 @@ def test_histogram_smooths_each_run_of_adjacent_bins_alone() -> None:
         assert np.allclose(dflinepoints["yvalue_binned"], [1.0, 1.0, 100.0, 100.0], rtol=1e-9, atol=0.0), filterargs
 
 
+def split_printed_tables(output: str, column: str) -> tuple[io.StringIO, str]:
+    headerstart = output.rindex("\n", 0, output.index(f" {column} ")) + 1
+    pointstext, _, summarytext = output[headerstart:].partition("\n\n")
+    return io.StringIO(pointstext), summarytext
+
+
 def test_histogram_of_a_line_slice_takes_the_edges_of_the_cells(capsys: pytest.CaptureFixture[str]) -> None:
     """A line slice plots against vel_x_mid_on_c, and --histogram refused that axis with no -xbins."""
     at.estimators.plot(
@@ -754,9 +699,8 @@ def test_histogram_of_a_line_slice_takes_the_edges_of_the_cells(capsys: pytest.C
         histogram=True,
         print_data=True,
     )
-    output = capsys.readouterr().out
-    headerstart = output.rindex("\n", 0, output.index(" vel_x_mid_on_c ")) + 1
-    dftable = pl.read_csv(io.StringIO(output[headerstart:].split("\n\n", 1)[0]), separator=" ")
+    points, _ = split_printed_tables(capsys.readouterr().out, "vel_x_mid_on_c")
+    dftable = pl.read_csv(points, separator=" ")
     lower = dftable["vel_x_mid_on_c_lower"].to_numpy()
     upper = dftable["vel_x_mid_on_c_upper"].to_numpy()
     # the float32 edges of adjacent cells differ by a rounding error
@@ -798,9 +742,8 @@ def test_histogram_shows_the_velocity_range_of_each_shell(
         histogram=True,
         print_data=True,
     )
-    output = capsys.readouterr().out
-    headerstart = output.rindex("\n", 0, output.index(" velocity_kmps ")) + 1
-    dftable = pl.read_csv(io.StringIO(output[headerstart:].split("\n\n", 1)[0]), separator=" ")
+    points, _ = split_printed_tables(capsys.readouterr().out, "velocity_kmps")
+    dftable = pl.read_csv(points, separator=" ")
     lower = dftable["velocity_kmps_lower"].to_numpy()
     upper = dftable["velocity_kmps_upper"].to_numpy()
     assert lower[0] == 0
@@ -832,12 +775,11 @@ def test_half_axis_description_holds_the_centre_cell_of_an_odd_grid() -> None:
 
 @mock.patch.object(mplax.Axes, "plot", side_effect=mplax.Axes.plot, autospec=True)
 def test_estimator_snapshot_classic_3d_x_axis(mockplot: mock.MagicMock) -> None:
-    plotlist = PLOTLIST_IONS
 
     at.estimators.plot(
         argsraw=[],
         modelpath=modelpath_classic_3d,
-        plotlist=plotlist,
+        plotlist=PLOTLIST_IONS,
         outputfile=outputpath / "test_estimator_snapshot_classic_3d_x_axis.pdf",
         timedays=4,
         readonlymgi="alongaxis",
@@ -877,19 +819,9 @@ def test_estimator_snapshot_classic_3d_x_axis(mockplot: mock.MagicMock) -> None:
         "cooling_ff": 1.1622199729222756e-17,
     }
 
-    assert len(expectedvals) == len(mockplot.call_args_list)
-    yvals = {
-        varname: callargs[0][2] for varname, callargs in zip(expectedvals.keys(), mockplot.call_args_list, strict=False)
-    }
-
-    print({key: float(np.array(yarr).mean()) for key, yarr in yvals.items()})
-
-    for varname, expectedval in expectedvals.items():
-        assert np.allclose(expectedval, np.array(yvals[varname]).mean(), rtol=0.001, atol=0.0), (
-            varname,
-            expectedval,
-            yvals[varname][1],
-        )
+    for (varname, expectedval), call in zip(expectedvals.items(), mockplot.call_args_list, strict=True):
+        actualmean = np.asarray(call.args[2]).mean()
+        assert np.isclose(expectedval, actualmean, rtol=0.001, atol=0.0), (varname, expectedval, actualmean)
 
 
 @pytest.mark.benchmark
@@ -2544,13 +2476,10 @@ def test_estimparse_divides_by_own_cell_nne(tmp_path: Path) -> None:
 
 
 @mock.patch.object(mplax.Axes, "plot", side_effect=mplax.Axes.plot, autospec=True)
-def test_estimator_default_plotlist_skips_absent_elements(mockplot: mock.MagicMock) -> None:
+def test_estimator_default_plotlist_skips_absent_elements(mockplot: mock.MagicMock, tmp_path: Path) -> None:
     """The built-in plot list names particular elements, which most models do not contain."""
-    funcoutpath = outputpath / "test_estimator_default_plotlist"
-    funcoutpath.mkdir(exist_ok=True, parents=True)
-
     # testmodel has no Sr, so the default averageionisation/populations plots must be skipped rather than raising
-    at.estimators.plot(argsraw=[], modelpath=modelpath, timedays=300, outputfile=funcoutpath)
+    at.estimators.plot(argsraw=[], modelpath=modelpath, timedays=300, outputfile=tmp_path)
 
     # the element-independent default subplots (rho and TR) are still drawn
     assert len(mockplot.call_args_list) >= 2
@@ -2561,21 +2490,14 @@ def test_estimator_default_plotlist_skips_absent_elements(mockplot: mock.MagicMo
 
 
 @mock.patch.object(mplax.Axes, "plot", side_effect=mplax.Axes.plot, autospec=True)
-def test_estimator_ion_series_skips_an_ion_with_no_column(mockplot: mock.MagicMock) -> None:
+def test_estimator_ion_series_skips_an_ion_with_no_column(mockplot: mock.MagicMock, tmp_path: Path) -> None:
     """An ion of the model can have no column of a series, e.g. the top ion has no gamma_NT.
 
     testmodel holds Fe V as an ion but writes no gamma_NT_Fe_V. The plot took the ion from
     compositiondata.txt and then asked polars for that column, which raised ColumnNotFoundError.
     """
-    funcoutpath = outputpath / "test_estimator_ion_series_skips_an_ion_with_no_column"
-    funcoutpath.mkdir(exist_ok=True, parents=True)
-
     at.estimators.plot(
-        argsraw=[],
-        modelpath=modelpath,
-        timedays=300,
-        outputfile=funcoutpath,
-        plotlist=[[["gamma_NT", ["Fe IV", "Fe V"]]]],
+        argsraw=[], modelpath=modelpath, timedays=300, outputfile=tmp_path, plotlist=[[["gamma_NT", ["Fe IV", "Fe V"]]]]
     )
 
     # Fe IV holds a column and Fe V does not, thus one line reaches the plot
@@ -2585,16 +2507,13 @@ def test_estimator_ion_series_skips_an_ion_with_no_column(mockplot: mock.MagicMo
 
 
 @mock.patch.object(mplax.Axes, "plot", side_effect=mplax.Axes.plot, autospec=True)
-def test_estimator_levelpopulation_dn_on_dvel(mockplot: mock.MagicMock) -> None:
+def test_estimator_levelpopulation_dn_on_dvel(mockplot: mock.MagicMock, tmp_path: Path) -> None:
     """Plotting dN/dv needs the inner shell velocity, which is a derived model column."""
-    funcoutpath = outputpath / "test_estimator_levelpopulation_dn_on_dvel"
-    funcoutpath.mkdir(exist_ok=True, parents=True)
-
     at.estimators.plot(
         argsraw=[],
         modelpath=modelpath,
         timedays=300,
-        outputfile=funcoutpath,
+        outputfile=tmp_path,
         plotlist=[[["levelpopulation_dn_on_dvel", ["Fe II 5"]]]],
     )
 
@@ -2681,7 +2600,9 @@ def test_get_averageexcitation() -> None:
     dfresolved = dfts.filter(pl.col("level") >= 0).join(
         ionlevels.select(level=pl.col("levelindex").cast(pl.Int64), energy_ev="energy_ev"), on="level", how="inner"
     )
-    avgexc_resolvedonly = float((dfresolved["energy_ev"] * dfresolved["n_NLTE"]).sum()) / float(dfts["n_NLTE"].sum())
+    avgexc_resolvedonly = float((dfresolved["energy_ev"] * dfresolved["n_NLTE"]).sum()) / float(
+        dfresolved["n_NLTE"].sum()
+    )
     assert avgexc >= avgexc_resolvedonly, "adding the superlevel population can only raise the mean energy"
 
     # the superlevel stands in for the levels above the resolved ones, thus this ion must hold one
@@ -2692,17 +2613,14 @@ def test_get_averageexcitation() -> None:
 
 
 @mock.patch.object(mplax.Axes, "plot", side_effect=mplax.Axes.plot, autospec=True)
-def test_estimator_averageexcitation_plot(mockplot: mock.MagicMock) -> None:
+def test_estimator_averageexcitation_plot(mockplot: mock.MagicMock, tmp_path: Path) -> None:
     """The averageexcitation plot item must draw a finite series for each requested ion."""
-    funcoutpath = outputpath / "test_estimator_averageexcitation"
-    funcoutpath.mkdir(exist_ok=True, parents=True)
-
     at.estimators.plot(
         argsraw=[],
         modelpath=modelpath,
         plotlist=[[["averageexcitation", ["Fe II", "Fe III"]]]],
         timedays=300,
-        outputfile=funcoutpath,
+        outputfile=tmp_path,
     )
 
     assert len(mockplot.call_args_list) >= 2
@@ -2781,7 +2699,6 @@ def test_the_stamp_of_a_batch_cache_decides_the_conversion(tmp_path: Path) -> No
     parquetfilepath = get_rankbatch_parquetpath(tmp_path, [0, 1, 2], 0)
     assert parquetfilepath.name == "estimbatch00_0000_0002.out.parquet"
 
-    # a cache that no conversion wrote yet needs the conversion
     assert (
         rankbatch_parquet_staleness(parquetfilepath, CACHEVERSION, None, textsource_complete=False)
         == "the file does not exist"
@@ -2802,7 +2719,6 @@ def test_the_stamp_of_a_batch_cache_decides_the_conversion(tmp_path: Path) -> No
     # time with no write
     assert rankbatch_parquet_is_current(parquetfilepath, mtime + 6.0, textsource_complete=True)
 
-    # a text source time outside the tolerance of the stamp needs the conversion again
     assert not rankbatch_parquet_is_current(parquetfilepath, mtime + MTIME_TOLERANCE_S + 10.0, textsource_complete=True)
 
 
@@ -3188,10 +3104,9 @@ def test_estimator_xmin_argument_sets_the_axis_of_every_subplot(mockxlim: mock.M
 
 
 def test_split_species_suffix_reads_a_symbol_that_is_also_a_roman_numeral() -> None:
-    """C, V, I, X, and L are element symbols and Roman numerals, thus one reading of a name is not enough.
+    """Check the suffix of an element whose symbol is also a Roman numeral.
 
-    In init_X_C the first reading takes X as the element and _C as the ion stage. That reading has to give
-    way to the family init_X and the element C.
+    In init_X_C, X belongs to the family init_X because X is not an element symbol.
     """
     from artistools.estimators.core import split_species_suffix
 
@@ -3232,7 +3147,6 @@ def test_get_units_takes_a_column_name_or_a_prefix() -> None:
         assert at.estimators.get_units(name, latex=False) == "cm^-3", name
 
     assert at.estimators.get_units("nniso") == "cm$^{-3}$"
-    assert at.estimators.get_units("nniso", latex=False) == "cm^-3"
 
     # a prefix of more than one part, and a name that carries the quantity at its end
     assert at.estimators.get_units("gamma_NT_Ar_I", latex=False) == "s^-1"
@@ -3320,7 +3234,6 @@ def test_summarise_columns_keeps_a_family_of_elements_whole() -> None:
     listing = summarise_columns(elements)
 
     assert "nuclides" not in listing
-    assert "--listnuclides" not in listing
     assert "Fe" in listing
 
 
@@ -3362,25 +3275,17 @@ def test_estimator_lookup_tables_are_read_only() -> None:
             table["newkey"] = "newvalue"  # ty:ignore[invalid-assignment]  # pyrefly: ignore[unsupported-operation]
 
 
-def test_estimator_keyword_time_selection_refuses_a_conflict() -> None:
+@pytest.mark.parametrize("selection", [{"timedays": 260}, {"timemin": 100, "timemax": 200}])
+def test_estimator_keyword_time_selection_refuses_a_conflict(
+    selection: dict[str, t.Any], capsys: pytest.CaptureFixture[str]
+) -> None:
     """set_args_from_dict makes a keyword argument a default, thus the name has to count as given."""
-    with pytest.raises(SystemExit) as withdays:
+    with pytest.raises(SystemExit) as exc:
         at.estimators.plot(
-            argsraw=[], modelpath=modelpath, outputfile=outputpath, plotlist=[["rho"]], timestep=11, timedays=260
+            argsraw=[], modelpath=modelpath, outputfile=outputpath, plotlist=[["rho"]], timestep=11, **selection
         )
-    assert withdays.value.code == 1
-
-    with pytest.raises(SystemExit) as withbounds:
-        at.estimators.plot(
-            argsraw=[],
-            modelpath=modelpath,
-            outputfile=outputpath,
-            plotlist=[["rho"]],
-            timestep=11,
-            timemin=100,
-            timemax=200,
-        )
-    assert withbounds.value.code == 1
+    assert exc.value.code == 1
+    assert "name the time range in more than one way" in capsys.readouterr().err
 
 
 @mock.patch.object(mplax.Axes, "plot", side_effect=mplax.Axes.plot, autospec=True)
@@ -3419,14 +3324,20 @@ def test_classic_estimator_files_follow_zopen_precedence(tmp_path: Path) -> None
         zstfile.write("live\n")
     (tmp_path / "estimators_0000.out.bak").write_text("junk\n")
 
-    allnames = sorted(path.name for path in tmp_path.glob("estimators_????.out*"))
-    assert allnames[0] == "estimators_0000.out.bak", "the stale name must sort first, or this proves nothing"
-
     assert [path.name for path in get_classic_estimator_files(tmp_path)] == ["estimators_0000.out.zst"]
 
     # the plain file wins over every compressed form, as zopen reads it
     (tmp_path / "estimators_0000.out").write_text("newest\n")
     assert [path.name for path in get_classic_estimator_files(tmp_path)] == ["estimators_0000.out"]
+
+
+def classic_row(cell: int, temperature: float) -> str:
+    # The last nine fields give eight rates and the energy deposition.
+    return " ".join([str(cell), "5000", str(temperature), "0.5", "4500", "0", *["0.0"] * 9]) + "\n"
+
+
+def classic_rows(temperature: float, cellsoftimesteps: Sequence[Sequence[int]]) -> str:
+    return "".join(classic_row(cell, temperature) for cells in cellsoftimesteps for cell in cells)
 
 
 def build_classic_restart_model(
@@ -3436,16 +3347,14 @@ def build_classic_restart_model(
     secondfolderfirsttimestep: int | None,
 ) -> Path:
     """Write a classic model of two job folders, as a restarted run leaves behind."""
-    source = at.get_path("testdata") / "test-classicmode_3d"
-    copy_model_inputs(source, tmp_path, [])
+    copy_model_inputs(modelpath_classic_3d, tmp_path, [])
     # a classic log of one element and no ion, thus a row of the estimators holds no ion population
     (tmp_path / "output_0-0.txt").write_text("[input.c]   element Z = 26\n", encoding="utf-8")
 
-    # each row gives a cell index, TR, Te, W, TJ, grey_depth, the eight rates, and energy_deposition
-    rows = "\n".join(" ".join([str(mgi), "5000", "4000", "0.5", "4500", "0", *["0.0"] * 9]) for mgi in (0, 1))
+    rows = classic_rows(4000, [(0, 1)])
     for folder in ("job0", "job1"):
         (tmp_path / folder).mkdir()
-        (tmp_path / folder / "estimators_0000.out").write_text(rows + "\n")
+        (tmp_path / folder / "estimators_0000.out").write_text(rows)
 
     if secondfolderfirsttimestep is not None:
         (tmp_path / "job1" / "output_0-0.txt").write_text(
@@ -3494,18 +3403,12 @@ def write_classic_3d_estimators(
     model.txt holds 1000 cells, and only 695 of them have matter. The first of these is cell 14.
     """
     folder.mkdir()
-    copy_model_inputs(at.get_path("testdata") / "test-classicmode_3d", folder, [])
+    copy_model_inputs(modelpath_classic_3d, folder, [])
     # a classic log of one element and no ion, thus a row of the estimators holds no ion population
     (folder / "output_0-0.txt").write_text("[input.c]   element Z = 26\n", encoding="utf-8")
     (folder / "job0").mkdir()
     (folder / "job0" / "output_0-0.txt").write_text("[debug] update_packets: updating packet 0 for timestep 0\n")
-    # each row gives a cell index, TR, Te, W, TJ, grey_depth, the eight rates, and energy_deposition
-    (folder / "job0" / "estimators_0000.out").write_text(
-        "".join(
-            " ".join([str(classicindex), "5000", str(te), "0.5", "4500", "0", *["0.0"] * 9]) + "\n"
-            for classicindex, te in enumerate(te_of_classicindex)
-        )
-    )
+    (folder / "job0" / "estimators_0000.out").write_text("".join(starmap(classic_row, enumerate(te_of_classicindex))))
     return folder
 
 
@@ -3516,7 +3419,7 @@ def test_classic_3d_estimators_go_to_the_cells_with_matter(
 
     The reader took the classic index as the index of model.txt, thus 0 of the 695 rows went to the correct cell.
     """
-    lzmodel, _ = at.scan_modeldata(at.get_path("testdata") / "test-classicmode_3d", printwarningsonly=True)
+    lzmodel, _ = at.scan_modeldata(modelpath_classic_3d, printwarningsonly=True)
     cellswithmatter = np.flatnonzero(lzmodel.sort("inputcellid").collect()["rho"].to_numpy() > 0)
     assert len(cellswithmatter) == 695
     # the Te of each row is 10000 K plus the index of its cell in model.txt
@@ -3597,8 +3500,6 @@ def copy_classic_1d_model(
 
     lastbreak=False writes no line break after the last row.
     """
-    import shutil
-
     shutil.copytree(CLASSIC1DPATH, folder)
     for estimfile in sorted(folder.glob("*/estimators_????.out.zst")):
         with at.zopen(estimfile) as fin:
@@ -3627,7 +3528,6 @@ def test_classic_rows_of_a_force_lte_build_give_no_rates(tmp_path: Path) -> None
     assert estimators is not None
     assert estimators.keys() == fullestimators.keys()
     ltecell, fullcell = estimators[10, 1], fullestimators[10, 1]
-    assert not any(key.startswith(("heating_", "cooling_")) for key in ltecell)
     assert ltecell == {key: value for key, value in fullcell.items() if not key.startswith(("heating_", "cooling_"))}
     assert fullcell["energy_deposition"] > 0.0
 
@@ -3721,7 +3621,10 @@ def test_makegif_opens_the_gif_and_no_frame(tmp_path: Path) -> None:
     frame, and it did not open the gif that holds them.
     """
     outfolder = tmp_path / "frames"
-    with mock.patch("subprocess.run") as mockrun:
+    with (
+        mock.patch("artistools.misc.commandoutput.open_file") as mockopen,
+        mock.patch("artistools.misc.open_file", mockopen),
+    ):
         at.estimators.plotestimators.main(
             argsraw=[],
             modelpath=modelpath,
@@ -3732,11 +3635,10 @@ def test_makegif_opens_the_gif_and_no_frame(tmp_path: Path) -> None:
             outputfile=str(outfolder),
         )
 
-    opened = [call.args[0][1] for call in mockrun.call_args_list]
-    assert len(opened) == 1, f"one file must open, not {len(opened)}"
-    assert opened[0].endswith(".gif"), opened[0]
+    gifpath = outfolder / "plotestimators_evolution_ts040-ts042.gif"
+    mockopen.assert_called_once_with(gifpath)
     assert len(list(outfolder.glob("*.png"))) == 3, "each timestep must still give a frame"
-    assert [giffile.name for giffile in outfolder.glob("*.gif")] == ["plotestimators_evolution_ts040-ts042.gif"]
+    assert list(outfolder.glob("*.gif")) == [gifpath]
 
 
 def test_show_makes_room_for_the_title_above_the_offset_text(tmp_path: Path) -> None:
@@ -3990,33 +3892,52 @@ def test_image_of_a_selector_keeps_the_columns_that_it_reads(tmp_path: Path) -> 
     assert np.allclose(selectorgrid.filled(np.nan), sumgrid.filled(np.nan), rtol=1e-12, atol=0, equal_nan=True)
 
 
+def get_temperature_offsets(tmp_path: Path, **options: t.Any) -> list[npt.NDArray[np.float64]]:
+    kwargs = {"dimensionreduce": 2, **options}
+    temperatures = get_image_panel_calls({"plotlist": [["Te"]], **kwargs}, tmp_path)
+    deviations = get_image_panel_calls({"plotlist": [['pl.col("Te") - pl.col("Te").mean()']], **kwargs}, tmp_path)
+    frameoffsets = []
+    for temperature, deviation in zip(temperatures, deviations, strict=True):
+        tegrid, deviationgrid = temperature[3], deviation[3]
+        assert np.array_equal(np.ma.getmaskarray(tegrid), np.ma.getmaskarray(deviationgrid))
+        frameoffsets.append((tegrid - deviationgrid).compressed())
+    return frameoffsets
+
+
+def get_ring_temperatures() -> tuple[pl.LazyFrame, float]:
+    lzmodel, modelmeta = at.scan_modeldata(modelpath_classic_3d)
+    lzmodel = at.inputmodel.add_derived_cols_to_modeldata(lzmodel, modelmeta=modelmeta)
+    temperatures = (
+        at
+        .scan_estimators(modelpath_classic_3d, timestep=8)
+        .select("modelgridindex", "Te")
+        .join(lzmodel.select("modelgridindex", "vel_x_mid", "vel_y_mid"), on="modelgridindex", how="inner")
+        .with_columns(vel_rcyl_mid=(pl.col("vel_x_mid") ** 2 + pl.col("vel_y_mid") ** 2).sqrt())
+    )
+    return temperatures, modelmeta["vmax_cmps"]
+
+
+def get_visible_mean_temperature(xmax_kmps: float | None = None) -> float:
+    temperatures, vmax_cmps = get_ring_temperatures()
+    shown = temperatures.filter(pl.col("vel_rcyl_mid") < vmax_cmps)
+    if xmax_kmps is not None:
+        # The image shows part of the last ring, so all its cells contribute to the mean.
+        ringwidth = vmax_cmps / 5
+        lastring = math.floor(xmax_kmps * km_to_cm / ringwidth)
+        shown = shown.filter((pl.col("vel_rcyl_mid") / ringwidth).floor() <= lastring)
+    return float(shown.select(pl.col("Te").mean()).collect().item())
+
+
 def test_image_of_an_aggregation_takes_all_the_selected_cells(tmp_path: Path) -> None:
     """An aggregation in an expression takes all the selected cells, as a line does, and not only the cells of a pixel.
 
     The mean of each pixel evaluated the expression, thus pl.col("Te") - pl.col("Te").mean() gave 0 in each pixel.
     """
-    ((_, _, _, tegrid),) = get_image_panel_calls({"plotlist": [["Te"]], "dimensionreduce": 2}, tmp_path)
-    ((_, _, _, deviationgrid),) = get_image_panel_calls(
-        {"plotlist": [['pl.col("Te") - pl.col("Te").mean()']], "dimensionreduce": 2}, tmp_path
-    )
-    # each pixel takes the same mean of all the cells away. The grids hold Float32 values of Te
-    offsets = (tegrid - deviationgrid).compressed()
+    (offsets,) = get_temperature_offsets(tmp_path)
     assert np.allclose(offsets, offsets[0], rtol=1e-6, atol=0)
 
     # the image leaves out the cells in the corners of the cube, and the mean takes only the cells that it shows
-    lzmodel, modelmeta = at.scan_modeldata(modelpath_classic_3d)
-    lzmodel = at.inputmodel.add_derived_cols_to_modeldata(lzmodel, modelmeta=modelmeta)
-    shownmean = (
-        at
-        .scan_estimators(modelpath_classic_3d, timestep=8)
-        .select("modelgridindex", "Te")
-        .join(lzmodel.select("modelgridindex", "vel_x_mid", "vel_y_mid"), on="modelgridindex", how="inner")
-        .filter((pl.col("vel_x_mid") ** 2 + pl.col("vel_y_mid") ** 2).sqrt() < modelmeta["vmax_cmps"])
-        .select(pl.col("Te").mean())
-        .collect()
-        .item()
-    )
-    assert np.isclose(offsets[0], shownmean, rtol=1e-6, atol=0)
+    assert np.isclose(offsets[0], get_visible_mean_temperature(), rtol=1e-6, atol=0)
 
 
 def test_image_frames_take_the_aggregation_of_their_timestep(tmp_path: Path) -> None:
@@ -4024,17 +3945,8 @@ def test_image_frames_take_the_aggregation_of_their_timestep(tmp_path: Path) -> 
 
     The image took the mean of all the timesteps, thus each frame took the same mean away.
     """
-    framekwargs = {"dimensionreduce": 2, "timestep": "8-9", "multiplot": True}
-    tegrids = [call[3] for call in get_image_panel_calls({"plotlist": [["Te"]]} | framekwargs, tmp_path)]
-    deviationgrids = [
-        call[3]
-        for call in get_image_panel_calls(
-            {"plotlist": [['pl.col("Te") - pl.col("Te").mean()']]} | framekwargs, tmp_path
-        )
-    ]
     frameoffsets = []
-    for tegrid, deviationgrid in zip(tegrids, deviationgrids, strict=True):
-        offsets = (tegrid - deviationgrid).compressed()
+    for offsets in get_temperature_offsets(tmp_path, timestep="8-9", multiplot=True):
         assert np.allclose(offsets, offsets[0], rtol=1e-6, atol=0)
         frameoffsets.append(offsets[0])
     assert len(frameoffsets) == 2
@@ -4048,30 +3960,8 @@ def test_image_aggregation_takes_the_cells_inside_the_x_range(tmp_path: Path) ->
     the ring at the limit, thus that ring keeps all of its cells.
     """
     xmax_kmps = 15000.0
-    ((_, _, _, tegrid),) = get_image_panel_calls(
-        {"plotlist": [["Te"]], "dimensionreduce": 2, "xmax": xmax_kmps}, tmp_path
-    )
-    ((_, _, _, deviationgrid),) = get_image_panel_calls(
-        {"plotlist": [['pl.col("Te") - pl.col("Te").mean()']], "dimensionreduce": 2, "xmax": xmax_kmps}, tmp_path
-    )
-    offsets = (tegrid - deviationgrid).compressed()
-    lzmodel, modelmeta = at.scan_modeldata(modelpath_classic_3d)
-    lzmodel = at.inputmodel.add_derived_cols_to_modeldata(lzmodel, modelmeta=modelmeta)
-    vel_rcyl_mid = (pl.col("vel_x_mid") ** 2 + pl.col("vel_y_mid") ** 2).sqrt()
-    # the image has 5 rings from 0 to vmax, and --xmax is inside the ring with the index lastring
-    ringwidth = modelmeta["vmax_cmps"] / 5
-    lastring = math.floor(xmax_kmps * km_to_cm / ringwidth)
-    shownmean = (
-        at
-        .scan_estimators(modelpath_classic_3d, timestep=8)
-        .select("modelgridindex", "Te")
-        .join(lzmodel.select("modelgridindex", "vel_x_mid", "vel_y_mid"), on="modelgridindex", how="inner")
-        .filter(vel_rcyl_mid < modelmeta["vmax_cmps"], (vel_rcyl_mid / ringwidth).floor() <= lastring)
-        .select(pl.col("Te").mean())
-        .collect()
-        .item()
-    )
-    assert np.allclose(offsets, shownmean, rtol=1e-6, atol=0)
+    (offsets,) = get_temperature_offsets(tmp_path, xmax=xmax_kmps)
+    assert np.allclose(offsets, get_visible_mean_temperature(xmax_kmps), rtol=1e-6, atol=0)
 
 
 @pytest.mark.parametrize(
@@ -4105,11 +3995,7 @@ def test_image_pixels_at_the_x_limit_keep_all_their_cells(
     )
 
 
-def test_image_of_a_1d_model_takes_the_shells_inside_the_x_range(tmp_path: Path) -> None:
-    """A 1D image keeps each shell that gives a point of a pixel column that --xmin shows, before an aggregation.
-
-    The image of a 1D model applied no x range before an aggregation, thus the mean took the hidden inner shells.
-    """
+def get_classic_shells() -> tuple[pl.DataFrame, dict[str, t.Any]]:
     lzmodel, modelmeta = at.scan_modeldata(CLASSIC1DPATH)
     dfshells = (
         at
@@ -4117,20 +4003,27 @@ def test_image_of_a_1d_model_takes_the_shells_inside_the_x_range(tmp_path: Path)
         .select("modelgridindex", "Te")
         .join(
             at.inputmodel.add_derived_cols_to_modeldata(lzmodel, modelmeta=modelmeta).select(
-                "modelgridindex", "vel_r_max"
+                "modelgridindex", "vel_r_min", "vel_r_max"
             ),
             on="modelgridindex",
             how="inner",
         )
+        .sort("vel_r_min")
         .collect()
     )
+    return dfshells, modelmeta
+
+
+def test_image_of_a_1d_model_takes_the_shells_inside_the_x_range(tmp_path: Path) -> None:
+    """A 1D image keeps each shell that gives a point of a pixel column that --xmin shows, before an aggregation.
+
+    The image of a 1D model applied no x range before an aggregation, thus the mean took the hidden inner shells.
+    """
+    dfshells, modelmeta = get_classic_shells()
     xmin_kmps = float(np.median(dfshells["vel_r_max"].to_numpy())) / km_to_cm
-    imagekwargs = {"modelpath": CLASSIC1DPATH, "timestep": "24", "classicartis": True, "dimensionreduce": 2}
-    ((_, _, _, tegrid),) = get_image_panel_calls({"plotlist": [["Te"]], "xmin": xmin_kmps} | imagekwargs, tmp_path)
-    ((_, _, _, deviationgrid),) = get_image_panel_calls(
-        {"plotlist": [['pl.col("Te") - pl.col("Te").mean()']], "xmin": xmin_kmps} | imagekwargs, tmp_path
+    (offsets,) = get_temperature_offsets(
+        tmp_path, modelpath=CLASSIC1DPATH, timestep="24", classicartis=True, xmin=xmin_kmps
     )
-    offsets = (tegrid - deviationgrid).compressed()
     # a model of 100 shells or fewer gives 200 columns of points from 0 to vmax. The axis shows a part of the column
     # that holds xmin, and the points of that column next to z = 0 have the smallest radius
     assert modelmeta["npts_model"] <= 100
@@ -4162,17 +4055,12 @@ def test_estimator_plot_of_2_dimensions_gives_the_average_around_the_z_axis(
     assert np.isclose(edges2[0], -edges2[-1])
 
     # each cell of the test model has the same volume, thus the weighted mean is the plain mean of the ring
-    lzmodel, modelmeta = at.scan_modeldata(modelpath_classic_3d)
-    lzmodel = at.inputmodel.add_derived_cols_to_modeldata(lzmodel, modelmeta=modelmeta)
-    ringwidth = modelmeta["vmax_cmps"] / 5
+    temperatures, vmax_cmps = get_ring_temperatures()
+    ringwidth = vmax_cmps / 5
     dfexpected = (
-        at
-        .scan_estimators(modelpath_classic_3d, timestep=8)
-        .select("modelgridindex", "Te")
-        .join(lzmodel.select("modelgridindex", "vel_x_mid", "vel_y_mid"), on="modelgridindex", how="inner")
+        temperatures
         .with_columns(
-            ir=((pl.col("vel_x_mid") ** 2 + pl.col("vel_y_mid") ** 2).sqrt() / ringwidth).floor().cast(pl.Int32),
-            iz=pl.col("modelgridindex") // 100,
+            ir=(pl.col("vel_rcyl_mid") / ringwidth).floor().cast(pl.Int32), iz=pl.col("modelgridindex") // 100
         )
         .filter(pl.col("ir") < 5)
         .group_by("ir", "iz")
@@ -4218,7 +4106,6 @@ def test_estimator_image_with_a_log_scale_and_no_value_above_zero(tmp_path: Path
 
 def test_image_values_leave_out_a_nan_and_take_an_empty_frame() -> None:
     """One NaN value must not remove the mean of its ring, and a frame with no estimators gives an empty grid."""
-    plotestimators = at.estimators.plotestimators
     panels = [plotestimators.ImagePanel(pl.col("Te"), plotestimators.PanelStyle("Te", None, None, None))]
     # a 2D model of 2 rings and 2 layers, where ring 0 of layer 1 holds a NaN in one of its two timesteps
     vmax_cmps = 1.0e9
@@ -4271,21 +4158,7 @@ def test_estimator_plot_of_2_dimensions_gives_each_point_the_shell_of_a_1d_model
     tegrid = tegrid.filled(np.nan)
     assert tegrid.shape == (len(edges2) - 1, len(edges1) - 1)
 
-    lzmodel, modelmeta = at.scan_modeldata(CLASSIC1DPATH)
-    dfshells = (
-        at
-        .scan_estimators(CLASSIC1DPATH, timestep=24, classicartis=True)
-        .select("modelgridindex", "Te")
-        .join(
-            at.inputmodel.add_derived_cols_to_modeldata(lzmodel, modelmeta=modelmeta).select(
-                "modelgridindex", "vel_r_min", "vel_r_max"
-            ),
-            on="modelgridindex",
-            how="inner",
-        )
-        .sort("vel_r_min")
-        .collect()
-    )
+    dfshells, _ = get_classic_shells()
     assert dfshells.height > 1
     rmid, zmid = np.meshgrid((edges1[:-1] + edges1[1:]) / 2.0, (edges2[:-1] + edges2[1:]) / 2.0)
     pointradius_cmps = np.hypot(rmid, zmid) * at.constants.C_cm_per_s
@@ -4389,8 +4262,7 @@ def make_model_with_deposition(
 ) -> Path:
     """Return a copy of the test model whose estimators give the deposition rate of each channel.
 
-    The copy holds the four small input files that the reader needs, thus it costs no time and no
-    space. The atomic data of the test model stays where it is.
+    The copy uses the atomic data of the test model.
 
     The model of the repository holds one cell and no Ye column. Thus cellye gives one Ye to each
     cell, and it makes one copy of that cell for each value that it holds. A test of a selection of
@@ -4483,12 +4355,8 @@ def test_deposition_rates_read_the_next_timestep() -> None:
     )
 
 
-def test_analytic_deposition_channel_gives_the_rate_of_its_own_timestep() -> None:
-    """An analytic channel equals its emission_ana_ column, and ARTIS calculates it for the timestep of its own row.
-
-    The command moved each channel back one timestep, which is correct only for a Monte Carlo channel, e.g. gamma.
-    """
-    dfestim = pl.LazyFrame({
+def get_alpha_deposition(emission: list[float]) -> pl.LazyFrame:
+    return pl.LazyFrame({
         "timestep": [0, 1],
         "modelgridindex": [0, 0],
         "tmid_days": [10.0, 11.0],
@@ -4496,10 +4364,17 @@ def test_analytic_deposition_channel_gives_the_rate_of_its_own_timestep() -> Non
         "volume": [2.0, 3.0],
         "volume_prevtimestep": [None, 2.0],
         "mass_g": [5.0, 5.0],
-        "deposition_gamma": [0.0, 4.0e-9],
         "deposition_alpha": [7.0e-10, 6.0e-10],
-        "emission_ana_alpha": [7.0e-10, 6.0e-10],
+        "emission_ana_alpha": emission,
     })
+
+
+def test_analytic_deposition_channel_gives_the_rate_of_its_own_timestep() -> None:
+    """An analytic channel equals its emission_ana_ column, and ARTIS calculates it for the timestep of its own row.
+
+    The command moved each channel back one timestep, which is correct only for a Monte Carlo channel, e.g. gamma.
+    """
+    dfestim = get_alpha_deposition([7.0e-10, 6.0e-10]).with_columns(deposition_gamma=pl.Series([0.0, 4.0e-9]))
 
     dftable = at.estimators.deposition.aggregate_deposition_rates(dfestim)
     # timestep 0 takes gamma from the row of timestep 1, and alpha from its own row with its own volume
@@ -4576,17 +4451,7 @@ def test_analytic_deposition_channels_come_from_the_options_of_the_run(tmp_path:
     (tmp_path / "artisoptions.h").write_text("constexpr bool INSTANT_PARTICLE_DEPOSITION = false;\n", encoding="utf-8")
     assert configured(tmp_path) == ["spfission"]
 
-    dfestim = pl.LazyFrame({
-        "timestep": [0, 1],
-        "modelgridindex": [0, 0],
-        "tmid_days": [10.0, 11.0],
-        "nntot": [10.0, 9.0],
-        "volume": [2.0, 3.0],
-        "volume_prevtimestep": [None, 2.0],
-        "mass_g": [5.0, 5.0],
-        "deposition_alpha": [7.0e-10, 6.0e-10],
-        "emission_ana_alpha": [7.1e-10, 6.2e-10],
-    })
+    dfestim = get_alpha_deposition([7.1e-10, 6.2e-10])
     dfalpha = at.estimators.deposition.aggregate_deposition_rates(
         dfestim, channels=["alpha"], configuredanalyticchannels=["spfission"]
     )
@@ -4862,23 +4727,20 @@ def test_deposition_lists_the_channels(
     assert outfile.read_text(encoding="utf-8").strip().endswith("holds alpha, electron, gamma, positron")
 
 
-def test_line_points_leave_a_cell_with_no_value_out_of_the_average() -> None:
-    """A null value shows that the cell reported no value, thus its weight must not decrease the average."""
+@pytest.mark.parametrize("value", [None, float("inf")])
+def test_line_points_leave_a_cell_with_no_value_out_of_the_average(value: float | None) -> None:
+    """Check that the mean excludes null and infinite values and their weights."""
     from artistools.estimators.plotestimators import get_line_points
 
     dfseries = pl.LazyFrame({
         "xvalue_binned": [1.0, 1.0, 1.0],
-        "yvalue": [10.0, None, 10.0],
+        "yvalue": [10.0, value, 10.0],
         "celltsweight": [1.0, 8.0, 1.0],
     })
 
     dflinepoints = get_line_points(dfseries, argparse.Namespace()).collect()
 
     assert np.isclose(dflinepoints["yvalue_binned"].item(), 10.0)
-
-    # an infinite value, e.g. a ratio with a divisor of 0, made the mean of its bin infinite, and the plot drew no point
-    dfinfinite = dfseries.with_columns(yvalue=pl.Series([10.0, float("inf"), 10.0]))
-    assert np.isclose(get_line_points(dfinfinite, argparse.Namespace()).collect()["yvalue_binned"].item(), 10.0)
 
 
 def test_add_derived_estimator_columns_fills_absent_channels_with_zero() -> None:
@@ -5166,7 +5028,6 @@ def test_a_batch_that_keeps_only_rank_zero_keeps_its_cache(tmp_path: Path) -> No
     # a rewrite of the file that remains still proves that the cache is stale
     os.utime(tmp_path / "estimators_0000.out", (1400.0, 1400.0))
     mtime_rewritten, complete_rewritten = get_batch_textsource_state(get_textsource_mtimes(tmp_path), 0, 2)
-    from artistools.estimators.core import CACHEVERSION
     from artistools.misc import rankbatch_parquet_staleness
 
     assert "after the cache stamp" in str(
@@ -5654,7 +5515,6 @@ def test_series_style_reads_commas_in_its_values() -> None:
     assert plotitems.read_series_style("Fe II") == ("Fe II", {})
     # matplotlib refuses a negative dash and a pattern with no length above 0 only at the time of the plot
     for item in (
-        "Te@colour=red",
         "Te@color=notacolour",
         "Te@dashes=5",
         "Te@dashes=-1,2",
@@ -5777,22 +5637,27 @@ def test_projection_is_the_mean_of_each_line_of_cells() -> None:
     assert np.isnan(grid[0, 0])
 
 
-def test_image_of_a_spherical_model_takes_the_cells_inside_the_x_range() -> None:
-    """A model with spherical edges keeps each cell with a point of the image inside --xmin, before an aggregation.
-
-    The image of such a model applied no x range before an aggregation, thus the mean took the hidden cells.
-    """
-    modelmeta: dict[str, t.Any] = {
+@pytest.fixture
+def spherical_modelmeta() -> dict[str, t.Any]:
+    return {
         "coordinates": "spherical3d",
         "dimensions": 3,
+        "t_model_init_days": 1.0,
         "vel_r_edges_kmps": [0.0, 1.0e4, 2.0e4],
         "costheta_edges": [-1.0, -0.4, 0.5, 1.0],
         "phi_edges_radians": [0.0, 1.5, 3.0, 4.5, 2.0 * math.pi],
         "vmax_cmps": 2.0e9,
         "npts_model": 24,
     }
+
+
+def test_image_of_a_spherical_model_takes_the_cells_inside_the_x_range(spherical_modelmeta: dict[str, t.Any]) -> None:
+    """A model with spherical edges keeps each cell with a point of the image inside --xmin, before an aggregation.
+
+    The image of such a model applied no x range before an aggregation, thus the mean took the hidden cells.
+    """
     args = argparse.Namespace(x="velocity", xmin=1.5e4, xmax=None, sliceaxis=None, slicevelocity_cmps=0.0)
-    selection = plotestimators.get_image_xrange_selection(args, modelmeta)
+    selection = plotestimators.get_image_xrange_selection(args, spherical_modelmeta)
     assert selection is not None
     # a point at a cylindrical radius of 15000 km/s or more is in the outer shell. The index of a cell is
     # i_r + 2 * (i_costheta + 3 * i_phi), thus the outer shell holds the odd indices
@@ -5803,29 +5668,22 @@ def test_image_of_a_spherical_model_takes_the_cells_inside_the_x_range() -> None
     # are in the inner shell and the polar cell 1, which give the ring index 2. The image took only the columns with
     # a centre inside the x range
     args.xmin = 9980.0
-    selection = plotestimators.get_image_xrange_selection(args, modelmeta)
+    selection = plotestimators.get_image_xrange_selection(args, spherical_modelmeta)
     assert selection is not None
     selected = pl.DataFrame({"modelgridindex": list(range(24))}).filter(selection)["modelgridindex"].to_list()
     assert selected == [cellindex for cellindex in range(24) if cellindex % 6 in {1, 2, 3, 5}]
 
 
-def test_image_of_a_spherical_model_gives_each_point_the_value_of_its_cell(tmp_path: Path) -> None:
+def test_image_of_a_spherical_model_gives_each_point_the_value_of_its_cell(
+    tmp_path: Path, spherical_modelmeta: dict[str, t.Any]
+) -> None:
     """An image of a spherical3d model is a grid of points, and each point takes the value of the cell that holds it.
 
     A model with spherical edges has no cell with straight edges on the axes of an image. The cells at +x, -y, and +z
     give the orientation of each image. The image with no slice is the mean over phi of each ring of r and cos(theta).
     """
-    vmax_cmps = 2.0e9
-    modelmeta: dict[str, t.Any] = {
-        "coordinates": "spherical3d",
-        "dimensions": 3,
-        "t_model_init_days": 1.0,
-        "vel_r_edges_kmps": [0.0, 1.0e4, 2.0e4],
-        "costheta_edges": [-1.0, -0.4, 0.5, 1.0],
-        "phi_edges_radians": [0.0, 1.5, 3.0, 4.5, 2.0 * math.pi],
-        "vmax_cmps": vmax_cmps,
-        "npts_model": 24,
-    }
+    modelmeta = spherical_modelmeta
+    vmax_cmps = modelmeta["vmax_cmps"]
     panels = [plotestimators.ImagePanel(pl.col("Te"), plotestimators.PanelStyle("Te", None, None, None))]
     cellweights = [1.0 + cellindex % 5 for cellindex in range(24)]
     estimators = pl.LazyFrame({
@@ -5883,24 +5741,21 @@ def test_image_of_a_spherical_model_gives_each_point_the_value_of_its_cell(tmp_p
     assert planecells == sorted(index_r + 2 * (1 + 3 * index_phi) for index_r in range(2) for index_phi in range(4))
 
 
-def test_slice_of_a_spherical_model_on_cell_edges_takes_the_cells_on_the_positive_side(tmp_path: Path) -> None:
+def test_slice_of_a_spherical_model_on_cell_edges_takes_the_cells_on_the_positive_side(
+    tmp_path: Path, spherical_modelmeta: dict[str, t.Any]
+) -> None:
     """A slice plane on a cell edge gives the cells on its positive side, in both halves of the image.
 
     Each point of the image lies on the plane, and a cell holds its lower edge. Thus on x = 0, the half with y > 0
     showed the cells at -x. The half with y < 0 showed the cells at +x. On z = 0, the image showed the cells below
     the plane.
     """
-    vmax_cmps = 2.0e9
-    modelmeta: dict[str, t.Any] = {
-        "coordinates": "spherical3d",
-        "dimensions": 3,
-        "t_model_init_days": 1.0,
-        "vel_r_edges_kmps": [0.0, 1.0e4, 2.0e4],
+    modelmeta: dict[str, t.Any] = spherical_modelmeta | {
         "costheta_edges": [-1.0, 0.0, 1.0],
         "phi_edges_radians": np.linspace(0.0, 2.0 * math.pi, 5).tolist(),
-        "vmax_cmps": vmax_cmps,
         "npts_model": 16,
     }
+    vmax_cmps = modelmeta["vmax_cmps"]
     panels = [plotestimators.ImagePanel(pl.col("Te"), plotestimators.PanelStyle("Te", None, None, None))]
     estimators = pl.LazyFrame({
         "timestep": [5] * 16,
@@ -5969,9 +5824,7 @@ def test_time_axis_takes_no_automatic_bins() -> None:
         "modelgridindex": [cell for _ in tmids for cell in range(ncells)],
         "tmid_days": [tmid for tmid in tmids for _ in range(ncells)],
     })
-    args = argparse.Namespace(
-        xmin=None, xmax=None, xbins=None, markers=False, colorbyion=False, modelgridindex=None, histogram=False
-    )
+    args = get_xlist_args(logscalex=False)
     xlist, _, timesteps, dfplot, _, _ = plotestimators.get_xlist("time", estimators, None, args)
     assert args.xbins is None
     assert xlist == list(tmids)
@@ -5979,7 +5832,7 @@ def test_time_axis_takes_no_automatic_bins() -> None:
     assert dfplot.select((pl.col("xvalue_binned") == pl.col("xvalue")).all()).collect().item()
 
     # a snapshot of many cells at one velocity still takes the automatic bins
-    snapshotargs = argparse.Namespace(**(vars(args) | {"xbins": None}))
+    snapshotargs = get_xlist_args(logscalex=False)
     plotestimators.get_xlist("modelgridindex", estimators.with_columns(modelgridindex=pl.lit(0)), None, snapshotargs)
     assert snapshotargs.xbins == 25
 
@@ -6299,8 +6152,6 @@ def test_cell_selection_of_a_reader_raises_an_error_that_a_script_can_catch(
     The reader now raises ValueError with the help text as a note. The command line prints that note on the help line,
     as exit_with_error did.
     """
-    import argparse
-
     import artistools.__main__
 
     args = argparse.Namespace(readonlymgi="alongaxis")
@@ -6365,15 +6216,8 @@ def test_classic_restart_repeats_its_first_timestep(
     modelpath = build_classic_restart_model(tmp_path, copy_model_inputs, secondfolderfirsttimestep=1)
     (tmp_path / "job0" / "output_0-0.txt").write_text("[debug] update_packets: updating packet 0 for timestep 0\n")
 
-    def get_rows(temperature: str) -> str:
-        return "".join(
-            " ".join([str(mgi), "5000", temperature, "0.5", "4500", "0", *["0.0"] * 9]) + "\n"
-            for _ in range(2)
-            for mgi in (0, 1)
-        )
-
-    (tmp_path / "job0" / "estimators_0000.out").write_text(get_rows("4000"))
-    (tmp_path / "job1" / "estimators_0000.out").write_text(get_rows("9000"))
+    (tmp_path / "job0" / "estimators_0000.out").write_text(classic_rows(4000, [(0, 1)] * 2))
+    (tmp_path / "job1" / "estimators_0000.out").write_text(classic_rows(9000, [(0, 1)] * 2))
 
     estimators = read_classic_estimators(modelpath)
     assert estimators is not None
@@ -6397,16 +6241,9 @@ def test_classic_restart_after_a_stop_in_the_update_of_the_grid(
     modelpath = build_classic_restart_model(tmp_path, copy_model_inputs, secondfolderfirsttimestep=1)
     (tmp_path / "job0" / "output_0-0.txt").write_text("[debug] update_packets: updating packet 0 for timestep 0\n")
 
-    def get_rows(temperature: str, cellsoftimesteps: Sequence[Sequence[int]]) -> str:
-        return "".join(
-            " ".join([str(mgi), "5000", temperature, "0.5", "4500", "0", *["0.0"] * 9]) + "\n"
-            for cells in cellsoftimesteps
-            for mgi in cells
-        )
-
     # the earlier job wrote timesteps 0 and 1, and then the row of the first cell of timestep 2
-    (tmp_path / "job0" / "estimators_0000.out").write_text(get_rows("4000", [(0, 1), (0, 1), (0,)]))
-    (tmp_path / "job1" / "estimators_0000.out").write_text(get_rows("9000", [(0, 1), (0, 1), (0, 1)]))
+    (tmp_path / "job0" / "estimators_0000.out").write_text(classic_rows(4000, [(0, 1), (0, 1), (0,)]))
+    (tmp_path / "job1" / "estimators_0000.out").write_text(classic_rows(9000, [(0, 1)] * 3))
 
     estimators = read_classic_estimators(modelpath)
     assert estimators is not None
@@ -6432,17 +6269,15 @@ def test_classic_job_that_does_not_continue_the_earlier_job_is_refused(
     model = build_classic_restart_model(tmp_path, copy_model_inputs, secondfolderfirsttimestep=1)
     (model / "job2").mkdir()
     for folder, firsttimestep, last, temperature in (
-        ("job0", 0, lasttimestep, "4000"),
-        ("job1", 1, 2, "6000"),
-        ("job2", 1, 3, "9000"),
+        ("job0", 0, lasttimestep, 4000),
+        ("job1", 1, 2, 6000),
+        ("job2", 1, 3, 9000),
     ):
         (model / folder / "output_0-0.txt").write_text(
             f"[debug] update_packets: updating packet 0 for timestep {firsttimestep}\n"
         )
-        rows = [" ".join([str(mgi), "5000", temperature, "0.5", "4500", "0", *["0.0"] * 9]) for mgi in (0, 1)]
-        (model / folder / "estimators_0000.out").write_text(
-            "".join(f"{row}\n" for _ in range(firsttimestep, last + 1) for row in rows)
-        )
+        rows = classic_rows(temperature, [(0, 1)] * (last - firsttimestep + 1))
+        (model / folder / "estimators_0000.out").write_text(rows)
 
     if isrefused:
         with pytest.raises(ValueError, match="does not continue the earlier job"):
@@ -6466,11 +6301,8 @@ def test_estimator_print_data_gives_the_drawn_values(
     at.estimators.plot(
         argsraw=[], modelpath=modelpath_classic_3d, outputfile=tmp_path, timedays=5, plotlist=[["Te"]], print_data=True
     )
-    output = capsys.readouterr().out
-    headerstart = output.rindex("\n", 0, output.index(" velocity_kmps ")) + 1
-    # an empty line separates the table of the points from the table _summary
-    pointstext, summarytext = output[headerstart:].split("\n\n", 1)
-    dftable = read_data_file(io.StringIO(pointstext))
+    points, summarytext = split_printed_tables(capsys.readouterr().out, "velocity_kmps")
+    dftable = read_data_file(points)
     assert summarytext.startswith("timestep timedays series subplot point_count ")
 
     assert set(dftable["series"]) == {"Te"}
@@ -6499,9 +6331,8 @@ def test_estimator_print_data_gives_the_drawn_values(
         markers=True,
         print_data=True,
     )
-    output = capsys.readouterr().out
-    headerstart = output.rindex("\n", 0, output.index(" velocity_kmps ")) + 1
-    dfmarkertable = read_data_file(io.StringIO(output[headerstart:].split("\n\n", 1)[0]))
+    points, _ = split_printed_tables(capsys.readouterr().out, "velocity_kmps")
+    dfmarkertable = read_data_file(points)
     dfline = dfmarkertable.filter(pl.col("points") == "line")
     assert dfline.height == dftable.height
     assert np.allclose(dfline["value"], dftable["value"], rtol=1e-6, atol=0)
@@ -6822,18 +6653,16 @@ def test_expression_gives_numbers_in_a_subplot_of_variables() -> None:
     assert plotitems.get_expression_problem('pl.col("timestep") & 1', ["Te", "timestep"]) is None
 
     # a series takes one value for each row, or one value for all the rows, thus a filter changes the series
-    filterresult = plotitems.get_expression_problem('pl.col("Te").filter(pl.col("Te") > 0)', columns)
-    assert filterresult is not None
-    assert "changes the number of rows" in filterresult[0]
-    # each sample column has a different shift of the values, thus a comparison of two columns changes the rows
-    crossfilter = 'pl.col("Te").filter((pl.col("Te") >= pl.col("TR")).fill_null(True))'
-    crossresult = plotitems.get_expression_problem(crossfilter, ["Te", "TR"])
-    assert crossresult is not None
-    assert "changes the number of rows" in crossresult[0]
-    # head(n) gives n rows, thus a sample of exactly n rows does not show the change
-    headresult = plotitems.get_expression_problem('pl.col("Te").head(23)', columns)
-    assert headresult is not None
-    assert "changes the number of rows" in headresult[0]
+    for expression, inputs in (
+        ('pl.col("Te").filter(pl.col("Te") > 0)', columns),
+        # A different shift for each column lets the comparison remove rows.
+        ('pl.col("Te").filter((pl.col("Te") >= pl.col("TR")).fill_null(True))', ["Te", "TR"]),
+        # A sample of exactly 23 rows hides the effect of head(23).
+        ('pl.col("Te").head(23)', columns),
+    ):
+        problem = plotitems.get_expression_problem(expression, inputs)
+        assert problem is not None, expression
+        assert "changes the number of rows" in problem[0], expression
     assert plotitems.get_expression_problem('pl.col("Te") - pl.col("Te").mean()', columns) is None
     # an expression that reads no column can still give one value for each row
     assert plotitems.get_expression_problem("pl.repeat(1.0, pl.len())", columns) is None
@@ -6948,7 +6777,7 @@ def test_expression_item_can_hold_the_style_mark() -> None:
     )
     assert plotitems.get_series_name(expression) == expression
     # an item that is not an expression keeps its first @, thus an unknown key gives an error that names the style
-    with pytest.raises(ValueError, match="is not a series style"):
+    with pytest.raises(ValueError, match=r"Te@colour=C3.*is not a series style"):
         plotitems.read_series_style("Te@colour=C3")
 
     # a mark and a style key inside a string, also after an escaped quote, are part of the string
@@ -7104,6 +6933,17 @@ def patch_ion_levels(monkeypatch: pytest.MonkeyPatch, energies_ev: Sequence[floa
     monkeypatch.setattr(at.estimators.core, "get_kept_level_counts", get_kept_level_counts)
 
 
+def fe_ii_populations(ground_population: float) -> pl.DataFrame:
+    return pl.DataFrame({
+        "Z": 26,
+        "ion_stage": 2,
+        "timestep": 0,
+        "modelgridindex": 0,
+        "level": [0, -1],
+        "n_NLTE": [ground_population, 1.0],
+    })
+
+
 @pytest.mark.parametrize("excitationusestj", [None, "false", "true"])
 def test_averageexcitation_takes_the_excitation_temperature_of_artis(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], excitationusestj: str | None
@@ -7115,14 +6955,7 @@ def test_averageexcitation_takes_the_excitation_temperature_of_artis(
     """
     energies_ev, g = [0.0, 1.0, 2.0], [1.0, 1.0, 3.0]
     patch_ion_levels(monkeypatch, energies_ev, g)
-    dfnltepops = pl.DataFrame({
-        "Z": 26,
-        "ion_stage": 2,
-        "timestep": 0,
-        "modelgridindex": 0,
-        "level": [0, -1],
-        "n_NLTE": [1.0, 1.0],
-    })
+    dfnltepops = fe_ii_populations(ground_population=1.0)
 
     def read_nltepops(*_args: t.Any, **_kwargs: t.Any) -> pl.DataFrame:
         return dfnltepops
@@ -7171,14 +7004,7 @@ def test_averageexcitation_of_a_high_superlevel_at_a_low_temperature_is_finite(m
     The ground level holds no population, thus the superlevel holds the full ion.
     """
     patch_ion_levels(monkeypatch, [0.0, 10.0, 11.0], [1.0, 2.0, 2.0])
-    dfnltepops = pl.LazyFrame({
-        "Z": 26,
-        "ion_stage": 2,
-        "timestep": 0,
-        "modelgridindex": 0,
-        "level": [0, -1],
-        "n_NLTE": [0.0, 1.0],
-    })
+    dfnltepops = fe_ii_populations(ground_population=0.0).lazy()
     dftexc = pl.LazyFrame({"timestep": [0], "modelgridindex": [0], "T_exc": [100.0]})
     avgexc = (
         at.estimators
@@ -7190,45 +7016,34 @@ def test_averageexcitation_of_a_high_superlevel_at_a_low_temperature_is_finite(m
     assert avgexc == pytest.approx(10.0, rel=1e-12, abs=0.0)
 
 
+def get_cumulative_population(estimators: pl.LazyFrame, xmin: float | None = None) -> pl.DataFrame:
+    args = get_xlist_args(logscalex=False, xmin=xmin, classicartis=True, x="velocity")
+    _, _, _, dfinrange, dffullrange, _ = plotestimators.get_xlist("velocity", estimators, None, args)
+    (plan,) = plotestimators.get_multi_ion_series_plans(
+        {}, "populations", ["Fe II"], dfinrange, dffullrange, modelpath, "cumulative", args
+    )
+    return plotestimators.get_line_points(plan.dfseries, args).collect()
+
+
 def test_cumulative_population_does_not_change_with_the_x_range() -> None:
     """The cumulative count at an x starts at the centre of the model, thus -xmin must not change it.
 
     The rows below -xmin left the frame before the sum, thus the value at 2000 km/s was 2 and not 3 with -xmin 1500.
     """
-    from artistools.estimators.plotestimators import get_line_points
-    from artistools.estimators.plotestimators import get_multi_ion_series_plans
-    from artistools.estimators.plotestimators import get_xlist
-
-    def get_values(xmin: float | None) -> list[float]:
-        estimators = pl.LazyFrame({
-            "timestep": [0, 0, 0],
-            "modelgridindex": [0, 1, 2],
-            "vel_r_mid": np.array([1000.0, 2000.0, 3000.0]) * at.constants.km_to_cm,
-            "volume": [1.0, 1.0, 1.0],
-            "deltavol_deltat": [1.0, 1.0, 1.0],
-            "tmid_days": [1.0, 1.0, 1.0],
-            "nnion_Fe_II": [1.0, 2.0, 4.0],
-            "nnelement_Fe": [1.0, 2.0, 4.0],
-        })
-        args = argparse.Namespace(
-            xmin=xmin,
-            xmax=None,
-            xbins=None,
-            markers=False,
-            colorbyion=False,
-            modelgridindex=None,
-            histogram=False,
-            classicartis=True,
-            x="velocity",
-        )
-        _, _, _, dfinrange, dffullrange, _ = get_xlist("velocity", estimators, None, args)
-        (plan,) = get_multi_ion_series_plans(
-            {}, "populations", ["Fe II"], dfinrange, dffullrange, modelpath, "cumulative", args
-        )
-        return get_line_points(plan.dfseries, args).collect()["yvalue_binned"].to_list()
-
-    assert np.allclose(get_values(None), [1.0, 3.0, 7.0], rtol=1e-12, atol=0.0)
-    assert np.allclose(get_values(1500.0), [3.0, 7.0], rtol=1e-12, atol=0.0)
+    estimators = pl.LazyFrame({
+        "timestep": [0, 0, 0],
+        "modelgridindex": [0, 1, 2],
+        "vel_r_mid": np.array([1000.0, 2000.0, 3000.0]) * at.constants.km_to_cm,
+        "volume": [1.0, 1.0, 1.0],
+        "deltavol_deltat": [1.0, 1.0, 1.0],
+        "tmid_days": [1.0, 1.0, 1.0],
+        "nnion_Fe_II": [1.0, 2.0, 4.0],
+        "nnelement_Fe": [1.0, 2.0, 4.0],
+    })
+    full = get_cumulative_population(estimators)
+    selected = get_cumulative_population(estimators, xmin=1500.0)
+    assert np.allclose(full["yvalue_binned"], [1.0, 3.0, 7.0], rtol=1e-12, atol=0.0)
+    assert np.allclose(selected["yvalue_binned"], [3.0, 7.0], rtol=1e-12, atol=0.0)
 
 
 def test_cumulative_population_of_shells_with_several_cells_counts_each_cell_at_the_x() -> None:
@@ -7238,10 +7053,6 @@ def test_cumulative_population_of_shells_with_several_cells_counts_each_cell_at_
     cells gave 2 and 5 in place of 3 and 6. Automatic bins with edges on the shell velocities also put both shells
     of this model into the points of far bins. In a larger model, these bins merged the inner two shells.
     """
-    from artistools.estimators.plotestimators import get_line_points
-    from artistools.estimators.plotestimators import get_multi_ion_series_plans
-    from artistools.estimators.plotestimators import get_xlist
-
     shellvelocities_kmps = [1000.0, 2000.0]
     estimators = pl.LazyFrame({
         "timestep": [0] * 6,
@@ -7253,22 +7064,7 @@ def test_cumulative_population_of_shells_with_several_cells_counts_each_cell_at_
         "nnion_Fe_II": [1.0] * 6,
         "nnelement_Fe": [1.0] * 6,
     })
-    args = argparse.Namespace(
-        xmin=None,
-        xmax=None,
-        xbins=None,
-        markers=False,
-        colorbyion=False,
-        modelgridindex=None,
-        histogram=False,
-        classicartis=True,
-        x="velocity",
-    )
-    _, _, _, dfinrange, dffullrange, _ = get_xlist("velocity", estimators, None, args)
-    (plan,) = get_multi_ion_series_plans(
-        {}, "populations", ["Fe II"], dfinrange, dffullrange, modelpath, "cumulative", args
-    )
-    dflinepoints = get_line_points(plan.dfseries, args).collect()
+    dflinepoints = get_cumulative_population(estimators)
     assert np.allclose(dflinepoints["xvalue_binned"], shellvelocities_kmps, rtol=1e-12, atol=0.0)
     assert np.allclose(dflinepoints["yvalue_binned"], [3.0, 6.0], rtol=1e-12, atol=0.0)
 

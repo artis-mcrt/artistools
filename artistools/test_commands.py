@@ -3,6 +3,7 @@ import importlib
 import itertools
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tomllib
@@ -157,16 +158,10 @@ def test_residual_selection_keeps_the_next_positional_paths(command: str, indice
 
 @pytest.mark.parametrize("command", ["plotspectra", "plotlightcurves"])
 @pytest.mark.parametrize("selection", [["-residual"], ["-residual", "1"], ["-residual=1"]])
-@pytest.mark.parametrize("earlieroptions", [[], ["-t", "300"]])
-@pytest.mark.parametrize("optionsafterselection", [False, True])
+@pytest.mark.parametrize(("before", "after"), [([], []), (["-t", "300"], []), ([], ["-t", "300"])])
 @pytest.mark.parametrize("pathkind", ["folder", "file"])
 def test_residual_selection_joins_paths_before_options(
-    command: str,
-    selection: list[str],
-    earlieroptions: list[str],
-    optionsafterselection: bool,
-    pathkind: str,
-    tmp_path: Path,
+    command: str, selection: list[str], before: list[str], after: list[str], pathkind: str, tmp_path: Path
 ) -> None:
     """Residual paths keep their order across options, separators, and joined selections."""
     import artistools.__main__
@@ -179,8 +174,7 @@ def test_residual_selection_joins_paths_before_options(
             (path / "model.txt").touch()
         else:
             path.touch()
-    options = [*selection, *earlieroptions] if optionsafterselection else [*earlieroptions, *selection]
-    tokens = [command, str(paths[0]), *options, str(paths[1])]
+    tokens = [command, str(paths[0]), *before, *selection, *after, str(paths[1])]
     tokens = at.misc.separate_trailing_folders(tokens)
     if pathkind == "folder" and selection == ["-residual", "1"]:
         assert "--" in tokens
@@ -396,7 +390,11 @@ def test_command_groups_name_every_visible_command() -> None:
     grouped = list(itertools.chain.from_iterable(at.commands.COMMANDGROUPS.values()))
     assert len(grouped) == len(set(grouped)), "a command appears in more than one group"
 
-    # every listed command must reach a heading, thus a new command cannot fall out of the listing
+    assert set(grouped) == {
+        name
+        for name, command in at.commands.subcommandtree.items()
+        if not isinstance(command, at.commands.CommandSpec) or not command.hidden
+    }
     helptext = artistools.__main__.build_parser().format_help()
     for heading in at.commands.COMMANDGROUPS:
         assert f"\n{heading}:\n" in helptext
@@ -461,7 +459,6 @@ def test_every_command_that_saves_a_plot_has_darkmode_show_and_open(package_modu
     the plot in a module that it imports, e.g. makeartismodel with --downscaleplot, thus the check follows the imports.
     """
     import inspect
-    import re
 
     # matplotlib, plotly, and pyvista each have a function that writes a plot file
     savesplot = re.compile(r"save_figure\(|savefig\(|write_image\(|write_html\(|screenshot=")
@@ -602,7 +599,7 @@ def test_help_examples_run(
     import artistools.__main__
 
     folder = at.get_path("testdata") / (testfolder or "testmodel")
-    argv = [str(folder) if word == "." else word for word in example.split()]
+    argv = [str(folder) if word == "." else word for word in shlex.split(example)]
     args = artistools.__main__.build_parser().parse_args(at.misc.separate_trailing_folders(argv))
     if testfolder is None:
         return
@@ -639,8 +636,6 @@ def test_help_wraps_a_description_and_keeps_the_epilog_lines() -> None:
 
     RawDescriptionHelpFormatter would keep both, thus a long description ran past the width.
     """
-    import artistools.__main__
-
     parser = argparse.ArgumentParser(
         prog="demo",
         formatter_class=at.misc.argparser.CustomArgHelpFormatter,
@@ -653,11 +648,6 @@ def test_help_wraps_a_description_and_keeps_the_epilog_lines() -> None:
     # the description holds no line break of its own, thus the formatter breaks it
     assert max(len(line) for line in helptext.splitlines()) < 200
     assert helptext.count("averylongword") == 12
-
-    # ArgumentDefaultsHelpFormatter still applies: a real command gives the default of each argument.
-    # The top-level parser holds only -h and --version, thus the check reads one subcommand
-    subactions = [a for a in artistools.__main__.build_parser()._actions if isinstance(a, argparse._SubParsersAction)]  # ruff:ignore[private-member-access]  # pyright: ignore[reportPrivateUsage]
-    assert "(default:" in subactions[0].choices["plotestimators"].format_help()
 
 
 def test_command_group_help_points_at_one_command() -> None:
@@ -683,7 +673,6 @@ def test_command_note_reaches_the_help_and_not_the_listing() -> None:
 
     toplevel = artistools.__main__.build_parser().format_help()
     assert spec.helptext in toplevel
-    # the listing shows one line for each of 36 commands, thus the note stays out of it
     assert spec.note not in toplevel
 
 

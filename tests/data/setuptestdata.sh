@@ -23,7 +23,6 @@ setuptestdata() (
     rm -rf testmodel/
     mkdir -p testmodel/
     tar -xf testmodel.tar.xz --directory testmodel/
-    # find testmodel -size +1M -exec xz -v {} \;
 
     get_archive vspecpolmodel.tar.xz
     tar -xf vspecpolmodel.tar.xz
