@@ -28,7 +28,7 @@ def get_remote_path_kind(path: Path) -> tuple[bool, bool, bool]:
     plot, and 10 round trips took 0.33 s of the 0.5 s of a plot. The kind of a model path does not change while the
     process runs, thus the cache keeps the answers until the process stops.
     """
-    return path.is_dir(), path.is_file(), path.is_dir() and (path / "input.txt").is_file()
+    return path.is_dir(), path.is_file(), folder_is_artis_model(path)
 
 
 def path_is_file(path: Path) -> bool:

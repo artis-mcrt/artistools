@@ -1015,6 +1015,22 @@ def test_viewer_save_gives_the_resolution_of_the_command(tmp_path: Path) -> None
         statusbar.message.setText.assert_called_with(f"Saved {filename}.{suffix}")
 
 
+def test_viewer_asks_before_the_added_suffix_replaces_a_file(tmp_path: Path) -> None:
+    """The file dialog tests the typed name "plot" only, thus the viewer must ask about plot.pdf."""
+    qtwidgets = pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
+    buttons = qtwidgets.QMessageBox.StandardButton
+    filename = str(tmp_path / "plot")
+    (tmp_path / "plot.pdf").touch()
+    with (
+        mock.patch("PySide6.QtWidgets.QFileDialog.getSaveFileName", return_value=(filename, "")),
+        mock.patch("PySide6.QtWidgets.QMessageBox.question", side_effect=[buttons.No, buttons.Yes]) as mockquestion,
+    ):
+        names = [viewermenus.ask_output_filename(mock.Mock(), "Save", "plotspectra", "pdf") for _ in range(2)]
+        assert names == ["", f"{filename}.pdf"]
+        assert viewermenus.ask_output_filename(mock.Mock(), "Save", "plotspectra", "gif") == f"{filename}.gif"
+    assert mockquestion.call_count == 2
+
+
 def test_viewer_saves_a_command_that_makes_the_figure_again(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, make_viewer: Callable[[str, list[str]], t.Any]
 ) -> None:
@@ -1327,6 +1343,39 @@ def test_viewer_command_opens_the_same_plot(
     assert again.get_command() == command
 
 
+def test_viewer_figure_holds_each_y_label(make_viewer: Callable[[str, list[str]], t.Any]) -> None:
+    """The window shows the full figure with no crop, thus each y label must be inside the figure.
+
+    The temperatures of the 3D test model have the tick number 100000. The y label of the estimator viewer then
+    started outside the left edge of the figure, and the window cut it.
+    """
+    viewer = make_viewer("estimators", ["Te", "TR", str(modelpath_classic_3d), "-t", "6", "--interactive"])
+    fig = viewer.fig
+    labels = [axis.yaxis.label for axis in fig.axes if axis.yaxis.label.get_text()]
+    assert labels
+    for label in labels:
+        box = label.get_window_extent()
+        assert box.x0 >= 0.0, label.get_text()
+        assert box.x1 <= fig.bbox.width, label.get_text()
+
+
+def test_viewer_figure_width_changes_only_with_figwidthscale(make_viewer: Callable[[str, list[str]], t.Any]) -> None:
+    """The figure of a viewer has no room for a title, because the fit of --figwidthscale does not know such room.
+
+    The default title of plotestimators is wider than a narrow frame. With room for it, each fit of the window made
+    the frame narrower, down to the minimum scale of 0.3. Each step was a new plot.
+    """
+    viewer = make_viewer("estimators", ["Te", str(modelpath), "-t", "300", "--figwidthscale", "0.3", "--interactive"])
+    fig = viewer.fig
+    assert any(axis.title.get_window_extent().x1 > fig.bbox.width for axis in fig.axes if axis.get_title())
+    divider = at.plottools.get_frame_divider(fig)
+    assert divider is not None
+    sizes = [size.fixed_size for size in divider.get_horizontal()]
+    # the left margin has the room of a y label only, and the figure has no room after the right margin
+    assert np.isclose(fig.get_figwidth(), sum(sizes), rtol=1e-9)
+    assert sizes[0] - at.plottools.LABELWIDTH_INCHES < 0.3
+
+
 @pytest.mark.parametrize(("kind", "tokens"), VIEWER_CASES)
 def test_viewer_keeps_its_plot_after_a_rejected_change(
     kind: str, tokens: list[str], make_viewer: Callable[[str, list[str]], t.Any]
@@ -1354,6 +1403,10 @@ def test_figure_shows_data_only_inside_the_axis_limits() -> None:
     axis.set_xlim(3.5, 0.5)
     assert viewerwidgets.figure_shows_data(fig)
     axis.set_ylim(5.0, 6.0)
+    assert not viewerwidgets.figure_shows_data(fig)
+    # the x values of an axhline are 0 and 1 in the fractions of the axes, and not in the data
+    axis.axhline(5.5)
+    axis.set_xlim(0.5, 0.8)
     assert not viewerwidgets.figure_shows_data(fig)
     axis.imshow([[1.0, 2.0]])
     assert viewerwidgets.figure_shows_data(fig)

@@ -143,10 +143,9 @@ def fatal_config_error(config: VpktConfig) -> str | None:
 
     # ARTIS reads the ranges of the velocity grid map only when the map is on
     lambdaranges = config.custom_lambda_ranges + (config.vgrid_lambda_ranges if config.vgrid_on else [])
-    for lambdamin, lambdamax in config.custom_lambda_ranges + config.vgrid_lambda_ranges:
+    for lambdamin, lambdamax in lambdaranges:
         if lambdamin >= lambdamax:
             return f"Wavelength range [{fmtnum(lambdamin)}, {fmtnum(lambdamax)}] must have lambdamin < lambdamax"
-    for lambdamin, lambdamax in lambdaranges:
         if lambdamin <= 0.0:
             return f"Wavelength range [{fmtnum(lambdamin)}, {fmtnum(lambdamax)}] must have lambdamin > 0"
 
