@@ -98,9 +98,10 @@ def test_virtual_spectrum_plot(
     at.spectra.plot(argsraw=[], outputfile=tmp_path / "vspectra.pdf", **plotargs)
     ndirections = len(plotargs["plotvspecpol"])
 
-    arr_time_d = np.array(mockplot.call_args_list[0][0][1])
+    arr_lambda_angstroms = np.array(mockplot.call_args_list[0][0][1])
     assert all(
-        np.array_equal(arr_time_d, np.array(mockplot.call_args_list[vspecdir][0][1])) for vspecdir in range(ndirections)
+        np.array_equal(arr_lambda_angstroms, np.array(mockplot.call_args_list[vspecdir][0][1]))
+        for vspecdir in range(ndirections)
     )
 
     arr_allvspec = np.vstack([np.array(mockplot.call_args_list[vspecdir][0][2]) for vspecdir in range(ndirections)])

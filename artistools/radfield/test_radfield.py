@@ -44,7 +44,7 @@ def test_radfield(
     assert np.isclose(fitted_xarr.min(), 2000.0030554517798, rtol=1e-4)
     assert np.isclose(fitted_xarr.max(), 20000.030554517798, rtol=1e-4)
     # nine bins of this cell have no fit (W < 0). Their model takes the full-spectrum fit, as ARTIS radfield() does,
-    # and their band average takes J. Both were zero before
+    # and their band average takes J
     assert np.isclose(fitted_yarr.mean(), 45.14912462715829, rtol=1e-4)
     assert np.isclose(abs(np.trapezoid(fitted_yarr, fitted_xarr)), 492291.22990819113, rtol=1e-4)
 
@@ -136,9 +136,8 @@ def test_radfield_line_estimators_filter_cell_zero(mockscatter: mock.MagicMock) 
         "J_nu_avg": [1.0e-20, 2.0e-20, 3.0e-20, 4.0e-20],
     })
 
-    fig, ax = plt.subplots()
+    _, ax = plt.subplots()
     at.radfield.plotradfield.plot_line_estimators(ax, radfielddata, modelgridindex=0, timestep=0)
-    plt.close(fig)
 
     assert mockscatter.call_count == 1
     lambdas = np.array(mockscatter.call_args_list[0][0][1], dtype=float)
@@ -147,18 +146,22 @@ def test_radfield_line_estimators_filter_cell_zero(mockscatter: mock.MagicMock) 
     assert np.allclose(sorted(lambdas), sorted(at.constants.c_ang_per_s / np.array([1.0e15, 2.0e15])))
 
 
-def test_radfield_opens_the_merged_pdf_alone(tmp_path: Path) -> None:
-    """--open must open the merged pdf and not each plot that the merge takes in.
+# the test model holds no radiation field data before timestep 10. Thus 9-10 makes one plot, which cannot merge
+@pytest.mark.parametrize("timestep", ["40-41", "9-10"])
+def test_radfield_opens_the_product_alone(tmp_path: Path, timestep: str) -> None:
+    """--open must open the merged pdf and not each plot that the merge takes in, or the one plot that holds data.
 
     merge_pdf_files deletes those plots, thus an application that opened one would hold nothing.
     """
     template = str(tmp_path / "rf_cell{cell:05d}_ts{timestep:03d}.pdf")
     with mock.patch("subprocess.run") as mockrun:
-        at.radfield.plotradfield.main(argsraw=[], modelpath=modelpath, timestep="40-41", open=True, outputfile=template)
+        at.radfield.plotradfield.main(
+            argsraw=[], modelpath=modelpath, timestep=timestep, open=True, outputfile=template
+        )
 
     opened = [call.args[0][1] for call in mockrun.call_args_list]
     assert len(opened) == 1, f"one file must open, not {len(opened)}"
-    assert Path(opened[0]).is_file(), "the file that opens must be the merged pdf, which still exists"
+    assert Path(opened[0]).is_file(), "the file that opens must still exist after the merge"
 
 
 def test_radfield_refuses_one_file_for_two_timesteps(tmp_path: Path) -> None:
@@ -168,22 +171,6 @@ def test_radfield_refuses_one_file_for_two_timesteps(tmp_path: Path) -> None:
             argsraw=[], modelpath=modelpath, modelgridindex=0, timestep="40-41", outputfile=tmp_path / "rf_{cell}.pdf"
         )
     assert not list(tmp_path.iterdir())
-
-
-def test_radfield_opens_the_one_plot_that_holds_data(tmp_path: Path) -> None:
-    """A range that holds data for one timestep alone makes one plot, and that plot is the product.
-
-    The run took each plot for a part of a merge, thus no plot opened. No merge came, because one
-    plot cannot merge, thus --open did nothing at all.
-    """
-    # the test model holds no radiation field data before timestep 10
-    template = str(tmp_path / "rf_cell{cell:05d}_ts{timestep:03d}.pdf")
-    with mock.patch("subprocess.run") as mockrun:
-        at.radfield.plotradfield.main(argsraw=[], modelpath=modelpath, timestep="9-10", open=True, outputfile=template)
-
-    opened = [call.args[0][1] for call in mockrun.call_args_list]
-    assert len(opened) == 1, f"the one plot must open, not {len(opened)} files"
-    assert Path(opened[0]).is_file()
 
 
 @pytest.mark.parametrize(

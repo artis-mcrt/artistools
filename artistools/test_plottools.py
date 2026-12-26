@@ -52,16 +52,15 @@ def test_residuals_take_the_reference_at_each_model_point() -> None:
     assert np.isnan(residual[2])
     assert np.isfinite(residual[[0, 1, 3, 4, 5]]).all()
 
-    fig, axis = plt.subplots()
+    _fig, axis = plt.subplots()
     dfstats = at.plottools.plot_residual_panel(axis, [masked, model], 0.0, 20.0)
     expected = np.array([-1.0, -2.0, -2.4, -3.0, -2.0])
     assert dfstats["npoints"].item() == 5
     assert np.isclose(dfstats["rms"].item(), np.sqrt(np.mean(expected**2)))
     assert np.isclose(dfstats["rms_relative"].item(), dfstats["rms"].item() / np.mean([1.0, 22.0, 26.4, 33.0, 42.0]))
     assert np.allclose(np.asarray(axis.lines[0].get_ydata())[[0, 2, 3, 4, 5]], expected)
-    plt.close(fig)
 
-    fig, ratioaxis = plt.subplots()
+    _fig, ratioaxis = plt.subplots()
     at.plottools.plot_residual_panel(ratioaxis, [masked, model], 0.0, 20.0, residualtype="relative")
     assert np.allclose(
         np.asarray(ratioaxis.lines[0].get_ydata())[[0, 2, 3, 4, 5]],
@@ -69,7 +68,6 @@ def test_residuals_take_the_reference_at_each_model_point() -> None:
     )
     dfmagstats = at.plottools.plot_residual_panel(ratioaxis, [masked, model], 0.0, 20.0, ismagnitude=True)
     assert dfmagstats["rms_relative"].item() is None
-    plt.close(fig)
 
 
 @pytest.mark.parametrize("referencex", [[], [np.nan, np.inf, -np.inf], [2.0], [np.nan, 2.0, np.inf]])
@@ -82,7 +80,7 @@ def test_residual_panel_accepts_exact_matches_to_a_single_baseline_point(referen
         "baseline", np.asarray(referencex, dtype=np.float64), np.full(len(referencex), 4.0), "k"
     )
     inrange, residual, yreference = at.plottools.get_residuals(reference, model, xmin=1.0, xmax=3.0)
-    fig, axis = plt.subplots()
+    _fig, axis = plt.subplots()
     stats = at.plottools.plot_residual_panel(
         axis, [reference, model], 1.0, 3.0, residualtype="relative" if ratio else "absolute"
     )
@@ -102,7 +100,6 @@ def test_residual_panel_accepts_exact_matches_to_a_single_baseline_point(referen
         assert not inrange.any()
         assert residual.size == yreference.size == 0
         assert stats.is_empty()
-    plt.close(fig)
 
 
 @pytest.mark.parametrize("ratio", [False, True])
@@ -148,7 +145,6 @@ def test_residual_panel_keeps_the_resolution_and_line_properties(ratio: bool) ->
     assert np.isclose(line.get_alpha(), mainline.get_alpha())
     assert line.get_drawstyle() == mainline.get_drawstyle()
     fig.canvas.draw()
-    plt.close(fig)
 
 
 @pytest.mark.parametrize("baselineindex", [0, 1, 2])
@@ -165,7 +161,7 @@ def test_residual_panel_uses_the_selected_baseline(
         at.plottools.ResidualSeries(f"series {index}", x, y * factor, f"C{index}")
         for index, factor in enumerate(factors)
     ]
-    fig, mainaxis, residualaxis = at.plottools.make_frame_figure_with_residuals(argparse.Namespace(logscaley=ratio))
+    _fig, mainaxis, residualaxis = at.plottools.make_frame_figure_with_residuals(argparse.Namespace(logscaley=ratio))
     mainaxis.set_xlim(1.0, 3.0)
     dfstats = at.plottools.draw_residual_panel(
         residualaxis,
@@ -199,7 +195,6 @@ def test_residual_panel_uses_the_selected_baseline(
         float(np.sqrt(np.mean((y * (factors[index] - factors[baselineindex])) ** 2))) for index in otherindices
     ]
     assert np.allclose(dfstats["rms"].to_numpy(), expectedrms)
-    plt.close(fig)
 
 
 @pytest.mark.parametrize("logscaley", [False, True])
@@ -216,7 +211,7 @@ def test_residual_type_sets_the_calculation_and_scale(logscaley: bool, residualt
     args = argparse.Namespace(
         logscaley=logscaley, residualbaselineseries=0, residuals=None, residualtype=residualtype, residualymax=None
     )
-    fig, mainaxis, residualaxis = at.plottools.make_frame_figure_with_residuals(args)
+    _fig, mainaxis, residualaxis = at.plottools.make_frame_figure_with_residuals(args)
     mainaxis.plot(x, series[0].y)
     mainaxis.set_yscale("log" if logscaley else "linear")
     mainaxis.set_ylabel("Flux [erg]")
@@ -229,7 +224,6 @@ def test_residual_type_sets_the_calculation_and_scale(logscaley: bool, residualt
     assert np.allclose(residualaxis.lines[0].get_ydata(), expected)
     assert np.allclose(residualaxis.lines[-1].get_ydata(), 0.0 if residualtype == "absolute" else 1.0)
     assert np.isclose(stats["rms"].item(), np.sqrt(np.mean((series[1].y - yreference) ** 2)))
-    plt.close(fig)
 
 
 @pytest.mark.parametrize("residualtype", ["absolute", "relative", "relativelog"])
@@ -241,14 +235,13 @@ def test_residual_y_maximum_keeps_the_main_range(residualtype: str, ismagnitude:
     args = argparse.Namespace(
         logscaley=False, residualbaselineseries=0, residuals=None, residualtype=residualtype, residualymax=3.5
     )
-    fig, mainaxis, residualaxis = at.plottools.make_frame_figure_with_residuals(args)
+    _fig, mainaxis, residualaxis = at.plottools.make_frame_figure_with_residuals(args)
     mainaxis.set_xlim(1.0, 2.0)
     mainaxis.set_ylim(0.0, 10.0)
     at.plottools.draw_residual_panel(residualaxis, mainaxis, series, args, ismagnitude=ismagnitude)
     assert np.isclose(max(residualaxis.get_ylim()), 3.5)
     assert residualaxis.yaxis_inverted() == ismagnitude
     assert np.allclose(mainaxis.get_ylim(), [0.0, 10.0])
-    plt.close(fig)
 
 
 def test_residual_log_axis_ignores_a_non_positive_maximum(capsys: pytest.CaptureFixture[str]) -> None:
@@ -258,12 +251,11 @@ def test_residual_log_axis_ignores_a_non_positive_maximum(capsys: pytest.Capture
     args = argparse.Namespace(
         logscaley=False, residualbaselineseries=0, residuals=None, residualtype="relativelog", residualymax=0.0
     )
-    fig, mainaxis, residualaxis = at.plottools.make_frame_figure_with_residuals(args)
+    _fig, mainaxis, residualaxis = at.plottools.make_frame_figure_with_residuals(args)
     mainaxis.set_xlim(1.0, 2.0)
     at.plottools.draw_residual_panel(residualaxis, mainaxis, series, args)
     assert min(residualaxis.get_ylim()) > 0.0
     assert "Ignoring --residualymax 0.0" in capsys.readouterr().err
-    plt.close(fig)
 
 
 @pytest.mark.parametrize("residualtype", ["absolute", "relative", "relativelog"])
@@ -280,7 +272,7 @@ def test_magnitude_residuals_keep_differences(residualtype: str, zeropoint: floa
     args = argparse.Namespace(
         logscaley=False, residualbaselineseries=0, residuals=None, residualtype=residualtype, residualymax=None
     )
-    fig, mainaxis, residualaxis = at.plottools.make_frame_figure_with_residuals(args)
+    _fig, mainaxis, residualaxis = at.plottools.make_frame_figure_with_residuals(args)
     mainaxis.set_xlim(1.0, 2.0)
     mainaxis.set_ylabel("Magnitude [mag]")
     with mock.patch.object(residualaxis, "errorbar", wraps=residualaxis.errorbar) as mockerrorbar:
@@ -292,7 +284,6 @@ def test_magnitude_residuals_keep_differences(residualtype: str, zeropoint: floa
     assert residualaxis.yaxis_inverted()
     assert residualaxis.get_ylabel() == "series $-$ baseline\n[mag]"
     assert np.isclose(stats["rms"].item(), 2.0)
-    plt.close(fig)
 
 
 @pytest.mark.parametrize("residualtype", ["absolute", "relative", "relativelog"])
@@ -306,12 +297,11 @@ def test_residual_type_keeps_gaps_for_undefined_values(residualtype: str) -> Non
         "relative": [2.0, -2.0, np.nan, 0.0, np.nan],
         "relativelog": [2.0, np.nan, np.nan, np.nan, np.nan],
     }
-    fig, axis = plt.subplots()
+    _fig, axis = plt.subplots()
     stats = at.plottools.plot_residual_panel(axis, [baseline, model], 0.0, 4.0, residualtype=residualtype)
     assert np.allclose(axis.lines[0].get_ydata(), expected[residualtype], equal_nan=True)
     assert stats["npoints"].item() == 4
     assert np.isclose(stats["rms"].item(), np.sqrt(np.mean(np.array([1.0, 6.0, 3.0, -2.0]) ** 2)))
-    plt.close(fig)
 
 
 @pytest.mark.parametrize("residualtype", ["absolute", "relative", "relativelog"])
@@ -322,14 +312,13 @@ def test_residual_type_scales_asymmetric_error_bars(residualtype: str) -> None:
     model = at.plottools.ResidualSeries(
         "model", x, np.array([4.0, -8.0]), "C0", yerr=np.array([[0.4, 0.8], [0.8, 1.6]])
     )
-    fig, axis = plt.subplots()
+    _fig, axis = plt.subplots()
     at.plottools.plot_residual_panel(axis, [baseline, model], 1.0, 2.0, residualtype=residualtype)
     bars = axis.containers[0]
     assert isinstance(bars, ErrorbarContainer)
     segments = bars.lines[2][0].get_segments()
     expected = [[1.6, 2.8], [-4.8, -2.4]] if residualtype == "absolute" else [[1.8, 2.4], [1.6, 2.2]]
     assert np.allclose([segment[:, 1] for segment in segments], expected)
-    plt.close(fig)
 
 
 def test_frame_figure_takes_a_shorter_row() -> None:
@@ -341,7 +330,6 @@ def test_frame_figure_takes_a_shorter_row() -> None:
     assert np.isclose(residualheight / mainheight, 0.35, rtol=1e-3)
     # row 0 is at the top
     assert axes[0][0].get_position().y0 > axes[1][0].get_position().y1
-    plt.close(fig)
 
     figone, axesone = at.plottools.make_frame_figure()
     figone.canvas.draw()
@@ -350,8 +338,6 @@ def test_frame_figure_takes_a_shorter_row() -> None:
     inchesone = axesone[0][0].get_position().height * figone.get_figheight()
     inchestwo = axestwo[0][0].get_position().height * figtwo.get_figheight()
     assert np.isclose(inchesone, inchestwo, rtol=1e-3)
-    plt.close(figone)
-    plt.close(figtwo)
 
 
 def get_frame_sizes(fig: t.Any, axes: t.Any) -> set[tuple[float, float]]:
@@ -465,7 +451,6 @@ def test_save_figure_darkmode_gives_a_black_png_and_a_transparent_pdf(tmp_path: 
 
     A transparent PNG frame of a gif shows as white in many image viewers, thus only a vector file is transparent.
     """
-    import matplotlib.colors as mcolors
     import matplotlib.image as mplimage
 
     args = argparse.Namespace(darkmode=True)
@@ -476,8 +461,8 @@ def test_save_figure_darkmode_gives_a_black_png_and_a_transparent_pdf(tmp_path: 
         axis.set_xlabel("velocity")
         with mock.patch.object(mplfig.Figure, "savefig", side_effect=mplfig.Figure.savefig, autospec=True) as spy:
             at.plottools.save_figure(fig, tmp_path / filename, args=args)
-        assert mcolors.same_color(axis.xaxis.label.get_color(), "white")
-        assert mcolors.same_color(axis.lines[0].get_color(), "white")
+        assert mplcolors.same_color(axis.xaxis.label.get_color(), "white")
+        assert mplcolors.same_color(axis.lines[0].get_color(), "white")
         assert spy.call_args.kwargs["transparent"] == (filename == "x.pdf")
 
     corner = mplimage.imread(tmp_path / "x.png")[0, 0]
@@ -510,19 +495,16 @@ def test_wants_log_scale_reads_the_range_of_the_values(
     name: str, values: npt.NDArray[np.float64], wantslog: bool
 ) -> None:
     """A log scale belongs to values that a linear axis draws on the line of zero."""
-    assert at.plottools.wants_log_scale(values.astype(np.float64)) is wantslog, name
+    assert at.plottools.wants_log_scale(values) is wantslog, name
 
 
 def test_auto_yscale_weights_each_value_by_its_part_of_the_x_axis() -> None:
     """A spectrum keeps a linear axis, and a light curve at geometric times takes a log axis.
 
-    The rule of the quartiles chose a log axis for a kilonova spectrum at 3 to 5 days. The rule of commit 1598ad51
-    chose a log axis for a hot spectrum at the first days. Each value covers its part of the x axis, thus the few late
-    times of a light curve cover most of a linear time axis.
+    Each value covers its part of the x axis, thus the few late times of a light curve cover most of a linear time axis.
     """
     wavelengths = np.linspace(2500.0, 19000.0, 400)
-    # 30% of the wavelengths hold the blue end, where the flux rises over three decades. Thus the quartiles are far
-    # apart
+    # the flux rises over three decades in the first 30% of the wavelengths
     coolspectrum = np.concatenate([
         np.geomspace(1e-4, 0.1, 120),
         np.linspace(0.3, 1.0, 140),
@@ -535,12 +517,11 @@ def test_auto_yscale_weights_each_value_by_its_part_of_the_x_axis() -> None:
         (wavelengths, hotspectrum, False),
         (*get_kilonova_lightcurve(), True),
     ):
-        fig, axis = plt.subplots()
+        _fig, axis = plt.subplots()
         axis.plot(xvalues, yvalues)
         args = argparse.Namespace(yscale="auto", logscaley=False)
         at.plottools.set_auto_yscale(axis, args)
         assert args.logscaley is wantslog
-        plt.close(fig)
 
 
 def test_auto_yscale_leaves_out_a_line_in_the_fractions_of_the_axes() -> None:
@@ -555,19 +536,18 @@ def test_auto_yscale_leaves_out_a_line_in_the_fractions_of_the_axes() -> None:
         -0.5 * ((wavelengths - 6500.0) / 300.0) ** 2
     )
     for unit_in_angstroms in (1.0, 1e4):
-        fig, axis = plt.subplots()
+        _fig, axis = plt.subplots()
         axis.plot(wavelengths / unit_in_angstroms, flux * unit_in_angstroms)
         axis.axhline(color="black", linewidth=1)
         args = argparse.Namespace(yscale="auto", logscaley=False)
         at.plottools.set_auto_yscale(axis, args)
         assert args.logscaley is False, f"unit of {unit_in_angstroms:g} angstroms"
-        plt.close(fig)
 
 
 def test_auto_yscale_reads_the_drawn_values() -> None:
     """-yscale auto takes a log scale from the drawn values, and the other choices stand."""
     for ydata, wantslog in ((np.geomspace(1.0, 1e4, 50), True), (np.linspace(1.0, 2.0, 50), False)):
-        fig, axis = plt.subplots()
+        _fig, axis = plt.subplots()
         axis.plot(np.arange(ydata.size), ydata)
 
         args = argparse.Namespace(yscale="auto", logscaley=False)
@@ -579,8 +559,6 @@ def test_auto_yscale_reads_the_drawn_values() -> None:
             args = argparse.Namespace(yscale=yscale, logscaley=logscaley)
             at.plottools.set_auto_yscale(axis, args)
             assert args.logscaley is logscaley
-
-        plt.close(fig)
 
 
 @pytest.mark.parametrize("yscale", ["linear", "log", "inverted"])
@@ -684,7 +662,6 @@ def test_set_legend_keeps_a_top_of_the_user() -> None:
     at.plottools.set_legend(ax, argparse.Namespace(ymax=1.02), loc="upper right")
     fig.canvas.draw()
     assert np.isclose(ax.get_ylim()[1], 1.02, rtol=1e-12, atol=0.0)
-    plt.close(fig)
 
 
 @pytest.mark.parametrize(("labelwidth", "legendcols"), [(4, None), (60, None), (4, 1)])
@@ -741,7 +718,6 @@ def test_set_legend_above_the_frame_keeps_the_y_limits() -> None:
     frame = at.plottools.get_legend_frame(legend, canvas.get_renderer())
     assert frame.y0 > 1.0 or np.isclose(frame.y0, 1.0)
     assert np.allclose(ax.get_ylim(), (0.0, 5.0), rtol=1e-12, atol=0.0)
-    plt.close(fig)
 
 
 def test_get_series_colors_greys_then_cycle() -> None:
@@ -792,8 +768,6 @@ def test_prune_log_ticks_drops_only_the_ticks_against_each_end() -> None:
 
     A log axis of few major ticks keeps them all, because too few ticks are then left to read.
     """
-    from artistools.plottools import PrunedLogLocator
-
     _fig, ax = plt.subplots()
     ax.set_yscale("log")
     ax.set_ylim(1e-10, 1e3)
@@ -803,7 +777,7 @@ def test_prune_log_ticks_drops_only_the_ticks_against_each_end() -> None:
     assert after == pytest.approx([10.0**exponent for exponent in range(-9, 3)])
 
     # the margins leave two of the four ticks in this view
-    locator = PrunedLogLocator(numticks=999)
+    locator = at.plottools.PrunedLogLocator(numticks=999)
     assert list(locator.tick_values(1e0, 1e3)) == list(mplticker.LogLocator(numticks=999).tick_values(1e0, 1e3))
 
 
@@ -892,9 +866,8 @@ def test_set_axis_properties_applies_the_requested_limits() -> None:
 def test_room_for_title_predicts_the_place_of_the_title_of_the_draw() -> None:
     """The height for the title comes from a prediction with no draw, and a draw must then put the title there.
 
-    A draw took 83 ms of a plot of 250 ms. The draw moves a title that overlaps the offset text of the y axis, thus a
-    title with and without an offset text must end 0.05 inches below the top of the figure. The text of the draw
-    can end one pixel from the prediction.
+    The draw moves a title that overlaps the offset text of the y axis, thus a title with and without an offset text
+    must end 0.05 inches below the top of the figure. The text of the draw can end one pixel from the prediction.
     """
     for ymax in (2e-5, 20.0):
         fig, axes = at.plottools.make_frame_figure(argparse.Namespace(figwidthscale=0.3, figscale=1.0))
@@ -906,7 +879,6 @@ def test_room_for_title_predicts_the_place_of_the_title_of_the_draw() -> None:
         assert bool(axis.yaxis.offsetText.get_text()) == (ymax < 1.0)
         gap = fig.get_figheight() - axis.title.get_window_extent().y1 / fig.dpi
         assert np.isclose(gap, 0.05, rtol=0.0, atol=0.01), (ymax, gap)
-        plt.close(fig)
 
 
 def test_plain_label_and_saved_path_read_well_in_a_terminal() -> None:
@@ -934,9 +906,6 @@ def test_viewer_dark_colours_keep_the_colours_of_the_series() -> None:
     A black line on the dark background of the window cannot show, and a series needs its colour for the legend. A
     dark colour of an element, e.g. of O, Si, or S, is a colour of a series too.
     """
-    import matplotlib.colors as mcolors
-    import matplotlib.figure as mplfig
-
     fig = mplfig.Figure()
     axis = fig.add_subplot()
     blackline = axis.plot([0, 1], [0, 1], color="black", label="model")[0]
@@ -955,25 +924,23 @@ def test_viewer_dark_colours_keep_the_colours_of_the_series() -> None:
 
     at.plottools.apply_dark_colours(fig, "#1e1e1e", "#dddddd")
 
-    assert mcolors.same_color(blackline.get_color(), "#dddddd")
-    assert mcolors.same_color(blueline.get_color(), "tab:blue")
-    assert mcolors.same_color(sulphurline.get_color(), "#7d0200")
-    assert mcolors.same_color(axis.xaxis.label.get_color(), "#dddddd")
-    assert mcolors.same_color(axis.get_facecolor(), "#1e1e1e")
-    assert mcolors.same_color(blackbar.get_facecolor(), "#dddddd")
-    assert mcolors.same_color(hollowmarkers.get_markeredgecolor(), "#dddddd")
-    assert mcolors.same_color(hollowmarkers.get_color(), "tab:blue")
-    assert min(mcolors.to_rgb(greyline.get_color())) > 0.6
-    assert mcolors.same_color(midgreyline.get_color(), "0.5")
+    assert mplcolors.same_color(blackline.get_color(), "#dddddd")
+    assert mplcolors.same_color(blueline.get_color(), "tab:blue")
+    assert mplcolors.same_color(sulphurline.get_color(), "#7d0200")
+    assert mplcolors.same_color(axis.xaxis.label.get_color(), "#dddddd")
+    assert mplcolors.same_color(axis.get_facecolor(), "#1e1e1e")
+    assert mplcolors.same_color(blackbar.get_facecolor(), "#dddddd")
+    assert mplcolors.same_color(hollowmarkers.get_markeredgecolor(), "#dddddd")
+    assert mplcolors.same_color(hollowmarkers.get_color(), "tab:blue")
+    assert min(mplcolors.to_rgb(greyline.get_color())) > 0.6
+    assert mplcolors.same_color(midgreyline.get_color(), "0.5")
     # the frame of the legend keeps its transparency
-    assert mcolors.to_hex(legend.get_frame().get_facecolor()) == "#1e1e1e"
-    assert all(mcolors.same_color(text.get_color(), "#dddddd") for text in legend.get_texts())
+    assert mplcolors.to_hex(legend.get_frame().get_facecolor()) == "#1e1e1e"
+    assert all(mplcolors.same_color(text.get_color(), "#dddddd") for text in legend.get_texts())
 
 
 def test_hidden_values_of_a_line_give_a_warning(capsys: pytest.CaptureFixture[str]) -> None:
     """A y limit or a log axis can hide values of a series, thus the function gives a warning for these values."""
-    from artistools.plottools import warn_hidden_values
-
     fig = mplfig.Figure()
     axis = fig.add_subplot()
     axis.plot([1.0, 2.0, 3.0, 4.0], [0.0, 1.0, 10.0, 100.0], label="series")
@@ -981,7 +948,7 @@ def test_hidden_values_of_a_line_give_a_warning(capsys: pytest.CaptureFixture[st
     axis.plot([1.0, 2.0], [1000.0, 1000.0])
     axis.set_yscale("log")
     axis.set_ylim(0.5, 50.0)
-    warn_hidden_values(axis)
+    at.plottools.warn_hidden_values(axis)
     err = capsys.readouterr().err
     assert "values above the top of the axis (50): 1" in err
     assert "values of zero or below on the log axis: 1" in err

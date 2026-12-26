@@ -228,21 +228,24 @@ def test_plottransitions_writes_the_drawn_values(
         assert np.allclose(dfseries["f_lambda_arbitrary"].to_numpy(), drawny, rtol=1e-12, atol=0.0)
 
 
-def test_normalised_spectrum_of_an_ion_with_no_line_stays_zero(tmp_path: Path) -> None:
+@mock.patch.object(mplax.Axes, "plot", side_effect=mplax.Axes.plot, autospec=True)
+def test_normalised_spectrum_of_an_ion_with_no_line_stays_zero(
+    mockplot: mock.MagicMock, tmp_path: Path, get_plot_xy: Callable[[t.Any], tuple[np.ndarray, np.ndarray]]
+) -> None:
     """An ion with no line in the x range has a spectrum of zeros, and --normalised divided it by zero."""
-    import warnings
-
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", RuntimeWarning)
-        at.plottransitions.main(
-            argsraw=[],
-            modelpath=modelpath,
-            timedays=300,
-            normalised=True,
-            xmin=7140,
-            xmax=7170,
-            outputfile=tmp_path / "trans.pdf",
-        )
+    at.plottransitions.main(
+        argsraw=[],
+        modelpath=modelpath,
+        timedays=300,
+        normalised=True,
+        xmin=3500,
+        xmax=3502,
+        outputfile=tmp_path / "trans.pdf",
+    )
+    peaks = np.array([get_plot_xy(call)[1].max() for call in mockplot.call_args_list])
+    assert np.isclose(peaks.min(), 0.0, rtol=0.0, atol=1e-12)
+    assert np.allclose(peaks[peaks > 0.0], 1.0)
+    assert (peaks > 0.0).any()
 
 
 @pytest.mark.parametrize("temperature", [3000.0, 8000.0])
