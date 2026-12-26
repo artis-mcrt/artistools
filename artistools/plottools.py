@@ -9,6 +9,7 @@ from collections.abc import Mapping
 from collections.abc import Sequence
 from functools import cache
 from functools import partial
+from pathlib import Path
 from types import MappingProxyType
 
 import matplotlib as mpl
@@ -45,6 +46,7 @@ from artistools.misc import get_standard_flag
 from artistools.misc import get_viewingdirection_costhetabincount
 from artistools.misc import get_viewingdirection_phibincount
 from artistools.misc import makelist
+from artistools.misc import open_file
 from artistools.misc import positive_int_arg
 from artistools.misc import positive_velocity_kmps_arg
 from artistools.misc import print_detail
@@ -69,8 +71,8 @@ def get_drawn_values(ax: "AxesTree") -> "tuple[npt.NDArray[np.float64], npt.NDAr
 
     A point covers half the distance to each of its neighbours, in the scale of the x axis. Thus a light curve at
     times in a geometric sequence gives most of a linear time axis to its late points, which are few. A line with a
-    position in the fractions of the axes is no data, e.g. an axhline. Its x values 0 and 1 covered one unit of the
-    x axis. Thus the line of zero of an emission plot covered 38% of a micron axis.
+    position in the fractions of the axes, e.g. an axhline, is no data, and its x values are not in the units of the
+    axis.
     """
     ycolumns: list[npt.NDArray[np.float64]] = []
     widthcolumns: list[npt.NDArray[np.float64]] = []
@@ -85,7 +87,7 @@ def get_drawn_values(ax: "AxesTree") -> "tuple[npt.NDArray[np.float64], npt.NDAr
                 xvalues = np.log10(np.where(xvalues > 0.0, xvalues, np.nan))
             # a point with no finite x covers no part of the axis
             gaps = np.nan_to_num(np.abs(np.diff(xvalues)), nan=0.0, posinf=0.0)
-            # a line with no point, e.g. a curve that ends before -timemin, gave one width and no value
+            # a line with no point, e.g. a curve that ends before --timemin, and then it has no width
             widths = 0.5 * (np.concatenate([gaps, [0.0]]) + np.concatenate([[0.0], gaps])) if xvalues.size else gaps
             widthcolumns.append(widths)
 
@@ -133,7 +135,7 @@ def set_auto_yscale(ax: "AxesTree", args: argparse.Namespace) -> None:
     and it puts the log scale on the axes, because a command can set the scale before it draws.
     --yscale log and --yscale linear each give an answer already, thus this changes nothing for them.
     """
-    if getattr(args, "yscale", "auto") != "auto" or getattr(args, "logscaley", False):
+    if args.yscale != "auto" or args.logscaley:
         return
 
     args.logscaley = wants_log_scale(*get_drawn_values(ax))
@@ -147,7 +149,6 @@ type AxesTree = mplax.Axes | Iterable[AxesTree]
 
 if t.TYPE_CHECKING:
     from collections.abc import Callable
-    from pathlib import Path
 
     import matplotlib.legend_handler as mpllegendhandler
     import matplotlib.typing as mplt
@@ -448,9 +449,7 @@ def get_series_colors(isreference: Sequence[bool], usercolors: Sequence[str | No
     cyclecolors = plt.rcParams["axes.prop_cycle"].by_key()["color"]
 
     # the colours of the cycle that no series has, by value rather than by spelling
-    freecycleindices = [i for i, color in enumerate(cyclecolors) if mplcolors.to_hex(color) not in askedfor] or list(
-        range(max(len(cyclecolors), 1))
-    )
+    freecycleindices = [i for i, color in enumerate(cyclecolors) if mplcolors.to_hex(color) not in askedfor]
 
     colors: list[str] = []
     refindex = 0
@@ -461,7 +460,6 @@ def get_series_colors(isreference: Sequence[bool], usercolors: Sequence[str | No
             colors.append(usercolor)
             continue
 
-        # step over a colour that the user asked for, thus two series do not get one colour
         while isref and refindex < len(refseries_colors) and mplcolors.to_hex(refseries_colors[refindex]) in askedfor:
             refindex += 1
 
@@ -525,9 +523,6 @@ def make_frame_figure(
     length of a tick number, the number of rows, or a label that a command hides. The figure holds
     the margins that the labels need, and no layout engine takes that space back.
 
-    save_figure crops the part of a margin that no label fills. The crop moves no artist, thus a
-    file that hides its x labels keeps its width and loses only the height of those labels.
-
     The axes come back in a 2D array of [row][column], with row 0 at the top, as plt.subplots gives.
     A helper that parses no arguments passes no args, and the figure then takes a scale of 1.
     A plot that draws few series gives fullwidth=False, and its frame then fills one column of the
@@ -561,9 +556,6 @@ def make_frame_figure(
     vertical = [Size.Fixed(LABELHEIGHT_INCHES)]
     if rowheights is None:
         rowheights = [1.0] * rows
-    elif len(rowheights) != rows:
-        msg = f"rowheights gives {len(rowheights)} values for {rows} rows"
-        raise ValueError(msg)
     for row in reversed(range(rows)):
         vertical += [Size.Fixed(rowgap)] if row != rows - 1 else []
         vertical += [Size.Fixed(frameheight * rowheights[row])]
@@ -601,17 +593,17 @@ def make_frame_figure(
     return fig, axes
 
 
+def apply_frame_position(ax: mplax.Axes, renderer: t.Any) -> None:
+    """Apply the locator of a frame of make_frame_figure, which otherwise sets the position only at a later draw."""
+    if (locator := ax.get_axes_locator()) is not None:
+        ax.apply_aspect(locator(ax, renderer))
+
+
 def set_legend(
-    ax: mplax.Axes,
-    args: argparse.Namespace | None = None,
-    *,
-    keeptop: bool = False,
-    keepbottom: bool = False,
-    **legendkwargs: t.Any,
+    ax: mplax.Axes, args: argparse.Namespace, *, keeptop: bool = False, keepbottom: bool = False, **legendkwargs: t.Any
 ) -> "mpllegend.Legend | None":
     """Draw the legend of the axes and return it. Return None when -nolegend was given or no series has a label.
 
-    A helper that parses no arguments passes no args, and -nolegend then does not apply.
     Each label takes the colour of its series, unless the caller gives labelcolor.
 
     The legend does not cover the data. At each draw, LegendRoom moves the top or the bottom of the y axis to give
@@ -696,14 +688,12 @@ def get_fitted_legend_columns(ax: mplax.Axes, legendkwargs: dict[str, t.Any]) ->
     if get_renderer is None:
         return 1
     renderer = get_renderer()
-    # the locator of a frame of make_frame_figure sets its position at the draw of the axes, which comes later
-    if (locator := ax.get_axes_locator()) is not None:
-        ax.apply_aspect(locator(ax, renderer))
+    apply_frame_position(ax, renderer)
     if ax.bbox.height <= 0.0:
         return 1
 
     handles, labels = legendkwargs["handles"], legendkwargs["labels"]
-    # the size of a legend does not depend on its place, and loc="best" searched the data for each trial legend
+    # the size of a legend does not depend on its place, and loc="best" searches the data for each trial legend
     otherkwargs: dict[str, t.Any] = {
         key: value for key, value in legendkwargs.items() if key not in {"handles", "labels"}
     }
@@ -876,9 +866,7 @@ def make_room_for_legend(
     ax = legend.axes
     if ax is None or ax.get_legend() is not legend or not legend.get_visible():
         return
-    # the locator of a frame of make_frame_figure sets its position at the draw of the axes, which comes later
-    if (locator := ax.get_axes_locator()) is not None:
-        ax.apply_aspect(locator(ax, renderer))
+    apply_frame_position(ax, renderer)
     if ax.bbox.height <= 0.0:
         return
     fig = ax.get_figure(root=True)
@@ -1085,7 +1073,6 @@ def get_residuals(
     A reference value of NaN keeps a gap in the residual panel.
     A reference with one point accepts only model points at the same x value.
     """
-    # Keep non-finite reference values as gaps instead of interpolating across them.
     hasx = np.isfinite(reference.x)
     referencex = reference.x[hasx]
     referencey = np.where(np.isfinite(reference.y[hasx]), reference.y[hasx], np.nan)
@@ -1309,11 +1296,11 @@ def draw_residual_panel(
         residualaxis.set_ylabel(rf"series $-$ baseline{strunits}")
         set_exponent_label(residualaxis)
     residualymax = log_axis_limit(
-        getattr(args, "residualymax", None), logscale=residualaxis.get_yscale() == "log", argname="-residualymax"
+        args.residualymax, logscale=residualaxis.get_yscale() == "log", argname="-residualymax"
     )
     if residualymax is not None:
         residualaxis.set_ylim(top=residualymax)
-    if ismagnitude and not isratio:
+    if ismagnitude:
         # a model that is fainter than the reference then lies below zero, as it lies below in the main frame
         invert_magnitude_yaxis(residualaxis)
 
@@ -1484,9 +1471,7 @@ def make_room_for_title(fig: mplfig.Figure) -> None:
     renderer = renderer()
     titletops = [text.get_window_extent(renderer).y1 for text in fig.texts]
     for axis in fig.axes:
-        # the locator of a frame of make_frame_figure sets its position at the draw. Apply it before a measure
-        if (locator := axis.get_axes_locator()) is not None:
-            axis.apply_aspect(locator(axis, renderer))
+        apply_frame_position(axis, renderer)
         if axis.get_title():
             titletops.append(get_axes_title_top(axis, renderer))
     overflow = max(titletops, default=0.0) / fig.dpi - fig.get_figheight()
@@ -1524,8 +1509,6 @@ def save_figure(
     The function warns about each value that a line of the figure has outside the y range of its axes, see
     warn_hidden_values. Each plot command saves its figure with this function, thus each command gives this warning.
     """
-    from pathlib import Path
-
     for axis in fig.axes:
         warn_hidden_values(axis)
     show = args is not None and getattr(args, "show", False)
@@ -1557,8 +1540,6 @@ def save_figure(
     plt.close(fig)
 
     if openfile:
-        from artistools.misc import open_file
-
         open_file(outpath)
 
 
@@ -1656,7 +1637,6 @@ class ExponentLabelFormatter(mplticker.ScalarFormatter):
             stroffset = stroffset.replace(r"$\times", "$") + " "
         strnewlabel = self.labeltemplate.format(stroffset)
         # a dummy axis (used when a formatter is called standalone) has no label to set
-        assert self.axis is not None
         if isinstance(self.axis, mplaxis.Axis):
             self.axis.set_label_text(strnewlabel)
 
@@ -1686,11 +1666,9 @@ class PrunedLogLocator(mplticker.LogLocator):
     file, thus a zoom in that window would reach the file with the wrong ticks.
     """
 
-    def __init__(self, *args: t.Any, fraction: float = 0.04, minticks: int = 3, **kwargs: t.Any) -> None:
-        """Take the margin as a fraction of the axis length, and the fewest ticks to leave."""
-        super().__init__(*args, **kwargs)
-        self.fraction = fraction
-        self.minticks = minticks
+    # the margin as a fraction of the axis length, and the fewest ticks to leave
+    MARGIN_FRACTION: t.Final[float] = 0.04
+    MINTICKS: t.Final[int] = 3
 
     @t.override
     def tick_values(self, vmin: float, vmax: float) -> Sequence[float]:
@@ -1701,12 +1679,12 @@ class PrunedLogLocator(mplticker.LogLocator):
             return ticks
 
         loglow, loghigh = math.log10(low), math.log10(high)
-        margin = self.fraction * (loghigh - loglow)
+        margin = self.MARGIN_FRACTION * (loghigh - loglow)
         inview = [loc for loc in ticks if loc > 0.0 and loglow <= math.log10(loc) <= loghigh]
         keep = [loc for loc in inview if loglow + margin < math.log10(loc) < loghigh - margin]
 
         # a log axis of many decades carries few major ticks, thus keep them all rather than leave too few
-        return keep if self.minticks <= len(keep) < len(inview) else ticks
+        return keep if self.MINTICKS <= len(keep) < len(inview) else ticks
 
 
 def print_series_summary(
@@ -1904,7 +1882,7 @@ def set_axis_properties(
     xlimits: tuple[float | None, float | None, str] | None = None,
     *,
     setyaxis: bool = True,
-) -> AxesTree:
+) -> None:
     """Apply the standard tick, minor tick, and font size settings to one or more axes.
 
     A command whose x range has its own argument name, e.g. the --timemin/--timemax of the light curve
@@ -1915,8 +1893,6 @@ def set_axis_properties(
     setyaxis=False leaves the y scale and the y range alone, e.g. for a residual panel, which has its
     own y range.
     """
-    # a Namespace membership test matches the name, thus a parser default of None reached tick_params
-    # as labelsize=None, which is a silent no-op that left the rcParams size in place
     labelfontsize = getattr(args, "labelfontsize", None)
 
     if xlimits is None:
@@ -1932,10 +1908,7 @@ def set_axis_properties(
 
     axeslist = iter_axes(ax)
     for axis in axeslist:
-        # the tick direction, the top and right ticks, the minor ticks and the default label size all
-        # come from the artistools matplotlibrc, thus only a command that asks for a different label
-        # size sets one here
-
+        # the artistools matplotlibrc gives the default label size and the tick style
         if labelfontsize is not None:
             axis.tick_params(axis="both", which="both", labelsize=labelfontsize)
             # a later set_xlabel or set_ylabel changes the text of the label and keeps its size
@@ -1966,8 +1939,6 @@ def set_axis_properties(
         if xmin is not None or xmax is not None:
             axis.set_xlim(xmin, xmax)
 
-    return ax
-
 
 def set_axis_labels(
     fig: mplfig.Figure, ax: AxesTree, xlabel: str, ylabel: str, labelfontsize: int | None, args: argparse.Namespace
@@ -1975,8 +1946,7 @@ def set_axis_labels(
     """Set the x and y axis labels. A figure with subplots gets one label for each axis, at the centre of the figure.
 
     A shared label is the label of an outer axes, thus each draw moves it clear of the tick labels. Its position
-    along the axis is a fraction of the figure. A text at a fraction of the figure covered the tick labels, because
-    the margins of make_frame_figure have a fixed size in inches.
+    along the axis is a fraction of the figure.
     """
     if getattr(args, "subplots", False):
         # the axes come row by row, thus the last axes is in the bottom row and the first is in the left column
@@ -2020,22 +1990,16 @@ def make_colorbar_viewingangles_colormap() -> t.Any:
 
 def get_viewinganglecolor_for_colorbar(
     angle: int, scaledmap: t.Any, plotkwargs: dict[str, t.Any], args: argparse.Namespace
-) -> tuple[dict[str, t.Any], int]:
-    """Set the series colour from the direction bin's cos(theta) or phi, and return the kwargs and the colour index."""
+) -> int:
+    """Set plotkwargs["color"] from the direction bin's cos(theta) or phi, and return the colour index."""
     nphibins = get_viewingdirection_phibincount()
     costheta_index, phi_index = divmod(angle, nphibins)
-    if args.colorbarphi:
-        # the colour bar ticks ascend with phi, thus the colour index must be the rank and not the bin
-        colorindex = get_phibin_rank_ascending(phi_index)
-    elif args.colorbarcostheta:
-        colorindex = costheta_index
-    else:
-        msg = "Give --colorbarcostheta or --colorbarphi to colour the series by the viewing angle"
-        raise ValueError(msg)
+    # the colour bar ticks ascend with phi, thus the colour index must be the rank and not the bin
+    colorindex = get_phibin_rank_ascending(phi_index) if args.colorbarphi else costheta_index
 
     plotkwargs["color"] = scaledmap.to_rgba(colorindex)
 
-    return plotkwargs, colorindex
+    return colorindex
 
 
 def make_colorbar_viewingangles(
@@ -2043,17 +2007,13 @@ def make_colorbar_viewingangles(
 ) -> None:
     """Add a colorbar labelled with the cos(theta) or phi viewing angle bin boundaries."""
     if args.colorbarphi:
-        print("Reordered phi bins")
         nbins = get_viewingdirection_phibincount()
         ticklabels = ["0", "π/5", "2π/5", "3π/5", "4π/5", "π", "6π/5", "7π/5", "8π/5", "9π/5", "2π"]
         label = "ϕ bin"
-    elif args.colorbarcostheta:
+    else:
         nbins = get_viewingdirection_costhetabincount()
         ticklabels = [" -1", " -0.8", " -0.6", " -0.4", " -0.2", " 0", " 0.2", " 0.4", " 0.6", " 0.8", " 1"]
         label = "cos θ"
-    else:
-        msg = "Give --colorbarcostheta or --colorbarphi to add a viewing angle colorbar"
-        raise ValueError(msg)
 
     # one tick at each bin boundary, on the scale of the colour map that has one colour per bin
     ticklocs = list(np.linspace(0, nbins - 1, num=nbins + 1, dtype=float))

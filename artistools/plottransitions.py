@@ -78,13 +78,11 @@ defaultoutputfile = "plottransitions_cell{cell:05d}_ts{timestep:03d}_{timedays:.
 ASSUMED_A_PER_S_OF_NIST_LINE = 1e8
 
 
-def get_kurucz_transitions(
-    ionlist: Sequence[tuple[int, int]] | None = None,
-) -> tuple[pl.DataFrame, list[tuple[int, int]]]:
+def get_kurucz_transitions(ionlist: Sequence[tuple[int, int]]) -> tuple[pl.DataFrame, list[tuple[int, int]]]:
     """Return the transitions of the named ions, and the ions of the request that the file holds.
 
-    The Kurucz line list gfall.dat gives the transitions. An ionlist of None keeps every ion of the
-    file. The file is either in the working folder or in the data folder of the package.
+    The Kurucz line list gfall.dat gives the transitions. The file is either in the working folder or in the
+    data folder of the package.
     """
 
     class KuruczTransitionTuple(t.NamedTuple):
@@ -100,7 +98,6 @@ def get_kurucz_transitions(
     translist = []
     skippedcount = 0
     ionsfound: list[tuple[int, int]] = []
-    wantedions = None if ionlist is None else set(ionlist)
     with zopen(require_reference_data_file("gfall.dat", "data", "Kurucz line list"), encoding="utf-8") as fgfall:
         for line in fgfall:
             if not line.strip():
@@ -109,7 +106,7 @@ def get_kurucz_transitions(
             try:
                 # the element code is F6.2 (columns 18-23), e.g. 26.01 for Fe II
                 Z, charge = divmod(round(float(line[18:24]) * 100), 100)
-                if wantedions is not None and (Z, charge + 1) not in wantedions:
+                if (Z, charge + 1) not in ionlist:
                     continue
                 loggf, energy1_per_cm, j1, energy2_per_cm, j2 = (
                     float(line[start:end]) for start, end in ((11, 18), (24, 36), (36, 42), (52, 64), (64, 70))
@@ -153,7 +150,6 @@ def get_kurucz_transitions(
         )
 
     dftransitions = pl.DataFrame(translist, orient="row", schema=list(KuruczTransitionTuple._fields))
-    ionsfound.sort()
 
     return dftransitions, ionsfound
 
@@ -326,7 +322,7 @@ def make_plot(
         axis.set_xlim(xmin, xmax)
         axis.set_ylabel(r"$\propto$ F$_\lambda$")
 
-    if getattr(args, "print_data", False) or getattr(args, "write_data", False):
+    if args.print_data or args.write_data:
         ionlabels = [get_ionstring(Z, ion_stage, style="spectral") for Z, ion_stage in ionlist]
         output_data(
             args,
@@ -677,8 +673,7 @@ def get_ion_spectra(
 ) -> tuple[npt.NDArray[np.floating], dict[tuple[int, int], float]]:
     """Return the spectrum of each ion at each temperature, and the departure coefficient of two lines.
 
-    The plot marks the departure coefficient of the Fe II 7155 line and of the Ni II 7378 line, thus
-    this function gives back both.
+    print_ionisation_table prints the departure coefficients of the Fe II 7155 line and of the Ni II 7378 line.
     """
     yvalues = np.zeros((len(conditions.temperature_list), len(ionlist), len(xvalues)))
     depcoeffs: dict[tuple[int, int], float] = {}
@@ -706,9 +701,6 @@ def get_ion_spectra(
         assert isinstance(ion["Z"], int)
         assert isinstance(ion["ion_stage"], int)
         ionid = (ion["Z"], ion["ion_stage"])
-        if ionid not in ionlist:
-            continue
-
         ionindex = ionlist.index(ionid)
         pldftransitions = get_ion_transitions(ion, dftransgfall, args)
 
@@ -900,7 +892,7 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
     """Plot estimated spectra from bound-bound transitions."""
     args = parse_cli_args(addargs, __doc__, args, argsraw, kwargs)
 
-    # with no model path the plot shows one fixed temperature, thus it reads the atomic data of the working folder
+    # with no model path the command reads the atomic data of the working folder, and -T gives the temperatures
     from_model = bool(args.modelpath)
     modelpath = Path(args.modelpath) if from_model else Path()
     args.modelpath = modelpath

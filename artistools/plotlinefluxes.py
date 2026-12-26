@@ -15,7 +15,6 @@ import matplotlib.typing as mplt
 import numpy as np
 import numpy.typing as npt
 import polars as pl
-from matplotlib.typing import MarkerType
 
 from artistools.atomic import get_ionstring
 from artistools.atomic import get_levels
@@ -156,7 +155,7 @@ def get_timebin_expr(timeexpr: pl.Expr, arr_tstart: Sequence[float], arr_tend: S
         msg = "The time bins overlap, thus a packet in both bins would count in one bin only. Give separate bins"
         raise ValueError(msg)
 
-    # use one bin index on all the edges. A when() test for each bin made one column for each bin
+    # one bin index on all the edges needs no column for each bin
     edges = np.unique(np.concatenate([arr_binedge_start, arr_binedge_end]))
     binofinterval: dict[int, int] = {}
     for listindex, tstart, tend in zip(timeorder.tolist(), arr_binedge_start, arr_binedge_end, strict=True):
@@ -306,12 +305,11 @@ def get_line_luminosities_from_pops(
             0, named=True
         )
 
-        # the transition data is the same for every cell and timestep, so look it up once per line. An IndexError
-        # here is a missing transition rather than an empty cell, and must not be silently absorbed below
+        # the transition data is the same for every cell and timestep, thus look it up once for each line
         dftransitions_ion = ion["transitions"].collect()
         A_values = []
         delta_ergs_values = []
-        for upperlevelindex, lowerlevelindex in zip(feature.upperlevelindices, feature.lowerlevelindices, strict=False):
+        for upperlevelindex, lowerlevelindex in zip(feature.upperlevelindices, feature.lowerlevelindices, strict=True):
             pairA = dftransitions_ion.filter(
                 (pl.col("upper") == upperlevelindex) & (pl.col("lower") == lowerlevelindex)
             )["A"]
@@ -328,7 +326,7 @@ def get_line_luminosities_from_pops(
 
         dflines = pl.DataFrame({
             "lineindex": range(len(A_values)),
-            "level": feature.upperlevelindices[: len(A_values)],
+            "level": feature.upperlevelindices,
             "A": A_values,
             "delta_ergs": delta_ergs_values,
         })
@@ -538,13 +536,8 @@ def get_closelines(
     )
 
 
-def get_labelandlineindices(modelpath: Path | str, emfeaturesearch: Sequence[t.Any]) -> list[FeatureTuple]:
-    """Return one feature per search specification in emfeaturesearch."""
-    return list(get_labelandlineindices_cached(modelpath, tuple(tuple(params) for params in emfeaturesearch)))
-
-
 @modelpath_cache(maxsize=16)
-def get_labelandlineindices_cached(
+def get_labelandlineindices(
     modelpath: Path, emfeaturesearch: tuple[tuple[t.Any, ...], ...]
 ) -> tuple[FeatureTuple, ...]:
     """Return one feature per search specification, and keep them for the next caller.
@@ -554,7 +547,7 @@ def get_labelandlineindices_cached(
     """
     labelandlineindices = []
     for params in emfeaturesearch:
-        feature = get_closelines(modelpath, params[0], params[1], params[2], *params[3:])
+        feature = get_closelines(modelpath, *params)
         print(
             f"{feature.featurelabel} includes {len(feature.linelistindices)} lines "
             f"[{feature.lowestlambda:.1f} Å, {feature.highestlambda:.1f} Å]"
@@ -597,7 +590,7 @@ def plot_floers_model_ratios(axis: mplax.Axes, floersmodelratiopath: Path, args:
     axis.plot(
         dfmodel["epoch"].to_list(),
         dfmodel["NIR_VIS_ratio"].to_list(),
-        color=args.color[0] if args.color else None,
+        color=args.color[0],
         label="Flörs W7",
         marker="+",
         markersize=10,
@@ -661,8 +654,7 @@ def get_comparison_table(series: str, time_days: Sequence[float], fratios: Seque
 def make_luminosity_ratio_plot(args: argparse.Namespace) -> None:
     """Plot the luminosity ratio of pairs of spectral features against time, and save the figure."""
     fig, axesgrid = make_frame_figure(args, rows=1, sharey=False)
-    axes = axesgrid[:, 0]
-    axis = axes[0]
+    axis = axesgrid[0, 0]
     axis.set_yscale("log")
 
     tmin = math.inf
@@ -698,8 +690,6 @@ def make_luminosity_ratio_plot(args: argparse.Namespace) -> None:
         axis.set_ylabel(
             r"F$_{\mathrm{" + emfeatures[1].featurelabel + r"}}$ / F$_{\mathrm{" + emfeatures[0].featurelabel + r"}}$"
         )
-
-        # \mathrm{\AA}
         print(dflcdata)
 
         seriesplotkwargs = get_series_plotkwargs(args, modelindex)
@@ -717,8 +707,6 @@ def make_luminosity_ratio_plot(args: argparse.Namespace) -> None:
         }
 
         if "fratio_relnoise" in dflcdata.columns:
-            # check_ratio_features_share_no_line makes the packets of the two features differ, thus their noises add
-            # in quadrature
             axis.errorbar(
                 dflcdata["time"],
                 dflcdata["fratio"],
@@ -733,7 +721,7 @@ def make_luminosity_ratio_plot(args: argparse.Namespace) -> None:
 
         tablemodelname = get_model_name(modelpath)
         if tablemodelname in tablemodelnames:
-            # two models can have the same name, and the join of their columns stopped with a repeated column
+            # two models can have the same name, and the join needs separate column names
             tablemodelname = f"{tablemodelname}_{modelindex}"
             print_warning(f"The data table gives the column of {modelpath} the model name {tablemodelname}")
         tablemodelnames.add(tablemodelname)
@@ -753,8 +741,7 @@ def make_luminosity_ratio_plot(args: argparse.Namespace) -> None:
         axis.set_ylim(0.05, 7)
         arr_tdays = np.linspace(tmin, tmax, 3)
         arr_floersfit = [10 ** (0.0043 * timedays - 1.65) for timedays in arr_tdays]
-        for ax in axes:
-            ax.plot(arr_tdays, arr_floersfit, color="black", label="Flörs+2020 fit", lw=2.0)
+        axis.plot(arr_tdays, arr_floersfit, color="black", label="Flörs+2020 fit", lw=2.0)
         dfcomparisons.append(get_comparison_table("Flörs+2020 fit", arr_tdays.tolist(), arr_floersfit))
 
         if args.floersmodelratiofile:
@@ -766,21 +753,19 @@ def make_luminosity_ratio_plot(args: argparse.Namespace) -> None:
     if args.emfeaturesearch[1][:3] in m18_pew and args.emfeaturesearch[0][:3] in m18_pew:
         axis.set_ylim(ymax=12)
         arr_fratio = m18_pew[args.emfeaturesearch[1][:3]] / m18_pew[args.emfeaturesearch[0][:3]]
-        for ax in axes:
-            ax.plot(m18_tdays, arr_fratio, color="black", label="Maguire et al. (2018)", lw=2.0, marker="s")
+        axis.plot(m18_tdays, arr_fratio, color="black", label="Maguire et al. (2018)", lw=2.0, marker="s")
         dfcomparisons.append(get_comparison_table("Maguire et al. (2018)", m18_tdays.tolist(), arr_fratio.tolist()))
 
-    for ax in axes:
-        ax.set_xlabel(r"Time [days]")
-        set_legend(ax, args, loc="upper right", frameon=False, handlelength=1, ncol=2, numpoints=1)
+    axis.set_xlabel(r"Time [days]")
+    set_legend(axis, args, loc="upper right", frameon=False, handlelength=1, ncol=2, numpoints=1)
 
     # the x axis of this plot is a time in days, thus -xmin and -xmax give a range of days. This call
     # follows the fixed limits above, thus a limit that the user gave replaces the fixed limit
-    set_axis_properties(axes, args)
+    set_axis_properties(axis, args)
 
     args.outputfile = resolve_outputfile(args.outputfile, "linefluxes.pdf")
 
-    if plotteddata and (args.print_data or args.write_data):
+    if args.print_data or args.write_data:
         # a fit or an observation has its own times, thus the comparison series go in a second table. Both tables
         # take the times of -xmin and -xmax
         intimerange = is_in_range("time", args.xmin, args.xmax)
@@ -813,7 +798,6 @@ def plot_nne_te_points(
     em_Te: Sequence[float] | npt.NDArray[np.floating],
     normtotalpackets: float,
     color: mplt.ColorType,
-    marker: MarkerType,
 ) -> None:
     """Plot the electron density and the temperature of the emitting cells, with a marker size from the packet count."""
     color_adj = [(c + 0.1) / 1.1 for c in mplcolors.to_rgb(color)]
@@ -826,10 +810,10 @@ def plot_nne_te_points(
     arr_size = np.sqrt(np.array(list(hitcount.values())) / normtotalpackets * 500) * 10
 
     alpha = 0.8
-    axis.scatter(arr_log10nne, arr_te, s=arr_size, marker=marker, color=color_adj, lw=0, alpha=alpha)
+    axis.scatter(arr_log10nne, arr_te, s=arr_size, marker="s", color=color_adj, lw=0, alpha=alpha)
 
     # make an invisible plot series to appear in the legend with a fixed marker size
-    axis.plot([0], [0], marker=marker, markersize=3, color=color_adj, linestyle="None", label=serieslabel, alpha=alpha)
+    axis.plot([0], [0], marker="s", markersize=3, color=color_adj, linestyle="None", label=serieslabel, alpha=alpha)
 
 
 def read_te_nne_refdata(
@@ -1013,7 +997,7 @@ def make_emitting_regions_plot(args: argparse.Namespace) -> None:
     print(f"Chosen times: {times_days}")
 
     emdata_all = []
-    for modelpath, modellabel in zip(args.modelpath, args.label, strict=False):
+    for modelpath, modellabel in zip(args.modelpath, args.label, strict=True):
         print(f"Getting packets/nne/Te data for ARTIS model: '{get_model_logname(modelpath, modellabel)}'")
         emdata_all.append(get_emitting_regions_data(modelpath, args, times_days))
 
@@ -1030,8 +1014,8 @@ def make_emitting_regions_plot(args: argparse.Namespace) -> None:
         ),
         6,
     )
-    # each time bin writes its own data file, and the standard output gets one table of all the bins at the end. A
-    # table for each bin gave a JSON document for each bin, which a parser of JSON refused
+    # each time bin writes its own data file. The standard output gets one table at the end, because a JSON parser
+    # reads one document
     printedpoints: list[pl.DataFrame] = []
     for tmid in times_days:
         print(f"  Plot at {tmid} days")
@@ -1091,9 +1075,9 @@ def make_emitting_regions_plot(args: argparse.Namespace) -> None:
             em_log10nne = np.concatenate([emdata[tmid, feature.colname]["em_log10nne"] for feature in emfeatures])
             em_Te = np.concatenate([emdata[tmid, feature.colname]["em_Te"] for feature in emfeatures])
 
-            # a circle has more area than a triangle, thus this factor decreases the marker size
+            # the factor 8 sets the marker size by eye
             normtotalpackets = len(em_log10nne) * 8.0
-            plot_nne_te_points(axis, label, em_log10nne, em_Te, normtotalpackets, args.color[modelindex], marker="s")
+            plot_nne_te_points(axis, label, em_log10nne, em_Te, normtotalpackets, args.color[modelindex])
 
         # each time bin has its own figure, thus each figure needs its own legend
         set_legend(axis, args, loc="best", frameon=False, handlelength=1, borderpad=0, numpoints=1, markerscale=2.5)

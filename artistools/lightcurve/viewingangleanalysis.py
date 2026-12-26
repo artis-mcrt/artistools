@@ -595,7 +595,7 @@ def update_plotkwargs_for_viewingangle_colorbar(
     colors = []
     for dirbin in dirbins:
         colorindex: t.Any
-        _, colorindex = get_viewinganglecolor_for_colorbar(dirbin, scaledmap, plotkwargsviewingangles, args)
+        colorindex = get_viewinganglecolor_for_colorbar(dirbin, scaledmap, plotkwargsviewingangles, args)
         colors.append(scaledmap.to_rgba(colorindex))
     plotkwargsviewingangles["color"] = colors
     return plotkwargsviewingangles
@@ -1053,7 +1053,7 @@ def plot_viewanglebrightness_at_fixed_time(modelpath: Path, args: argparse.Names
     xlabels = phi_viewing_angle_bins if args.colorbarcostheta else costheta_viewing_angle_bins
     plottedrows: list[tuple[int, int, int, float]] = []
     for angleindex, lcdata in lcdataframes.items():
-        plotkwargs, _ = get_viewinganglecolor_for_colorbar(angleindex, scaledmap, plotkwargs, args)
+        get_viewinganglecolor_for_colorbar(angleindex, scaledmap, plotkwargs, args)
 
         # scan_lightcurve derives the erg/s column, so it does not have to be converted here again
         brightness = lcdata.sort((pl.col("time_days") - timetoplot).abs()).item(0, "luminosity_erg/s")

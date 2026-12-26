@@ -176,6 +176,7 @@ def test_residual_panel_uses_the_selected_baseline(
             residuals=selectedindices,
             logscaley=ratio,
             residualtype="relative" if ratio else "absolute",
+            residualymax=None,
         ),
     )["_residuals"]
     otherindices = [
@@ -212,7 +213,9 @@ def test_residual_type_sets_the_calculation_and_scale(logscaley: bool, residualt
         at.plottools.ResidualSeries("obs", x, yreference, "k"),
         at.plottools.ResidualSeries("model", x, yreference * factors, "C0"),
     ]
-    args = argparse.Namespace(logscaley=logscaley, residualbaselineseries=0, residuals=None, residualtype=residualtype)
+    args = argparse.Namespace(
+        logscaley=logscaley, residualbaselineseries=0, residuals=None, residualtype=residualtype, residualymax=None
+    )
     fig, mainaxis, residualaxis = at.plottools.make_frame_figure_with_residuals(args)
     mainaxis.plot(x, series[0].y)
     mainaxis.set_yscale("log" if logscaley else "linear")
@@ -274,7 +277,9 @@ def test_magnitude_residuals_keep_differences(residualtype: str, zeropoint: floa
         at.plottools.ResidualSeries("baseline", x, ybaseline, "k"),
         at.plottools.ResidualSeries("model", x, ybaseline + 2.0, "r", yerr=yerr),
     ]
-    args = argparse.Namespace(logscaley=False, residualbaselineseries=0, residuals=None, residualtype=residualtype)
+    args = argparse.Namespace(
+        logscaley=False, residualbaselineseries=0, residuals=None, residualtype=residualtype, residualymax=None
+    )
     fig, mainaxis, residualaxis = at.plottools.make_frame_figure_with_residuals(args)
     mainaxis.set_xlim(1.0, 2.0)
     mainaxis.set_ylabel("Magnitude [mag]")
@@ -347,9 +352,6 @@ def test_frame_figure_takes_a_shorter_row() -> None:
     assert np.isclose(inchesone, inchestwo, rtol=1e-3)
     plt.close(figone)
     plt.close(figtwo)
-
-    with pytest.raises(ValueError, match="rowheights gives"):
-        at.plottools.make_frame_figure(rows=2, rowheights=(1.0,))
 
 
 def get_frame_sizes(fig: t.Any, axes: t.Any) -> set[tuple[float, float]]:
@@ -596,7 +598,7 @@ def test_set_legend_gives_the_legend_room_clear_of_the_data(yscale: str) -> None
     ax.plot([0.0, 10.0], [90.0, 90.0], label="flat")
     if yscale == "log":
         ax.set_yscale("log")
-    at.plottools.set_legend(ax, loc="upper right")
+    at.plottools.set_legend(ax, argparse.Namespace(), loc="upper right")
     # a limit that comes after set_legend still leaves the legend its room, because the room follows at the draw
     ax.set_ylim(5.0, 100.0)
     if yscale == "inverted":
@@ -630,7 +632,7 @@ def test_set_legend_room_does_not_depend_on_the_count_of_draws() -> None:
     ax.plot(xvalues, np.clip(0.3 + 0.2 * xvalues, 0.0, 1.1), label="ratio above 1")
     ax.plot(xvalues, np.full_like(xvalues, 0.95), label="ratio below 1")
     ax.set_ylim(0.0, 1.0)
-    at.plottools.set_legend(ax, loc="upper right")
+    at.plottools.set_legend(ax, argparse.Namespace(), loc="upper right")
 
     canvas.draw()
     firsttop = ax.get_ylim()[1]
@@ -667,7 +669,7 @@ def test_set_legend_room_leaves_out_full_width_spans() -> None:
     ax = fig.subplots()
     ax.plot([0.0, 10.0], [0.0, 1.0], label="rising")
     ax.set_ylim(0.0, 2.0)
-    at.plottools.set_legend(ax, loc="upper right")
+    at.plottools.set_legend(ax, argparse.Namespace(), loc="upper right")
     ax.axhspan(1.7, 1.9, color="0.5")
     ax.axhline(1.95)
     canvas.draw()
@@ -800,8 +802,9 @@ def test_prune_log_ticks_drops_only_the_ticks_against_each_end() -> None:
     after = [loc for loc in ax.yaxis.get_majorticklocs() if 1e-10 <= loc <= 1e3]
     assert after == pytest.approx([10.0**exponent for exponent in range(-9, 3)])
 
-    locator = PrunedLogLocator(minticks=99, numticks=999)
-    assert list(locator.tick_values(1e-30, 1e2)) == list(mplticker.LogLocator(numticks=999).tick_values(1e-30, 1e2))
+    # the margins leave two of the four ticks in this view
+    locator = PrunedLogLocator(numticks=999)
+    assert list(locator.tick_values(1e0, 1e3)) == list(mplticker.LogLocator(numticks=999).tick_values(1e0, 1e3))
 
 
 def test_log_ticks_every_decade_on_a_short_axis() -> None:

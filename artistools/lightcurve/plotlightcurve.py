@@ -931,7 +931,7 @@ def draw_artis_lightcurve(
                 # user gives -label to name the model, thus only the first bin keeps that label
                 label_with_tags = linelabel if linelabel_is_custom and dirbin == dirbins[0] else None
                 # Update plotkwargs with viewing angle colour
-                plotkwargs, _ = get_viewinganglecolor_for_colorbar(dirbin, scaledmap, plotkwargs, args)
+                get_viewinganglecolor_for_colorbar(dirbin, scaledmap, plotkwargs, args)
                 if args.average_over_phi_angle:
                     # a curve that averages over phi holds one whole cos(theta) bin, thus draw it above the rest
                     plotkwargs["zorder"] = 10
@@ -1521,7 +1521,7 @@ def make_band_lightcurves_plot(modelpaths: Sequence[str | Path], args: argparse.
                         else None
                     )
                     # Update plotkwargs with viewing angle colour
-                    plotkwargs, _ = get_viewinganglecolor_for_colorbar(dirbin, scaledmap, plotkwargs, args)
+                    get_viewinganglecolor_for_colorbar(dirbin, scaledmap, plotkwargs, args)
 
                 summaryname = f"{band_name} {plotkwargs['label'] or modelname}"
                 # the line, the summary, and the residuals take the valid points alone, as on the plot of the luminosity
@@ -1594,7 +1594,7 @@ def make_band_lightcurves_plot(modelpaths: Sequence[str | Path], args: argparse.
                 verticalalignment="top",
             )
 
-    ax = set_axis_properties(ax, args, xlimits=(args.timemin, args.timemax, "-timemin"))
+    set_axis_properties(ax, args, xlimits=(args.timemin, args.timemax, "-timemin"))
     fig, ax = set_lightcurve_plot_labels(fig, ax, args, band_name=bandnames[0] if bandnames else None)
     set_lightcurveplot_legend(ax, args)
 
@@ -1764,7 +1764,7 @@ def colour_evolution_plot(modelpaths: Sequence[str | Path], args: argparse.Names
         )
 
     fig, ax = set_lightcurve_plot_labels(fig, ax, args, colour_evolution=True)
-    ax = set_axis_properties(ax, args, xlimits=(args.timemin, args.timemax, "-timemin"))
+    set_axis_properties(ax, args, xlimits=(args.timemin, args.timemax, "-timemin"))
     set_lightcurveplot_legend(ax, args)
 
     invert_magnitude_yaxis(ax)

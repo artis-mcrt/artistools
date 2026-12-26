@@ -81,7 +81,7 @@ def test_kurucz_transitions(
     )
     monkeypatch.chdir(tmp_path)
 
-    dftransitions, ionlist = at.plottransitions.get_kurucz_transitions()
+    dftransitions, ionlist = at.plottransitions.get_kurucz_transitions([(26, 2)])
 
     assert ionlist == [(26, 2)]
     assert "skipped 1 lines" in capsys.readouterr().err
