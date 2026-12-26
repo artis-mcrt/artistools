@@ -12,6 +12,7 @@ import polars as pl
 import polars.selectors as cs
 
 from artistools.constants import day_to_s
+from artistools.inputmodel.core import clamped_nuclide_massfrac
 from artistools.inputmodel.core import get_gridcontributions_folder
 from artistools.inputmodel.core import get_model_file_path
 from artistools.inputmodel.core import remap_gridcontributions
@@ -41,7 +42,10 @@ def downscale_mass_fractions(
     massfracs: npt.NDArray[np.float64], rho: npt.NDArray[np.float64], merge: int
 ) -> npt.NDArray[np.float64]:
     """Return the density-weighted mean of the mass fractions [x, y, z, i] over each block of merge^3 cells."""
-    mass_small = downscale_cell_sums(massfracs * rho[..., np.newaxis], merge)
+    # An empty cell can have an unknown mass fraction. Zero times NaN gives NaN.
+    density = rho[..., np.newaxis]
+    weighted = np.multiply(massfracs, density, out=np.zeros_like(massfracs), where=density > 0)
+    mass_small = downscale_cell_sums(weighted, merge)
     rho_small = downscale_cell_sums(rho, merge)[..., np.newaxis]
     return np.divide(mass_small, rho_small, out=np.zeros_like(mass_small), where=rho_small > 0)
 
@@ -162,15 +166,18 @@ def make_downscaled_3d_grid(
     outputfolder = get_downscale_outputfolder(modelpath, outputgridsize, outputfolder)
     if formatversion == 1:
         require_no_ye_file_of_earlier_model(outputfolder, modelpath)
-    # the Ye.txt of a model with no column Ye has the cells of the source model, thus the small model gets its values
-    # in the column Ye of model.txt
     pldfmodel = with_ye_of_column_or_yefile(pldfmodel, modelpath, modelmeta)
     # save_modeldata also writes Ye, q, and tracercount, thus the downscaled model must keep them
     modelcolnames = pldfmodel.collect_schema().names()
+    if modelmeta.get("formatversion") == 2:
+        pldfmodel = pldfmodel.with_columns(clamped_nuclide_massfrac(cs.starts_with("X_")))
     massweightedcols = [col for col in ("Ye", "q") if col in modelcolnames]
     summedcols = [col for col in ("tracercount",) if col in modelcolnames]
     dfmodel = pldfmodel.select("inputcellid", "rho", cs.starts_with("X_"), *massweightedcols, *summedcols).collect()
-    dfelemabund = scan_initelemabundances(modelpath=modelpath).collect()
+    dfelemabund = scan_initelemabundances(modelpath=modelpath).sort("inputcellid").collect()
+    if not dfelemabund["inputcellid"].equals(dfmodel["inputcellid"]):
+        msg = f"The element abundances of {modelpath} must give one row for each cell of the model"
+        raise ValueError(msg)
     dfgridcontributions = get_gridparticlecontributions_or_none(get_gridcontributions_folder(modelpath))
     if dfgridcontributions is not None:
         require_contribution_cells_in_model(dfgridcontributions, dfmodel, modelpath)
@@ -203,10 +210,8 @@ def make_downscaled_3d_grid(
         *downscaled_columns(dfmodel, summedcols, grid, blocksum),
     ]
 
-    # the cell order of an ARTIS 3D file varies x fastest, which is the Fortran order of the arrays above
     xmax = vmax * t_model_days * day_to_s
     axispos = -xmax + 2 * xmax * np.arange(smallgrid) / smallgrid
-    # the cell ids of format version 2 start at 0
     firstinputcellid = 0 if formatversion == 2 else 1
     inputcellid = pl.Series("inputcellid", range(firstinputcellid, smallgrid**3 + firstinputcellid), dtype=pl.Int32)
 
@@ -240,14 +245,12 @@ def make_downscaled_3d_grid(
         "ncoordgridx": smallgrid,
         "ncoordgridy": smallgrid,
         "ncoordgridz": smallgrid,
-        "vmax_cmps": vmax,
     }
     if divisioncomment is not None:
         modelmeta_small["headercommentlines"] = [*modelmeta.get("headercommentlines", []), divisioncomment]
 
     # a version 1 model also gets abundances.txt, and a version 2 model gets otherstable columns in model.txt
     print("Writing model file")
-    # the values of the Ye.txt of the source are in the Ye column, and the prompt names the files of an earlier model
     save_modeldata(
         dfmodel_small,
         outpath=smallmodelfile,

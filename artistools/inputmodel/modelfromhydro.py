@@ -322,7 +322,6 @@ def read_griddat_file(
     if hassphericalmap:
         return read_spherical_griddat_file(pathtogriddata, targetmodeltime_days)
 
-    # Get simulation time for ejecta snapshot
     simulation_end_time_geomunits, mergertime_geomunits = get_snapshot_time_geomunits(pathtogriddata)
 
     with zopen(griddatfilepath) as gridfile:
@@ -648,7 +647,6 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     # -t means -timedays on every command, thus the time of the snapshot takes that name
     addarg_timedays(parser, kind="float", helptext="Time in days for the output model snapshot")
     parser.set_defaults(timedays=0.1)
-    # the name of this argument before it took the name -timedays
     parser.add_argument("-targetmodeltime_days", dest="timedays", type=float, help=argparse.SUPPRESS)
     addarg_unsupported(parser, "-timestep", "-ts", instead="-timedays")
     parser.add_argument(

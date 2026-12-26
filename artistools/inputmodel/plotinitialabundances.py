@@ -11,6 +11,7 @@ import polars.selectors as cs
 
 from artistools.atomic import get_elsymbols_df
 from artistools.inputmodel.core import add_derived_cols_to_modeldata
+from artistools.inputmodel.core import clamped_nuclide_massfrac
 from artistools.inputmodel.core import get_cell_selection
 from artistools.inputmodel.core import get_selection_labels
 from artistools.inputmodel.core import scan_modeldata
@@ -58,7 +59,9 @@ def get_nuclide_massfractions(
     selected = get_cell_selection(vmin=vmin, vmax=vmax, thetamin=thetamin, thetamax=thetamax)
     weight = pl.when(selected).then(pl.col("mass_g")).otherwise(0.0)
     dfsums = dfmodel.select(
-        cs.matches(r"^X_[A-Z][a-z]?\d+$").dot(weight), mass_g=weight.sum(), ncells=selected.sum()
+        clamped_nuclide_massfrac(cs.matches(r"^X_[A-Z][a-z]?\d+$")).dot(weight),
+        mass_g=weight.sum(),
+        ncells=selected.sum(),
     ).collect()
 
     selection = ", ".join(get_selection_labels(vmin=vmin, vmax=vmax, thetamin=thetamin, thetamax=thetamax))
@@ -76,7 +79,6 @@ def get_nuclide_massfractions(
         dfsums
         .select(cs.exclude("mass_g", "ncells") / pl.col("mass_g"))
         .unpivot(variable_name="nuclide", value_name="massfraction")
-        # split X_Ni56 into its element symbol and mass number, then a join with the element table gives Z
         .with_columns(pl.col("nuclide").str.extract_groups(r"^X_(?<elsymbol>[A-Z][a-z]?)(?<A>\d+)$").struct.unnest())
         .with_columns(pl.col("A").cast(pl.Int32))
         .join(get_elsymbols_df().collect(), on="elsymbol", how="left", maintain_order="left")
@@ -186,7 +188,6 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         choices=["massfraction", "abundance"],
         help="Vertical axis quantity: mass fraction or number abundance",
     )
-    # plotopacity takes a velocity with a unit. A bare number keeps the meaning of a fraction of c
     for name, limit in (("vmin", "Minimum"), ("vmax", "Maximum")):
         parser.add_argument(
             f"-{name}",

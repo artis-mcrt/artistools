@@ -15,9 +15,11 @@ from artistools.atomic import get_elsymbol
 from artistools.constants import day_to_s
 from artistools.constants import km_to_cm
 from artistools.constants import Msun_to_g
-from artistools.inputmodel.core import save_initelemabundances
+from artistools.inputmodel.core import MODEL_FILE_NAMES
+from artistools.inputmodel.core import require_no_ye_file_of_earlier_model
 from artistools.inputmodel.core import save_modeldata
 from artistools.inputmodel.fromcmfgen.rd_cmfgen import rd_sn_hydro_data
+from artistools.inputmodel.rprocess_from_trajectory import delete_gridparticlecontributions
 from artistools.misc import addarg_force
 from artistools.misc import addarg_output
 from artistools.misc import confirm_overwrite
@@ -112,11 +114,14 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
     """
     args = parse_cli_args(addargs, __doc__, args, argsraw, kwargs)
 
-    outputpath = Path(args.outputfile)
-    confirm_overwrite([outputpath], ("model.txt", "abundances.txt"), force=args.force)
-    outputpath.mkdir(parents=True, exist_ok=True)
+    convert_cmfgen_snapshot(args.snapshot, Path(args.outputfile), force=args.force)
 
-    a: dict[str, t.Any] = rd_sn_hydro_data(args.snapshot)
+
+def convert_cmfgen_snapshot(snapshot: str, outputpath: Path, *, force: bool) -> None:
+    """Write the ARTIS model for a CMFGEN snapshot."""
+    require_no_ye_file_of_earlier_model(outputpath, snapshot)
+    confirm_overwrite([outputpath], MODEL_FILE_NAMES, force=force)
+    a = rd_sn_hydro_data(snapshot)
 
     atomic_numbers = get_cmfgen_atomic_numbers(a["spec"])
 
@@ -160,5 +165,7 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
         },
     })
 
-    save_modeldata(dfmodel, outpath=outputpath, t_model_init_days=a["time"], dimensions=1)
-    save_initelemabundances(dfelabundances, outpath=outputpath)
+    save_modeldata(
+        dfmodel, outpath=outputpath, dfelabundances=dfelabundances, t_model_init_days=a["time"], dimensions=1
+    )
+    delete_gridparticlecontributions(outputpath)

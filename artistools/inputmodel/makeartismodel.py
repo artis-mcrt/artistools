@@ -253,8 +253,6 @@ def convert_model_format(modelpath: Path, outputfolder: Path, formatversion: int
     gridcolumns = {"inputcellid", "modelgridindex", "rho", "logrho"}
     customcols = [col for col in dfmodel.columns if col not in gridcolumns and not col.startswith(("pos_", "vel_"))]
 
-    # The element mass fractions come from the columns of the model.txt that the command read (version 2), or from
-    # abundances.txt (version 1)
     if modelmeta["formatversion"] == 2:
         dfelabundances = get_elemabundances_of_model_columns(dfmodel.lazy()).collect()
     else:
@@ -279,7 +277,6 @@ def convert_model_format(modelpath: Path, outputfolder: Path, formatversion: int
         )
 
     outputfolder.mkdir(exist_ok=True, parents=True)
-    # With dfelabundances, version 1 also gets abundances.txt, and version 2 gets the otherstable columns
     save_modeldata(
         dfmodel,
         outpath=outputfolder,
@@ -497,8 +494,6 @@ def reduce_model_dimensions(
 
     dfelabundances = scan_initelemabundances(modelpath)
     dfgridcontributions = get_gridparticlecontributions_or_none(get_gridcontributions_folder(modelpath))
-    # the Ye.txt of a model with no column Ye has the cells of the source model, thus the reduced model gets its
-    # values in its column Ye, also in version 1
     dfmodel = with_ye_of_column_or_yefile(dfmodel, modelpath, modelmeta)
 
     if sliceaxis is not None and radialaxis is not None:
@@ -531,7 +526,6 @@ def reduce_model_dimensions(
         # the reduced model has different cells, thus no Ye.txt of the output folder is of this model
         require_no_ye_file_of_earlier_model(outdir, modelpath)
     if outputformatversion == 2:
-        # version 2 has cell ids from 0 in each file of the model
         dfmodel_out, dfelabundances_out, dfgridcontributions_out = with_cell_ids_from_zero(
             dfmodel_out, dfelabundances_out, dfgridcontributions_out
         )
@@ -552,8 +546,6 @@ def reduce_model_dimensions(
         if sliceaxis is not None
         else []
     )
-    # a version 1 model also gets abundances.txt, and a version 2 model gets otherstable columns
-    # the overwrite prompt names the Ye.txt and the opacity.txt of an earlier model in the output folder
     save_modeldata(
         dfmodel=dfmodel_out,
         modelmeta=modelmeta_out,

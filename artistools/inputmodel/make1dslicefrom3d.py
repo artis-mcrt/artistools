@@ -9,10 +9,13 @@ import polars as pl
 
 from artistools.constants import day_to_s
 from artistools.constants import km_to_cm
+from artistools.inputmodel.core import CELL_ID_FILE_NAMES
+from artistools.inputmodel.core import find_abundance_file
+from artistools.inputmodel.core import get_model_file_path
+from artistools.inputmodel.core import get_sn3d_model_folder
 from artistools.inputmodel.core import LOGRHO_FROM_RHO
 from artistools.inputmodel.core import MODEL_FILE_NAMES
 from artistools.inputmodel.core import require_no_ye_file_of_earlier_model
-from artistools.inputmodel.core import save_initelemabundances
 from artistools.inputmodel.core import save_modeldata
 from artistools.inputmodel.core import scan_initelemabundances
 from artistools.inputmodel.core import scan_modeldata
@@ -26,10 +29,17 @@ from artistools.misc import addarg_modelpath
 from artistools.misc import addarg_output
 from artistools.misc import addarg_show
 from artistools.misc import confirm_overwrite
-from artistools.misc import get_model_coordinates
+from artistools.misc import exit_with_error
+from artistools.misc import get_data_file_suffix
+from artistools.misc import get_file_copies
+from artistools.misc import get_model_folder
+from artistools.misc import is_remote_path
+from artistools.misc import make_output_folder
 from artistools.misc import model_path_from_text
 from artistools.misc import output_data
 from artistools.misc import parse_cli_args
+from artistools.misc import require_cartesian3d_model
+from artistools.misc import without_compressed_extension
 from artistools.plottools import make_frame_figure
 from artistools.plottools import save_figure
 from artistools.plottools import set_legend
@@ -61,38 +71,59 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
     """Convert abundances.txt and model.txt from a 3D model to a one-dimensional slice."""
     args = parse_cli_args(addargs, main.__doc__, args, argsraw, kwargs)
 
-    # the slice deletes the gridcontributions.txt of an earlier model, thus the prompt also names that file
-    confirm_overwrite([args.outputfile], MODEL_FILE_NAMES, force=args.force)
-    Path(args.outputfile).mkdir(parents=True, exist_ok=True)
-
-    dict3dcellidto1dcellid, xlist, ylists = slice_3dmodel(args.modelpath, args.outputfile, args.axis)
-
-    slice_abundance_file(args.modelpath, args.outputfile, dict3dcellidto1dcellid)
-
     if args.pdfoutputfile:
-        make_plot(xlist, ylists, args.pdfoutputfile, args)
+        check_slice_plot_paths(args)
+    dfplotted = slice_3dmodel(args.modelpath, Path(args.outputfile), args.axis, force=args.force)
+    if args.pdfoutputfile:
+        make_plot(dfplotted, args.pdfoutputfile, args)
 
-    dfplotted = pl.DataFrame({"vel_r_max_kmps": xlist, "rho": ylists[0], "X_Ni56": ylists[1], "X_Co56": ylists[2]})
     output_data(args, {"": dfplotted}, args.pdfoutputfile or Path(args.outputfile, "1dslice.pdf"))
 
 
-def slice_3dmodel(
-    inputfolder: Path | str, outputfolder: Path | str, chosenaxis: str
-) -> tuple[dict[int, int], list[float], list[list[float]]]:
-    """Write a 1D model.txt of the cells along chosenaxis. Return the 3D-to-1D map of cell ids and the plot data.
+def check_slice_plot_paths(args: argparse.Namespace) -> None:
+    """Stop if the figure or its data can replace a model file."""
+    figure = Path(args.pdfoutputfile)
+    paths = [figure]
+    if args.write_data:
+        datafile = figure.with_suffix(get_data_file_suffix(args.output_format))
+        if datafile == figure:
+            exit_with_error(f"The figure and its data use the same file {figure}", "Give a different path with --opdf")
+        paths.append(datafile)
+    source = None if is_remote_path(args.modelpath) else get_model_file_path(args.modelpath)
+    for path in paths:
+        # A new model.txt takes precedence over model.txt.zst in the same folder.
+        target = path.resolve()
+        ismodelname = without_compressed_extension(target).name in {*MODEL_FILE_NAMES, *CELL_ID_FILE_NAMES}
+        issource = source is not None and target.is_file() and target.samefile(source)
+        if issource or (
+            ismodelname
+            and (target.parent == Path(args.outputfile).resolve() or any(p.is_file() for p in get_file_copies(target)))
+        ):
+            exit_with_error(f"The plot path {path} conflicts with a model file", "Give a different path with --opdf")
 
-    The 1D model has format version 1, and its column Ye holds the electron fractions of the 3D model. sn3d reads
-    a Ye.txt in the output folder after model.txt, thus the function stops for such a file of an earlier model. The 1D
-    model gets no gridcontributions.txt, thus the function deletes the file of an earlier model in the output folder.
-    """
-    require_no_ye_file_of_earlier_model(Path(outputfolder), inputfolder)
+
+def check_slice_output_folder(modelpath: Path | str, outputfolder: Path, force: bool) -> None:
+    """Stop if the slice can replace a file of the source model."""
+    make_output_folder(outputfolder, "needs")
+    if not is_remote_path(modelpath) and (source := get_model_file_path(modelpath)):
+        # sn3d can find model.txt and abundances.txt in different folders.
+        sourcefolders = {get_model_folder(modelpath), source.parent, source.resolve().parent}
+        if abundancefile := find_abundance_file(source.parent):
+            sourcefolders.update((abundancefile.parent, abundancefile.resolve().parent))
+        samemodel = get_sn3d_model_folder(outputfolder).samefile(get_sn3d_model_folder(source.parent))
+        if samemodel or any(outputfolder.samefile(folder) for folder in sourcefolders if folder.is_dir()):
+            exit_with_error(
+                f"The slice would replace the source model in {modelpath}", "Give a different folder with -o"
+            )
+    require_no_ye_file_of_earlier_model(outputfolder, modelpath)
+    confirm_overwrite([outputfolder], MODEL_FILE_NAMES, force=force)
+
+
+def slice_3dmodel(inputfolder: Path | str, outputfolder: Path, chosenaxis: str, *, force: bool = False) -> pl.DataFrame:
+    """Write the model and the element abundances along one axis. Return the data for the plot."""
+    check_slice_output_folder(inputfolder, outputfolder, force)
     dfmodel3d, modelmeta3d = scan_modeldata(inputfolder)
-    if get_model_coordinates(modelmeta3d) != "cartesian3d":
-        msg = (
-            f"The model in {inputfolder} has {get_model_coordinates(modelmeta3d)} coordinates, but the slice needs a"
-            " model with 3D Cartesian coordinates"
-        )
-        raise ValueError(msg)
+    require_cartesian3d_model(modelmeta3d, f"The slice of {inputfolder} needs", "Give a 3D Cartesian model")
     dfmodel3d = with_ye_of_column_or_yefile(dfmodel3d, inputfolder, modelmeta3d)
     t_model_s = modelmeta3d["t_model_init_days"] * day_to_s
     wid_init = modelmeta3d["wid_init"]
@@ -111,7 +142,6 @@ def slice_3dmodel(
             ),
             pl.col(f"pos_{chosenaxis}_min") >= -wid_init + postolerance,
         )
-        .sort("inputcellid")
         .with_columns(
             # pos_min is the inner face of a cell, but the 1D model gives the outer boundary of a shell.
             # The cell width makes that outer face, thus the first shell holds a volume
@@ -121,11 +151,17 @@ def slice_3dmodel(
         .collect()
     )
     dict3dcellidto1dcellid = {cellid3d: cellid1d for cellid1d, cellid3d in enumerate(dfslice["inputcellid"], start=1)}
-    dfslice = dfslice.with_columns(inputcellid=pl.int_range(1, pl.len() + 1, dtype=pl.Int32))
+    # A version 2 model holds the element abundances in model.txt. Read both tables before the first write.
+    dfelabundances = get_slice_abundances(inputfolder, dict3dcellidto1dcellid)
+    dfslice = dfslice.with_columns(
+        (pl.lit(0.0).alias(col) for col in ("X_Ni56", "X_Co56") if col not in dfslice.columns),
+        inputcellid=pl.int_range(1, pl.len() + 1, dtype=pl.Int32),
+    )
 
     save_modeldata(
         dfslice,
         outpath=outputfolder,
+        dfelabundances=dfelabundances,
         dimensions=1,
         t_model_init_days=modelmeta3d["t_model_init_days"],
         headercommentlines=[
@@ -133,41 +169,40 @@ def slice_3dmodel(
             f"slice of a 3D model along the positive {chosenaxis} axis",
         ],
     )
-    delete_gridparticlecontributions(Path(outputfolder))
-
-    ylists = [dfslice[col].to_list() for col in ("rho", "X_Ni56", "X_Co56")]
-    return dict3dcellidto1dcellid, dfslice["vel_r_max_kmps"].to_list(), ylists
+    delete_gridparticlecontributions(outputfolder)
+    return dfslice.select("vel_r_max_kmps", "rho", "X_Ni56", "X_Co56")
 
 
-def slice_abundance_file(
-    inputfolder: Path | str, outputfolder: Path | str, dict3dcellidto1dcellid: dict[int, int]
-) -> None:
-    """Write an abundances.txt holding only the cells kept by slice_3dmodel, renumbered to the 1D cell ids."""
+def get_slice_abundances(inputfolder: Path | str, dict3dcellidto1dcellid: dict[int, int]) -> pl.DataFrame:
+    """Return the element abundances of the slice with the cell numbers of the 1D model."""
     dfelabundances = (
         scan_initelemabundances(inputfolder)
         .filter(pl.col("inputcellid").is_in(list(dict3dcellidto1dcellid)))
         .with_columns(pl.col("inputcellid").replace_strict(dict3dcellidto1dcellid, return_dtype=pl.Int32))
         .collect()
     )
-    # save_initelemabundances writes 0.0 for a null value, thus a short line must stop the command here
-    if dfelabundances.height != len(dict3dcellidto1dcellid) or dfelabundances.null_count().sum_horizontal().item() > 0:
+    # A duplicate cell can hide a missing cell if the check uses only the row count.
+    if (
+        dfelabundances.height != len(dict3dcellidto1dcellid)
+        or dfelabundances["inputcellid"].n_unique() != dfelabundances.height
+        or dfelabundances.null_count().sum_horizontal().item() > 0
+    ):
         msg = (
-            f"abundances.txt in {inputfolder} does not hold a full line of mass fractions for each of the "
-            f"{len(dict3dcellidto1dcellid)} cells of the slice"
+            f"The slice of {inputfolder} needs one full line of mass fractions for each of its "
+            f"{len(dict3dcellidto1dcellid)} cells"
         )
         raise ValueError(msg)
-    save_initelemabundances(dfelabundances, outpath=outputfolder)
+    return dfelabundances
 
 
-def make_plot(xlist: list[float], ylists: list[list[float]], pdfoutputfile: str, args: argparse.Namespace) -> None:
-    """Plot density and the Ni56 and Co mass fractions of the slice against velocity, and save it as a PDF."""
+def make_plot(dfplotted: pl.DataFrame, pdfoutputfile: str, args: argparse.Namespace) -> None:
+    """Plot the density and the mass fractions of Ni56 and Co56 against velocity."""
     fig, axesgrid = make_frame_figure()
     axis = axesgrid[0][0]
     axis.set_xlabel(r"Velocity [km/s]")
     axis.set_ylabel(r"Density [g/cm$^3$] or mass fraction")
-    ylabels = [r"$\rho$", "fNi56", "fCo"]
-    for ylist, ylabel in zip(ylists, ylabels, strict=False):
-        axis.plot(xlist, ylist, linewidth=1.5, label=ylabel)
+    for col, ylabel in (("rho", r"$\rho$"), ("X_Ni56", "fNi56"), ("X_Co56", "fCo56")):
+        axis.plot(dfplotted["vel_r_max_kmps"], dfplotted[col], linewidth=1.5, label=ylabel)
     axis.set_yscale("log", nonpositive="clip")
     set_legend(axis, args)
     save_figure(fig, pdfoutputfile, format="pdf", args=args)

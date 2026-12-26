@@ -26,7 +26,7 @@ from artistools.constants import day_to_s
 from artistools.constants import km_to_cm
 from artistools.inputmodel.core import MODEL_FILE_NAMES
 from artistools.inputmodel.core import prepare_zstd_output
-from artistools.inputmodel.core import save_initelemabundances
+from artistools.inputmodel.core import require_no_ye_file_of_earlier_model
 from artistools.inputmodel.core import save_modeldata
 from artistools.misc import addarg_force
 from artistools.misc import addarg_output
@@ -632,7 +632,6 @@ def get_trajectory_qdotintegral(particleid: int, traj_root: Path, nts_max: int, 
 
 def get_trajectory_abund_q(particleid: int, traj_root: Path, t_model_s: float) -> dict[tuple[int, int] | str, float]:
     """Return the nuclear mass fractions of a particle at a given time, and its integral of Qdot under the key "q"."""
-    # find the closest timestep to the required time
     try:
         nts = get_closest_network_timesteps(traj_root, particleid, [t_model_s])[0]
     except FileNotFoundError:
@@ -918,10 +917,15 @@ def addargs(parser: argparse.ArgumentParser) -> None:
 def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None = None, **kwargs: t.Any) -> None:
     """Create ARTIS model from single trajectory abundances."""
     args = parse_cli_args(addargs, __doc__, args, argsraw, kwargs)
-    confirm_overwrite([args.outputfile], MODEL_FILE_NAMES, force=args.force)
+    make_model_from_single_trajectory(
+        Path(args.trajectoryroot), args.particleid, Path(args.outputfile), force=args.force
+    )
 
-    traj_root = Path(args.trajectoryroot)
-    particleid = args.particleid
+
+def make_model_from_single_trajectory(traj_root: Path, particleid: int, outputfolder: Path, *, force: bool) -> None:
+    """Write the ARTIS model for one particle trajectory."""
+    require_no_ye_file_of_earlier_model(outputfolder, traj_root)
+    confirm_overwrite([outputfolder], MODEL_FILE_NAMES, force=force)
     print(f"Trajectory particle id {particleid}")
     dfnucabund, t_model_init_seconds = get_trajectory_timestepfile_nuc_abund(traj_root, particleid, "tday_nz-plane")
     dfnucabund = dfnucabund.filter(pl.col("Z") >= 1)
@@ -939,23 +943,11 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
     # the first column of a density profile can start at 0 or 1, and abundances.txt below takes the row number
     dfdensities = dfdensities.with_columns(inputcellid=pl.int_range(1, pl.len() + 1, dtype=pl.Int32))
 
-    # write abundances.txt
     dictelemabund = get_elemabund_from_nucabund(dfnucabund)
 
     dfelabundances = pl.DataFrame([dictelemabund | {"inputcellid": mgi + 1} for mgi in range(len(dfdensities))])
-    save_initelemabundances(dfelabundances=dfelabundances, outpath=args.outputfile)
 
-    # write model.txt
-
-    rowdict = {
-        "X_Fegroup": 1.0,
-        "X_Ni56": 0.0,
-        "X_Co56": 0.0,
-        "X_Fe52": 0.0,
-        "X_Cr48": 0.0,
-        "X_Ni57": 0.0,
-        "X_Co57": 0.0,
-    }
+    rowdict = {"X_Fegroup": 1.0, "X_Ni57": 0.0, "X_Co57": 0.0}
 
     for row in dfnucabund.iter_rows(named=True):
         A = row["N"] + row["Z"]
@@ -973,7 +965,7 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
         ],
         orient="row",
     )
-    save_modeldata(dfmodel=dfmodel, t_model_init_days=t_model_init_days, outpath=Path(args.outputfile))
+    save_modeldata(dfmodel, t_model_init_days=t_model_init_days, outpath=outputfolder, dfelabundances=dfelabundances)
 
     save_gridparticlecontributions(
         dfmodel.select(
@@ -981,7 +973,7 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
             pl.col("inputcellid").alias("cellindex"),
             frac_of_cellmass=pl.lit(1.0),
         ),
-        Path(args.outputfile, "gridcontributions.txt"),
+        outputfolder / "gridcontributions.txt",
         float_precision=None,
     )
 
