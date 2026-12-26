@@ -3,7 +3,6 @@
 import argparse
 import datetime as dt
 import errno
-import gc
 import json
 import math
 import os
@@ -249,8 +248,6 @@ def scan_modelfile_text(
         raise_if_no_final_line_end(with_compressed_sibling(filename))
 
     with zopen(filename) as fmodel:
-        onelinepercellformat: bool | None = None
-
         modelmeta: dict[str, t.Any] = {"headercommentlines": [], "formatversion": formatversion}
         xmax_tmodel: float | int = 0.0
         ncoordgridx: int = 0
@@ -387,7 +384,6 @@ def scan_modelfile_text(
     if columns is None:
         columns = get_standard_columns(modelmeta["coordinates"], includenico57=True, pos_unknown=True)
         # last two abundances are optional
-        assert columns is not None
         if ncols_line_even == ncols_line_odd and (ncols_line_even + ncols_line_odd) > len(columns):
             # one line per cell format
             ncols_line_odd = 0
@@ -400,7 +396,6 @@ def scan_modelfile_text(
             raise ValueError(msg)
         columns = columns[: ncols_line_even + ncols_line_odd]
 
-    assert columns is not None
     if ncols_line_even == len(columns):
         if not printwarningsonly:
             print("  Model file is one line per cell")
@@ -409,7 +404,6 @@ def scan_modelfile_text(
     else:
         if not printwarningsonly:
             print("  Model file format is two lines per cell")
-        # columns split over two lines
         if ncols_line_even + ncols_line_odd != len(columns):
             msg = (
                 f"{filename}: the first cell line has {ncols_line_even} values and the next line has {ncols_line_odd},"
@@ -444,7 +438,6 @@ def scan_modelfile_text(
         except pl.exceptions.PolarsError:
             if formatversion == 1:
                 raise
-            dfmodelfast = None
         # the test of the separators reads two lines. An extra space in a later line gives a null and moves the values
         if dfmodelfast is not None and dfmodelfast.null_count().sum_horizontal().item() > 0:
             dfmodelfast = None
@@ -485,7 +478,7 @@ def scan_modelfile_text(
                 raise ValueError(msg)
         dfmodel = dfmodel.with_columns(pl.col("inputcellid").cast(pl.Int32))
 
-        if ncols_line_odd > 0 and not onelinepercellformat:
+        if not onelinepercellformat:
             # the second line of a cell holds no cell id. It follows the first line, thus the two go side by side.
             # An id from a count would put the second line of each cell with the next cell when the ids start at 0
             dfmodeloddlines = dfmodelraw[1 : npts_model * 2 : 2].select([
@@ -635,8 +628,7 @@ def scan_modelfile_text(
         modelmeta["wid_init_rcyl"] = wid_init_rcyl
         modelmeta["wid_init_z"] = wid_init_z
 
-        # check pos_rcyl_mid and pos_z_mid are correct. One expression over the whole column instead of a Python
-        # loop, which cost a round trip through the interpreter for every cell of the grid
+        # check that pos_rcyl_mid and pos_z_mid agree with the index of each cell
         n_r = (pl.col("inputcellid") - firstinputcellid) % modelmeta["ncoordgridrcyl"]
         n_z = (pl.col("inputcellid") - firstinputcellid) // modelmeta["ncoordgridrcyl"]
         pos_z_min_grid = 0.0 if has_mirror_plane(modelmeta) else -modelmeta["vmax_cmps"] * t_model_init_seconds
@@ -653,8 +645,7 @@ def scan_modelfile_text(
             .row(0, named=True)
         )
 
-        # half a cell width, plus the relative term np.isclose() used to contribute, so that a model which
-        # loaded before this check was vectorised is not now rejected over float32 rounding of a ~1e15 cm position
+        # half a cell width, plus a relative term for the float32 rounding of a position of about 1e15 cm
         rtol = 1.0e-5
         # raise an error and do not assert, because the interpreter option -O removes an assert.
         # The model file comes from the user
@@ -787,15 +778,6 @@ IS_WHOLE_INPUTCELLID = (
 # The version of the parquet cache format of every text source that get_text_source_cached() reads,
 # which is model.txt and abundances.txt. Increase it for a change that makes an older cache file
 # incorrect, e.g. a new column or a different data type in either one.
-#
-# Version 2 checks the cell count and the cell ids of model.txt, and it puts the second line of a cell beside the
-# first line in the order of the file. Version 3 gives the key coordinates in the metadata of each model. Version 4
-# gives the key formatversion. Version 5 checks more values of format version 2, as sn3d does. Version 6 gives
-# tracercount as Int64. Version 9 gives these values:
-# - the standard name of each nuclide column;
-# - the cell positions that sn3d takes from the cell index of a 3D file;
-# - 0 after the end of a short row of abundances.txt;
-# - 0 for a value of an empty cell that is not finite.
 CACHEVERSION = 9
 
 
@@ -835,18 +817,10 @@ def scan_parquet_cache(
         print(f"{parquetfilepath} is not a current cache of the text source, because {stalereason}. Will regenerate.")
         return None
 
-    # scan_parquet resolves its schema from the same footer that gave the metadata. Thus the check
-    # above already rejects a damaged file, and this code needs no further check
-    try:
-        df = pl.scan_parquet(parquetfilepath, glob=False)
-    except (pl.exceptions.PolarsError, OSError) as exc:
-        print(f"Could not read {parquetfilepath} ({type(exc).__name__}: {exc}). Will regenerate.")
-        return None
-
     if not printwarningsonly:
         print(f"Reading table from {parquetfilepath}")
 
-    return df, pqmetadata
+    return pl.scan_parquet(parquetfilepath, glob=False), pqmetadata
 
 
 def get_parquet_cache_path(textfilepath: Path) -> Path:
@@ -951,8 +925,6 @@ def get_text_source_cached(
     )
 
     print("  Done.")
-    del df
-    gc.collect()
     return pl.scan_parquet(parquetfilepath, glob=False), extrametadata
 
 
@@ -973,10 +945,8 @@ def get_model_text_folder(modelpath: Path | str) -> Path:
 def get_model_input_folder(modelpath: Path | str) -> Path:
     """Return the folder of the input files of a local model path, e.g. abundances.txt and Ye.txt.
 
-    This is the folder of the model.txt that the reader of model.txt opens for the path. A model path can name a
-    folder, and the reader then also searches its subfolders. A model path can also name a file, e.g. model.txt for
-    a folder that holds only model.txt.zst. A code comparison path is virtual, and get_model_text_folder gives the
-    folder of its ARTIS input files.
+    This is the folder of the model.txt that get_model_file_path gives. For a path with no such file, e.g. a code
+    comparison path, get_model_text_folder gives the folder.
     """
     modelfile = get_model_file_path(modelpath)
     return get_model_text_folder(modelpath) if modelfile is None else modelfile.parent
@@ -1612,10 +1582,9 @@ def get_spherical_cell_index_of_velocities(
 def get_spherical_slice_velocity_cmps(slicevelocity_cmps: float, vmax_cmps: float) -> float:
     """Return the position of the plane of a slice of a spherical model, 1e-9 vmax above the given plane [cm/s].
 
-    Each point of the image lies on the plane, and a cell holds its lower edge. Thus a plane on a cell edge took the
-    cells of a different side in each half of the image. The plane above takes the cells on the positive side. The
-    image takes the cell edges in float64, thus 1e-9 vmax is far above the rounding error. A plane less than 1e-9 vmax
-    below vmax stays, because the plane above is outside the model.
+    A cell holds its lower edge, thus a plane on a cell edge would take different sides in the two halves of the image.
+    The plane above it takes the positive side. 1e-9 vmax is far above the float64 rounding error. A plane less than
+    1e-9 vmax below vmax stays, because the plane above is outside the model.
     """
     planeabove_cmps = slicevelocity_cmps + 1.0e-9 * vmax_cmps
     return planeabove_cmps if planeabove_cmps < vmax_cmps else slicevelocity_cmps
@@ -1679,7 +1648,6 @@ def add_derived_cols_to_modeldata(dfmodel: pl.DataFrame | pl.LazyFrame, modelmet
         dfmodel = dfmodel.with_columns(rho=RHO_FROM_LOGRHO)
     dfmodel = dfmodel.with_columns(logrho=LOGRHO_FROM_RHO)
 
-    axes: list[str] = []
     match coordinates:
         case "spherical1d":
             axes = ["r"]
@@ -1717,7 +1685,6 @@ def add_derived_cols_to_modeldata(dfmodel: pl.DataFrame | pl.LazyFrame, modelmet
             # a cell of a mirrored model also fills its mirror cell
             mirrorfactor = 2.0 if has_mirror_plane(modelmeta) else 1.0
 
-            assert t_model_init_seconds is not None
             # pos_mid is defined in the input file
             dfmodel = dfmodel.with_columns([
                 (pl.col(f"pos_{ax}_mid") - modelmeta[f"wid_init_{ax}"] / 2.0).alias(f"pos_{ax}_min") for ax in axes
@@ -1766,9 +1733,9 @@ def add_derived_cols_to_modeldata(dfmodel: pl.DataFrame | pl.LazyFrame, modelmet
 
         case "cartesian3d":
             axes = ["x", "y", "z"]
-            for ax in axes:
-                if f"wid_init_{ax}" not in modelmeta:
-                    modelmeta[f"wid_init_{ax}"] = modelmeta["wid_init"]
+            modelmeta = {
+                f"wid_init_{ax}": modelmeta["wid_init"] for ax in axes if f"wid_init_{ax}" not in modelmeta
+            } | modelmeta
 
             dfmodel = (
                 dfmodel
@@ -1854,10 +1821,6 @@ def get_standard_columns(
     of the cells, and each composition column is optional. A model with spherical2d or spherical3d coordinates has
     version 2 only.
     """
-    cols: list[str] = []
-    if coordinates not in MODEL_EDGE_KEYS:
-        msg = f"The coordinates {coordinates!r} are not known"
-        raise ValueError(msg)
     match coordinates if formatversion == 1 else "version2":
         case "spherical1d":
             cols = ["inputcellid", "vel_r_max_kmps", "logrho"]
@@ -1943,6 +1906,19 @@ def get_columns_below_min_massfrac(dfmodel: pl.LazyFrame) -> list[str]:
     return [col for col in isbelow.columns if isbelow[col].item()]
 
 
+def raise_for_invalid_density(dfcells: pl.LazyFrame, source: str) -> None:
+    """Raise a ValueError if a cell has a density that format version 2 does not permit. source names the cells."""
+    isvaliddensity = (pl.col("rho").cast(pl.Float64).is_finite() & (pl.col("rho") >= 0.0)).fill_null(value=False)
+    dfinvaliddensity = dfcells.filter(~isvaliddensity).select("inputcellid", "rho").collect()
+    if dfinvaliddensity.height:
+        msg = (
+            f"{source}: {dfinvaliddensity.height} cells have a density that is not finite or is below 0, e.g. the cell"
+            f" {dfinvaliddensity['inputcellid'].item(0)} with rho = {dfinvaliddensity['rho'].item(0)!r}. Each cell of"
+            " format version 2 needs a finite density of 0 or more"
+        )
+        raise ValueError(msg)
+
+
 def raise_for_values_that_sn3d_refuses(dfcells: pl.LazyFrame, source: str) -> None:
     """Stop for a value of the cell lines of a version 2 model.txt that sn3d stops for.
 
@@ -1954,16 +1930,7 @@ def raise_for_values_that_sn3d_refuses(dfcells: pl.LazyFrame, source: str) -> No
     colnames = dfcells.collect_schema().names()
     hasdensity = pl.col("rho") > 0.0
     isfinite = {col: pl.col(col).cast(pl.Float64).is_finite().fill_null(value=False) for col in colnames}
-    dfinvaliddensity = (
-        dfcells.filter(~(isfinite["rho"] & (pl.col("rho") >= 0.0))).select("inputcellid", "rho").collect()
-    )
-    if dfinvaliddensity.height:
-        msg = (
-            f"{source}: {dfinvaliddensity.height} cells have a density that is not finite or is below 0, e.g. the cell"
-            f" {dfinvaliddensity['inputcellid'].item(0)} with rho = {dfinvaliddensity['rho'].item(0)!r}. Each cell of"
-            " format version 2 needs a finite density of 0 or more"
-        )
-        raise ValueError(msg)
+    raise_for_invalid_density(dfcells, source)
     schema = dfcells.collect_schema()
     # the check of Ye below gives its own message
     valuecols = [col for col in colnames if col not in {"inputcellid", "rho", "Ye"} and schema[col].is_numeric()]
@@ -2234,10 +2201,10 @@ def with_otherstable_columns(dfmodel: pl.DataFrame, dfelabundances: pl.DataFrame
     more than the element by OTHERSTABLE_NEGATIVE_LIMIT. A remainder below OTHERSTABLE_ROUNDING_RTOL of the element
     is rounding and becomes 0, and an element with no remainder in any cell gets no column.
 
-    The function stops if a cell with density has no row in dfelabundances. Such a cell got no otherstable value,
-    thus it lost the elements that its nuclide columns do not hold. It also stops if the element mass fractions of a
-    cell sum to more than ELEMENT_MASSFRAC_SUM_LIMIT, which sn3d also stops for. Such a sum can come from nuclide
-    columns that hold more than their element, because the otherstable value of that element is then 0.
+    The function stops if a cell with density has no row in dfelabundances, because the element masses of that cell are
+    not known. It also stops if the element mass fractions of a cell sum to more than ELEMENT_MASSFRAC_SUM_LIMIT, which
+    sn3d also stops for. Such a sum can come from nuclide columns that hold more than their element, because the
+    otherstable value of that element is then 0.
 
     A column of dfelabundances that is not an element, e.g. X_n for the free neutrons, gets no otherstable column.
     sn3d reads X_n_otherstable as nitrogen. The writer of abundances.txt also leaves out such a column.
@@ -2584,10 +2551,8 @@ def get_version2_headerlines(inputcellids: pl.Series, modelmeta: dict[str, t.Any
 def with_rho_of_1d_model(dfmodel: pl.DataFrame) -> pl.DataFrame:
     """Return the cells of a 1D model with the column rho [g/cm3].
 
-    A version 2 file holds rho in place of logrho.
-
-    A version 1 file gives logrho only. A dataframe can hold both columns, e.g. from a version 2 file. The function
-    then stops if they do not agree (see require_agreement_of_rho_and_logrho).
+    A version 1 file gives logrho only. If both columns exist, they must agree (see
+    require_agreement_of_rho_and_logrho).
     """
     if "rho" not in dfmodel.columns:
         return dfmodel.with_columns(rho=RHO_FROM_LOGRHO.cast(pl.Float32))
@@ -2774,8 +2739,6 @@ def save_modeldata(
     tracercount) if dfmodel holds them. A caller names each other custom column in extracols. model.txt gets no
     other column, e.g. no derived column.
     """
-    assert isinstance(dfmodel, (pl.LazyFrame, pl.DataFrame))
-
     # the function adds keys of this model, e.g. npts_model, and the caller can use modelmeta for a different model
     modelmeta = dict(modelmeta or {})
 
@@ -2783,7 +2746,7 @@ def save_modeldata(
         key not in modelmeta or modelmeta[key] == kwargs[key] for key in kwargs
     )  # can't define the same thing twice unless the values are the same
 
-    modelmeta |= kwargs  # add any extra keyword arguments to modelmeta
+    modelmeta |= kwargs
 
     headercommentlines = modelmeta.get("headercommentlines")
     vmax = modelmeta.get("vmax_cmps")
@@ -2792,10 +2755,6 @@ def save_modeldata(
     # spherical2d model and a spherical3d model do not give the coordinates, thus the caller names them
     if modelmeta.get("dimensions") is None and modelmeta.get("coordinates") is None:
         modelmeta["dimensions"] = get_dfmodel_dimensions(dfmodel)
-
-    if modelmeta.get("dimensions") not in {None, 1, 2, 3}:
-        msg = f"dimensions must be 1, 2, or 3, not {modelmeta['dimensions']}"
-        raise ValueError(msg)
 
     coordinates = get_model_coordinates(modelmeta)
     modelmeta["coordinates"] = coordinates
@@ -2809,10 +2768,11 @@ def save_modeldata(
         dfmodel = dfmodel.with_columns(inputcellid=pl.col("modelgridindex") + (0 if formatversion == 2 else 1))
         colnames = [*colnames, "inputcellid"]
 
-    outputfolder = resolve_outputfile(outpath, "model.txt").parent
+    modeltxtpath = without_compressed_extension(resolve_outputfile(outpath, "model.txt"))
+    outputfolder = modeltxtpath.parent
     # sn3d reads the abundances.txt and the Ye.txt beside model.txt. A file with a different name, e.g.
     # model_alt.txt, is a different model, thus its write leaves these files of the folder as they are
-    writesmodeltxt = without_compressed_extension(resolve_outputfile(outpath, "model.txt")).name == "model.txt"
+    writesmodeltxt = modeltxtpath.name == "model.txt"
     oldabundancefiles = [
         path for path in get_file_copies(outputfolder / "abundances.txt") if writesmodeltxt and path.is_file()
     ]
@@ -2884,33 +2844,19 @@ def save_modeldata(
         if coordinates == "spherical1d":
             dfmodel = with_rho_of_1d_model(dfmodel)
         # the writer gives no line to a cell with no density. The reader then gives rho = 0 to a NaN density
-        isvaliddensity = (pl.col("rho").is_finite() & (pl.col("rho") >= 0.0)).fill_null(value=False)
-        dfinvaliddensity = dfmodel.filter(~isvaliddensity)
-        if dfinvaliddensity.height:
-            msg = (
-                f"{dfinvaliddensity.height} cells have a density that is not finite or is below 0, e.g. the cell"
-                f" {dfinvaliddensity['inputcellid'].item(0)} with rho = {dfinvaliddensity['rho'].item(0)!r}. Each"
-                " cell of format version 2 needs a finite density of 0 or more"
-            )
-            raise ValueError(msg)
+        raise_for_invalid_density(dfmodel.lazy(), "The model")
+        compositioncols = [col for col in inputcols if col.startswith("X_")]
         # The writer gives a line to each cell with density, and it gives a null or a NaN mass fraction as 0. The
         # reader applies the same checks to the file
-        writtencols = dict.fromkeys([
-            "inputcellid",
-            "rho",
-            *(col for col in inputcols if col.startswith("X_")),
-            *customcols,
-        ])
         raise_for_values_that_sn3d_refuses(
             dfmodel
             .lazy()
             .filter(hasdensity)
-            .select(list(writtencols))
+            .select("inputcellid", "rho", *compositioncols, *customcols)
             .with_columns(cs.starts_with("X_").fill_nan(0.0).fill_null(0.0)),
             "The model",
         )
         # an absent composition column holds zero in version 2. The writer gives a null and a NaN as zero
-        compositioncols = [col for col in inputcols if col.startswith("X_")]
         isnonzero = dfmodel.select(
             ((pl.col(col).fill_nan(0.0).fill_null(0.0) != 0.0) & hasdensity).any() for col in compositioncols
         ).row(0, named=True)
@@ -2985,17 +2931,16 @@ def save_modeldata(
                 " Each cell needs a finite density"
             )
             raise ValueError(msg)
+    abundandcustomcols = [*(col for col in standardcols if col.startswith("X_")), *customcols]
     # the writer gives no value of a cell with no density, thus only a cell with density counts
     warn_about_values_written_as_zero(
         dfmodel.lazy(),
-        [*(col for col in standardcols if col.startswith("X_")), *customcols],
+        abundandcustomcols,
         "model.txt",
         iscountedcell=(pl.col("logrho") > -99.0) if is1dversion1 else hasdensity,
     )
 
-    modelfilepath = with_compressed_extension(
-        without_compressed_extension(resolve_outputfile(outpath, "model.txt")), ".zst"
-    )
+    modelfilepath = with_compressed_extension(modeltxtpath, ".zst")
 
     def write_model_file(fmodel: t.IO[bytes]) -> None:
         # sn3d reads the first comment line after the header values as the column names, thus each
@@ -3012,8 +2957,6 @@ def save_modeldata(
             # the key columns ends a version 2 header. A version 1 file gives the names in a comment line
             f"{'columns ' if formatversion == 2 else '#'}{' '.join([*standardcols, *customcols])}",
         ]
-
-        abundandcustomcols = [*[col for col in standardcols if col.startswith("X_")], *customcols]
 
         isintcol = [not dfmodel.schema[col].is_float() for col in abundandcustomcols]
         ismassfraccol = [col.startswith("X_") for col in abundandcustomcols]
@@ -3096,7 +3039,7 @@ def save_modeldata(
 
 def get_mgi_of_velocity_kms(modelpath: Path, velocity: float) -> int:
     """Return the modelgridindex of the first cell of a 1D model with an outer velocity [km/s] of velocity or above."""
-    # a negative value was the default that gave no velocity, and searchsorted takes it as the first cell
+    # searchsorted takes a negative velocity as the first cell
     if velocity < 0.0:
         msg = f"--velocity {velocity:g} km/s is below zero"
         raise add_help_note(ValueError(msg), "Give a radial velocity of 0 or more")
@@ -3236,7 +3179,7 @@ def save_initelemabundances(
 
     columns must be:
         - inputcellid: integer index to match model.txt (starting from 0 or 1)
-        - X_i: mass fraction of element with two-letter code 'i' (e.g., X_H, X_He, H_Li, ...).
+        - X_<element>: mass fraction of the element with this symbol, e.g. X_H, X_He, and X_Li
     """
     timestart = time.perf_counter()
 
@@ -3247,7 +3190,6 @@ def save_initelemabundances(
     dfelabundances = (
         dfelabundances.lazy().with_columns([pl.col("inputcellid").cast(pl.Int32)]).sort("inputcellid").collect()
     )
-    assert isinstance(dfelabundances, pl.DataFrame)
 
     # the cell ids are those of model.txt: from 1 or from 0 in format version 1, and from 0 in format version 2
     firstinputcellid = dfelabundances["inputcellid"].min()
@@ -3506,17 +3448,14 @@ def dimension_reduce_model(
         ncoordgridr = 1
         ncoordgridz = 1
     elif outputdimensions == 1:
-        # make 1D model
         if ndim_in == 2:
             ncoordgridr = int(modelmeta.get("ncoordgridrcyl", round(math.sqrt(in_ngridpoints / 2.0))))
-        elif ndim_in == 3:
+        else:
             ncoordgridx = int(modelmeta.get("ncoordgridx", round(math.cbrt(in_ngridpoints))))
             ncoordgridr = int(ncoordgridx / 2.0)
-        else:
-            ncoordgridr = 1
         modelmeta_out["ncoordgridr"] = ncoordgridr
         ncoordgridz = 1
-    elif outputdimensions == 2:
+    else:
         dfmodel_out = dfmodel_out.with_columns([
             (pl.col("vel_x_mid") ** 2 + pl.col("vel_y_mid") ** 2).sqrt().alias("vel_rcyl_mid")
         ])
@@ -3525,9 +3464,6 @@ def dimension_reduce_model(
         ncoordgridr = ncoordgridz // 2
         modelmeta_out["ncoordgridz"] = ncoordgridz
         modelmeta_out["ncoordgridrcyl"] = ncoordgridr
-    else:
-        msg = f"Invalid outputdimensions: {outputdimensions}"
-        raise ValueError(msg)
     if ncoordgridr < 1:
         msg = (
             f"The model has fewer than 2 cells on the x axis, thus a reduction to {outputdimensions}D has no radial bin"
@@ -3598,7 +3534,6 @@ def dimension_reduce_model(
     if outputdimensions == 2:
         dfmodel_out = dfmodel_out.with_columns(mgiout=pl.col("out_n_z") * ncoordgridr + pl.col("out_n_r"))
     else:
-        assert outputdimensions in {0, 1}
         dfmodel_out = dfmodel_out.with_columns(mgiout=pl.col("out_n_r"))
 
     tracercount_sum = cs.by_name("tracercount", require_all=False).sum()
@@ -3692,9 +3627,9 @@ def dimension_reduce_model(
     dfoutcells_without_inputcells = dfmodel_out.filter(pl.col("inputcellid_list").list.len().fill_null(0) == 0).select(
         "inputcellid"
     )
-    dfmodel_out = dfmodel_out.drop(["inputcellid_list", "mass_g_list"], strict=False)
-    if other_cols := dfmodel_out.select(cs.by_dtype(pl.List)).collect_schema().names():
-        assert not other_cols, f"Not sure how to combine column values: {other_cols}"
+    dfmodel_out = dfmodel_out.drop("inputcellid_list", "mass_g_list")
+    other_cols = dfmodel_out.select(cs.by_dtype(pl.List)).collect_schema().names()
+    assert not other_cols, f"Not sure how to combine column values: {other_cols}"
 
     dfelabundances_out = (
         (
@@ -3936,8 +3871,6 @@ def get_cell_direction_selection(directionrange: CellDirectionRange, columns: Se
     return pl.all_horizontal(conditions).fill_null(value=False)
 
 
-# the names before the readers took the prefix scan_ or read_. Each alias keeps the old signature, thus a script
-# of a user still runs, and it gives a DeprecationWarning that names the new function
 @warnings.deprecated("get_modeldata is deprecated. Use scan_modeldata.")
 def get_modeldata(
     modelpath: Path | str = ".", get_elemabundances: bool = False, printwarningsonly: bool = False
