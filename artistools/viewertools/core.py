@@ -53,7 +53,6 @@ USER_ERRORS: t.Final = (AssertionError, FileNotFoundError, ModuleNotFoundError, 
 
 REJECTED_MESSAGE: t.Final = "The command cannot draw this plot. The terminal shows the error"
 
-# the process that runs from the application bundle of a viewer has this environment variable
 MACOS_BUNDLE_VARIABLE: t.Final = "ARTISTOOLS_VIEWER_IN_BUNDLE"
 
 # the limits of the -figwidthscale that a viewer gives the plot to fill the plot area
@@ -67,7 +66,6 @@ FIT_MILLISECONDS: t.Final[int] = 200
 # the figure. A new plot reads the data again, thus a small change of the window does not start one
 FIT_TOLERANCE: t.Final[float] = 0.05
 
-# each continuous slider of a window has this number of positions
 SLIDER_STEPS: t.Final = 1000
 
 # the first width of the sidebar. The user can drag the handle between the plot and the sidebar
@@ -83,7 +81,6 @@ WINDOW_DESTS: t.Final = frozenset({"show", "open", "interactive"})
 # changes closer together than this, e.g. the steps of a slider drag, give one step of Undo
 UNDO_MERGE_SECONDS: t.Final = 0.8
 
-# Undo keeps this number of steps
 UNDO_LIMIT: t.Final = 200
 
 # the first frame rate of the Play button, in frames per second
@@ -168,13 +165,14 @@ def parse_viewer_tokens(
     parser = make_parser(addargs)
     usertokens = remove_options(parser, standardise_flags(parser, tokens), {"interactive"})
     basetokens = remove_options(parser, separate_trailing_folders(usertokens), {*controlleddests, *WINDOW_DESTS})
-    pathcount = next((index for index, token in enumerate(basetokens) if token.startswith("-")), len(basetokens))
-    otheroptions, positionaltokens = split_option_rows(parser, basetokens[pathcount:])
-    # -modelpath gives the paths of the positional argument, thus the list of the series holds them and not the options
+    otheroptions, positionaltokens = split_option_rows(parser, basetokens)
+    if "--" in positionaltokens:
+        positionaltokens.remove("--")
+    # KeepGivenPaths gives the path option priority over the positional paths in either order.
     pathflags = get_path_option_flags(parser)
     optionpaths = [path for flag, values in otheroptions if flag in pathflags for path in values]
     otheroptions = tuple(row for row in otheroptions if row[0] not in pathflags)
-    paths = [*basetokens[:pathcount], *optionpaths, *(word for word in positionaltokens if word != "--")]
+    paths = optionpaths or positionaltokens
     args = parse_cli_args(addargs, None, None, usertokens)
     if not paths:
         paths, otheroptions = take_back_folders(parser, args, otheroptions)
@@ -223,14 +221,14 @@ def exit_for_other_actions(plotname: str, otheractions: "Mapping[str, bool]") ->
         )
 
 
-def make_command_tokens(basetokens: "Sequence[str]", options: "Sequence[str]") -> list[str]:
+def make_command_tokens(paths: "Sequence[str]", options: "Sequence[str]", rowtokens: "Sequence[str]") -> list[str]:
     """Return the arguments of the command with the options of the controls after the paths at the start.
 
     A command reads the ARTIS folders at its end as paths, also after a list option. Thus a label with the name of a
     model folder must not end the command, and the options of the controls then come last.
     """
-    pathcount = next((index for index, token in enumerate(basetokens) if token.startswith("-")), len(basetokens))
-    paths, rowtokens = basetokens[:pathcount], basetokens[pathcount:]
+    # The viewer can add options after the paths when it saves the figure. Use "./" to protect a path such as "-ts70".
+    paths = [f"./{path}" if path.startswith("-") else path for path in paths]
     tokens = [*paths, *options, *rowtokens]
     if rowtokens and separate_trailing_folders(tokens) != tokens:
         # the default --figwidthscale changes nothing, and it ends the list if the controls give no option
@@ -532,8 +530,6 @@ def count_option_values(action: argparse.Action, argstrings: "Sequence[str]", in
     An option of nargs None or of a number takes that many tokens. An option of nargs "?" takes one value, and an
     option of nargs "*" or "+" takes each value up to the next flag.
     """
-    if action.nargs == 0:
-        return 0
     if action.nargs is None or isinstance(action.nargs, int):
         count = 1 if action.nargs is None else action.nargs
         return min(count, len(argstrings) - index)

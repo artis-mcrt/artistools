@@ -60,7 +60,6 @@ if t.TYPE_CHECKING:
     from artistools.viewertools.window import PlotViewer
 
 
-# the help text of each menu item in the table of the keys
 MENU_HELPTEXTS: t.Final = MappingProxyType({
     "Open Model…": "Open a model in a new window",
     "Reload Data": "Read the model again, e.g. while ARTIS writes more timesteps",
@@ -227,7 +226,6 @@ def add_recent_menu(filemenu: "QtWidgets.QMenu", open_folder: "Callable[[str], o
     recentmenu.aboutToShow.connect(show_recent_models)
 
 
-# the documentation of artistools, which Help > artistools Help opens
 HELP_URL: t.Final = "https://github.com/artis-mcrt/artistools#readme"
 
 
@@ -714,8 +712,6 @@ def export_animation(
 
     statusbar = queue.statusbar
     framecount, get_frametokens = frames
-    if framecount == 0:
-        return
     if framecount > MAX_ANIMATION_FRAMES:
         answer = QtWidgets.QMessageBox.question(
             window,

@@ -154,10 +154,6 @@ def add_direction_section(
     add_row(directiongrid, 1, [*averagechecks.values(), usedegreescheck])
     # the list of a model can hold 100 bins, thus a button opens it as a drop-down list, and the button gives the choice
     binbutton = QtWidgets.QPushButton()
-    binbutton.setToolTip(
-        "The directions of the plot: all the directions, the direction bins, or the observers of the virtual packets."
-        " A plot that draws one bin, e.g. an emission plot, shows a radio button for each bin"
-    )
     binmenu = QtWidgets.QMenu(binbutton)
     binbox = QtWidgets.QScrollArea()
     binbox.setWidgetResizable(True)
@@ -256,8 +252,7 @@ def add_direction_section(
         isnewlist = show_bins(listkind, choice.usedegrees, onebin)
         checkedbins = get_checked_bins(choice)
         for dirbin, check in binchecks.items():
-            with QtCore.QSignalBlocker(check):
-                check.setChecked(dirbin in checkedbins)
+            check.setChecked(dirbin in checkedbins)
             check.setEnabled(dirbin == ALL_DIRECTIONS_BIN or haslistbins)
             check.setToolTip(
                 get_bin_tooltip(listkind, dirbin)
@@ -332,7 +327,6 @@ def add_direction_section(
     for averagekind, check in averagechecks.items():
         check.toggled.connect(partial(on_average, averagekind))
     binmenu.aboutToShow.connect(on_show_menu)
-    set_model(modelfolder)
     return show, set_model
 
 
@@ -605,7 +599,6 @@ def add_time_controls(grid: "QtWidgets.QGridLayout", firstrow: int, tips: tuple[
     )
 
 
-# the help rows of the keys of connect_time_keys, which the table of the keys of a viewer shows
 TIME_KEY_HELP_ROWS: t.Final = (
     ("<b>Left</b>, <b>Right</b>", "Move the time range to the adjacent timestep"),
     ("<b>Up</b>, <b>Down</b>", "Make the time range one timestep wider or narrower"),
@@ -615,8 +608,6 @@ TIME_KEY_HELP_ROWS: t.Final = (
 
 class TimeRangeViewer[ValuesT](t.Protocol):
     """A viewer with a time range of valid timesteps, which the keys and the Play button of the time section move."""
-
-    values: ValuesT
 
     def step_time(self, step: int) -> ValuesT | None:
         """Return the values with the time range step timesteps later, or None past the valid timesteps."""

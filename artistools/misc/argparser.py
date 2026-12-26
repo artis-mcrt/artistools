@@ -253,7 +253,6 @@ def get_nested_command_suggestion(
         for subaction in groupparser._actions:  # ruff:ignore[private-member-access]
             if (
                 isinstance(subaction, argparse._SubParsersAction)  # ruff:ignore[private-member-access]
-                and subaction.choices is not None
                 and command in subaction.choices
             ):
                 groupwords = groupparser.prog.removeprefix(rootprog).strip()
@@ -607,14 +606,11 @@ class SuggestingArgumentParser(argparse.ArgumentParser):
             words = [word for word in leftover if word != "--"]
             flag = next((word.partition("=")[0] for word in words if word.startswith("-")), None)
             subparser = getattr(parsednamespace, "argparser", None) or self
-            helptext = ""
-            if isinstance(subparser, SuggestingArgumentParser):
-                helptext = (
-                    suggest_flags(flag, subparser.get_visible_flags())
-                    if flag is not None
-                    else subparser.get_folder_help(words)
-                )
-            # the usage of the command that the user ran, thus it holds the arguments of that command
+            helptext = (
+                suggest_flags(flag, subparser.get_visible_flags())
+                if flag is not None
+                else subparser.get_folder_help(words)
+            )
             subparser.exit_with_help(f"Unrecognised arguments: {' '.join(words)}", helptext)
 
         return parsednamespace

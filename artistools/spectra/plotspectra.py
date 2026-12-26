@@ -131,6 +131,7 @@ from artistools.spectra.core import get_dfspectrum_x_y_with_units
 from artistools.spectra.core import get_emission_contributions
 from artistools.spectra.core import get_flux_of_bins
 from artistools.spectra.core import get_lambda_bin_edges
+from artistools.spectra.core import get_log_bin_ratio
 from artistools.spectra.core import get_no_sampled_emission_reason
 from artistools.spectra.core import get_reference_spectrum
 from artistools.spectra.core import get_shell_labels
@@ -256,7 +257,6 @@ def get_axis_labels(args: argparse.Namespace) -> tuple[str | None, str | None]:
                     msg = f"Unknown y-variable {args.yvariable}"
                     raise AssertionError(msg)
 
-        assert ylabel is not None
         if fluxname != "F" and fluxsymbol not in ylabel:
             ylabel = f"Stokes {fluxname}: {ylabel}"
         if args.logscaley:
@@ -312,11 +312,7 @@ def get_polarisation_spectrum(
             " Stokes flux I is zero there. The plot shows a gap at such a point"
         )
     return dfspectrum.with_columns(
-        pl
-        .when(pl.col("intensity") != 0.0)
-        .then(pl.col("numerator") / pl.col("intensity"))
-        .otherwise(None)
-        .alias(timecolumn)
+        pl.when(pl.col("intensity") != 0.0).then(pl.col("numerator") / pl.col("intensity")).alias(timecolumn)
     )
 
 
@@ -832,10 +828,15 @@ def parse_deltalogx_argument(value: str) -> float | str:
     if value.lower() in DELTALOGX_SCALES:
         return value.lower()
     try:
-        return float(value)
+        deltalogx = float(value)
     except ValueError:
         msg = f"Give a number or one of {', '.join(DELTALOGX_SCALES)}, not {value}"
         raise argparse.ArgumentTypeError(msg) from None
+    try:
+        get_log_bin_ratio(deltalogx)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(str(error)) from None
+    return deltalogx
 
 
 def resolve_deltalogx_scale(args: argparse.Namespace) -> None:
@@ -1422,7 +1423,6 @@ def make_spectrum_plot(
             ]
             nseriesplotted += 1
         else:
-            # ARTIS model spectrum
             plotkwargs = get_series_plotkwargs(args, seriesindex, defaultlinewidth=1.3)
             linelabel = plotkwargs.pop("label", None)
             try:
@@ -1826,23 +1826,19 @@ def get_spectrum_of_shell_plot(
         gamma=args.gamma,
     )
     spectrumdirbin = -1 if dirbin is None else dirbin
-    dfspectrum = (
-        scan_spectra_from_packets(
-            modelpath,
-            timelowdays=timelimits[0],
-            timehighdays=timelimits[1],
-            lambda_bin_edges=lambda_bin_edges,
-            use_time=get_packet_use_time(args),
-            maxpacketfiles=args.maxpacketfiles,
-            average_over_phi=args.average_over_phi_angle,
-            average_over_theta=args.average_over_theta_angle,
-            fluxfilterfunc=filterfunc,
-            directionbins=[spectrumdirbin],
-            gamma=args.gamma,
-        )[spectrumdirbin]
-        .sort("lambda_angstroms")
-        .collect()
-    )
+    dfspectrum = scan_spectra_from_packets(
+        modelpath,
+        timelowdays=timelimits[0],
+        timehighdays=timelimits[1],
+        lambda_bin_edges=lambda_bin_edges,
+        use_time=get_packet_use_time(args),
+        maxpacketfiles=args.maxpacketfiles,
+        average_over_phi=args.average_over_phi_angle,
+        average_over_theta=args.average_over_theta_angle,
+        fluxfilterfunc=filterfunc,
+        directionbins=[spectrumdirbin],
+        gamma=args.gamma,
+    )[spectrumdirbin].collect()
     array_flambda_all = dfspectrum["f_lambda"].to_numpy()
     assert len(array_flambda_all) == len(array_flambda_shells)
     deltalambdas = dfspectrum["delta_lambda"].to_numpy()
@@ -2144,7 +2140,6 @@ def make_plot_figure(
 
     # the residual panel is not one of these axes, thus the code below treats the main frame as before
     axes = axesgrid[:, 0]
-    assert isinstance(axes, np.ndarray)
 
     return fig, axes, residualaxis
 
@@ -2292,8 +2287,6 @@ def draw_plot(
 
         if not args.logscaley:
             set_exponent_label(axis)
-
-        axis.set_xlabel("")  # remove xlabel (last axis xlabel optionally added later)
 
     if not args.hidexticklabels:
         axes[-1].set_xlabel(xlabel)
@@ -2678,7 +2671,6 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         "--output_spectra", "--write_spectra", action="store_true", help="Write out all timestep spectra to text files"
     )
 
-    # Combines all vspecpol files into one file which can then be read by artistools
     arggroup(parser, "Viewing direction").add_argument(
         "--makevspecpol", action="store_true", help="Make file summing the virtual packet spectra from all ranks"
     )
@@ -2771,7 +2763,6 @@ VELOCITYRANGEARGS: t.Final[Mapping[str, tuple[str, str]]] = MappingProxyType({
 
 def get_emission_event(args: argparse.Namespace) -> EmissionEvent:
     """Return the emission that gives the emission type of a packet."""
-    assert not (args.use_thermalemissiontype and args.use_sampledemissiontype)
     if args.use_sampledemissiontype:
         return "sampled"
     return "thermal" if args.use_thermalemissiontype else "last"
@@ -3012,7 +3003,6 @@ def check_emission_plot_args(args: argparse.Namespace) -> None:
             if (reason := get_no_sampled_emission_reason(modelfolder)) is not None:
                 exit_with_error(reason, NO_SAMPLED_EMISSION_HELP)
 
-    # get_flux_contributions_from_packets makes the same test, but only after it reads the packets
     if args.showabsorption and args.groupby == "nuc":
         exit_with_error(
             "A nuclide emits a packet, but a nuclide does not absorb a packet. Thus --groupby nuc cannot group the"
@@ -3065,6 +3055,13 @@ def check_yvariable_args(args: argparse.Namespace) -> None:
                     f" accept {option}",
                     f"Remove {option}. {helptext}",
                 )
+
+        if args.frompackets:
+            option = args.frompacketsreason or "--frompackets"
+            exit_with_error(
+                f"--stokesparam {args.stokesparam} reads whole timesteps from the spectra and does not accept {option}",
+                "Remove the options that need packets, or select Stokes I",
+            )
 
     if args.yvariable == "packetcount" and len(args.modelspecpaths) < len(args.specpath):
         exit_with_error(
@@ -3353,7 +3350,6 @@ def resolve_plot_args(args: argparse.Namespace) -> None:
                 break
         if args.distmpc is None:
             args.distmpc = 1.0  # no reference spectra with distances, so default to 1 Mpc
-    assert args.distmpc is not None
     if args.distmpc <= 0.0:
         msg = f"--distmpc gives the distance of the observer in Mpc, thus it must be above zero, not {args.distmpc}"
         raise ValueError(msg)
@@ -3466,7 +3462,6 @@ def plot_spectrum(
     timedays_found = dfspectra.columns[timeindex + 1]
 
     print(f"{modelpath}: requested spectrum at {timedays} days. Closest matching spectrum is at {timedays_found} days")
-    assert np.isclose(arr_timedays[timeindex], float(timedays_found), rtol=0.01)  # check columns match
     assert np.isclose(float(timedays), float(timedays_found), rtol=0.1)  # found a detect match to requested time
     label = str(modelpath).lstrip("_") + f" {timedays_found}d"
 

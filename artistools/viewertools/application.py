@@ -539,7 +539,6 @@ def handle_file_open_events(app: "QtWidgets.QApplication", open_folder: "Callabl
     app.applicationStateChanged.connect(forget_launch_paths)
 
 
-# File > Open Recent shows this number of models
 RECENT_LIMIT: t.Final = 10
 
 

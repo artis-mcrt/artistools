@@ -85,6 +85,7 @@ from artistools.viewertools.core import read_finite_number
 from artistools.viewertools.core import run_command_step
 from artistools.viewertools.core import send_output
 from artistools.viewertools.core import SERIES_STYLE_FLAGS
+from artistools.viewertools.core import set_row_values
 from artistools.viewertools.core import SLIDER_STEPS
 from artistools.viewertools.menus import add_default_options
 from artistools.viewertools.menus import add_window_actions
@@ -342,9 +343,9 @@ def set_packet_type(values: ControlValues, *, gamma: bool) -> ControlValues:
     grouping, and the locked series return to the defaults of the new spectrum. The data source stays. For a model
     folder with no gamma_spec.out, plotspectra reads the packets of a gamma-ray spectrum.
 
-    The new x range can be many times wider, also in the same unit. A --deltax then gave 1e8 bins, thus it does not
-    apply. --deltalogx has no unit. ARTIS makes the virtual packets from the r-packets, thus a change to the gamma
-    packets removes an observer of the virtual packets.
+    A wider range can give more than 100 million bins with the old --deltax or --deltalambda. Only --deltalogx
+    has no unit. ARTIS makes the virtual packets from the r-packets, thus a change to the gamma packets removes
+    an observer of the virtual packets.
     """
     xunit = get_default_xunit(gamma=gamma)
     xmin, xmax = get_default_xlimits(xunit, gamma=gamma)
@@ -357,6 +358,7 @@ def set_packet_type(values: ControlValues, *, gamma: bool) -> ControlValues:
         emissionevent="last" if gamma else values.emissionevent,
         xunit=xunit,
         deltax="",
+        otheroptions=set_row_values(values.otheroptions, {"--deltalambda": None}),
         xmin=format(xmin, ".10g"),
         xmax=format(xmax, ".10g"),
         ymin="",
@@ -523,6 +525,11 @@ def get_timedays_argument(centre: float, width: float, bounds: tuple[float, floa
         hightext = format_days_inside(centre + width / 2.0, bounds)
         if float(lowtext) < float(hightext):
             return f"{lowtext}-{hightext}"
+        # A single time selects a full timestep. Keep both limits of a narrower range.
+        low = max(bounds[0], centre - width / 2.0)
+        high = min(bounds[1], centre + width / 2.0)
+        if low < high:
+            return f"{np.format_float_positional(low, trim='-')}-{np.format_float_positional(high, trim='-')}"
 
     return format_days_inside(centre, bounds)
 
@@ -750,7 +757,6 @@ class SpectrumViewer:
         countfromlist = bool(args.fixedionlist) and args.maxseriescount is None
         resolve_plot_args(args)
         check_viewer_args(args)
-        self.args = args
         # the results of the tests of the choices of the controls, which load_models clears. See get_choice_rejections
         self.rejections: dict[ControlValues, tuple[list[str | None], list[str | None], str | None, str | None]] = {}
         # the option that makes Auto read the packets files, for the values without the time. See get_auto_reason
@@ -855,7 +861,6 @@ class SpectrumViewer:
         self.axes: tuple[mplax.Axes, ...] = ()
         self.residualaxis: mplax.Axes | None = None
         self.residualcounts: dict[str, int] = {}
-        # the values of the plot on the screen
         self.drawnvalues: ControlValues | None = None
         # the colours of the window in Dark Mode, which the window sets and the worker thread reads
         self.darkcolours: tuple[str, str] | None = None
@@ -976,8 +981,8 @@ class SpectrumViewer:
         if values.fixedionlist and (values.showemission or values.showabsorption):
             options += ["--fixedionlist", *values.fixedionlist]
         # a command with no path reads the model in the working folder, thus that model needs no path
-        paths = [] if values.spectra == DEFAULT_SERIES_PATHS else list(values.spectra)
-        return make_command_tokens([*paths, *get_option_row_tokens(values.otheroptions)], options)
+        paths = () if values.spectra == DEFAULT_SERIES_PATHS else values.spectra
+        return make_command_tokens(paths, options, get_option_row_tokens(values.otheroptions))
 
     def get_command(self) -> str:
         """Return the command that draws the plot of the values."""
@@ -1641,7 +1646,6 @@ def open_window(
         return viewerwindow
     window, canvas, plotarea, panellayout, fittimer = viewerwindow
 
-    # each continuous slider maps its position from 0 to SLIDER_STEPS onto the range of its value
     def to_position(value: float, low: float, high: float) -> int:
         return round(SLIDER_STEPS * (min(max(value, low), high) - low) / max(high - low, 1e-300))
 
@@ -1664,7 +1668,6 @@ def open_window(
         ],
     )
     timegrid.addWidget(modesegments, 0, 0, 1, 3, QtCore.Qt.AlignmentFlag.AlignLeft)
-    # a continuous range takes this box in place of the label of the width
     widthmodebox = QtWidgets.QComboBox()
     for widthmode, widthmodetext, widthmodetip in (
         (
@@ -1722,7 +1725,6 @@ def open_window(
     gridrow.addWidget(validtimeslabel)
     timegrid.addLayout(gridrow, 4, 0, 1, -1)
 
-    # the settings keep the open state of the section by its key, which the older heading of the section gave
     # the heading gives the quantity and the unit of the x axis, e.g. "Horizontal axis: Rest-frame energy [keV]", as
     # the light curves give the time
     xheader, xgrid = add_section(panellayout, "Horizontal axis", key="x axis")
@@ -1767,7 +1769,6 @@ def open_window(
     binwidthbox.setStepType(QtWidgets.QAbstractSpinBox.StepType.AdaptiveDecimalStepType)
     add_row(xgrid, 2, [QtWidgets.QLabel("Bins:"), binmodebox, binwidthbox])
 
-    # the settings keep the open state of the section by its key, which the older heading of the section gave
     _, axesgrid = add_section(panellayout, "Vertical axis", key="y-axis")
     yscalebox = make_yscale_box(viewer.parser, helptexts)
     # the handlers come later in this function, thus the lambdas read them at the time of a change
@@ -1784,7 +1785,6 @@ def open_window(
     normalisedcheck = QtWidgets.QCheckBox("--normalised")
     for widget, dest in ((yvariablebox, "yvariable"), (normalisedcheck, "normalised")):
         widget.setToolTip(helptexts.get(dest, ""))
-    # the index of an item: 0 for the UVOIR spectrum of the r-packets, and 1 for the gamma packets (--gamma)
     packetbox = QtWidgets.QComboBox()
     gammatooltip = f"--gamma: {helptexts.get('gamma', '')}"
     for text, tooltip in (
@@ -1861,7 +1861,6 @@ def open_window(
     )
     emissiongrid.addWidget(emissionoptions, 1, 0, 1, -1)
 
-    # the handlers come later in this function, thus the lambdas read them at the time of a change
     show_direction, set_direction_model = add_direction_section(
         panellayout,
         helptexts,
@@ -1991,10 +1990,7 @@ def open_window(
     shownmodels: tuple[tuple[str, ...], str, bool] | None = None
 
     def show_model_ranges() -> None:
-        """Set the ranges of the time controls and the direction bins from the models of the plot, e.g. after Add Model.
-
-        The ranges of the sliders and the direction bins came from the models of the command only.
-        """
+        """Set the time ranges and direction bins for the models in the plot."""
         nonlocal logtrange, widthmax, dlogtmax, nvalid, slidermode, shownmodels
         grid = viewer.grid
         logtrange, widthmax, dlogtmax, nvalid = get_time_slider_ranges(grid, viewer.values)

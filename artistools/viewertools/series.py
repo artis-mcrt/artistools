@@ -900,10 +900,7 @@ def get_series_full_path(reference: ReferenceData, path: str) -> Path:
 
 
 def get_series_item_text(reference: ReferenceData, path: str) -> str:
-    """Return the text of a path in the list of series: the kind and the full path.
-
-    The list shortens a long path in the middle, thus the text keeps the start and the end of the path.
-    """
+    """Return the text of a path in the list of series: the kind and the full path."""
     if reference.is_reference(path):
         return f"Reference: {(reference.find(path) or Path(path)).absolute()}"
     return f"Model: {path if is_remote_path(path) else Path(path).absolute()}"
@@ -1261,7 +1258,6 @@ def add_series_list(
         for index in range(serieslist.count()):
             if (item := serieslist.item(index)) is not None:
                 item.setSizeHint(QtCore.QSize(0, rowheight))
-        # the list has the height of its series, from 2 to 4 rows, and a longer list scrolls
         shownrows = min(max(serieslist.count(), 2), 4)
         serieslist.setFixedHeight(shownrows * rowheight + 2 * serieslist.frameWidth() + 4)
         shown[0] = (key, paths)

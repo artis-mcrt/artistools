@@ -187,7 +187,6 @@ class ViewerWindow(t.NamedTuple):
     window: "QtWidgets.QMainWindow"
     canvas: "FigureCanvasQTAgg"
     plotarea: "QtWidgets.QWidget"
-    # the layout of the sidebar, which takes the sections of the viewer
     panellayout: "QtWidgets.QVBoxLayout"
     # the timer that starts a new fit of the width of the figure when a resize stops
     fittimer: "QtCore.QTimer"
@@ -244,7 +243,6 @@ class CommandSections(t.NamedTuple):
     """The last sections of a window of a viewer: the figure, the other options, the command, and the Python code."""
 
     figuresection: FigureSection
-    # the function that shows new rows in the table of the other options
     set_option_rows: "Callable[[OptionRows], None]"
     commandtext: "QtWidgets.QPlainTextEdit"
     pythontext: "QtWidgets.QPlainTextEdit"
@@ -408,7 +406,6 @@ class PlotViewer[ValuesT](t.Protocol):
     """A viewer with the values of its controls, the last warning of its plot, and the colours of Dark Mode."""
 
     values: ValuesT
-    # the parser of the command of the viewer
     parser: "SuggestingArgumentParser"
     # the figure of the canvas, and its size in inches, which render_command sets for each plot
     fig: "mplfig.Figure"
@@ -683,7 +680,6 @@ class DrawQueue[ValuesT]:
         if self.keep_on_undo is not None:
             restored = self.keep_on_undo(restored, self.viewer.values)
         target.append(self.viewer.values)
-        # the next change of the user starts a new step of Undo
         self.lastchangetime = -math.inf
         self.viewer.values = restored
         self.redraw()
@@ -915,7 +911,6 @@ def connect_plot_mouse(
     dragvertical = False
     # the frame and the pixel of the press of the left button, which give a click if the pointer does not move
     clickstart: tuple[int, float, float] | None = None
-    # the pointer is a hand over an object that takes a click
     showshand = False
 
     def get_frame_index(event: t.Any) -> int | None:

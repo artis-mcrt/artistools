@@ -200,7 +200,6 @@ OUTPUT_DESTS: t.Final = frozenset({"outputfile", "format"})
 # option table neither shows nor offers this row, and the row stays in the command
 MODELFORMAT_DESTS: t.Final = frozenset({"classicartis"})
 
-# the ways to select the cells of the plot, by the key of the selector of the window
 GEOMETRY_MODES: t.Final = MappingProxyType({
     "all": "The cells inside the sphere of radius v_max",
     "cells": "Selected cells (--cell)",
@@ -212,7 +211,6 @@ GEOMETRY_MODES: t.Final = MappingProxyType({
     "projection": "The mean along an axis of each line of cells as an image (--projection)",
 })
 
-# the modes whose plot is a colour image of a snapshot
 IMAGE_MODES: t.Final = frozenset({"plane", "average", "projection"})
 
 # the rows of the option table that a mode of the geometry sets
@@ -221,7 +219,6 @@ GEOMETRY_FLAGS: t.Final = ("--slice", "--dimensionreduce", "--projection", "--re
 # the planes of -slice through the origin, by the axis that is normal to the plane
 PLANE_OF_NORMAL: t.Final = MappingProxyType({"z": "xy", "y": "xz", "x": "yz"})
 
-# the ways to smooth each line, by the key of the selector of the window
 SMOOTHING_MODES: t.Final = MappingProxyType({
     "none": "No smoothing",
     "movingavg": "Moving average (--filtermovingavg)",
@@ -241,7 +238,6 @@ TABLE_EXCLUDED_DESTS: t.Final = frozenset({
     "verbose",
 })
 
-# the -x choices that are not an estimator column
 XVARIABLES: t.Final = ("velocity", "beta", "time", "timestep", "modelgridindex")
 
 APPLICATION_NAME: t.Final = "artistools plotestimators"
@@ -758,7 +754,6 @@ class EstimatorViewer:
     always agrees with the command.
     """
 
-    # the data of the model that the controls need, which read_model_data reads and Reload Data reads again
     modeldata: ModelData
 
     def __init__(self, tokens: "Sequence[str]", fig: mplfig.Figure) -> None:
@@ -781,7 +776,6 @@ class EstimatorViewer:
         self.tstarts = get_timestep_times(self.modelpath, loc="start")
         self.tends = get_timestep_times(self.modelpath, loc="end")
         self.modeldata = read_model_data(self.modelpath, args, len(self.tmids))
-        # the option table does not show the rows of these flags, see MODELFORMAT_DESTS
         self.modelformatflags = frozenset(
             flag for flag, action in get_actions_by_flag(parser).items() if action.dest in MODELFORMAT_DESTS
         )
@@ -812,7 +806,6 @@ class EstimatorViewer:
 
         # the default -x of a command depends on its time and its other options, thus each set has one result
         self.defaultxvariables: dict[tuple[bool, OptionRows], str] = {}
-        # the cells of the cell controls for each set of options, see get_listed_cells
         self.listedcells: dict[OptionRows, list[int]] = {}
         timegiven = time_is_given(args)
         isimage = args.slice is not None or args.dimensionreduce == 2 or args.projection is not None
@@ -861,7 +854,6 @@ class EstimatorViewer:
         self.isimage = False
         # the axis of a model faster than 0.3c shows v/c for -x velocity, and -xmin then takes km/s
         self.xlimitscale = 1.0
-        # the bins, the markers, and the colours that the last plot used, which the window shows beside the controls
         self.plotxbins: int | None = None
         self.plotmarkers = False
         self.plotcolorbyion = False
@@ -869,14 +861,12 @@ class EstimatorViewer:
         self.warning = ""
         # the colours of the window in Dark Mode, which the window sets and the worker thread reads
         self.darkcolours: tuple[str, str] | None = None
-        # the line of each series in the last plot, by the index of its subplot and its name
         self.swatches: Mapping[tuple[int, str], SeriesSwatch] = {}
         # the data of the last plot and its key, see get_data_key. The worker thread sets and reads it, and Reload
         # Data clears it
         self.lastdata: tuple[str, FiguresData] | None = None
         # the last warning of the plot that read the data, which a plot with the same data shows again
         self.datawarning = ""
-        # the rows of the subplots whose ions take the colours of their elements, see RenderedPlot
         self.elementcolourrows: frozenset[int] = frozenset()
 
     def get_default_xvariable(self, otheroptions: OptionRows, *, timegiven: bool) -> str:
@@ -1373,7 +1363,6 @@ def open_window(
     def make_parameter_row(widgets: "Sequence[QtWidgets.QWidget]") -> QtWidgets.QWidget:
         row = QtWidgets.QWidget()
         rowlayout = make_row_layout(widgets)
-        rowlayout.setContentsMargins(0, 0, 0, 0)
         row.setLayout(rowlayout)
         return row
 
@@ -1420,7 +1409,6 @@ def open_window(
     # a field takes each value of -xbins, e.g. a negative value for the automatic bins
     # the placeholder gives the bins of the plot, e.g. "auto: no bins", and the field shows it in full
     xbinsedit.setFixedWidth(110)
-    xbinsedit.setPlaceholderText("default")
     # an empty field removes -xbins. QIntValidator gives the Intermediate state for an empty text, and the field
     # then sends no editingFinished signal
     xbinsedit.setValidator(QtGui.QRegularExpressionValidator(QtCore.QRegularExpression(r"(-?\d+)?"), xbinsedit))
@@ -1478,11 +1466,9 @@ def open_window(
 
     _, appearancegrid = add_section(panellayout, "Appearance", closed=True)
     actionsbyflag = get_actions_by_flag(viewer.parser)
-    # a flag that this version of plotestimators does not have gives no control
     appearancechecks = {
         flag: QtWidgets.QCheckBox(flag)
         for flag in ("--notitle", "--nolegend", "--legendframe", "--legend-above", "--hidexlabel")
-        if flag in actionsbyflag
     }
     for flag, check in appearancechecks.items():
         check.setToolTip(helptexts.get(actionsbyflag[flag].dest, ""))
@@ -2005,8 +1991,7 @@ def open_window(
         if menu.actions():
             menu.addSeparator()
         add_figure_actions(menu)
-        if menu.actions():
-            menu.exec(QtGui.QCursor.pos())
+        menu.exec(QtGui.QCursor.pos())
         # the window is the parent of the menu, thus without this the window keeps each menu until it closes
         menu.deleteLater()
 

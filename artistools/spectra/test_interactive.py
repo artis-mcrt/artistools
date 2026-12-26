@@ -105,7 +105,8 @@ def test_interactive_command_tokens() -> None:
         "-folder",
     ]
     basetokens = viewercore.remove_options(parser, tokens, interactive.CONTROLLED_DESTS | viewercore.WINDOW_DESTS)
-    assert viewercore.make_command_tokens(basetokens, ["-t", "306", "-xmin", "3000", "-xmax", "9000"]) == [
+    options = ["-t", "306", "-xmin", "3000", "-xmax", "9000"]
+    assert viewercore.make_command_tokens(basetokens[:2], options, basetokens[2:]) == [
         "my model",
         "sn2011fe_PTF11kly_20120822_norm.txt",
         *("-t", "306", "-xmin", "3000", "-xmax", "9000"),
@@ -123,6 +124,8 @@ def test_interactive_time_range_argument() -> None:
         assert at.misc.get_time_range(modelpath, timedays_range_str=timedays)[:2] == (first, last), timedays
     assert interactive.get_snapped_timedays_argument(tmids, tstarts, tends, 54, 54) == "300"
 
+    narrow = interactive.get_timedays_argument(300.0, 2e-7, (250.0, 350.0))
+    assert list(map(float, narrow.split("-"))) == pytest.approx([299.9999999, 300.0000001], rel=1e-13)
     assert interactive.get_timedays_argument(306.4, 0.0, (250.0, 350.0)) == "306.4"
     assert interactive.get_timedays_argument(306.4, 5.0, (250.0, 350.0)) == "303.9-308.9"
     # the valid times of the test model start at 256.67 d, thus the range starts there
@@ -251,7 +254,6 @@ def test_interactive_command_reproduces_plot(
     assert "Timesteps 58 to 62" in viewer.get_time_range_text()
     command = viewer.get_command()
 
-    # each plot clears the frame first, thus the frame holds only the series of the model
     [viewerline] = viewer.axes[0].get_lines()
     viewerx, viewery = np.asarray(viewerline.get_xdata()), np.asarray(viewerline.get_ydata())
 
@@ -413,7 +415,6 @@ def test_interactive_series_styles_stay_on_their_spectrum(
 
     moved = viewercore.move_series_styles(rows, oldspectra, newspectra)
     assert dict(moved) == {"--label": ("default", "default", "First"), "--color": ("default", "blue", "red")}
-    # the values of a removed spectrum go out of the option rows
     assert dict(viewercore.move_series_styles(rows, oldspectra, oldspectra[1:])) == {"--color": ("blue",)}
 
     viewer = make_viewer("spectra", [*oldspectra[:2], "-t", "300", "--interactive"])
@@ -629,10 +630,7 @@ def test_interactive_measurements_agree_with_the_command_of_the_plot(
 def test_interactive_redraw_matches_a_new_plot(
     make_viewer: Callable[[str, list[str]], interactive.SpectrumViewer],
 ) -> None:
-    """A plot that the viewer draws again gives the same pixels as a new plot of the same command.
-
-    The viewer keeps the tick objects and the title position from one plot to the next.
-    """
+    """Compare the pixels after a redraw with the pixels of a new plot of the same command."""
     viewer = make_viewer("spectra", [str(modelpath_classic_3d), "-t", "4", "--interactive"])
     later = viewer.step_time(2)
     assert later is not None
@@ -655,10 +653,7 @@ def test_interactive_redraw_matches_a_new_plot(
 def test_interactive_tick_labels_come_back_after_hidexticklabels(
     make_viewer: Callable[[str, list[str]], interactive.SpectrumViewer],
 ) -> None:
-    """The tick labels come back when the user removes --hidexticklabels from the table.
-
-    cla() keeps the tick parameters, and the plot hides the labels only when the command gives the option.
-    """
+    """Check that the tick labels return when the user removes --hidexticklabels from the table."""
     viewer = make_viewer("spectra", [str(modelpath), "-t", "300", "--interactive"])
     for otheroptions, labelsvisible in (((("--hidexticklabels", ()),), False), ((), True)):
         assert apply_values(viewer, dc.replace(viewer.values, otheroptions=otheroptions)) is None
@@ -727,7 +722,6 @@ def test_interactive_valid_times_of_each_model(
 
     plotspectra checks the times of each model, and the viewer took the valid times of the first model only.
     """
-    # each call of the mock gives the valid range of the next model
     ranges = [(None, 260.0, 330.0), (None, 270.0, 320.0)]
     with mock.patch.object(interactive, "get_escaped_arrivalrange", side_effect=ranges):
         viewer = make_viewer("spectra", [str(modelpath), str(modelpath), "-t", "300", "--interactive"])
@@ -879,7 +873,6 @@ def test_interactive_option_rows() -> None:
         not {"--timedays", "--xmin", "--groupby", "--yvariable", "--plotviewingangle", "--timedayslist", "-h"}
         & actions.keys()
     )
-    # no option of the table has choices now, but a new option with choices gets a list in the table
     allactions = viewercore.get_actions_by_flag(parser)
     kinds = {flag: viewercore.get_option_kind(allactions[flag]) for flag in ("--notitle", "--yvariable", "--dpi")}
     assert kinds == {"--notitle": "flag", "--yvariable": "choice", "--dpi": "int"}
@@ -1279,6 +1272,18 @@ def test_interactive_packet_type_drops_the_bin_width() -> None:
     assert not interactive.set_packet_type(gammavalues, gamma=False).deltax
     kevvalues = dc.replace(viewer.values, xunit="kev")
     assert not interactive.set_packet_type(kevvalues, gamma=True).deltax
+
+
+def test_interactive_r_packets_drop_the_gamma_wavelength_bin_width() -> None:
+    """Check the new command without allocation of the 165 million bins of the old width."""
+    viewer = interactive.SpectrumViewer(
+        [str(modelpath), "-t", "300", "--gamma", "--deltalambda", "0.0001", "--title", "Test", "--interactive"],
+        mplfig.Figure(),
+    )
+    assert "0.0001" in viewer.get_plot_tokens()
+    values = interactive.set_packet_type(viewer.values, gamma=False)
+    assert values.otheroptions == (("--title", ("Test",)),)
+    assert "0.0001" not in viewer.get_plot_tokens(values)
 
 
 def test_interactive_gamma_packets_drop_a_virtual_packet_observer() -> None:

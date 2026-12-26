@@ -31,11 +31,9 @@ TIME_UNITS_IN_DAYS: t.Final[Mapping[str, float]] = MappingProxyType({
 })
 
 
-# the help text of each option that takes a time
 TIME_UNIT_HELP: t.Final = "A value with no unit is in days. A unit is optional, e.g. 12h"
 
 
-# the help text of each option that takes a wavelength in Angstroms
 WAVELENGTH_UNIT_HELP: t.Final = "A value with no unit is in Angstroms. A unit is optional, e.g. 600nm"
 
 
@@ -93,7 +91,7 @@ def time_days_range_arg(text: str) -> str:
     days = [time_days_arg(part) for part in parts]
     if not any(split_value_and_unit(part)[1] for part in parts):
         return text
-    return "-".join(f"{value:.10g}" for value in days)
+    return "-".join(str(value).removesuffix(".0") for value in days)
 
 
 def wavelength_angstroms_arg(text: str) -> float:
