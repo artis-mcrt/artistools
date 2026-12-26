@@ -1474,6 +1474,23 @@ def test_each_command_with_verbose_reads_it() -> None:
     assert all("args.verbose" in source for source in verbosesources)
 
 
+def test_a_plot_command_accepts_the_idle_verbose_flag_of_an_older_script(capsys: pytest.CaptureFixture[str]) -> None:
+    """A script with --verbose still runs, but the help does not show a flag that has no effect."""
+    import artistools.__main__
+
+    parser = artistools.__main__.build_parser()
+    for command, flags in (
+        ("plotspectra", ("--verbose", "-v")),
+        ("plotnltepops", ("--verbose",)),
+        ("plotradfield", ("--verbose",)),
+    ):
+        with pytest.raises(SystemExit):
+            parser.parse_args([command, "--help"])
+        assert "--verbose" not in capsys.readouterr().out, command
+        for flag in flags:
+            assert parser.parse_args([command, flag]).verbose, f"{command} {flag}"
+
+
 def test_a_flag_of_another_command_names_the_mistake(capsys: pytest.CaptureFixture[str]) -> None:
     """Argparse joins a value to a flag of one letter, thus a long name of another command misparses.
 
