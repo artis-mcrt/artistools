@@ -708,7 +708,7 @@ SPECIES_COLUMN_PATTERN = r"_(?:n|[A-Z][a-z]{0,2})_[IVXLC]+$|^nnelement_|^nniso_"
 
 # The version of the estimator parquet cache format. Increase it for a change that makes an older
 # cache file incorrect, e.g. a new column, a removed column, or a different data type.
-CACHEVERSION = 2
+CACHEVERSION = 1
 
 DEPOSITIONPREFIX = "deposition_"
 
@@ -862,25 +862,25 @@ def text_is_older_than_cache(
 
     Older text cannot hold newer data. For example, the script of ARTIS combined the files of the ranks while the job
     still ran, and the user later removed the files of the ranks. A conversion of the older text would then replace
-    the cache with fewer timesteps, thus the cache stays. The reader can also read version 1 and caches with no version.
-    Version 1 can have zeros in place of absent scalar values. Convert it only if the text can replace it.
+    the cache with fewer timesteps, thus the cache stays. A cache of a different format version cannot stay, because
+    the reader cannot read it. The conversion of the older text then replaces it. A cache with no format version comes
+    from an earlier artistools version, and the reader can read it.
 
     A file system can move the time of a file. Thus a cache of the same form of the text has the tolerance
     MTIME_TOLERANCE_S. The two forms are different files, and a short timestep takes a few seconds. Thus the files of
     the ranks can hold one more timestep than a file of all ranks that is a few seconds older. A cache of the other form
-    has only the tolerance CUT_MTIME_TOLERANCE_S. The same limit protects version 1 during a conversion.
+    has only the tolerance CUT_MTIME_TOLERANCE_S.
 
     pqmetadata holds the metadata of the cache, or None for a cache that is absent or damaged. The text of a batch
     cache is always the files of the ranks. textfile is the file of all ranks, or None for the files of the ranks.
     """
     if textsource_mtime is None or pqmetadata is None:
         return False
-    version = pqmetadata.get("cacheversion", str(CACHEVERSION))
-    if version not in {"1", str(CACHEVERSION)}:
+    if pqmetadata.get("cacheversion", str(CACHEVERSION)) != str(CACHEVERSION):
         return False
     stampedmtime = get_stamped_mtime(pqmetadata)
     issameform = pqmetadata.get("textsource", get_textsource_name(None)) == get_textsource_name(textfile)
-    tolerance_s = MTIME_TOLERANCE_S if issameform and version != "1" else CUT_MTIME_TOLERANCE_S
+    tolerance_s = MTIME_TOLERANCE_S if issameform else CUT_MTIME_TOLERANCE_S
     return stampedmtime is not None and textsource_mtime < stampedmtime - tolerance_s
 
 
@@ -1039,7 +1039,9 @@ def get_estimator_job_ranks(
     if rankcount is None:
         rankcount = max(len(get_ranks_of_model_folder(modelfolder)), max(rankfile_stats, default=-1) + 1)
     else:
-        rankcount = min(rankcount, get_npts_model(modelfolder))
+        # a copied job folder can have no model.txt, thus the count of its log or its assignments applies as it is
+        with contextlib.suppress(FileNotFoundError):
+            rankcount = min(rankcount, get_npts_model(modelfolder))
 
     if cachemetadata is not None and "rank_max" in cachemetadata:
         rankcount = max(rankcount, int(cachemetadata["rank_max"]) + 1)
@@ -1724,7 +1726,8 @@ def add_derived_estimator_columns(pldflazy: pl.LazyFrame) -> pl.LazyFrame:
         total_dep = (
             channel_sum
             if total_dep is None
-            else pl.when(pl.any_horizontal(channels.is_not_null())).then(channel_sum).otherwise(total_dep)
+            # an absent channel is zero, thus a row with no channel and no usable heat fraction has no deposition
+            else pl.when(pl.any_horizontal(channels.is_not_null())).then(channel_sum).otherwise(total_dep).fill_null(0)
         )
     if total_dep is not None:
         pldflazy = pldflazy.with_columns(total_dep=total_dep)
@@ -2437,11 +2440,11 @@ def get_temperature_limits(modelpath: Path | str) -> dict[str, float]:
 def get_layer_index(velocity_cmps: float, vmax_cmps: float, ncells: int) -> int:
     """Return the index of the layer of cells that holds a velocity on one axis of a 3D model.
 
-    A velocity on a boundary takes the layer above it. Near -vmax, the sum can lose precision.
-    Thus the tolerance uses the precision of the full range of indices.
+    A velocity between two layers takes the layer above it. The quotient of such a velocity can lie one
+    rounding step below the whole number, e.g. 24.999999999999996 for vmax = 6724085530.798534 cm/s and 50
+    cells, thus a small part of a cell goes on before the floor.
     """
-    layer = (velocity_cmps + vmax_cmps) / (2.0 * vmax_cmps / ncells)
-    return min(math.floor(layer + math.ulp(ncells)), ncells - 1)
+    return min(math.floor((velocity_cmps + vmax_cmps) / (2.0 * vmax_cmps / ncells) + 1e-6), ncells - 1)
 
 
 @on_model_host
