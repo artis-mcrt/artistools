@@ -289,9 +289,7 @@ def get_exspec_lambda_bin_edges(modelpath: Path, gamma: bool = False) -> npt.NDA
         nu_min_r = nu_centre_min / (1 + 0.5 * dlognu)
         nu_max_r = nu_centre_max * (1 + 0.5 * dlognu)
 
-    dlognu = (math.log(nu_max_r) - math.log(nu_min_r)) / mnubins
-
-    nu_bin_edges = np.array([math.exp(math.log(nu_min_r) + (m * (dlognu))) for m in range(mnubins + 1)])
+    nu_bin_edges = np.geomspace(nu_min_r, nu_max_r, mnubins + 1)
 
     # np.flip is used to get an ascending wavelength array from an ascending nu array
     return constants.c_ang_per_s / np.flip(nu_bin_edges)
@@ -463,21 +461,15 @@ def scan_spectrum_at_time(
     *,
     dirbin: int = -1,
     vpkt_observers: bool = False,
-    average_over_phi: bool | None = None,
-    average_over_theta: bool | None = None,
+    average_over_phi: bool = False,
+    average_over_theta: bool = False,
 ) -> pl.LazyFrame:
     """Return the spectrum of one direction bin at a single timestep.
 
     With vpkt_observers, a direction bin names a virtual packet observer of vpkt.txt.
     """
-    if dirbin >= 0:
-        if vpkt_observers and (modelpath / "vpkt.txt").is_file():
-            return scan_vspecpol_spectrum(modelpath, time, dirbin)
-        assert average_over_phi is not None
-        assert average_over_theta is not None
-    else:
-        average_over_phi = False
-        average_over_theta = False
+    if dirbin >= 0 and vpkt_observers and (modelpath / "vpkt.txt").is_file():
+        return scan_vspecpol_spectrum(modelpath, time, dirbin)
 
     return scan_spectra(
         modelpath=modelpath,
@@ -1983,8 +1975,6 @@ def get_flux_contribution_tuples(
     arraylambda_selected = arraylambda[selected]
     array_flambda_emission_total = np.zeros_like(arraylambda_selected, dtype=float)
     contribution_list = []
-    # the integral over nu must have a positive sign for a positive flux
-    nu_direction = 1.0 if arraynu_selected.size < 2 or arraynu_selected[-1] > arraynu_selected[0] else -1.0
     notsetflux = 0.0
     for linelabel, fnu_emission, fnu_absorption in series:
         array_fnu_emission = (filterfunc(fnu_emission) if filterfunc else fnu_emission)[selected]
@@ -2002,7 +1992,7 @@ def get_flux_contribution_tuples(
         )
         assert isinstance(fluxcontribthisseries, float)
         if linelabel == "NOT SET":
-            notsetflux = nu_direction * float(np.trapezoid(array_fnu_emission, x=arraynu_selected))
+            notsetflux = float(np.trapezoid(array_fnu_emission, x=arraynu_selected))
 
         contribution_list.append(
             FluxContributionTuple(
@@ -2277,17 +2267,13 @@ def get_shell_labels(shelledges: Sequence[float], unit: t.Literal["kmps", "c", "
     """
     if unit == "kmps":
         values = list(shelledges)
-        formats = ["g"]
+        edges = [f"{v:.0f}" if v == round(v) else f"{v:g}" for v in values]
     else:
         scale = C_cm_per_s / km_to_cm if unit == "c" else 1.0
         values = [v / scale for v in shelledges]
-        formats = [".3g", "g"]
-
-    edges = [f"{v:.0f}" if unit == "kmps" and v == round(v) else f"{v:{formats[0]}}" for v in values]
-    for fmt in formats:
-        if len(set(edges)) == len(edges):
-            break
-        edges = [f"{v:{fmt}}" for v in values]
+        edges = [f"{v:.3g}" for v in values]
+        if len(set(edges)) < len(edges):
+            edges = [f"{v:g}" for v in values]
 
     if len(set(edges)) < len(edges):
         # the shortest text that reads back as the same float, thus two different floats give two texts
@@ -3731,8 +3717,8 @@ def get_spectrum_at_time(
     time: float,
     args: "argparse.Namespace | None",
     dirbin: int = -1,
-    average_over_phi: bool | None = None,
-    average_over_theta: bool | None = None,
+    average_over_phi: bool = False,
+    average_over_theta: bool = False,
 ) -> pl.LazyFrame:
     """Return the result of scan_spectrum_at_time, the new name of this function."""
     if dirbin >= 0 and args is not None and args.plotvspecpol and (modelpath / "vpkt.txt").is_file():

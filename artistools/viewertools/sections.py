@@ -1,6 +1,7 @@
 """Make the sections of a viewer window for the viewing direction, the axes, and the time."""
 
 import contextlib
+import dataclasses as dc
 import typing as t
 from functools import partial
 from pathlib import Path
@@ -15,6 +16,7 @@ from artistools.viewertools.core import read_finite_number
 from artistools.viewertools.core import set_figscale_row
 from artistools.viewertools.widgets import add_row
 from artistools.viewertools.widgets import add_section
+from artistools.viewertools.widgets import add_tooltip_item
 from artistools.viewertools.widgets import make_fps_box
 from artistools.viewertools.widgets import make_play_button
 from artistools.viewertools.widgets import make_play_row
@@ -33,6 +35,7 @@ if t.TYPE_CHECKING:
     from PySide6 import QtCore
     from PySide6 import QtWidgets
 
+    from artistools.viewertools.core import PlotValues
     from artistools.viewertools.window import DrawQueue
 
 
@@ -210,10 +213,7 @@ def add_direction_section(
             kindbox.clear()
             for kind, text, dest in DIRECTION_KINDS:
                 if kind in kinds:
-                    kindbox.addItem(text, kind)
-                    kindbox.setItemData(
-                        kindbox.count() - 1, f"{helptexts[dest]} (--{dest})", QtCore.Qt.ItemDataRole.ToolTipRole
-                    )
+                    add_tooltip_item(kindbox, text, f"{helptexts[dest]} (--{dest})", kind)
         # a model with no virtual packets has one kind, thus the box gives no choice
         kindbox.setVisible(kindbox.count() > 1)
 
@@ -398,25 +398,21 @@ def read_selected_range(
     return limits
 
 
-def make_select_y_handler(
-    plot_shows_values: "Callable[[], bool]",
-    set_limits: "Callable[[str, str], None]",
-    show_error: "Callable[[str], None]",
-) -> "Callable[[int, float, float], None]":
+def make_select_y_handler(queue: "DrawQueue[t.Any]") -> "Callable[[int, float, float], None]":
     """Return the handler of a Shift-drag that gives the first frame its y range, e.g. the frame of the spectra.
 
     The handler receives the index of the frame and the two y values of the drag. A panel below the first frame, e.g.
-    of the residuals, has its own range, thus a drag there changes nothing. set_limits receives --ymin and --ymax.
+    of the residuals, has its own range, thus a drag there changes nothing.
     """
 
     def on_select_y(frameindex: int, low: float, high: float) -> None:
         if frameindex != 0:
             return
-        if not plot_shows_values():
-            show_error(WAIT_FOR_PLOT_MESSAGE)
-            return
-        if (limits := read_selected_range(low, high, "y", show_error)) is not None:
-            set_limits(*limits)
+        values = queue.viewer.values
+        if queue.drawnvalues != values:
+            queue.show_error(WAIT_FOR_PLOT_MESSAGE)
+        elif (limits := read_selected_range(low, high, "y", queue.show_error)) is not None:
+            queue.apply(dc.replace(values, ymin=limits[0], ymax=limits[1]))
 
     return on_select_y
 
@@ -535,7 +531,6 @@ def make_packet_box(helptexts: "Mapping[str, str]", plotname: str) -> "QtWidgets
 
     The index 0 gives the r-packets, and the index 1 gives the gamma packets (--gamma).
     """
-    from PySide6 import QtCore
     from PySide6 import QtWidgets
 
     packetbox = QtWidgets.QComboBox()
@@ -543,8 +538,7 @@ def make_packet_box(helptexts: "Mapping[str, str]", plotname: str) -> "QtWidgets
         ("UVOIR", f"The ultraviolet, optical, and infrared (UVOIR) {plotname} of the radiation packets (r-packets)"),
         ("\N{GREEK SMALL LETTER GAMMA}-rays", f"--gamma: {helptexts['gamma']}"),
     ):
-        packetbox.addItem(text)
-        packetbox.setItemData(packetbox.count() - 1, tooltip, QtCore.Qt.ItemDataRole.ToolTipRole)
+        add_tooltip_item(packetbox, text, tooltip)
     packetbox.setToolTip(
         f"The {plotname} of the r-packets (UVOIR), or of the gamma packets (\N{GREEK SMALL LETTER GAMMA}-rays, --gamma)"
     )
@@ -556,13 +550,11 @@ def make_xscale_box(helptexts: "Mapping[str, str]") -> "QtWidgets.QComboBox":
 
     The commands have no --xscale, thus the box has no automatic scale as the y scale box has.
     """
-    from PySide6 import QtCore
     from PySide6 import QtWidgets
 
     xscalebox = QtWidgets.QComboBox()
     for text, tooltip in (("Linear", "A linear x axis"), ("Log", f"--logscalex: {helptexts['logscalex']}")):
-        xscalebox.addItem(text)
-        xscalebox.setItemData(xscalebox.count() - 1, tooltip, QtCore.Qt.ItemDataRole.ToolTipRole)
+        add_tooltip_item(xscalebox, text, tooltip)
     xscalebox.setToolTip("The scale of the x axis. Log gives --logscalex")
     return xscalebox
 
@@ -711,7 +703,7 @@ def get_next_play_time[ValuesT](viewer: TimeRangeViewer[ValuesT]) -> ValuesT:
     return values if values is not None else viewer.move_to_end(last=False)
 
 
-def connect_play[ValuesT](
+def connect_play[ValuesT: PlotValues](
     window: "QtWidgets.QWidget",
     timecontrols: TimeControls,
     queue: "DrawQueue[ValuesT]",

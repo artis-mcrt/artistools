@@ -42,6 +42,7 @@ from artistools.viewertools.core import FIT_TOLERANCE
 from artistools.viewertools.core import fix_title_position
 from artistools.viewertools.core import get_first_line
 from artistools.viewertools.core import get_fitted_figwidthscale
+from artistools.viewertools.core import keep_figwidthscale
 from artistools.viewertools.core import run_command_step
 from artistools.viewertools.core import run_command_step_with_warning
 from artistools.viewertools.core import SIDEBAR_WIDTH
@@ -433,7 +434,7 @@ def draw_values(viewer: "PlotViewer[t.Any]", *, quiet: bool = True) -> str | Non
     return viewer.render(viewer.values, quiet=quiet)()
 
 
-def queue_shows_values[ValuesT](
+def queue_shows_values[ValuesT: PlotValues](
     queue: "DrawQueue[ValuesT]", get_compared: "Callable[[ValuesT], object] | None" = None
 ) -> bool:
     """Return True if the plot on the screen has the values of the controls.
@@ -517,15 +518,12 @@ def render_command[PlotT, ValuesT](
     return show_plot
 
 
-def changes_values[ValuesT](
-    values: ValuesT, current: ValuesT, keep_on_undo: "Callable[[ValuesT, ValuesT], ValuesT] | None"
-) -> bool:
+def changes_values[ValuesT: PlotValues](values: ValuesT, current: ValuesT) -> bool:
     """Return True if Undo or Redo to values gives values that differ from the current values.
 
-    keep_on_undo keeps the parts that the window sets, e.g. the width of the figure. Thus an entry that differs only
-    in those parts gives no step.
+    The window sets the width of the figure, thus an entry that differs only in the width gives no step.
     """
-    return (keep_on_undo(values, current) if keep_on_undo is not None else values) != current
+    return keep_figwidthscale(values, current) != current
 
 
 # the time of a plot before the spinner shows over the plot
@@ -537,7 +535,7 @@ def get_plot_time_text(plotseconds: float) -> str:
     return f"Plot time: {plotseconds:.2f} s" if plotseconds > 0.0 else ""
 
 
-class DrawQueue[ValuesT]:
+class DrawQueue[ValuesT: PlotValues]:
     """The plots of a window: a change shows its values at once, and the plot follows when Qt has no other events.
 
     A drag gives a new value for each movement of the mouse, and a plot can take seconds. The queue draws only the
@@ -557,15 +555,11 @@ class DrawQueue[ValuesT]:
         show_values: "Callable[[], None]",
         after_draw: "Callable[[str | None], None]",
         render: "Callable[[ValuesT], Callable[[], str | None]]",
-        keep_on_undo: "Callable[[ValuesT, ValuesT], ValuesT] | None" = None,
     ) -> None:
         """Make an empty queue. after_draw receives the message of each plot of the queue.
 
         render draws the plot of the values in a worker thread. It returns the function that shows that plot in the
         window and gives the message of a rejection.
-
-        keep_on_undo receives the values that Undo or Redo restores and the current values. It returns the restored
-        values with the parts that the window sets and the user does not, e.g. the width of the figure.
         """
         from concurrent.futures import ThreadPoolExecutor
 
@@ -579,7 +573,6 @@ class DrawQueue[ValuesT]:
         self.requestedvalues: ValuesT | None = None
         self.drawnvalues: ValuesT = viewer.values
         self.render = render
-        self.keep_on_undo = keep_on_undo
         # the values before each change of the user, for Undo, and the values that Undo replaced, for Redo
         self.undovalues: list[ValuesT] = []
         self.redovalues: list[ValuesT] = []
@@ -649,11 +642,11 @@ class DrawQueue[ValuesT]:
 
     def can_undo(self) -> bool:
         """Return whether Undo has values that differ from the current values."""
-        return any(changes_values(values, self.viewer.values, self.keep_on_undo) for values in self.undovalues)
+        return any(changes_values(values, self.viewer.values) for values in self.undovalues)
 
     def can_redo(self) -> bool:
         """Return whether Redo has values that differ from the current values."""
-        return any(changes_values(values, self.viewer.values, self.keep_on_undo) for values in self.redovalues)
+        return any(changes_values(values, self.viewer.values) for values in self.redovalues)
 
     def undo(self) -> None:
         """Return to the values before the last change of the user."""
@@ -669,16 +662,14 @@ class DrawQueue[ValuesT]:
         The command can reject a change, and the viewer then keeps the old values. Such a change gives values in
         source that are the same as the current values, and a step of Undo skips them.
         """
-        while source and not changes_values(source[-1], self.viewer.values, self.keep_on_undo):
+        while source and not changes_values(source[-1], self.viewer.values):
             source.pop()
         if not source:
             return
         if self.viewer.values == self.drawnvalues:
             self.pendinghistory.clear()
         self.pendinghistory.append((self.viewer.values, [*self.undovalues], [*self.redovalues]))
-        restored = source.pop()
-        if self.keep_on_undo is not None:
-            restored = self.keep_on_undo(restored, self.viewer.values)
+        restored = keep_figwidthscale(source.pop(), self.viewer.values)
         target.append(self.viewer.values)
         # the next change of the user starts a new step of Undo
         self.lastchangetime = -math.inf

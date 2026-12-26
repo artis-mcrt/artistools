@@ -105,7 +105,6 @@ from artistools.viewertools.core import get_row_values
 from artistools.viewertools.core import get_stepped_range
 from artistools.viewertools.core import get_text_option_tokens
 from artistools.viewertools.core import join_command
-from artistools.viewertools.core import keep_figwidthscale
 from artistools.viewertools.core import make_parser
 from artistools.viewertools.core import OptionRows
 from artistools.viewertools.core import parse_viewer_tokens
@@ -1675,9 +1674,7 @@ def open_window(
         fittimer.start()
         continue_play(message)
 
-    queue = DrawQueue(
-        window, viewer, statusbar, show_values, after_draw, render=viewer.render, keep_on_undo=keep_figwidthscale
-    )
+    queue = DrawQueue(window, viewer, statusbar, show_values, after_draw, render=viewer.render)
     apply, show_error = queue.apply, queue.show_error
 
     def on_time(position: int) -> None:

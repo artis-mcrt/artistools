@@ -76,7 +76,6 @@ from artistools.viewertools.core import get_slider_value
 from artistools.viewertools.core import get_stepped_range
 from artistools.viewertools.core import get_text_option_tokens
 from artistools.viewertools.core import join_command
-from artistools.viewertools.core import keep_figwidthscale
 from artistools.viewertools.core import make_command_tokens
 from artistools.viewertools.core import make_parser
 from artistools.viewertools.core import model_has_direction_data
@@ -119,6 +118,7 @@ from artistools.viewertools.series import SeriesListActions
 from artistools.viewertools.series import SeriesRow
 from artistools.viewertools.widgets import add_row
 from artistools.viewertools.widgets import add_section
+from artistools.viewertools.widgets import add_tooltip_item
 from artistools.viewertools.widgets import blocked_signals
 from artistools.viewertools.widgets import copy_text
 from artistools.viewertools.widgets import fit_canvas
@@ -1654,8 +1654,7 @@ def open_window(
         ),
         ("days", "Δt", "Δt is a width in days. The field gives the width"),
     ):
-        widthmodebox.addItem(widthmodetext, widthmode)
-        widthmodebox.setItemData(widthmodebox.count() - 1, widthmodetip, QtCore.Qt.ItemDataRole.ToolTipRole)
+        add_tooltip_item(widthmodebox, widthmodetext, widthmodetip, widthmode)
     widthmodebox.setToolTip(
         "The rule of the width Δt of the continuous time range. Δt is never 0, because a width of 0 reads the whole"
         " timestep"
@@ -1732,8 +1731,7 @@ def open_window(
         ("deltalogx", "--deltalogx", helptexts["deltalogx"]),
         *((keyword, f"--deltalogx {keyword}", helptexts["deltalogx"]) for keyword in DELTALOGX_SCALES),
     ):
-        binmodebox.addItem(binmodetext, binmode)
-        binmodebox.setItemData(binmodebox.count() - 1, binmodetooltip, QtCore.Qt.ItemDataRole.ToolTipRole)
+        add_tooltip_item(binmodebox, binmodetext, binmodetooltip, binmode)
     binmodebox.setToolTip("The bins of a spectrum from the packets files. The text files of exspec have their own bins")
 
     binwidthbox = get_bin_width_box_class()()
@@ -1846,8 +1844,7 @@ def open_window(
         ("Text files", "text", "Read the spectra and the emission files of exspec, e.g. spec.out and emission.out"),
         ("Packets files", "packets", f"--frompackets: {helptexts['frompackets']}"),
     ):
-        datasourcebox.addItem(text, source)
-        datasourcebox.setItemData(datasourcebox.count() - 1, tooltip, QtCore.Qt.ItemDataRole.ToolTipRole)
+        add_tooltip_item(datasourcebox, text, tooltip, source)
     datasourcebox.setToolTip(
         "The files of the plot. Auto shows in brackets the files that it selected for the current options"
     )
@@ -1969,9 +1966,11 @@ def open_window(
             timegridbox.clear()
             # two models can have one name, thus each choice gives the place of the model in the list of spectra
             for path, modeltimes in grid.modeltimes.items():
-                timegridbox.addItem(f"{viewer.values.spectra.index(path) + 1}. {get_model_name(path)}", path)
-                timegridbox.setItemData(
-                    timegridbox.count() - 1, get_model_times_text(modeltimes), QtCore.Qt.ItemDataRole.ToolTipRole
+                add_tooltip_item(
+                    timegridbox,
+                    f"{viewer.values.spectra.index(path) + 1}. {get_model_name(path)}",
+                    get_model_times_text(modeltimes),
+                    path,
                 )
         low, high = grid.timebounds
         validtimeslabel.setText(f"valid {low:.4g} to {high:.4g} d")
@@ -2163,9 +2162,7 @@ def open_window(
         fittimer.start()
         continue_play(message)
 
-    queue = DrawQueue(
-        window, viewer, statusbar, show_values, after_draw, render=viewer.render, keep_on_undo=keep_figwidthscale
-    )
+    queue = DrawQueue(window, viewer, statusbar, show_values, after_draw, render=viewer.render)
     show_error = queue.show_error
     # connect_play gives each step to the queue, and step_time and move_to_end give values that clamp_time keeps
     continue_play = connect_play(window, timecontrols, queue, partial(get_next_play_time, viewer))
@@ -2468,9 +2465,7 @@ def open_window(
         extracallbacks={"Reload Data": on_reload, "Export Animation…": on_export_animation},
     )
 
-    on_select_y = make_select_y_handler(
-        plot_shows_values, lambda ymin, ymax: apply(dc.replace(viewer.values, ymin=ymin, ymax=ymax)), show_error
-    )
+    on_select_y = make_select_y_handler(queue)
 
     def on_plot_menu(frameindex: int, _event: t.Any) -> None:
         drawn = frameindex == 0 and plot_shows_values() and len(viewer.axes) > 0

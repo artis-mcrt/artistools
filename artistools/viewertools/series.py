@@ -1095,12 +1095,6 @@ def add_series_list(
         oldpaths = actions.get_paths()
         order = [other for other in range(len(oldpaths)) if other != index]
         paths = [oldpaths[other] for other in order]
-        # the time controls read the timesteps of a model, thus the plot needs an ARTIS model
-        if not any(is_model_path(other) for other in paths):
-            actions.show_error(
-                "The plot needs one ARTIS model at least. Add a different model before you remove this one"
-            )
-            return
         apply_paths(paths, order)
 
     def copy_path(path: str) -> None:

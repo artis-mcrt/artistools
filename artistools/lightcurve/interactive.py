@@ -56,7 +56,6 @@ from artistools.viewertools.core import get_slider_position
 from artistools.viewertools.core import get_slider_value
 from artistools.viewertools.core import get_text_option_tokens
 from artistools.viewertools.core import join_command
-from artistools.viewertools.core import keep_figwidthscale
 from artistools.viewertools.core import make_command_tokens
 from artistools.viewertools.core import make_parser
 from artistools.viewertools.core import model_has_direction_data
@@ -88,6 +87,7 @@ from artistools.viewertools.series import ReferenceData
 from artistools.viewertools.series import SeriesListActions
 from artistools.viewertools.widgets import add_row
 from artistools.viewertools.widgets import add_section
+from artistools.viewertools.widgets import add_tooltip_item
 from artistools.viewertools.widgets import blocked_signals
 from artistools.viewertools.widgets import fit_canvas
 from artistools.viewertools.widgets import get_python_code
@@ -743,8 +743,7 @@ def open_window(
         ("Text files", "Read light_curve.out, gamma_light_curve.out, and light_curve_res.out"),
         ("Packets files", f"--frompackets: {helptexts['frompackets']}"),
     ):
-        datasourcebox.addItem(text)
-        datasourcebox.setItemData(datasourcebox.count() - 1, tooltip, QtCore.Qt.ItemDataRole.ToolTipRole)
+        add_tooltip_item(datasourcebox, text, tooltip)
     topnucsbox = QtWidgets.QSpinBox()
     # the box must hold each -topnucs of a command, thus its maximum is far above a useful number of nuclides
     topnucsbox.setRange(0, 9999)
@@ -784,11 +783,8 @@ def open_window(
     _, ygrid = add_section(panellayout, "Vertical axis", key="y axis")
     lumunitbox, yscalebox = QtWidgets.QComboBox(), make_yscale_box(viewer.parser, helptexts)
     for unit, text, flag in LUMUNITS:
-        lumunitbox.addItem(text, unit)
-        lumunitbox.setItemData(
-            lumunitbox.count() - 1,
-            f"{flag}: {helptexts[flag.lstrip('-')]}" if flag else "The luminosity in erg/s",
-            QtCore.Qt.ItemDataRole.ToolTipRole,
+        add_tooltip_item(
+            lumunitbox, text, f"{flag}: {helptexts[flag.lstrip('-')]}" if flag else "The luminosity in erg/s", unit
         )
     lumunitbox.setToolTip("The unit of the luminosity and of the energy rates")
     add_row(ygrid, 0, [QtWidgets.QLabel("Unit:"), lumunitbox, QtWidgets.QLabel("--yscale"), yscalebox])
@@ -1000,9 +996,7 @@ def open_window(
         # a new panel changes the height of the figure, thus the plot can need a new -figwidthscale
         fittimer.start()
 
-    queue = DrawQueue(
-        window, viewer, statusbar, show_values, after_draw, render=viewer.render, keep_on_undo=keep_figwidthscale
-    )
+    queue = DrawQueue(window, viewer, statusbar, show_values, after_draw, render=viewer.render)
     apply, show_error = queue.apply, queue.show_error
 
     plot_shows_values = partial(queue_shows_values, queue)
@@ -1144,9 +1138,7 @@ def open_window(
         extracallbacks={"Reload Data": on_reload},
     )
 
-    on_select_y = make_select_y_handler(
-        plot_shows_values, lambda ymin, ymax: apply(dc.replace(viewer.values, ymin=ymin, ymax=ymax)), show_error
-    )
+    on_select_y = make_select_y_handler(queue)
 
     def on_plot_menu(frameindex: int, _event: t.Any) -> None:
         drawn = frameindex == 0 and plot_shows_values()

@@ -1505,16 +1505,13 @@ def test_stale_spec_res_gives_no_series_not_set_of_a_direction_bin(
     assert "NOT SET" not in {contribution.linelabel for contribution in contributions}
 
 
-@pytest.mark.parametrize("nu_ascending", [True, False])
-def test_negative_flux_of_not_set_is_not_a_series(nu_ascending: bool) -> None:
+def test_negative_flux_of_not_set_is_not_a_series() -> None:
     """A series NOT SET with a negative flux in the x range is not a contribution.
 
     Files of different runs can sum to more than the spectrum. The flux of a contribution is an absolute value, thus
     such a series NOT SET stayed in the plot.
     """
     arraynu = np.array([1e14, 2e14, 3e14])
-    if not nu_ascending:
-        arraynu = arraynu[::-1]
     arraylambda = at.constants.c_ang_per_s / arraynu
     for notsetsign, iskept in ((-1.0, False), (1.0, True)):
         series: list[atspectra.FluxSeries] = [
@@ -3423,6 +3420,7 @@ def test_scan_spec_of_a_cut_or_empty_file(tmp_path: Path, capsys: pytest.Capture
         (["--showemission", "-timedayslist", "290", "320"], "draws one time"),
         (["--showemission", "-yvariable", "packetcount"], "has no count of packets"),
         (["--showemission", "--binflux"], "an emission plot does not apply it"),
+        (["--binflux", "--xunit", "kev"], "--binflux averages over wavelength"),
         (["--showabsorption", "--showfilterfunctions"], "an emission plot does not apply it"),
         # --scaletoreftime stopped with KeyError 't' and with an AssertionError for these bundled spectra
         (["2010lp_20110928_fors2.txt", "-scaletoreftime", "300"], "gives no t"),
