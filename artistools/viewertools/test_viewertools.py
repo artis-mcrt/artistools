@@ -1300,6 +1300,39 @@ def test_viewer_command_opens_the_same_plot(
     assert again.get_command() == command
 
 
+def test_viewer_figure_holds_each_y_label(make_viewer: Callable[[str, list[str]], t.Any]) -> None:
+    """The window shows the full figure with no crop, thus each y label must be inside the figure.
+
+    The temperatures of the 3D test model have the tick number 100000. The y label of the estimator viewer then
+    started outside the left edge of the figure, and the window cut it.
+    """
+    viewer = make_viewer("estimators", ["Te", "TR", str(modelpath_classic_3d), "-t", "6", "--interactive"])
+    fig = viewer.fig
+    labels = [axis.yaxis.label for axis in fig.axes if axis.yaxis.label.get_text()]
+    assert labels
+    for label in labels:
+        box = label.get_window_extent()
+        assert box.x0 >= 0.0, label.get_text()
+        assert box.x1 <= fig.bbox.width, label.get_text()
+
+
+def test_viewer_figure_width_changes_only_with_figwidthscale(make_viewer: Callable[[str, list[str]], t.Any]) -> None:
+    """The figure of a viewer has no room for a title, because the fit of --figwidthscale does not know such room.
+
+    The default title of plotestimators is wider than a narrow frame. With room for it, each fit of the window made
+    the frame narrower, down to the minimum scale of 0.3. Each step was a new plot.
+    """
+    viewer = make_viewer("estimators", ["Te", str(modelpath), "-t", "300", "--figwidthscale", "0.3", "--interactive"])
+    fig = viewer.fig
+    assert any(axis.title.get_window_extent().x1 > fig.bbox.width for axis in fig.axes if axis.get_title())
+    divider = at.plottools.get_frame_divider(fig)
+    assert divider is not None
+    sizes = [size.fixed_size for size in divider.get_horizontal()]
+    # the left margin has the room of a y label only, and the figure has no room after the right margin
+    assert np.isclose(fig.get_figwidth(), sum(sizes), rtol=1e-9)
+    assert sizes[0] - at.plottools.LABELWIDTH_INCHES < 0.3
+
+
 @pytest.mark.parametrize(("kind", "tokens"), VIEWER_CASES)
 def test_viewer_keeps_its_plot_after_a_rejected_change(
     kind: str, tokens: list[str], make_viewer: Callable[[str, list[str]], t.Any]

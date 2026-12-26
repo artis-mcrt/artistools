@@ -4,6 +4,7 @@ import argparse
 import copy
 import re
 import sys
+import threading
 import typing as t
 from collections.abc import Iterable
 from pathlib import Path
@@ -14,6 +15,7 @@ from artistools.misc.console import suggest_flags
 from artistools.misc.console import suggest_names
 from artistools.misc.modelpaths import folder_is_artis_model
 from artistools.misc.remote import is_remote_path
+from artistools.misc.remote import model_path_from_text
 from artistools.misc.remote import names_a_remote_folder
 
 if t.TYPE_CHECKING:
@@ -298,6 +300,9 @@ class SuggestingArgumentParser(argparse.ArgumentParser):
         kwargs.setdefault("formatter_class", CustomArgHelpFormatter)
         addhelp = kwargs.pop("add_help", True)
         super().__init__(*args, add_help=False, **kwargs)
+        # The folders that _get_values left with no check in the parse of each thread, by the dest of their option.
+        # A viewer can parse in a worker thread and in the thread of the window with one parser
+        self.uncheckedfolders: dict[int, dict[str, tuple[argparse.Action, list[str]]]] = {}
         if addhelp:
             self.add_argument(
                 "-h",
@@ -381,6 +386,80 @@ class SuggestingArgumentParser(argparse.ArgumentParser):
 
         helptext = suggest_names(str(value), choices) or f"The choices are {', '.join(choices)}"
         self.exit_with_help(f"Invalid choice '{value}' for {action.metavar or action.dest}", helptext)
+
+    def is_valid_value(self, action: argparse.Action, argstring: str) -> bool:
+        """Report whether an option accepts one word: its type converts the word, and its choices hold the value."""
+        try:
+            value = self._get_value(action, argstring)
+        except argparse.ArgumentError:
+            return False
+
+        return action.choices is None or value in action.choices
+
+    def refused_folder_count(self, action: argparse.Action, values: "Sequence[t.Any]") -> int:
+        """Return how many ARTIS folders that a list option refuses are at the end of its values.
+
+        The count stops at a word that the option accepts, e.g. a folder with the name of a choice, because such a
+        word passes the check of argparse. The count is not more than the number of folders that the positional path
+        argument can take. The count is 0 when each value is a folder that the option refuses, because the option
+        then has no value of its own.
+
+        An option that adds to its list at each occurrence gets no count. A folder in such a list is not always at
+        the end, thus argparse checks each word of such an option.
+        """
+        islist = bool(action.option_strings) and action.nargs in {"*", "+"}
+        if not islist or isinstance(action, argparse._AppendAction):  # ruff:ignore[private-member-access]
+            return 0
+
+        count = 0
+        for word in reversed(values):
+            # the check of the option comes first, because the folder test reads the disk
+            if not isinstance(word, str) or self.is_valid_value(action, word) or not trailing_folder_count([word]):
+                break
+            count += 1
+
+        count = min(count, get_path_capacity(self))
+        return 0 if count == len(values) else count
+
+    @t.override
+    def _get_values(self, action: argparse.Action, arg_strings: list[str]) -> t.Any:
+        """Return the values of a list option, with no check of an ARTIS folder that ends them.
+
+        argparse gives every word that follows to an option that reads a list. It then refused the folder, e.g.
+        "plotlightcurves --deposition total gamma mymodel -o lc.pdf" gave "Invalid choice 'mymodel'".
+        take_back_swallowed_folder gives the folder back to the positional path argument, and refuse_kept_folders
+        refuses a folder that stays with the option.
+        """
+        parsefolders = self.uncheckedfolders.get(threading.get_ident())
+        if parsefolders is not None and action.option_strings and action.dest in parsefolders:
+            # The new values replace the list that holds the folder of the earlier occurrence. No later check then
+            # finds that folder, and the command read the working folder with no message. Thus argparse checks it here
+            super()._get_values(*parsefolders.pop(action.dest))
+
+        count = self.refused_folder_count(action, arg_strings)
+        if not count:
+            return super()._get_values(action, arg_strings)
+
+        if parsefolders is not None:
+            parsefolders[action.dest] = (action, arg_strings[-count:])
+
+        return [*super()._get_values(action, arg_strings[:-count]), *arg_strings[-count:]]
+
+    def refuse_kept_folders(self, namespace: argparse.Namespace) -> None:
+        """Stop with the error of argparse for an ARTIS folder that _get_values left with a list option.
+
+        The positional path argument takes such a folder back only when the user gave no other path.
+        """
+        for action in self._actions:
+            values = getattr(namespace, action.dest, None)
+            if not isinstance(values, list) or values is action.default:
+                continue
+            if count := self.refused_folder_count(action, values):
+                # the folder passed no check, thus the check of argparse stops the command here
+                try:
+                    super()._get_values(action, values[-count:])
+                except argparse.ArgumentError as exc:
+                    self.error(str(exc))
 
     def get_visible_flags(self) -> list[str]:
         """Return the flags that the help shows. A suggestion then names no hidden alias or older spelling."""
@@ -586,10 +665,19 @@ class SuggestingArgumentParser(argparse.ArgumentParser):
         parse_known_intermixed_args reads both groups. Commands that accept this order set wantsintermixed.
         """
         argstrings = self.split_joined_flags(sys.argv[1:] if args is None else args)
-        if self.wantsintermixed:
-            return self.parse_known_intermixed_args(argstrings, namespace)
+        self.uncheckedfolders[threading.get_ident()] = {}
+        try:
+            parsednamespace, leftover = (
+                self.parse_known_intermixed_args(argstrings, namespace)
+                if self.wantsintermixed
+                else super().parse_known_args(argstrings, namespace)
+            )
+            if parsednamespace is not None:
+                self.refuse_kept_folders(parsednamespace)
+        finally:
+            del self.uncheckedfolders[threading.get_ident()]
 
-        return super().parse_known_args(argstrings, namespace)
+        return parsednamespace, leftover
 
     @t.override
     def parse_args(  # ty:ignore[incompatible-method-override]  # pyrefly: ignore[bad-override]
@@ -731,7 +819,9 @@ def trailing_folder_count(values: list[t.Any], *, anypath: bool = False) -> int:
         if is_remote_path(value):
             return names_a_remote_folder(value)
 
-        return Path(value).exists() if anypath else folder_is_artis_model(value)
+        # Path removes the "./" of a local name with a colon, e.g. ./obs:curve.txt, and the folder test then asked the
+        # host obs through ssh
+        return Path(value).exists() if anypath else folder_is_artis_model(model_path_from_text(value))
 
     count = 0
     for value in reversed(values):
@@ -765,6 +855,18 @@ def separate_trailing_folders(argsraw: "Sequence[str] | None") -> list[str]:
         return tokens
 
     return [*tokens[:start], "--", *tokens[start:]]
+
+
+def get_path_capacity(parser: argparse.ArgumentParser) -> int:
+    """Return how many folders the positional path argument of a parser can take back from a list option.
+
+    A command with no such argument, e.g. a command with positional items, takes none.
+    """
+    pathaction = next((action for action in parser._actions if isinstance(action, KeepGivenPaths)), None)  # ruff:ignore[private-member-access]
+    if pathaction is None:
+        return 0
+
+    return sys.maxsize if pathaction.nargs in {"*", "+"} else 1
 
 
 def take_back_swallowed_folder(

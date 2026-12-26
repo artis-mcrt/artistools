@@ -136,6 +136,8 @@ computer and not on the host. These readers read a remote model on its host:
 A reader with no support for a remote model stops with an error, e.g. `at.packets.scan_packets` and
 `at.atomic.get_levels`. For such a reader, run the script on the host.
 
+<!-- The page docs/data.md shows the text from this line to the heading "Report". -->
+
 ## Terms
 
 - A **model** is one ARTIS simulation. A **model path** names its model folder.
@@ -166,8 +168,6 @@ A reader with no support for a remote model stops with an error, e.g. `at.packet
 - To compare two processes, e.g. two heating processes or two ionisation processes, change each one to a rate per unit
   volume. Multiply that rate by `volume`, then add the values of all the cells. A rate per ion or per atom does not show
   which process is more important.
-
-<!-- The page docs/data.md shows the text from this line to the heading "Report". -->
 
 ## Light curves
 
@@ -671,8 +671,8 @@ print(
   `get_packets_column_names` gives the columns of the packets files. The LazyFrame does not have some of these columns,
   and it adds other columns, e.g. `t_arrive_d` and `dirbin`.
 - `at.get_inputparams(modelpath)` gives a dict of the parameters of `input.txt`.
-- For a different reader, read the section "Use from Python" of the artistools README:
-  https://github.com/artis-mcrt/artistools#use-from-python
+- For a different reader, read the page "Use from Python" of the documentation, and the Python reference:
+  https://artistools.readthedocs.io/en/latest/python.html and https://artistools.readthedocs.io/en/latest/api.html
 
 ## Report
 
