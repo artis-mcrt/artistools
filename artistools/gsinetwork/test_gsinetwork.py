@@ -72,8 +72,14 @@ def test_decayproducts_parquet_output(tmp_path: Path, trajectory_copy: Path, mon
         trajparquet=True,
     )
 
-    parquetfiles = sorted(p.name for p in (outputpath_requested / "parquet").glob("*.parquet"))
-    assert parquetfiles, "no parquet files written under the output path"
+    parquetfolder = outputpath_requested / "parquet"
+    qdot_of_trajectory = {
+        trajid: pl.read_parquet(parquetfolder / f"decay_powers_{trajid}.parquet")["Qdot"].item()
+        for trajid in (109215, 114511, 332795)
+    }
+    assert math.isclose(qdot_of_trajectory[109215], 6.03183992e39, rel_tol=1e-3)
+    qdot_of_all = pl.read_parquet(parquetfolder / "decay_powers_all Ye.parquet")["Qdot"].item()
+    assert math.isclose(qdot_of_all, sum(qdot_of_trajectory.values()), rel_tol=1e-9)
     assert not (cwd / "parquet").exists(), "parquet files must not be written relative to the working directory"
 
 
@@ -186,8 +192,6 @@ def test_electroncapture_betaplus_energies_sum_to_the_q_value() -> None:
 
     The Mn52 gamma energy was 5.857 MeV, which was above the Q value of 4.711 MeV.
     """
-    import polars as pl
-
     from artistools.gsinetwork.decayproducts import append_electroncapture_betaplus_nuclei
 
     colnames = ["A", "Z", "Q[MeV]", "Egamma[MeV]", "Eelec[MeV]", "Eneutrino[MeV]", "tau[s]"]
@@ -201,6 +205,19 @@ def test_electroncapture_betaplus_energies_sum_to_the_q_value() -> None:
     assert residual < 1e-3
 
 
+def get_deposition_with_heating_rates() -> pl.DataFrame:
+    """Return the deposition of the test model with different heating rates, because its own rates are all zero."""
+    return (
+        at.misc
+        .scan_deposition(modelpath_classic_3d)
+        .with_columns(
+            (1e10 / pl.col("tmid_days")).alias("Qdot_betaminus_ana_erg/s/g"),
+            (3e9 / pl.col("tmid_days") ** 2).alias("Qdotalpha_ana_erg/s/g"),
+        )
+        .collect()
+    )
+
+
 @mock.patch.object(mplax.Axes, "plot", side_effect=mplax.Axes.plot, autospec=True)
 def test_comparetogsinetwork_plots_the_global_qdot_with_no_cell(mockplot: mock.MagicMock, tmp_path: Path) -> None:
     """With no -modelgridindex, the command plots the global Qdot of ARTIS into the folder of -o.
@@ -208,13 +225,18 @@ def test_comparetogsinetwork_plots_the_global_qdot_with_no_cell(mockplot: mock.M
     The empty default reached parse_range_list, which stopped the command on int(""). The command also wrote the
     plot into the model folder, and it did not read -o.
     """
-    at.gsinetwork.plot(argsraw=[], modelpath=modelpath_classic_3d, nogsinet=True, outputfile=tmp_path / "gsiout")
+    depdata = get_deposition_with_heating_rates()
+    with mock.patch.object(at.gsinetwork.comparetogsinetwork, "scan_deposition", return_value=depdata.lazy()):
+        at.gsinetwork.plot(argsraw=[], modelpath=modelpath_classic_3d, nogsinet=True, outputfile=tmp_path / "gsiout")
 
     assert (tmp_path / "gsiout" / "gsinetwork_global-qdot.pdf").is_file()
     labels = [callargs.kwargs.get("label") for callargs in mockplot.call_args_list]
     assert labels == [r"$\dot{Q}_\beta$ ARTIS", r"$\dot{Q}_\alpha$ ARTIS"]
-    depdata = at.misc.scan_deposition(modelpath_classic_3d).collect()
-    assert np.allclose(np.asarray(mockplot.call_args_list[0][0][2]), depdata["Qdot_betaminus_ana_erg/s/g"].to_numpy())
+    for callargs, column in zip(
+        mockplot.call_args_list, ("Qdot_betaminus_ana_erg/s/g", "Qdotalpha_ana_erg/s/g"), strict=True
+    ):
+        assert np.allclose(callargs.args[1], depdata["tmid_days"], rtol=1e-12, atol=0.0)
+        assert np.allclose(callargs.args[2], depdata[column], rtol=1e-12, atol=0.0)
 
 
 @mock.patch.object(mplax.Axes, "plot", side_effect=mplax.Axes.plot, autospec=True)
@@ -226,18 +248,23 @@ def test_comparetogsinetwork_write_data_gives_the_drawn_series(
     The command had no data flags, and the rule of AGENTS.md gives them to each plot command.
     """
     cell = 211
-    at.gsinetwork.plot(
-        argsraw=[],
-        modelpath=modelpath_classic_3d,
-        nogsinet=True,
-        modelgridindex=[cell],
-        species=["Fe", "Ni56"],
-        outputfile=tmp_path,
-        write_data=True,
-    )
+    depdata = get_deposition_with_heating_rates()
+    with mock.patch.object(at.gsinetwork.comparetogsinetwork, "scan_deposition", return_value=depdata.lazy()):
+        at.gsinetwork.plot(
+            argsraw=[],
+            modelpath=modelpath_classic_3d,
+            nogsinet=True,
+            modelgridindex=[cell],
+            species=["Fe", "Ni56"],
+            outputfile=tmp_path,
+            write_data=True,
+        )
 
-    # each heating rate of the test model is zero
-    assert (read_data_file(tmp_path / "gsinetwork_global-qdot.txt")["qdot_erg_per_s_per_g"] == 0).all()
+    dfqdot = read_data_file(tmp_path / "gsinetwork_global-qdot.txt")
+    for series, column in (("betaminus", "Qdot_betaminus_ana_erg/s/g"), ("alpha", "Qdotalpha_ana_erg/s/g")):
+        dfseries = dfqdot.filter(pl.col("series") == series)
+        assert np.allclose(dfseries["time_days"], depdata["tmid_days"], rtol=1e-12, atol=0.0)
+        assert np.allclose(dfseries["qdot_erg_per_s_per_g"], depdata[column], rtol=1e-12, atol=0.0)
     dfabund = read_data_file(tmp_path / f"gsinetwork_mgi{cell}-abundance.txt")
     drawncount = 0
     for callargs in mockplot.call_args_list:
