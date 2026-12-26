@@ -59,8 +59,6 @@ from artistools.plottools import set_legend
 if t.TYPE_CHECKING:
     import pynonthermal as pynt
 
-minionfraction = 0.0  # minimum number fraction of the total population to include in SF solution
-
 # the values of ARTIS: SF_EMIN and SF_EMAX in nonthermal.cc, SFPTS in nonthermal.h, and MIN_ION_OVER_NNTOT
 ARTIS_SF_GRID = (0.1, 16000.0, 4096)
 ARTIS_MIN_ION_OVER_NNTOT = 1e-8
@@ -91,11 +89,6 @@ def write_ntstats_file(ntstatfile: str | Path, rows: Sequence[dict[str, float]])
         )
 
 
-def get_ion_column_name(atomic_number: int, ion_stage: int) -> str:
-    """Return the name of an ion in a column of the statistics file, e.g. FeII."""
-    return get_ionstring(atomic_number, ion_stage, sep="")
-
-
 def get_sweep_column(dfstats: pl.DataFrame) -> str:
     """Return the column of the parameter that a --vary sweep changes, or x_e if no parameter changes.
 
@@ -107,8 +100,7 @@ def get_sweep_column(dfstats: pl.DataFrame) -> str:
 def make_ntstats_plot(ntstatfile: str | Path, args: argparse.Namespace) -> None:
     """Plot the fractions of the non-thermal energy that go to heating, ionisation, and excitation.
 
-    The horizontal axis shows the parameter that the sweep changes. A sweep of the energy grid keeps x_e, thus an
-    axis of x_e put every step at one position.
+    The horizontal axis shows the parameter that the sweep changes.
     """
     fig, axesgrid = make_frame_figure(fullwidth=False)
     ax = axesgrid[0][0]
@@ -185,10 +177,6 @@ def x_e_of_sweep_step(x_e_start: float, atomic_number: int, step: int, stepcount
     atomic_number - 1 gives only the bare nucleus, thus atomic_number - 1 is the upper limit of the sweep.
     """
     x_e_max = min(x_e_start * 1e4, float(atomic_number - 1))
-    if x_e_start <= 0.0 or x_e_start >= x_e_max:
-        msg = f"x_e {x_e_start} gives no sweep. Give an x_e above 0 and below {atomic_number - 1}."
-        raise ValueError(msg)
-
     return float(x_e_start * (x_e_max / x_e_start) ** (step / (stepcount - 1)))
 
 
@@ -200,11 +188,9 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     addarg_data_output(parser)
     addarg_modelpath(parser, positional=True, default=Path())
 
-    addarg_timedays(parser, kind="str")
-
-    addarg_timestep(parser)
-
-    # the command solves one cell, thus the help names no range
+    # the command solves one cell at one timestep, thus the help names no range
+    addarg_timedays(parser, kind="str", helptext="Time of the cell to solve")
+    addarg_timestep(parser, helptext="Timestep of the cell to solve, e.g. 40 or last")
     addarg_modelgridindex(parser, default=[0], helptext="Model grid cell to solve, e.g. 12")
 
     addarg_cellvelocity(parser)
@@ -524,16 +510,26 @@ def get_artis_auger_treatment(artisoptions: Mapping[str, str]) -> tuple[bool, in
 def get_element_conditions(args: argparse.Namespace, step: int, stepcount: int) -> PlasmaConditions:
     """Return the conditions of one element with the electron fraction of one step of a --vary x_e sweep."""
     compelement_atomicnumber = get_atomic_number(args.composition)
-    nntot = 1.0
+    # assumed values, because an element with no model gives none
+    nntot, T_e, deposition_density_ev = 1.0, 3000.0, 5.0e3
     x_e = x_e_of_sweep_step(args.x_e, compelement_atomicnumber, step, stepcount) if args.vary == "x_e" else args.x_e
     ionpopdict: dict[tuple[int, int] | int, float] = dict(
         ionpops_for_electronfraction(compelement_atomicnumber, x_e, nntot)
     )
 
-    print(f"  The free electron density is x_e n_tot, with x_e = {x_e:.4g}")
+    print(
+        f"  The command assumes n_tot = {nntot:g} cm^-3, T_e = {T_e:g} K, and a deposition rate of"
+        f" {deposition_density_ev:g} eV/s/cm^3. The free electron density is x_e n_tot, with x_e = {x_e:.4g}. It sets"
+        " the energy loss to the plasma, and T_e sets the LTE level populations"
+    )
 
     return PlasmaConditions(
-        nntot=nntot, nne=x_e * nntot, T_e=3000, deposition_density_ev=5.0e3, ionpopdict=ionpopdict, artiscell=None
+        nntot=nntot,
+        nne=x_e * nntot,
+        T_e=T_e,
+        deposition_density_ev=deposition_density_ev,
+        ionpopdict=ionpopdict,
+        artiscell=None,
     )
 
 
@@ -831,7 +827,7 @@ def solve_step(
     ionpopdict = conditions.ionpopdict
 
     # ARTIS does not include an ion with a population below MIN_ION_OVER_NNTOT times nntot (nonthermal.cc)
-    ionfractionlimit = ARTIS_MIN_ION_OVER_NNTOT if conditions.artiscell is not None else minionfraction
+    ionfractionlimit = ARTIS_MIN_ION_OVER_NNTOT if conditions.artiscell is not None else 0.0
     # keep only the populations of the ions, and not the populations of the elements or the total population
     ions = sorted(
         key for key in ionpopdict if isinstance(key, tuple) and ionpopdict[key] / conditions.nntot >= ionfractionlimit
@@ -888,7 +884,7 @@ def solve_step(
             "frac_ionization": sf.get_frac_ionisation_tot(),
             "frac_heating": sf.get_frac_heating(),
         } | {
-            f"frac_ionization_{get_ion_column_name(atomic_number, ion_stage)}": (
+            f"frac_ionization_{get_ionstring(atomic_number, ion_stage, sep='')}": (
                 sf.get_frac_ionisation_ion(atomic_number, ion_stage)
                 if (atomic_number, ion_stage) in ionisedions
                 else 0.0

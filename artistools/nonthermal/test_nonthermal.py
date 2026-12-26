@@ -262,7 +262,6 @@ def test_spencerfano_solves_an_ion_stage_above_xx(tmp_path: Path) -> None:
     # x_e 21 puts every nucleus of iron in ion stage 22
     dfstats = read_ntstats(ostatfile)
     assert dfstats["frac_ionization_FeXXII"].item() > 0.0
-    assert at.nonthermal.spencerfano.get_ion_column_name(26, 27) == "FeXXVII"
 
 
 def test_spencerfano_skips_a_bare_nucleus(tmp_path: Path) -> None:
