@@ -440,26 +440,17 @@ def get_spherical_deposit(
     return np.concatenate(pairparticles), np.concatenate(paircells), np.concatenate(pairmasses), weightsums
 
 
-def delete_grid_files_of_earlier_maps(
-    outputfolderpath: Path, writtenfilename: str, logprint: Callable[..., None]
-) -> None:
-    """Delete each grid file of an earlier map from the folder of a new map, and keep the file writtenfilename.
+def delete_grid_files_of_earlier_maps(outputfolderpath: Path, logprint: Callable[..., None]) -> None:
+    """Delete each grid file of an earlier map from the folder of a new map.
 
-    Both maps write gridcontributions.txt, which now holds the cells of the new map. Thus the grid file of the other
-    coordinates has no particle contributions, and makeartismodelfromparticlegridmap stops for a folder with both
-    grid files. A compressed copy of the new grid file is also the file of an earlier map. A reader finds it if the
-    new file goes.
+    The grid file and gridcontributions.txt name the same cells. Thus the old grid files go before the write of the
+    contributions, and a stop before the end of the new grid file leaves no grid file.
     """
-    writtenfile = outputfolderpath / writtenfilename
-    earlierfiles = [
-        path
-        for filename in GRID_FILE_NAMES
-        for path in get_file_copies(outputfolderpath / filename)
-        if path != writtenfile and path.is_file()
-    ]
-    for earlierfile in earlierfiles:
-        earlierfile.unlink()
-        logprint(f"Deleted {earlierfile}, because gridcontributions.txt now holds the cells of {writtenfilename}")
+    for filename in GRID_FILE_NAMES:
+        for path in get_file_copies(outputfolderpath / filename):
+            if path.is_file():
+                path.unlink()
+                logprint(f"Deleted {path}, because gridcontributions.txt gets the cells of the new map")
 
 
 def map_particles_to_spherical_grid(
@@ -584,30 +575,20 @@ def map_particles_to_spherical_grid(
             )
         )
 
-    # the grid file and gridcontributions.txt name the same cells. Thus the old grid files go before the write of the
-    # contributions, and the new grid file takes its place only after both writes are complete
+    delete_grid_files_of_earlier_maps(outputfolderpath, logprint)
+    gridcontribpath = save_gridparticlecontributions(
+        pl.DataFrame({
+            "particleid": dfparticles["id"].to_numpy()[pairparticle],
+            # the cell ids of a spherical model start at 0, as format version 2 of model.txt needs
+            "cellindex": paircell,
+            "frac_of_cellmass": pairmass / cellmass[paircell],
+        }),
+        Path(outputfolderpath, "gridcontributions.txt"),
+        float_precision=None,
+    )
+    logprint(f"Saved {gridcontribpath}")
     gridpath = Path(outputfolderpath, SPHERICAL_GRID_FILE_NAME)
-    stagedgridpath = gridpath.with_name(f".{SPHERICAL_GRID_FILE_NAME}.staged")
-    try:
-        write_text_file_atomic(stagedgridpath, write_grid)
-        if gridpath.is_file():
-            gridpath.unlink()
-            logprint(f"Deleted {gridpath}, because gridcontributions.txt gets the cells of the new map")
-        delete_grid_files_of_earlier_maps(Path(outputfolderpath), SPHERICAL_GRID_FILE_NAME, logprint)
-        gridcontribpath = save_gridparticlecontributions(
-            pl.DataFrame({
-                "particleid": dfparticles["id"].to_numpy()[pairparticle],
-                # the cell ids of a spherical model start at 0, as format version 2 of model.txt needs
-                "cellindex": paircell,
-                "frac_of_cellmass": pairmass / cellmass[paircell],
-            }),
-            Path(outputfolderpath, "gridcontributions.txt"),
-            float_precision=None,
-        )
-        logprint(f"Saved {gridcontribpath}")
-        stagedgridpath.replace(gridpath)
-    finally:
-        stagedgridpath.unlink(missing_ok=True)
+    write_text_file_atomic(gridpath, write_grid)
     logprint(f"Saved {gridpath}")
 
 
@@ -857,16 +838,7 @@ def maptogrid(
             continue
         logprint(f"Particle {n} is totally unused but located in cell {loc_i} {loc_j} {loc_k}")
 
-    # the grid file and gridcontributions.txt name the same cells. Thus the old grid files go before the write of the
-    # contributions, and a stop before the new grid.dat leaves no grid file
-    for oldgridfile in [
-        path
-        for filename in GRID_FILE_NAMES
-        for path in get_file_copies(Path(outputfolderpath, filename))
-        if path.is_file()
-    ]:
-        oldgridfile.unlink()
-        logprint(f"Deleted {oldgridfile}, because gridcontributions.txt gets the cells of the new map")
+    delete_grid_files_of_earlier_maps(Path(outputfolderpath), logprint)
 
     with np.errstate(divide="ignore", invalid="ignore"):
         gye = np.divide(gye, grho)

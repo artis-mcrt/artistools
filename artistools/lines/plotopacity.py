@@ -10,8 +10,6 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from artistools.constants import C_cm_per_s
-from artistools.constants import km_to_cm
 from artistools.inputmodel import get_cell_direction_selection
 from artistools.inputmodel import get_cell_selection
 from artistools.inputmodel import resolve_cell_direction_range
@@ -63,6 +61,7 @@ from artistools.misc import positive_float_arg
 from artistools.misc import print_detail
 from artistools.misc import print_modelpath
 from artistools.misc import print_warning
+from artistools.plottools import KMPS_PER_VELOCITYUNIT
 from artistools.plottools import make_frame_figure
 from artistools.plottools import RESIDUALROWHEIGHT
 from artistools.plottools import save_figure
@@ -522,11 +521,10 @@ def select_cells_in_ranges(
     """
     if vmin is None and vmax is None and directionrange is None:
         return dfestimators
-    speedoflight_kmps = C_cm_per_s / km_to_cm
     dfselected = dfestimators.filter(
         get_cell_selection(
-            vmin=None if vmin is None else vmin[0] / speedoflight_kmps,
-            vmax=None if vmax is None else vmax[0] / speedoflight_kmps,
+            vmin=None if vmin is None else vmin[0] / KMPS_PER_VELOCITYUNIT["c"],
+            vmax=None if vmax is None else vmax[0] / KMPS_PER_VELOCITYUNIT["c"],
         )
     )
     if directionrange is not None:

@@ -3367,7 +3367,6 @@ def dimension_reduce_model(
     *,
     modelmeta: dict[str, t.Any],
     subcells_per_axis: int = 1,
-    **kwargs: t.Any,
 ) -> tuple[pl.DataFrame, pl.DataFrame | None, pl.DataFrame | None, dict[str, t.Any]]:
     """Convert a model to fewer dimensions: to a 2D model, a 1D spherical model, or a model with one zone.
 
@@ -3404,12 +3403,6 @@ def dimension_reduce_model(
         k: v for k, v in modelmeta.items() if not k.startswith(("ncoord", "wid_init")) and k not in edgekeys
     }
 
-    assert all(
-        key not in modelmeta_out or modelmeta_out[key] == kwargs[key] for key in kwargs
-    )  # can't define the same thing twice unless the values are the same
-
-    modelmeta_out |= kwargs  # add any extra keyword arguments to modelmeta
-
     t_model_init_seconds = modelmeta["t_model_init_days"] * day_to_s
     vmax = modelmeta["vmax_cmps"]
     xmax = vmax * t_model_init_seconds
@@ -3430,7 +3423,7 @@ def dimension_reduce_model(
     else:
         modelmeta_out["coordinates"] = "cylindrical2d"
 
-    in_ngridpoints = modelmeta.get("npts_model", dfmodel.select(pl.len()).collect().item())
+    in_ngridpoints = modelmeta.get("npts_model") or dfmodel.select(pl.len()).collect().item()
     assert isinstance(in_ngridpoints, int)
     assert in_ngridpoints > 0
 
@@ -3636,9 +3629,6 @@ def dimension_reduce_model(
     if outputdimensions < 2:
         dfmodel_out = dfmodel_out.with_columns(logrho=LOGRHO_FROM_RHO).drop("rho")
 
-    modelmeta_out["npts_model"] = dfmodel_out.select(pl.len()).collect().item()
-    assert modelmeta_out["npts_model"] == ncoordgridr * ncoordgridz
-
     dfoutcell_inputcells_masses = dfmodel_out.select(
         out_inputcellid=pl.col("inputcellid"),
         inputcellid=pl.col("inputcellid_list"),
@@ -3686,6 +3676,8 @@ def dimension_reduce_model(
         dfelabundances_out,
         dfgridcontributions_out,
     ))
+    modelmeta_out["npts_model"] = dfmodel_out.height
+    assert modelmeta_out["npts_model"] == ncoordgridr * ncoordgridz
     # an output is None for an input that is None
     dfelabundances_out = None if dfelabundances is None else dfelabundances_collected
     dfgridcontributions_out = None if dfgridcontributions is None else dfgridcontributions_collected

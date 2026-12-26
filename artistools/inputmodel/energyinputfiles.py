@@ -13,6 +13,7 @@ import polars as pl
 from artistools.constants import day_to_s
 from artistools.inputmodel.core import add_derived_cols_to_modeldata
 from artistools.inputmodel.core import scan_modeldata
+from artistools.inputmodel.opacityinputfile import write_counted_table
 from artistools.misc import addarg_action
 from artistools.misc import addarg_darkmode
 from artistools.misc import addarg_data_output
@@ -99,10 +100,7 @@ def make_energy_files(cellmass_grams: npt.NDArray[np.floating], outputpath: Path
         fmodel.writelines(f"{cellid}\t{cell_energy:g}\n" for cellid, cell_energy in energydistributiondata.iter_rows())
 
     print_saved(Path(outputpath, "energydistribution.txt"))
-    with Path(outputpath, "energyrate.txt").open("w", encoding="utf-8") as fmodel:
-        fmodel.write(f"{len(times_and_rate['times'])}\n")  # write number of points
-        times_and_rate.write_csv(fmodel, separator="\t", include_header=False, float_precision=10)
-    print_saved(Path(outputpath, "energyrate.txt"))
+    write_counted_table(Path(outputpath, "energyrate.txt"), times_and_rate)
 
 
 def energy_from_rprocess_calculation(energy_thermo_data: pl.DataFrame) -> tuple[pl.DataFrame, float]:

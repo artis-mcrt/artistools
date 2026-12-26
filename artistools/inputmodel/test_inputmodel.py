@@ -4136,7 +4136,7 @@ def test_get_2d_slice_takes_the_side_of_the_axis(ncoordgrid: int, positive_axis:
     dfmodel = dfmodel.collect()
     wid = modelmeta["wid_init_z"]
 
-    dfslice = get_2d_slice_through_3d_model(dfmodel, "z", modelmeta, "x", "y", positive_axis=positive_axis)
+    dfslice = get_2d_slice_through_3d_model(dfmodel, "z", positive_axis=positive_axis)
 
     assert dfslice.height == ncoordgrid**2
     assert dfslice["pos_z_min"].to_numpy() == pytest.approx(-modelmeta["vmax_cmps"] * day_to_s + expectedlayer * wid)
@@ -4952,6 +4952,98 @@ def test_make1dslicefrom3dmodel(tmp_path: Path) -> None:
     assert modelmeta["dimensions"] == 1
     assert dfmodel.collect().height == 5
     assert (tmp_path / "slice.pdf").is_file()
+
+
+def test_make1dslicefrom3dmodel_makes_the_plot_for_show(tmp_path: Path) -> None:
+    """--show with no -opdf made no plot and gave no message."""
+    from artistools.inputmodel import make1dslicefrom3d
+
+    with mock.patch("matplotlib.pyplot.show"):
+        make1dslicefrom3d.main(argsraw=[str(modelpath_3d), "-o", str(tmp_path / "slice"), "--show"])
+    assert (tmp_path / "slice" / "1dslice.pdf").is_file()
+
+
+def test_get_wollaeger_density_profile_expands_homologously(tmp_path: Path) -> None:
+    from artistools.inputmodel.rprocess_from_trajectory import get_wollaeger_density_profile
+
+    profilefile = tmp_path / "profile.txt"
+    profilefile.write_text("0.5 day\n1 3000. 8e-12\n2 6000. 1.6e-12\n", encoding="utf-8")
+    dfprofile = get_wollaeger_density_profile(profilefile, t_model_init_seconds=1.0 * day_to_s)
+    assert dfprofile["mgi"].to_list() == [1, 2]
+    assert dfprofile["vel_r_max_kmps"].to_list() == pytest.approx([3000.0, 6000.0])
+    assert dfprofile["rho"].to_list() == pytest.approx([1e-12, 2e-13])
+
+
+def test_cone_shells_of_equal_volume(tmp_path: Path) -> None:
+    """--coneshellsequalvolume gives shells whose volumes are equal."""
+    from artistools.inputmodel import slice1dfromconein3dmodel
+
+    slice1dfromconein3dmodel.main(
+        argsraw=[
+            str(modelpath_3d),
+            "--makefromcone",
+            "--coneshellsequalvolume",
+            "-nshells",
+            "3",
+            "-coneangle",
+            "120",
+            "-o",
+            str(tmp_path),
+        ]
+    )
+    dfmodel, _ = at.inputmodel.scan_modeldata(tmp_path / "model_1d.txt", printwarningsonly=True)
+    shelledges_cubed = np.concatenate([[0.0], dfmodel.select("vel_r_max_kmps").collect().to_series().to_numpy() ** 3])
+    np.testing.assert_allclose(np.diff(shelledges_cubed), shelledges_cubed[-1] / 3, rtol=1e-4)
+
+
+def test_gridcontributions_with_nan_stop_the_command() -> None:
+    """A NaN fraction would give the cell a wrong composition with no message."""
+    from artistools.inputmodel.rprocess_from_trajectory import filtermissinggridparticlecontributions
+
+    dfcontribs = pl.DataFrame({"particleid": [1, 2, 3], "cellindex": [1, 1, 2], "frac_of_cellmass": [0.25, 0.75, 1.0]})
+    dffiltered = filtermissinggridparticlecontributions(dfcontribs, missing_particleids=[1])
+    assert dffiltered["frac_of_cellmass"].to_list() == pytest.approx([0.0, 1.0, 1.0])
+    assert dffiltered["frac_of_cellmass_includemissing"].to_list() == pytest.approx([0.25, 0.75, 1.0])
+    with pytest.raises(ValueError, match="not a finite number"):
+        filtermissinggridparticlecontributions(
+            dfcontribs.with_columns(frac_of_cellmass=pl.Series([0.25, float("nan"), 1.0])), missing_particleids=[1]
+        )
+
+
+def test_read_cmfgen_hydro_data(tmp_path: Path) -> None:
+    """The reader gives the shells and the mass fractions in the order from vmin to vmax."""
+    from artistools.inputmodel.fromcmfgen.rd_cmfgen import rd_sn_hydro_data
+
+    def rows(values: Sequence[float]) -> str:
+        # CMFGEN writes 8 values in a row
+        lines = [values[first : first + 8] for first in range(0, len(values), 8)]
+        return "".join(" ".join(f"{value:.6E}" for value in line) + "\n" for line in lines)
+
+    nzones = 10
+    radii = [float(20 - index) for index in range(nzones)]
+    snapshot = tmp_path / "SN_HYDRO_DATA"
+    snapshot.write_text(
+        f"Number of data points: {nzones}\nNumber of mass fractions: 2\nNumber of isotopes: 3\n"
+        "Time(days) since explosion: 2.5\n"
+        f"Radius grid (10^10 cm)\n{rows(radii)}Temperature (10^4 K)\n{rows([1.0] * nzones)}"
+        f"Density (gm/cm^3)\n{rows([2.0] * nzones)}Atom density (/cm^3)\n{rows([3.0] * nzones)}"
+        f"Electron density (/cm^3)\n{rows([4.0] * nzones)}"
+        f"HYD mass fraction\n{nzones}*0.0\nNICK mass fraction\n{rows([0.01 * n for n in range(nzones)])}"
+        f"HYD 1 mass fraction\n{nzones}*0.0\n"
+        f"NICK 56 mass fraction\n{rows([0.004 * n for n in range(nzones)])}"
+        f"NICK 58 mass fraction\n{rows([0.006 * n for n in range(nzones)])}",
+        encoding="utf-8",
+    )
+    data = rd_sn_hydro_data(str(snapshot))
+    assert (data["nd"], data["time"], data["spec"]) == (nzones, 2.5, ["HYD", "NICK"])
+    assert data["iso"] == ["HYD", "NICK", "NICK"]
+    assert data["aiso"].tolist() == [1, 56, 58]
+    np.testing.assert_allclose(data["specfrac"][:, 1], [0.01 * n for n in reversed(range(nzones))])
+    np.testing.assert_allclose(data["isofrac"][:, 2], [0.006 * n for n in reversed(range(nzones))])
+    assert not data["specfrac"][:, 0].any()
+    # the edges of the shells are the first radius, the mid-points, and the last radius
+    edges = np.array([11.0, *(radius + 0.5 for radius in range(11, 20)), 20.0]) * 1e10
+    np.testing.assert_allclose(data["dmass"], np.diff(edges**3) * 4.0 / 3.0 * np.pi * 2.0)
 
 
 def test_makeartismodelfromsingletrajectory(
