@@ -1886,10 +1886,13 @@ def test_alpha_deposition_colour_is_taken_only_when_it_is_drawn(mockcolor: mock.
     """A colour taken but not drawn steps every later series along the cycle for nothing."""
     for plotalphadeposition, expected_extra in ((False, 0), (True, 1)):
         _fig, axis = plt.subplots()
-        args = argparse.Namespace(
-            plotdeposition=True, plotalphadeposition=plotalphadeposition, plotthermalisation=False,
-            magnitude=False, Lsun=False, timemin=None, timemax=None,
-        )  # fmt: skip
+        args = at.misc.parse_cli_args(
+            at.lightcurve.plotlightcurve.addargs,
+            None,
+            None,
+            [],
+            {"plotdeposition": True, "plotalphadeposition": plotalphadeposition},
+        )
         at.lightcurve.plotlightcurve.resolve_energy_rate_args(args)
 
         mockcolor.reset_mock()
@@ -4206,10 +4209,8 @@ def test_peak_summary_sorts_the_times_of_a_reference_file() -> None:
 
     times = np.array([30.0, 10.0, 0.0, 20.0, 40.0, 5.0])
     magnitudes = -15.0 + 0.1 * np.abs(times - 10.0)
-    sortedfields, sortedparts, _ = get_peak_summary(
-        np.sort(times), magnitudes[np.argsort(times)], "mag", ismagnitude=True, isband=True
-    )
-    fields, parts, warnings = get_peak_summary(times, magnitudes, "mag", ismagnitude=True, isband=True)
+    sortedfields, sortedparts, _ = get_peak_summary(np.sort(times), magnitudes[np.argsort(times)], "mag", isband=True)
+    fields, parts, warnings = get_peak_summary(times, magnitudes, "mag", isband=True)
     assert parts == sortedparts
     assert fields == sortedfields
     assert "Δm15 1.5 mag" in parts[2]
@@ -4222,7 +4223,7 @@ def test_peak_summary_warns_about_the_peak_of_a_short_curve() -> None:
     """Each point of a curve of four points is in the first two or the last two, and no warning of an end came."""
     from artistools.lightcurve.plotlightcurve import get_peak_summary
 
-    _, _, warnings = get_peak_summary([1.0, 2.0, 3.0, 4.0], [1.0, 3.0, 2.0, 1.0], "erg/s", ismagnitude=False)
+    _, _, warnings = get_peak_summary([1.0, 2.0, 3.0, 4.0], [1.0, 3.0, 2.0, 1.0], "erg/s")
     assert any("the true peak can be outside the time range" in warning for warning in warnings)
 
 
@@ -4232,16 +4233,14 @@ def test_peak_summary_gives_no_deltam15_across_a_missing_magnitude() -> None:
 
     times = np.array([0.0, 10.0, 20.0, 25.0, 30.0, 40.0])
     magnitudes = np.array([-14.0, -15.0, -14.5, np.nan, -14.0, -13.5])
-    fields, parts, _ = get_peak_summary(times, magnitudes, "mag", ismagnitude=True, isband=True)
+    fields, parts, _ = get_peak_summary(times, magnitudes, "mag", isband=True)
 
     assert fields["deltam15_mag"] is None
     assert "no Δm15, because the magnitude has no value between 20 and 30 d" in parts[2]
 
     # a band with no flux at a time leaves out that time, and the caller gives it as a gap
     hasvalue = np.isfinite(magnitudes)
-    fields, parts, _ = get_peak_summary(
-        times[hasvalue], magnitudes[hasvalue], "mag", ismagnitude=True, isband=True, gaptimes=[25.0]
-    )
+    fields, parts, _ = get_peak_summary(times[hasvalue], magnitudes[hasvalue], "mag", isband=True, gaptimes=[25.0])
     assert fields["deltam15_mag"] is None
     assert "no Δm15, because the magnitude has no value between 20 and 30 d" in parts[2]
 

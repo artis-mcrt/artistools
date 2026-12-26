@@ -181,8 +181,6 @@ def scan_lightcurve(
     if average_over_theta:
         lcdata = average_direction_bins(lcdata, overangle="theta")
 
-    # after the averaging, never before it: a magnitude is not linear in the bin contributions, so the mean
-    # of the magnitudes of the bins is not the magnitude of their mean luminosity
     unitcols = derived_lum_unit_cols()
 
     return {dirbin: lzdf.with_columns(unitcols) for dirbin, lzdf in lcdata.items()}
@@ -261,7 +259,7 @@ def scan_lightcurve_from_packets(
       each end.
 
     Before it returns, the call writes a parquet cache for each batch of packets files that has no current cache. On a
-    large model, this takes many minutes. docs/data.md gives each column.
+    large model, this takes many minutes.
     """
     if escape_type not in {"TYPE_RPKT", "TYPE_GAMMA"}:
         msg = f"Unknown escape type {escape_type}"
@@ -362,7 +360,6 @@ def scan_lightcurve_from_packets(
     lcdata: dict[int, pl.LazyFrame] = {}
     for dirbin, sums in rfsums.items():
         assert sums.weightsquaresums is not None
-        # relnoise = sqrt(sum(e^2)) / sum(e) is the relative Monte Carlo noise of a timestep with packets
         relnoise = np.sqrt(sums.weightsquaresums) / np.where(sums.weightsums > 0.0, sums.weightsums, np.nan)
         dflc = dftimes.select(
             pl.Series("packetcount", sums.packetcounts),
@@ -703,7 +700,6 @@ def get_colour_delta_mag(
     band_lightcurve_data: Mapping[str, Iterable[tuple[float, float]]], filter_names: Sequence[str]
 ) -> tuple[list[float], list[float]]:
     """Return the times and magnitude differences of two bands, using only the times sampled by both bands."""
-    # make magnitude dictionaries where time is the key
     time_dict_1 = {time: mag for time, mag in band_lightcurve_data[filter_names[0]] if math.isfinite(mag)}
     time_dict_2 = {time: mag for time, mag in band_lightcurve_data[filter_names[1]] if math.isfinite(mag)}
 
@@ -939,7 +935,6 @@ def read_bol_reflightcurve_data(lightcurvefilename: str | Path) -> tuple[pl.Data
 
     metadata = get_file_metadata(data_path)
 
-    # the column names come from a leading comment line if there is one
     dflightcurve = read_wsv(data_path, has_header=False, comment_prefix="#", header_from_comment=True)
     # a band table with a "#" header has numbers in the first two columns. A comment can also give the name "band", and
     # the name of a band can be a number, e.g. 400
@@ -1122,8 +1117,6 @@ def split_at_valid_range(
     )
 
 
-# the names before the readers took the prefix scan_ or read_. Each alias keeps the old signature, thus a script
-# of a user still runs, and it gives a DeprecationWarning that names the new function
 @warnings.deprecated("get_from_packets is deprecated. Use scan_lightcurve_from_packets.")
 def get_from_packets(
     modelpath: str | Path,

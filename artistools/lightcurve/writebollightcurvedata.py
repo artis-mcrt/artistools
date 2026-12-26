@@ -29,8 +29,6 @@ def get_bol_lc_from_spec(modelpath: Path) -> pl.DataFrame:
     """Return log10(bolometric luminosity) per direction bin at each timestep, integrated from the spectra."""
     res_specdata = scan_spec_res(modelpath)
     timearray = res_specdata[0].collect_schema().names()[1:]
-    # the light_curve.out mode writes every time, thus this mode does too. A fixed range of 5 to 80 days
-    # dropped every time of a kilonova below 5 days and gave an empty file for a nebular model
     lightcurvedata: dict[str, t.Any] = {"time": timearray}
     luminosities = get_bolometric_luminosities(modelpath, range(len(timearray)), dirbins=range(len(res_specdata)))
     for angle, angleluminosities in luminosities.items():

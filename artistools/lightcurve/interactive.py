@@ -742,8 +742,7 @@ def open_window(
     from PySide6 import QtCore
     from PySide6 import QtWidgets
 
-    # the Settings window can give a new window options, e.g. -figscale, that the command does not give
-    # a window of the last session keeps its command, and a new window takes the options of the Settings window
+    # a new window takes the options of the Settings window, and a window of the last session keeps its command
     viewer = LightCurveViewer(
         add_default_options(make_parser(addargs), tokens) if newwindow else tokens, mplfig.Figure()
     )
@@ -782,13 +781,11 @@ def open_window(
     # the box must hold each -topnucs of a command, thus its maximum is far above a useful number of nuclides
     topnucsbox.setRange(0, 9999)
     topnucsbox.setSpecialValueText("none")
-    topnucsbox.setToolTip(f"--topnucs: {helptexts.get('topnucs', '')}. The option reads the packets files")
     topnucsbox.setKeyboardTracking(False)
     pelletcheck = QtWidgets.QCheckBox("--use-pellet-decay-time")
     cmfcheck = QtWidgets.QCheckBox("--plotcmf")
     invalidcheck = QtWidgets.QCheckBox("--plotinvalidpart")
-    for widget, dest in ((cmfcheck, "plotcmf"), (invalidcheck, "plotinvalidpart")):
-        widget.setToolTip(helptexts.get(dest, ""))
+    invalidcheck.setToolTip(helptexts.get("plotinvalidpart", ""))
     add_row(
         lightcurvegrid, 2, [QtWidgets.QLabel("Packets:"), packetbox, QtWidgets.QLabel("--frompackets"), datasourcebox]
     )
@@ -837,7 +834,6 @@ def open_window(
         lambda message: show_error(message),  # ruff:ignore[unnecessary-lambda]
     )
 
-    # the handlers come later in this function, thus the lambdas read them at the time of a change
     show_direction, set_direction_model = add_direction_section(
         panellayout,
         helptexts,
