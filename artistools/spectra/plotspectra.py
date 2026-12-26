@@ -1471,12 +1471,13 @@ def make_spectrum_plot(
             "No spectra were plotted. Check that each given path holds an ARTIS model or a reference spectrum"
         )
 
+    if args.showfilterfunctions and not args.normalised:
+        print_warning("The filter functions plot normalised values, thus give --normalised as well")
+
     # each panel of --multispecplot gets the same filter curves, thus the table takes the curves of the first panel
     tableneedsfilters = args.print_data or args.write_data
     for axis in axes:
         if args.showfilterfunctions:
-            if not args.normalised:
-                print_warning("The filter functions plot normalised values, thus give --normalised as well")
             filterlines = plot_filter_functions(axis, args.xunit, residualseries=residualseries)
             if tableneedsfilters:
                 # a filter curve gives the dimensionless transmission, and not a flux
@@ -1886,8 +1887,11 @@ def make_emissionabsorption_plot(
     )
 
     if timestepmin == timestepmax == -1:
-        print(f"Can't plot {get_model_logname(modelpath, modelname)}...skipping")
-        return [], [], pl.DataFrame(), pl.DataFrame()
+        exit_with_error(
+            f"The time range is outside the timesteps of {get_model_logname(modelpath, modelname)}, thus the plot has"
+            " no contributions",
+            "Give a time range that overlaps the timesteps of the model",
+        )
 
     check_time_range_is_valid(modelpath, timemin, timemax, args.plotinvalidpart)
 
@@ -2787,7 +2791,7 @@ def exit_if_no_emission_position(args: argparse.Namespace) -> None:
     if args.groupby in SHELLCOLUMNS:
         option = f"--groupby {args.groupby}"
     elif args.velocityranges_kmps:
-        option = " and ".join(f"-{VELOCITYRANGEARGS[rangegrouping][0]}" for rangegrouping in args.velocityranges_kmps)
+        option = " and ".join(f"--{VELOCITYRANGEARGS[rangegrouping][0]}" for rangegrouping in args.velocityranges_kmps)
     else:
         return
 
@@ -2831,8 +2835,8 @@ def resolve_velocity_ranges(args: argparse.Namespace) -> None:
         velocities_kmps, unit = parse_velocity_values(rangevalues)
         if len(velocities_kmps) != 2:
             exit_with_error(
-                f"-{argname} takes two velocities, not {len(velocities_kmps)}",
-                f"Give vmin and vmax, e.g. -{argname} 0.1c 0.2c",
+                f"--{argname} takes two velocities, not {len(velocities_kmps)}",
+                f"Give vmin and vmax, e.g. --{argname} 0.1c 0.2c",
             )
         args.velocityranges_kmps[rangegrouping] = (velocities_kmps[0], velocities_kmps[1])
         args.velocityrangelabels.append(f"{velocityname} {get_shell_labels(velocities_kmps, unit)[0]}")
@@ -2849,6 +2853,17 @@ def resolve_velocity_ranges(args: argparse.Namespace) -> None:
 
 def resolve_shell_args(args: argparse.Namespace) -> None:
     """Set the shell edges and the unit of their labels for a shell grouping, from the arguments or the model."""
+    for option, shelledges, groupings in (
+        ("--yeshells", args.yeshells, ("ye",)),
+        ("--velocityshells", args.velocityshells, ("radialvelocity", "lineofsightvelocity")),
+    ):
+        if shelledges is not None and args.groupby not in groupings:
+            groupbyoptions = " or ".join(f"--groupby {grouping}" for grouping in groupings)
+            exit_with_error(
+                f"{option} gives the shells of {groupbyoptions}, and the command does not give this grouping",
+                f"Give {groupbyoptions}, or remove {option}",
+            )
+
     args.shelledges = None
     args.shellunit = "kmps"
     if args.groupby == "ye":
@@ -3132,6 +3147,8 @@ def write_spectra_of_timesteps(args: argparse.Namespace) -> None:
             "--output-spectra writes the spectra of ARTIS models, and the command gives only reference spectra",
             "Give the path of an ARTIS model",
         )
+    if args.gamma:
+        exit_with_error("--output-spectra writes the UVOIR spectra, and it does not read --gamma", "Remove --gamma")
     # -o names the folder of the files, and no -o keeps them in the spectra folder of the model
     outputfile = Path(args.outputfile) if args.outputfile else None
     if outputfile is not None and outputfile.suffixes and not outputfile.is_dir():
@@ -3234,9 +3251,12 @@ def resolve_plot_args(args: argparse.Namespace) -> None:
     if args.maxseriescount is None:
         args.maxseriescount = len(args.fixedionlist) if args.fixedionlist else DEFAULT_MAXSERIESCOUNT
 
-    assert (
-        not args.plotvspecpol or not args.plotviewingangle
-    )  # choose either virtual packet directions or real packet direction bins
+    if args.plotvspecpol and args.plotviewingangle:
+        exit_with_error(
+            "--plotvspecpol selects the observers of the virtual packets, and --plotviewingangle selects the direction"
+            " bins of the real packets",
+            "Remove one of the two options",
+        )
 
     # ARTIS makes the virtual packets from the r-packets. For an observer, a read draws the r-packets as gamma rays or
     # stops at an assertion, thus the check comes before the read
@@ -3412,8 +3432,8 @@ def sort_and_reduce_flux_contribution_list(
 
     tab20_rgba = np.asarray(plt.get_cmap("tab20")(np.linspace(0, 1.0, 20)))
     rgb_candidates: list[mplt.ColorType] = [(float(r), float(g), float(b)) for r, g, b, _a in tab20_rgba]
-    # the first ten glasbey colours repeat the tab10 colours that tab20 already supplies, and skipping
-    # them keeps the order of every series that a published figure already used
+    # the first nine glasbey colours repeat the tab10 colours that tab20 already supplies. The slice also omits the
+    # tenth colour, which keeps the colour of every series that a published figure already used
     rgb_candidates.extend(glasbey_category20_nogreys[10:])
 
     color_list: list[mplt.ColorType] = remove_greys(rgb_candidates)
@@ -3467,7 +3487,12 @@ def plot_spectrum(
 
     print(f"{modelpath}: requested spectrum at {timedays} days. Closest matching spectrum is at {timedays_found} days")
     assert np.isclose(arr_timedays[timeindex], float(timedays_found), rtol=0.01)  # check columns match
-    assert np.isclose(float(timedays), float(timedays_found), rtol=0.1)  # found a detect match to requested time
+    if not np.isclose(float(timedays), float(timedays_found), rtol=0.1):
+        exit_with_error(
+            f"{modelpath} has no spectrum within 10% of {float(timedays):g} days. The nearest spectrum is at"
+            f" {timedays_found} days",
+            "Give a time near a spectrum of the code comparison model",
+        )
     label = str(modelpath).lstrip("_") + f" {timedays_found}d"
 
     arr_flux = dfspectra[dfspectra.columns[timeindex + 1]] / 4 / math.pi / (megaparsec_to_cm**2)
