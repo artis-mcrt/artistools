@@ -753,7 +753,7 @@ def open_window(
     packetbox = QtWidgets.QComboBox()
     for text, tooltip in (
         ("UVOIR", "The ultraviolet, optical, and infrared (UVOIR) light curve of the radiation packets (r-packets)"),
-        ("\N{GREEK SMALL LETTER GAMMA}-rays", f"--gamma: {helptexts.get('gamma', '')}"),
+        ("\N{GREEK SMALL LETTER GAMMA}-rays", f"--gamma: {helptexts['gamma']}"),
     ):
         packetbox.addItem(text)
         packetbox.setItemData(packetbox.count() - 1, tooltip, QtCore.Qt.ItemDataRole.ToolTipRole)
@@ -764,7 +764,7 @@ def open_window(
     datasourcebox = QtWidgets.QComboBox()
     for text, tooltip in (
         ("Text files", "Read light_curve.out, gamma_light_curve.out, and light_curve_res.out"),
-        ("Packets files", f"--frompackets: {helptexts.get('frompackets', '')}"),
+        ("Packets files", f"--frompackets: {helptexts['frompackets']}"),
     ):
         datasourcebox.addItem(text)
         datasourcebox.setItemData(datasourcebox.count() - 1, tooltip, QtCore.Qt.ItemDataRole.ToolTipRole)
@@ -776,7 +776,7 @@ def open_window(
     pelletcheck = QtWidgets.QCheckBox("--use-pellet-decay-time")
     cmfcheck = QtWidgets.QCheckBox("--plotcmf")
     invalidcheck = QtWidgets.QCheckBox("--plotinvalidpart")
-    invalidcheck.setToolTip(helptexts.get("plotinvalidpart", ""))
+    invalidcheck.setToolTip(helptexts["plotinvalidpart"])
     add_row(
         lightcurvegrid, 2, [QtWidgets.QLabel("Packets:"), packetbox, QtWidgets.QLabel("--frompackets"), datasourcebox]
     )
@@ -798,7 +798,7 @@ def open_window(
             assert isinstance(widget, QtWidgets.QLineEdit)
             widget.setFixedWidth(110)
             widget.setPlaceholderText("auto")
-            widget.setToolTip(helptexts.get(dest, "") + zoomtip)
+            widget.setToolTip(helptexts[dest] + zoomtip)
         timegrid.addWidget(widget, 0, column)
     timegrid.setColumnStretch(1, 1)
     xscalebox = make_xscale_box(helptexts)
@@ -810,7 +810,7 @@ def open_window(
         lumunitbox.addItem(text, unit)
         lumunitbox.setItemData(
             lumunitbox.count() - 1,
-            f"{flag}: {helptexts.get(flag.lstrip('-'), '')}" if flag else "The luminosity in erg/s",
+            f"{flag}: {helptexts[flag.lstrip('-')]}" if flag else "The luminosity in erg/s",
             QtCore.Qt.ItemDataRole.ToolTipRole,
         )
     lumunitbox.setToolTip("The unit of the luminosity and of the energy rates")
@@ -954,26 +954,22 @@ def open_window(
             # the command refuses an option together with a different option, thus ask it about each option
             refusedreasons = get_refused_reasons(viewer, values)
             packetbox.setItemData(
-                1,
-                refusedreasons.get("--gamma", f"--gamma: {helptexts.get('gamma', '')}"),
-                QtCore.Qt.ItemDataRole.ToolTipRole,
+                1, refusedreasons.get("--gamma", f"--gamma: {helptexts['gamma']}"), QtCore.Qt.ItemDataRole.ToolTipRole
             )
             topnucsreason = refusedreasons.get("--topnucs")
             topnucsbox.setEnabled(topnucsreason is None)
             topnucsbox.setToolTip(
-                topnucsreason or f"--topnucs: {helptexts.get('topnucs', '')}. The option reads the packets files"
+                topnucsreason or f"--topnucs: {helptexts['topnucs']}. The option reads the packets files"
             )
             pelletcheck.setChecked(values.usepelletdecaytime)
             pelletreason = refusedreasons.get("--use-pellet-decay-time")
             pelletcheck.setEnabled(pelletreason is None or values.usepelletdecaytime)
             # show_flag_labels gave each tooltip its flag, and a new tooltip must keep it
-            pelletcheck.setToolTip(
-                pelletreason or f"{helptexts.get('use_pellet_decay_time', '')} (--use-pellet-decay-time)"
-            )
+            pelletcheck.setToolTip(pelletreason or f"{helptexts['use_pellet_decay_time']} (--use-pellet-decay-time)")
             cmfcheck.setChecked(values.plotcmf)
             cmfreason = refusedreasons.get("--plotcmf")
             cmfcheck.setEnabled(cmfreason is None or values.plotcmf)
-            cmfcheck.setToolTip(cmfreason or f"{helptexts.get('plotcmf', '')} (--plotcmf)")
+            cmfcheck.setToolTip(cmfreason or f"{helptexts['plotcmf']} (--plotcmf)")
             invalidcheck.setChecked(values.plotinvalidpart)
             unavailable: list[str] = []
             for (dest, particle), check in energychecks.items():
@@ -982,7 +978,7 @@ def open_window(
                 reason = viewer.get_energy_rate_reason(dest, particle)
                 # a rate that the plot has stays available, thus the user can remove it
                 check.setEnabled(reason is None or ischecked)
-                check.setToolTip(reason or f"--{dest} {particle}: {helptexts.get(dest, '')}")
+                check.setToolTip(reason or f"--{dest} {particle}: {helptexts[dest]}")
                 if reason is not None:
                     unavailable.append(f"• {PARTICLETEXTS[particle]} {ENERGYRATENAMES[dest]}: {reason}")
             set_note_text(
@@ -998,7 +994,7 @@ def open_window(
             hasbarnescurve = any(particle in values.thermalisation for particle in ("gamma", "betaminus", "alpha"))
             barnescheck.setEnabled(hasbarnescurve or values.showbarnes)
             barnescheck.setToolTip(
-                f"{helptexts.get('showbarnes', '')} (--showbarnes)"
+                f"{helptexts['showbarnes']} (--showbarnes)"
                 if hasbarnescurve
                 else (
                     "Select the thermalisation of gamma, betaminus, or alpha first. Barnes et al. (2016) give only"

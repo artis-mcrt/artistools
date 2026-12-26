@@ -537,9 +537,13 @@ def addarg_sliceaxis(parser: argparse.ArgumentParser, *, default: str, helptext:
 
 
 def resolve_slice_axis(args: argparse.Namespace) -> None:
-    """Set args.sliceaxis to the axis name of --axis, and args.positive_axis to whether it names the + side."""
+    """Set args.sliceaxis to the axis name of --axis, and args.positive_axis to whether it names the + side.
+
+    args.other_axis1 and args.other_axis2 get the two other axes in the order x, y, z.
+    """
     args.positive_axis = args.axis[0] != "-"
     args.sliceaxis = args.axis.lstrip("+-")
+    args.other_axis1, args.other_axis2 = (axisname for axisname in "xyz" if axisname != args.sliceaxis)
 
 
 def addarg_timedays(

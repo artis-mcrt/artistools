@@ -95,16 +95,12 @@ def scan_timesteps(modelpath: Path) -> pl.LazyFrame:
     # virtual path to code comparison workshop models
     if path_is_codecomparison(modelpath):
         # artistools.codecomparison imports artistools.misc, thus this import runs at call time
-        from artistools.codecomparison import get_timestep_times as cc_get_times
+        from artistools.codecomparison import read_timestep_times
 
+        tmids, tstarts, tends = read_timestep_times(modelpath)
         return (
             pl
-            .LazyFrame({
-                "tmid_days": cc_get_times(modelpath=modelpath, loc="mid"),
-                "tstart_days": cc_get_times(modelpath=modelpath, loc="start"),
-                "tend_days": cc_get_times(modelpath=modelpath, loc="end"),
-                "twidth_days": cc_get_times(modelpath=modelpath, loc="delta"),
-            })
+            .LazyFrame({"tmid_days": tmids, "tstart_days": tstarts, "tend_days": tends, "twidth_days": tends - tstarts})
             .with_row_index("timestep", offset=0)
             .with_columns(pl.col("timestep").cast(pl.Int32))
         )

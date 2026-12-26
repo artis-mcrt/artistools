@@ -41,8 +41,10 @@ def read_header_times(fileobj: t.TextIO) -> npt.NDArray[np.floating]:
     return np.array([float(x) for x in fileobj.readline().replace("#TIMES[d]:", "").split()])
 
 
-def get_timestep_times(modelpath: Path | str, loc: t.Literal["start", "mid", "end", "delta"] = "mid") -> list[float]:
-    """Return the timestep times [days] of a code comparison workshop model."""
+def read_timestep_times(
+    modelpath: Path | str,
+) -> tuple[npt.NDArray[np.floating], npt.NDArray[np.floating], npt.NDArray[np.floating]]:
+    """Return the mid-points, the starts, and the ends [days] of the timesteps of a code comparison workshop model."""
     inputmodelfolder, modelname, codename = split_codecomparison_path(modelpath)
 
     filepath = Path(inputmodelfolder, f"phys_{modelname}_{codename}.txt")
@@ -64,17 +66,7 @@ def get_timestep_times(modelpath: Path | str, loc: t.Literal["start", "mid", "en
         tends[:-1] = (tmids[:-1] + tmids[1:]) / 2.0
         tends[-1] = tmids[-1] + (tmids[-1] - tstarts[-1])
 
-    if loc == "mid":
-        return list(tmids)
-    if loc == "start":
-        return list(tstarts)
-    if loc == "end":
-        return list(tends)
-    if loc == "delta":
-        return list(tends - tstarts)
-
-    msg = "loc must be one of 'mid', 'start', 'end', or 'delta'"
-    raise ValueError(msg)
+    return tmids, tstarts, tends
 
 
 def read_reference_estimators(modelpath: str | Path) -> dict[tuple[int, int], t.Any]:

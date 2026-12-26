@@ -95,12 +95,7 @@ if "polars._dependencies" in sys.modules:
 
 # PySide6 breaks a pending lazy import, see artistools/lazyimports.py. Thus a process that loaded the Qt bindings
 # first keeps eager imports. Otherwise, QtImportGuard resolves each lazy import before the Qt bindings load
-if (
-    sys.version_info >= (3, 15)
-    and hasattr(sys, "set_lazy_imports_filter")
-    and hasattr(sys, "set_lazy_imports")
-    and not lazyimports.qt_is_loaded()
-):
+if sys.version_info >= (3, 15) and not lazyimports.qt_is_loaded():
     sys.set_lazy_imports_filter(lazyimports.can_import_lazily)
     sys.set_lazy_imports("all")
     sys.meta_path.insert(0, lazyimports.QtImportGuard())

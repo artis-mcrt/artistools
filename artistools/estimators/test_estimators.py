@@ -9,7 +9,6 @@ import shutil
 import sys
 import typing as t
 from collections.abc import Callable
-from collections.abc import Collection
 from collections.abc import Sequence
 from pathlib import Path
 from unittest import mock
@@ -39,7 +38,7 @@ from artistools.estimators.core import get_batch_textsource_state
 from artistools.estimators.core import get_estimator_batch_states
 from artistools.estimators.core import get_parts_schema
 from artistools.estimators.core import get_rankbatch_parquetpath
-from artistools.estimators.core import get_textsource_mtimes
+from artistools.estimators.core import get_rankfile_stats
 from artistools.estimators.core import get_variable
 from artistools.estimators.core import MAXSPECIES_LISTED
 from artistools.estimators.core import PREFIX_GROUPS
@@ -99,6 +98,11 @@ PLOTLIST_IONS: t.Final = (
     ["heating_dep", "heating_coll", "heating_bf", "heating_ff", ["_yscale", "linear"]],
     ["cooling_adiabatic", "cooling_coll", "cooling_fb", "cooling_ff", ["_yscale", "linear"]],
 )
+
+
+def make_float_schema(columns: Sequence[str]) -> pl.Schema:
+    """Return a schema of estimator columns that all hold floats."""
+    return pl.Schema(dict.fromkeys(columns, pl.Float64()))
 
 
 @mock.patch.object(mplax.Axes, "plot", side_effect=mplax.Axes.plot, autospec=True)
@@ -2583,7 +2587,7 @@ def test_averageexcitation_plotitem_needs_nlte_files(tmp_path: Path) -> None:
     The command then said that the model did not hold the element, although the model held Fe.
     """
     plotitem = [["averageexcitation", ["Fe II"]]]
-    estimatorcolumns = ["timestep", "modelgridindex", "Te", "nnelement_Fe"]
+    estimatorcolumns = make_float_schema(["timestep", "modelgridindex", "Te", "nnelement_Fe"])
 
     assert plotestimators.get_default_plotitem_skip_reason(plotitem, estimatorcolumns, modelpath) is None
     assert plotestimators.get_default_plotitem_skip_reason(plotitem, estimatorcolumns, tmp_path) == (
@@ -2671,20 +2675,23 @@ def test_one_rewritten_rank_file_makes_its_batch_stale(tmp_path: Path) -> None:
     for rank in range(3):
         (tmp_path / f"estimators_{rank:04d}.out").write_text("timestep 0\n")
 
-    mtimes = get_textsource_mtimes(tmp_path)
-    assert sorted(mtimes.keys()) == [0, 1, 2]
+    rankfile_stats = get_rankfile_stats(tmp_path)
+    assert sorted(rankfile_stats) == [0, 1, 2]
 
-    newest = max(mtimes.values())
+    newest = max(filestat.mtime for filestat in rankfile_stats.values())
     os.utime(tmp_path / "estimators_0002.out", (newest + 100.0, newest + 100.0))
-    mtimes = get_textsource_mtimes(tmp_path)
+    rankfile_stats = get_rankfile_stats(tmp_path)
 
-    assert get_batch_textsource_state(mtimes, 0, 2) == (newest + 100.0, True)
+    assert get_batch_textsource_state(rankfile_stats, 0, 2) == (newest + 100.0, True)
     # a batch that does not hold the rewritten rank keeps its own time
-    assert get_batch_textsource_state(mtimes, 0, 1) == (max(mtimes[0], mtimes[1]), True)
+    assert get_batch_textsource_state(rankfile_stats, 0, 1) == (
+        max(rankfile_stats[0].mtime, rankfile_stats[1].mtime),
+        True,
+    )
     # a batch with no text file gives no time, and it is incomplete
-    assert get_batch_textsource_state(mtimes, 5, 9) == (None, False)
+    assert get_batch_textsource_state(rankfile_stats, 5, 9) == (None, False)
     # a batch that holds only some of its ranks is incomplete
-    assert get_batch_textsource_state(mtimes, 0, 3) == (newest + 100.0, False)
+    assert get_batch_textsource_state(rankfile_stats, 0, 3) == (newest + 100.0, False)
 
 
 def test_a_link_to_an_absent_rank_file_keeps_the_cache(
@@ -2711,18 +2718,20 @@ def test_the_stamp_reads_the_file_that_the_parser_reads(tmp_path: Path) -> None:
     bakfile.write_text("timestep 0\n")
     os.utime(bakfile, (outfile.stat().st_mtime + 100.0, outfile.stat().st_mtime + 100.0))
 
-    assert get_textsource_mtimes(tmp_path) == {0: outfile.stat().st_mtime}
+    assert {rank: filestat.mtime for rank, filestat in get_rankfile_stats(tmp_path).items()} == {
+        0: outfile.stat().st_mtime
+    }
 
     # a compressed file counts only when the plain name is absent, in the order of the parser
     gzfile = tmp_path / "estimators_0001.out.gz"
     gzfile.write_bytes(b"")
-    assert get_textsource_mtimes(tmp_path)[1] == gzfile.stat().st_mtime
+    assert get_rankfile_stats(tmp_path)[1].mtime == gzfile.stat().st_mtime
 
     # the plain name of the same rank takes the place of the compressed file, even when it is older
     plainfile = tmp_path / "estimators_0001.out"
     plainfile.write_text("timestep 0\n")
     os.utime(gzfile, (plainfile.stat().st_mtime + 100.0, plainfile.stat().st_mtime + 100.0))
-    assert get_textsource_mtimes(tmp_path)[1] == plainfile.stat().st_mtime
+    assert get_rankfile_stats(tmp_path)[1].mtime == plainfile.stat().st_mtime
 
 
 def test_scan_estimators_filters_codecomparison(tmp_path: Path, toy_codecomparison_model: str) -> None:
@@ -3276,7 +3285,6 @@ def test_classic_restart_with_an_offset_reads_both_folders(
     modelpath = build_classic_restart_model(tmp_path, copy_model_inputs, secondfolderfirsttimestep=2)
 
     estimators = read_classic_estimators(modelpath)
-    assert estimators is not None
     # the classic indices 0 and 1 are cells 14 and 15, the first two cells of model.txt with matter
     assert sorted(estimators) == [(0, 14), (0, 15), (2, 14), (2, 15)]
 
@@ -3352,7 +3360,6 @@ def test_classic_estimators_read_a_real_model() -> None:
     folder.
     """
     estimators = read_classic_estimators(CLASSIC1DPATH)
-    assert estimators is not None
 
     timesteps = {timestep for timestep, _ in estimators}
     cells = {cell for _, cell in estimators}
@@ -3399,7 +3406,7 @@ def test_classic_job_folder_with_no_log_gives_one_warning(tmp_path: Path, capsys
     """The warning about the first timestep names the job folder, thus it does not repeat for each rank file."""
     model = copy_classic_1d_model(tmp_path / "model", lambda rows: rows)
     (model / "32086771.slurm" / "output_0-0.txt").unlink()
-    assert read_classic_estimators(model) is not None
+    read_classic_estimators(model)
     assert capsys.readouterr().err.count("No first timestep found") == 1
 
 
@@ -3415,7 +3422,6 @@ def test_classic_rows_of_a_force_lte_build_give_no_rates(tmp_path: Path) -> None
     ltemodel = copy_classic_1d_model(tmp_path / "model", lambda rows: [[*row[: 6 + nions], row[-1]] for row in rows])
     estimators = read_classic_estimators(ltemodel)
 
-    assert estimators is not None
     assert estimators.keys() == fullestimators.keys()
     ltecell, fullcell = estimators[10, 1], fullestimators[10, 1]
     assert not any(key.startswith(("heating_", "cooling_")) for key in ltecell)
@@ -3436,7 +3442,6 @@ def test_classic_cut_last_row_is_left_out(tmp_path: Path, capsys: pytest.Capture
     cutmodel = copy_classic_1d_model(tmp_path / "cut", lambda rows: [*rows[:-1], rows[-1][:-2]])
     estimators = read_classic_estimators(cutmodel)
 
-    assert estimators is not None
     assert estimators == {key: value for key, value in fullestimators.items() if key[0] != lasttimestep}
     assert "the reader skips it" in capsys.readouterr().err
 
@@ -3994,13 +3999,13 @@ def test_image_values_leave_out_a_nan_and_take_an_empty_frame() -> None:
         "deltavol_deltat": [1.0, 3.0, 1.0, 3.0, 1.0],
         "Te": [1000.0, 2000.0, float("nan"), 4000.0, 3000.0],
     })
-    (grid,), plotaxes = plotestimators.get_image_values(estimators, panels, modelmeta, None, [5, 6])
+    (grid,), plotaxes = plotestimators.get_image_values(estimators, panels, modelmeta, None)
     assert plotaxes == ("rcyl", "z")
     assert np.allclose(grid, [[1000.0, 2000.0], [3000.0, 4000.0]])
 
     estimators1d = estimators.with_columns(vel_r_min=pl.lit(0.0), vel_r_max=pl.lit(vmax_cmps))
     (emptygrid,) = plotestimators.get_shell_values_on_rz_grid(
-        estimators1d, panels, {"vmax_cmps": vmax_cmps, "npts_model": 1}, [999]
+        estimators1d.filter(pl.col("timestep") == 999), panels, {"vmax_cmps": vmax_cmps, "npts_model": 1}
     )
     assert np.isnan(emptygrid).all()
 
@@ -4383,7 +4388,7 @@ def test_analytic_deposition_channels_come_from_the_options_of_the_run(tmp_path:
         mock.patch.object(deposition, "scan_estimators", return_value=dfmixed),
         mock.patch.object(deposition, "get_configured_analytic_channels", return_value=["spfission", "alpha"]),
     ):
-        dfrates = deposition.get_deposition_rates(tmp_path, timesteps=[0], channels=["alpha"])
+        dfrates, _ = deposition.get_deposition_rates(tmp_path, timesteps=[0], channels=["alpha"])
     assert dfrates["timestep"].to_list() == [0]
     assert np.isclose(dfrates["dep_ev_per_s_per_cm3"].item(), 7.1e-10 / at.constants.EV_to_erg, rtol=1e-12)
 
@@ -4414,7 +4419,7 @@ def test_deposition_rates_from_the_estimator_files(
         "volume_prevtimestep"
     ].item()
 
-    dftable = at.estimators.deposition.get_deposition_rates(modeldir, timesteps=[54])
+    dftable, _ = at.estimators.deposition.get_deposition_rates(modeldir, timesteps=[54])
 
     assert dftable["timestep"].to_list() == [54]
     assert np.isclose(
@@ -4504,7 +4509,7 @@ def test_deposition_ye_range_needs_a_model_with_ye(
     lines = [line for line in outfile.read_text(encoding="utf-8").splitlines() if not line.startswith("# ")]
     assert lines[0].endswith("in 1 of 1 cells with matter, with an init_Ye of 0.25 to 0.35")
     assert float(lines[3].split()[3]) == pytest.approx(
-        at.estimators.deposition.get_deposition_rates(modeldir, [54])["dep_ev_per_s_per_ion"].item(), rel=1e-3
+        at.estimators.deposition.get_deposition_rates(modeldir, [54])[0]["dep_ev_per_s_per_ion"].item(), rel=1e-3
     )
     assert "1 of 1 cells with matter (100.0%) have an init_Ye of 0.25 to 0.35" in capsys.readouterr().out
 
@@ -4526,8 +4531,8 @@ def test_deposition_ye_range_drops_a_cell_of_a_model(
     """
     modeldir = make_model_with_deposition(tmp_path, copy_model_inputs, cellye=[0.15, 0.35])
 
-    dfbothcells = at.estimators.deposition.get_deposition_rates(modeldir, [54])
-    dflowye = at.estimators.deposition.get_deposition_rates(modeldir, [54], yerange=(0.1, 0.2))
+    dfbothcells, _ = at.estimators.deposition.get_deposition_rates(modeldir, [54])
+    dflowye, _ = at.estimators.deposition.get_deposition_rates(modeldir, [54], yerange=(0.1, 0.2))
 
     assert at.estimators.deposition.check_ye_range(modeldir, (0.1, 0.2)) == (1, 2)
     assert at.estimators.deposition.check_ye_range(modeldir, (0.1, 0.4)) == (2, 2)
@@ -4542,7 +4547,7 @@ def test_deposition_ye_range_drops_a_cell_of_a_model(
 
     # a range that holds every cell must give the rates of every cell
     pltest.assert_frame_equal(
-        at.estimators.deposition.get_deposition_rates(modeldir, [54], yerange=(0.1, 0.4)), dfbothcells, abs_tol=0.0
+        at.estimators.deposition.get_deposition_rates(modeldir, [54], yerange=(0.1, 0.4))[0], dfbothcells, abs_tol=0.0
     )
 
 
@@ -4601,7 +4606,7 @@ def test_deposition_writes_a_table(
     # the table gives four digits, thus the value in the file has less precision
     assert np.isclose(
         values[3],
-        at.estimators.deposition.get_deposition_rates(modeldir, [54])["dep_ev_per_s_per_ion"].item(),
+        at.estimators.deposition.get_deposition_rates(modeldir, [54])[0]["dep_ev_per_s_per_ion"].item(),
         rtol=1e-3,
     )
 
@@ -4911,7 +4916,7 @@ def test_a_batch_that_keeps_only_rank_zero_keeps_its_cache(tmp_path: Path) -> No
         os.utime(textfile, (mtime, mtime))
 
     parquetfilepath = get_rankbatch_parquetpath(tmp_path, [0, 1, 2], 0)
-    stamp, complete = get_batch_textsource_state(get_textsource_mtimes(tmp_path), 0, 2)
+    stamp, complete = get_batch_textsource_state(get_rankfile_stats(tmp_path), 0, 2)
     assert complete
     at.misc.write_parquet_atomic(
         pl.DataFrame({"timestep": [0]}),
@@ -4924,13 +4929,13 @@ def test_a_batch_that_keeps_only_rank_zero_keeps_its_cache(tmp_path: Path) -> No
     (tmp_path / "estimators_0001.out").unlink()
     (tmp_path / "estimators_0002.out").unlink()
 
-    mtime_partial, complete_partial = get_batch_textsource_state(get_textsource_mtimes(tmp_path), 0, 2)
+    mtime_partial, complete_partial = get_batch_textsource_state(get_rankfile_stats(tmp_path), 0, 2)
     assert (mtime_partial, complete_partial) == (1000.0, False)
     assert rankbatch_parquet_is_current(parquetfilepath, mtime_partial, textsource_complete=complete_partial)
 
     # a rewrite of the file that remains still proves that the cache is stale
     os.utime(tmp_path / "estimators_0000.out", (1400.0, 1400.0))
-    mtime_rewritten, complete_rewritten = get_batch_textsource_state(get_textsource_mtimes(tmp_path), 0, 2)
+    mtime_rewritten, complete_rewritten = get_batch_textsource_state(get_rankfile_stats(tmp_path), 0, 2)
 
     assert "after the cache stamp" in str(
         rankbatch_parquet_staleness(
@@ -4945,7 +4950,7 @@ def test_plot_argument_takes_a_grouped_series_type() -> None:
     Only the keyword API took the grouped form. Thus "-plot populations Fe II" gave the error that
     'populations' is not an estimator variable, and the CLI reached no such plot.
     """
-    estimatorcolumns = ["Te", "TR", "nne", "nnion_Fe_II", "nnelement_Fe", "gammaestimator_Fe_II"]
+    estimatorcolumns = make_float_schema(["Te", "TR", "nne", "nnion_Fe_II", "nnelement_Fe", "gammaestimator_Fe_II"])
 
     # a type with its own function of series plans
     assert plotitems.normalise_plotitems(["populations", "Fe I", "Fe II"], estimatorcolumns) == [
@@ -4989,7 +4994,7 @@ def test_plot_argument_takes_ions_of_a_variable_that_is_also_a_total() -> None:
     "-plot cooling_coll 'Fe II'" gave the error that 'Fe II' is not an estimator variable, because
     the test for an ion series rejected every name that is a column.
     """
-    estimatorcolumns = [
+    estimatorcolumns = make_float_schema([
         "Te",
         "nne",
         "cooling_coll",
@@ -4998,7 +5003,7 @@ def test_plot_argument_takes_ions_of_a_variable_that_is_also_a_total() -> None:
         "nnion_Fe_II",
         "vel_r_mid",
         "vel_r_mid_kmps",
-    ]
+    ])
 
     assert plotitems.normalise_plotitems(["cooling_coll", "Fe II", "Fe III"], estimatorcolumns) == [
         ["cooling_coll", ["Fe II", "Fe III"]]
@@ -5021,7 +5026,7 @@ def test_viewer_reads_the_type_of_a_subplot_as_the_command_does(capsys: pytest.C
 
     An alias such as n_e is a variable and not an ion.
     """
-    estimatorcolumns = ["Te", "nne", "nnion_Fe_II"]
+    estimatorcolumns = make_float_schema(["Te", "nne", "nnion_Fe_II"])
 
     assert plotitems.get_subplot_seriestype(("Fe II", "te"), estimatorcolumns) == "populations"
     with pytest.raises(SystemExit):
@@ -5526,7 +5531,7 @@ def test_projection_is_the_mean_of_each_line_of_cells() -> None:
         "deltavol_deltat": [1.0, 3.0, 1.0],
         "Te": [1000.0, 5000.0, 7000.0],
     })
-    (grid,), plotaxes = plotestimators.get_image_values(estimators, panels, modelmeta, "z", [5])
+    (grid,), plotaxes = plotestimators.get_image_values(estimators, panels, modelmeta, "z")
     assert plotaxes == ("x", "y")
     # the grid holds [y layer][x layer]
     assert np.isclose(grid[1, 0], (1000.0 * 1.0 + 5000.0 * 3.0) / 4.0, rtol=1e-12)
@@ -5597,7 +5602,7 @@ def test_image_of_a_spherical_model_gives_each_point_the_value_of_its_cell(tmp_p
 
     # the index of a cell is i_r + 2 * (i_costheta + 3 * i_phi), and each of these points is in the outer shell
     # (i_r = 1)
-    (gridxy,), plotaxes = plotestimators.get_image_values(estimators, panels, modelmeta, "z", [5], 0.0)
+    (gridxy,), plotaxes = plotestimators.get_image_values(estimators, panels, modelmeta, "z")
     assert plotaxes == ("x", "y")
     assert gridxy.shape == (400, 400)
     # the grid holds [second axis][first axis]. The plane z = 0 is in the polar cell 1
@@ -5612,7 +5617,7 @@ def test_image_of_a_spherical_model_gives_each_point_the_value_of_its_cell(tmp_p
     # a corner of the image is outside the sphere
     assert np.isnan(gridxy[0, 0])
 
-    (gridyz,), plotaxes = plotestimators.get_image_values(estimators, panels, modelmeta, "x", [5], 0.0)
+    (gridyz,), plotaxes = plotestimators.get_image_values(estimators, panels, modelmeta, "x")
     assert plotaxes == ("y", "z")
     # +z with a small positive y: the polar cell is 2, and phi = pi / 2 is in the azimuthal cell 1
     assert np.isclose(
@@ -5623,7 +5628,7 @@ def test_image_of_a_spherical_model_gives_each_point_the_value_of_its_cell(tmp_p
         gridyz[get_point_index(1.0e7, 400), get_point_index(-1.5e9, 400)], 1000.0 + 1 + 2 * (1 + 3 * 3), rtol=1e-12
     )
 
-    (gridrz,), plotaxes = plotestimators.get_image_values(estimators, panels, modelmeta, None, [5])
+    (gridrz,), plotaxes = plotestimators.get_image_values(estimators, panels, modelmeta, None)
     assert plotaxes == ("rcyl", "z")
     assert gridrz.shape == (400, 200)
     # the ring of the outer shell at the lowest values of cos(theta) (-z is the polar cell 0) holds four cells in phi
@@ -5674,12 +5679,12 @@ def test_slice_of_a_spherical_model_on_cell_edges_takes_the_cells_on_the_positiv
         return int((velocity_cmps + vmax_cmps) / (2.0 * vmax_cmps / 400))
 
     # on x = 0, the +x side is phi in [0, pi / 2) for y > 0 and phi in [3 pi / 2, 2 pi) for y < 0
-    (gridyz,), _ = plotestimators.get_image_values(estimators, panels, modelmeta, "x", [5], 0.0)
+    (gridyz,), _ = plotestimators.get_image_values(estimators, panels, modelmeta, "x")
     for y_cmps, index_phi in ((1.5e9, 0), (-1.5e9, 3)):
         te = gridyz[get_point_index(1.0e7), get_point_index(y_cmps)]
         assert np.isclose(te, get_te_of_cell(1, index_phi), rtol=1e-12, atol=0.0), y_cmps
     # on z = 0, the +z side is the polar cell 1
-    (gridxy,), _ = plotestimators.get_image_values(estimators, panels, modelmeta, "z", [5], 0.0)
+    (gridxy,), _ = plotestimators.get_image_values(estimators, panels, modelmeta, "z")
     assert np.isclose(
         gridxy[get_point_index(1.0e7), get_point_index(1.5e9)], get_te_of_cell(1, 0), rtol=1e-12, atol=0.0
     )
@@ -5704,8 +5709,7 @@ def test_image_of_a_mass_fraction_takes_the_mass_weight_of_the_line_plot() -> No
         "init_q": [1.0e17, 5.0e17],
         "Te": [1000.0, 3000.0],
     })
-    columns = estimators.collect_schema().names()
-    panels = plotestimators.get_image_panels([["init_X_Fe", "init_q", "Te"]], columns, "absolute")
+    panels = plotestimators.get_image_panels([["init_X_Fe", "init_q", "Te"]], estimators.collect_schema(), "absolute")
     massfraction, energyrelease, temperature = (
         estimators.select(plotestimators.get_panel_means(panels)).collect().row(0)
     )
@@ -5935,7 +5939,7 @@ def test_ion_fraction_of_a_bin_is_the_ratio_of_its_totals() -> None:
     assert np.isclose(get_bin_value("populations", "absolute", columns), 1.0, rtol=1e-9)
 
     panels = at.estimators.plotestimators.get_image_panels(
-        [[["populations", ["Fe II"]]]], [*columns, "deltavol_deltat"], "elpop"
+        [[["populations", ["Fe II"]]]], make_float_schema([*columns, "deltavol_deltat"]), "elpop"
     )
     weightexpr = panels[0].weightexpr
     assert weightexpr is not None
@@ -6121,7 +6125,6 @@ def test_classic_restart_after_a_stop_in_the_update_of_the_grid(
     (tmp_path / "job1" / "estimators_0000.out").write_text(get_classic_rows(9000.0, [(0, 1), (0, 1), (0, 1)]))
 
     estimators = read_classic_estimators(modelpath)
-    assert estimators is not None
     # the classic indices 0 and 1 are cells 14 and 15, the first two cells of model.txt with matter
     assert sorted(estimators) == [(timestep, mgi) for timestep in range(4) for mgi in (14, 15)]
     assert np.isclose(estimators[1, 14]["Te"], 4000.0)
@@ -6158,7 +6161,6 @@ def test_classic_job_that_does_not_continue_the_earlier_job_is_refused(
             read_classic_estimators(model)
         return
     estimators = read_classic_estimators(model)
-    assert estimators is not None
     # the classic index 0 is cell 14, the first cell of model.txt with matter
     temperatures = [estimators[timestep, 14]["Te"] for timestep in range(4)]
     assert temperatures == pytest.approx([4000.0, 4000.0, 9000.0, 9000.0])
@@ -6354,7 +6356,17 @@ def test_default_plotitem_keeps_estimator_columns_named_like_elements() -> None:
     """Te and W are estimator names as well as element symbols, so a real column must win over the element reading."""
     from artistools.estimators.plotestimators import get_default_plotitem_skip_reason
 
-    estimatorcolumns = ["timestep", "modelgridindex", "Te", "TR", "W", "nne", "rho", "nnelement_Fe", "nnion_Fe_II"]
+    estimatorcolumns = make_float_schema([
+        "timestep",
+        "modelgridindex",
+        "Te",
+        "TR",
+        "W",
+        "nne",
+        "rho",
+        "nnelement_Fe",
+        "nnion_Fe_II",
+    ])
 
     for plotitem in (["Te"], ["W"], ["TR"], ["rho"], ["nne"], [["averageionisation", ["Fe"]]]):
         assert get_default_plotitem_skip_reason(plotitem, estimatorcolumns, modelpath) is None, plotitem
@@ -6380,7 +6392,15 @@ def test_default_plotlist_leaves_out_an_element_with_no_ions_and_an_absent_varia
     A kilonova model with Sr and no ions of Sr kept averageionisation Sr, and the command stopped. A model with no TR
     kept TR, and the command stopped because TR was not an estimator variable.
     """
-    estimatorcolumns = ["timestep", "modelgridindex", "Te", "rho", "nnelement_Sr", "nnelement_Fe", "nnion_Fe_II"]
+    estimatorcolumns = make_float_schema([
+        "timestep",
+        "modelgridindex",
+        "Te",
+        "rho",
+        "nnelement_Sr",
+        "nnelement_Fe",
+        "nnion_Fe_II",
+    ])
     plotlist, skippedplotlist = plotestimators.get_model_default_plotlist(estimatorcolumns, modelpath)
 
     assert plotlist == [["rho", ["_yscale", "log"]], [["averageexcitation", ["Fe II", "Fe III"]]]]
@@ -6420,7 +6440,7 @@ def test_plot_item_gives_a_polars_expression(
             get_plotestimators_figure(["--timedays", "300", "--plot", baditem, str(modelpath)], tmp_path / "e.pdf")
 
 
-def get_expression_fault(expression: str, columns: Collection[str]) -> str:
+def get_expression_fault(expression: str, columns: pl.Schema) -> str:
     """Return the text of the problem of an expression that the check must refuse."""
     problem = plotitems.get_expression_problem(expression, columns)
     assert problem is not None, expression
@@ -6448,19 +6468,19 @@ def test_plot_item_gives_a_sql_expression(
     assert np.isclose(np.asarray(lines[1].get_ydata())[0], 5.776620000000001, rtol=1e-6)
 
     # polars names this expression after the literal, and the column gives the weight
-    doubled = plotitems.parse_expression_item("=2 * init_X_Fe56", ["init_X_Fe56"])
-    assert plotitems.get_series_variables(doubled, ["init_X_Fe56"])[2] == "init_X_Fe56"
+    doubled = plotitems.parse_expression_item("=2 * init_X_Fe56", make_float_schema(["init_X_Fe56"]))
+    assert plotitems.get_series_variables(doubled, make_float_schema(["init_X_Fe56"]))[2] == "init_X_Fe56"
 
     with pytest.raises(SystemExit):
         get_plotestimators_figure(["--timedays", "300", "--plot", "=Te ^ 2", str(modelpath)], tmp_path / "e.pdf")
 
     # the filter keeps each sample value, and the check finds the method filter() in the text of the expression
     filterkeepsamples = 'pl.col("Te").filter(pl.col("Te").is_between(-10, 10).fill_null(True))'
-    assert "with filter()" in get_expression_fault(filterkeepsamples, ["Te"])
+    assert "with filter()" in get_expression_fault(filterkeepsamples, make_float_schema(["Te"]))
 
     # the map holds each sample value, thus only the values of the model give the error of replace_strict
     replacemissing = 'pl.col("Te").replace_strict([-3.0, -2.0, -1.0, 0.0, 1.0, 2.0, 3.0], [1.0] * 7)'
-    assert plotitems.get_expression_problem(replacemissing, ["Te"]) is None
+    assert plotitems.get_expression_problem(replacemissing, make_float_schema(["Te"])) is None
     xtokenlists: list[list[str]] = [[], ["-x", "time"]]
     for xtokens in xtokenlists:
         with pytest.raises(SystemExit):
@@ -6480,7 +6500,7 @@ def test_expression_selector_takes_the_columns_of_the_model() -> None:
 
     The check rejected pl.sum_horizontal(pl.col("^heating_.*$")) as more than one column.
     """
-    columns = ["Te", "heating_coll", "heating_dep", "init_X_Fe56", "init_X_Ni56"]
+    columns = make_float_schema(["Te", "heating_coll", "heating_dep", "init_X_Fe56", "init_X_Ni56"])
     heatingsum = 'pl.sum_horizontal(pl.col("^heating_.*$"))'
     assert plotitems.get_expression_problem(heatingsum, columns) is None
     assert plotitems.get_series_variables(plotitems.parse_expression_item(heatingsum, columns), columns) == (
@@ -6518,24 +6538,22 @@ def test_expression_gives_numbers_in_a_subplot_of_variables() -> None:
     pl.lit("x") passed the check, and then the plot stopped in polars. An expression in a subplot of ions broke the
     grouping of the subplot, thus the command read "populations" as a variable.
     """
-    columns = ["Te", "nnion_Fe_II"]
+    columns = make_float_schema(["Te", "nnion_Fe_II"])
     assert "values of the type String" in get_expression_fault('pl.lit("x")', columns)
     # a boolean gives 0 and 1
     assert plotitems.get_expression_problem("=Te > 1000", columns) is None
 
-    # the schema of the estimators gives the types, thus a str method on a float column gives a problem. With the
-    # names alone, each column takes the type Float64, and the check leaves the type to the plot
+    # the schema of the estimators gives the types, thus a str method on a float column gives a problem
     schema = pl.Schema({"Te": pl.Float32, "timestep": pl.Int32})
     uppercase = 'pl.col("Te").str.to_uppercase()'
     assert "does not suit the types" in get_expression_fault(uppercase, schema)
     assert plotitems.get_expression_problem('pl.col("timestep") & 1', schema) is None
-    assert plotitems.get_expression_problem('pl.col("timestep") & 1', ["Te", "timestep"]) is None
 
     # a series takes one value for each row, or one value for all the rows, thus a filter changes the series
     assert "changes the number of rows" in get_expression_fault('pl.col("Te").filter(pl.col("Te") > 0)', columns)
     # each sample column has a different shift of the values, thus a comparison of two columns changes the rows
     crossfilter = 'pl.col("Te").filter((pl.col("Te") >= pl.col("TR")).fill_null(True))'
-    assert "changes the number of rows" in get_expression_fault(crossfilter, ["Te", "TR"])
+    assert "changes the number of rows" in get_expression_fault(crossfilter, make_float_schema(["Te", "TR"]))
     # head(n) gives n rows, thus a sample of exactly n rows does not show the change
     assert "changes the number of rows" in get_expression_fault('pl.col("Te").head(23)', columns)
     assert plotitems.get_expression_problem('pl.col("Te") - pl.col("Te").mean()', columns) is None
@@ -6590,7 +6608,7 @@ def test_window_runs_no_python_text_of_an_expression() -> None:
 
     The check of the window ran the text after each pause in the typing, thus a side effect ran on the client.
     """
-    columns = ["Te"]
+    columns = make_float_schema(["Te"])
     # the text reads a file that does not exist, thus only a run of the text gives an error
     assert plotitems.get_typed_item_problem('(pl.read_csv("/no/such/file.csv"), pl.col("Te"))[1]', columns) is None
     syntaxresult = plotitems.get_typed_item_problem('pl.col("Te"', columns)
@@ -6600,7 +6618,7 @@ def test_window_runs_no_python_text_of_an_expression() -> None:
 
 def test_typed_item_problem_names_the_fault_of_an_expression() -> None:
     """The window shows the problem of an expression before it adds the item, and the command finds other problems."""
-    columns = ["Te", "TR"]
+    columns = make_float_schema(["Te", "TR"])
     for item in ("=Te - TR", "=Te@color=C3", 'pl.col("Te") / 1e4', '- pl.col("Te")', "Te", "nonsense"):
         assert plotitems.get_typed_item_problem(item, columns) is None, item
 
@@ -6690,7 +6708,7 @@ def test_default_plotlist_keeps_an_expression_subplot() -> None:
         (pl.col("heating_coll") - pl.col("cooling_coll")).alias("collisional heating - cooling"),
         ["_yscale", "linear"],
     ]
-    estimatorcolumns = ["timestep", "modelgridindex", "TR", "heating_coll", "cooling_coll"]
+    estimatorcolumns = make_float_schema(["timestep", "modelgridindex", "TR", "heating_coll", "cooling_coll"])
     with mock.patch.object(plotestimators, "get_default_plotlist", return_value=[expressionsubplot, ["TR"]]):
         plotlist, skippedplotlist = plotestimators.get_model_default_plotlist(estimatorcolumns, modelpath)
 
@@ -6705,7 +6723,7 @@ def test_default_plotlist_skips_an_expression_with_an_absent_column() -> None:
     """
     textsubplot = ['pl.col("heating_coll") - pl.col("cooling_coll")', ["_yscale", "linear"]]
     exprsubplot = [pl.col("heating_coll") - pl.col("cooling_coll")]
-    estimatorcolumns = ["timestep", "modelgridindex", "TR", "heating_coll"]
+    estimatorcolumns = make_float_schema(["timestep", "modelgridindex", "TR", "heating_coll"])
     # a selector names no root column, thus only the check of the expression finds that it matches no column. The
     # command gives the schema of the estimators, and the types make the error of the empty sum certain
     selectorsubplot = ['pl.sum_horizontal(pl.col("^cooling_.*$"))']
@@ -6726,7 +6744,7 @@ def test_expression_series_keeps_the_weight_of_its_first_column() -> None:
 
     The text replaced the name of the column, thus pl.col("init_X_Fe56") took the cell volume as the weight.
     """
-    estimatorcolumns = ["init_X_Fe56", "Te"]
+    estimatorcolumns = make_float_schema(["init_X_Fe56", "Te"])
     massfraction = plotitems.parse_expression_item('pl.col("init_X_Fe56")', estimatorcolumns)
     assert plotitems.get_series_variables(massfraction, estimatorcolumns) == (
         'pl.col("init_X_Fe56")',
@@ -6962,7 +6980,7 @@ def test_image_mean_takes_the_finite_values_alone(weight: float) -> None:
         "Te": [3.0, float("inf"), float("-inf"), float("nan"), None, float("inf"), float("nan"), None],
         "deltavol_deltat": [weight] * 8,
     })
-    panels = plotestimators.get_image_panels([["Te"]], estimators.collect_schema().names(), "absolute")
+    panels = plotestimators.get_image_panels([["Te"]], estimators.collect_schema(), "absolute")
     means = estimators.group_by("pixel").agg(plotestimators.get_panel_means(panels)).sort("pixel").collect()
     drawn = plotestimators.get_drawn_image_values(means["panel0"].to_numpy(), logscale=False)
     assert np.ma.getmaskarray(drawn).tolist() == [False, True]

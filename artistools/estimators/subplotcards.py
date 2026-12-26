@@ -929,7 +929,7 @@ def add_subplot_section(
             "Each ion takes the colour of its element, because the subplot holds more than one element. Each ion stage"
             " has a different dash pattern.",
         )
-        colournote.setToolTip(helptexts.get("colorbyion", ""))
+        colournote.setToolTip(helptexts["colorbyion"])
 
         levelnames = get_levelnames(currenttype)
         choices = (
@@ -1166,7 +1166,7 @@ def add_subplot_section(
         axisname = "Values" if get_geometry_mode(viewer.values) in IMAGE_MODES else "y axis"
         yrange = "auto range" if ymin is None and ymax is None else f"{ymin or 'auto'} to {ymax or 'auto'}"
         card.yaxisbutton.setText(f"{axisname}: {get_yscale_choice(subplot)} scale, {yrange}")
-        card.colournote.setVisible(row in viewer.elementcolourrows)
+        card.colournote.setVisible(row in viewer.plot.elementcolourrows)
         # a dot after the name of a chip shows that its series has a style of its own
         for position, chip in card.chips:
             if position < len(subplot) and (label := chip.findChild(QtWidgets.QLabel, "chiplabel")) is not None:
@@ -1257,7 +1257,7 @@ def add_subplot_section(
         """
         for row, card in enumerate(cards):
             for name, button in card.swatchbuttons.items():
-                swatch = viewer.swatches.get((row, name))
+                swatch = viewer.plot.swatches.get((row, name))
                 # a new icon lays out the chips again, thus a line that did not change keeps its icon
                 if button.property("swatch") == swatch:
                     continue
@@ -1281,7 +1281,7 @@ def add_subplot_section(
         name = get_series_name(item)
         style = get_item_style(item)
         # a series that the plot does not show, e.g. an ion that the model does not hold, has no line
-        swatch = viewer.swatches.get((row, name))
+        swatch = viewer.plot.swatches.get((row, name))
 
         def show_changes(changes: "Mapping[str, str | None] | None", undoable: bool) -> None:
             # a change applies to the current values, because Play can move the time while the popup is open. A
@@ -1340,8 +1340,7 @@ def add_subplot_section(
         if not is_shown_card(row, yminedit):
             return
         if (texts := read_limit_fields([(yminedit, "y min"), (ymaxedit, "y max")], show_error)) is not None:
-            subplot = viewer.values.subplots[row]
-            set_subplot(row, replace_directives(subplot, {"ymin": texts[0] or None, "ymax": texts[1] or None}))
+            set_directives(row, {"ymin": texts[0] or None, "ymax": texts[1] or None})
 
     def restart_timer(timer: QtCore.QTimer, *_: object) -> None:
         timer.start()
@@ -1639,8 +1638,7 @@ def add_subplot_section(
         move_subplot(row, index if index <= row else index - 1)
 
     def on_directive_selector(row: int, directive: str, defaulttext: str, text: str) -> None:
-        subplot = viewer.values.subplots[row]
-        set_subplot(row, replace_directives(subplot, {directive: None if text == defaulttext else text}))
+        set_directives(row, {directive: None if text == defaulttext else text})
 
     def insert_subplot(row: int, subplot: tuple[str, ...]) -> None:
         """Insert a subplot at row, and give the keyboard to the field of its card that adds a series."""
@@ -1661,14 +1659,12 @@ def add_subplot_section(
         insert_subplot(len(viewer.values.subplots), subplot)
 
     def set_directives(row: int, directives: "Mapping[str, str | None]") -> None:
-        subplots = list(viewer.values.subplots)
-        subplots[row] = replace_directives(subplots[row], directives)
-        apply(dc.replace(viewer.values, subplots=tuple(subplots)))
+        set_subplot(row, replace_directives(viewer.values.subplots[row], directives))
 
     def on_set_current_range(row: int) -> None:
         """Set ymin= and ymax= of a subplot to the range of its colour scale or of its y axis on the screen."""
         limits: list[tuple[float | None, float | None]]
-        if viewer.isimage:
+        if viewer.plot.isimage:
             label = get_panel_axes_label(row)
             limits = [
                 mesh.get_clim()

@@ -422,9 +422,10 @@ def get_deposition_rates(
     channels: Sequence[str] | None = None,
     yerange: tuple[float, float] | None = None,
     verbose: bool = False,
-) -> pl.DataFrame:
+) -> tuple[pl.DataFrame, bool]:
     """Read the estimators of a model, and return the deposition rate of each timestep.
 
+    The second value is True when each selected channel holds an analytic rate, see selects_only_analytic_channels.
     A value of None for timesteps reads every timestep of the model. A value of None for yerange
     keeps every cell. Call check_ye_range in front of this function, which gives a message for a
     range that selects no cell.
@@ -432,16 +433,18 @@ def get_deposition_rates(
     readtimesteps = None if timesteps is None else tuple({*timesteps} | {timestep + 1 for timestep in timesteps})
     dfestim = scan_estimators(modelpath, timestep=readtimesteps, join_modeldata=True, verbose=verbose)
     configuredanalyticchannels = get_configured_analytic_channels(modelpath)
+    onlyanalytic = selects_only_analytic_channels(
+        dfestim.collect_schema().names(), channels, configuredanalyticchannels
+    )
     # an analytic channel gives the rate of its own row, thus a later row of a restart with another scheme must not
     # stop the command when no selected channel needs it
-    if timesteps is not None and selects_only_analytic_channels(
-        dfestim.collect_schema().names(), channels, configuredanalyticchannels
-    ):
+    if timesteps is not None and onlyanalytic:
         dfestim = dfestim.filter(pl.col("timestep").is_in(list(timesteps)))
 
-    return aggregate_deposition_rates(
+    dftable = aggregate_deposition_rates(
         dfestim, timesteps, channels, yerange, configuredanalyticchannels=configuredanalyticchannels
     )
+    return dftable, onlyanalytic
 
 
 def get_selected_timesteps(modelpath: Path | str, timedays: str | None, timestep: str | None) -> list[int] | None:
@@ -606,12 +609,7 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
             tables.append(format_channel_list(modelpath, verbose=args.verbose))
         else:
             timesteps = get_selected_timesteps(modelpath, args.timedays, args.timestep)
-            dftable = get_deposition_rates(modelpath, timesteps, channels, yerange, verbose=args.verbose)
-            onlyanalytic = selects_only_analytic_channels(
-                scan_estimators(modelpath, verbose=args.verbose).collect_schema().names(),
-                channels,
-                get_configured_analytic_channels(modelpath),
-            )
+            dftable, onlyanalytic = get_deposition_rates(modelpath, timesteps, channels, yerange, verbose=args.verbose)
             warn_about_gaps(
                 modelpath,
                 dftable,

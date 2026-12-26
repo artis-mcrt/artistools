@@ -476,7 +476,7 @@ EXPRESSION_HINT: t.Final = (
 )
 
 
-def get_expression_problem(text: str, estimatorcolumns: Collection[str]) -> tuple[str, str] | None:
+def get_expression_problem(text: str, estimatorcolumns: pl.Schema) -> tuple[str, str] | None:
     """Return the problem of the text of an expression item and a hint, or None for an expression that gives a series.
 
     The text holds no style. The command stops with the problem.
@@ -488,9 +488,7 @@ def get_expression_problem(text: str, estimatorcolumns: Collection[str]) -> tupl
     return get_evaluated_expression_problem(expr, text, estimatorcolumns)
 
 
-def get_evaluated_expression_problem(
-    expr: pl.Expr, text: str, estimatorcolumns: Collection[str]
-) -> tuple[str, str] | None:
+def get_evaluated_expression_problem(expr: pl.Expr, text: str, estimatorcolumns: pl.Schema) -> tuple[str, str] | None:
     """Return the problem of an expression that the text of a plot item gave and a hint, or None for a valid series."""
     if absentcolumns := [name for name in expr.meta.root_names() if name not in estimatorcolumns]:
         # a style with an unknown key stays in the text of an expression, see partition_series_style
@@ -511,9 +509,6 @@ def get_evaluated_expression_problem(
         # a sort key can be constant on the sample and change on the rows of the model, e.g. pl.col("Te") > 1e4
         ordermethod = get_unaggregated_order_method(expr, estimatorcolumns)
     except pl.exceptions.PolarsError as exc:
-        # with the names alone, each column takes the type Float64, thus an error can come from that guess
-        if not isinstance(estimatorcolumns, pl.Schema):
-            return None
         reason = next((line for line in str(exc).splitlines() if line.strip()), type(exc).__name__)
         return (
             f"The plot item '{text}' does not suit the types of the estimator columns: {reason}",
@@ -599,7 +594,7 @@ def is_explode_window(expr: pl.Expr) -> bool:
     return isinstance(window, dict) and window.get("mapping") == "Explode"
 
 
-def get_unaggregated_order_method(expr: pl.Expr, estimatorcolumns: Collection[str]) -> str | None:
+def get_unaggregated_order_method(expr: pl.Expr, estimatorcolumns: pl.Schema) -> str | None:
     """Return a method that depends on the order of the rows and that reaches the series with no aggregation, or None.
 
     A node that gives one value on a sample frame is an aggregation, e.g. pl.col("Te").filter(...).mean(), and the
@@ -631,20 +626,12 @@ def get_sample_values(rowcount: int, columnposition: int) -> list[float | None]:
     return [*(float((index + 3 * columnposition) % 7 - 3) for index in range(rowcount - 1)), None]
 
 
-def get_column_schema(estimatorcolumns: Collection[str]) -> pl.Schema:
-    """Return the schema of the estimator columns. A list of names gives each column the type Float64."""
-    if isinstance(estimatorcolumns, pl.Schema):
-        return estimatorcolumns
-    return pl.Schema(dict.fromkeys(estimatorcolumns, pl.Float64))
-
-
-def get_input_columns(expr: pl.Expr, estimatorcolumns: Collection[str]) -> list[str]:
+def get_input_columns(expr: pl.Expr, estimatorcolumns: pl.Schema) -> list[str]:
     """Return the estimator columns that an expression reads. A fault, e.g. an absent column, gives a PolarsError.
 
     polars names no root column for a selector, e.g. pl.col("^heating_.*$"). Thus each selection in the expression runs
     on the columns of the model.
     """
-    schema = get_column_schema(estimatorcolumns)
     inputcolumns: dict[str, None] = {}
     pending = [expr]
     while pending:
@@ -652,7 +639,9 @@ def get_input_columns(expr: pl.Expr, estimatorcolumns: Collection[str]) -> list[
         if node.meta.is_column_selection(allow_aliasing=True):
             # an alias names the output, e.g. temperature in pl.col("Te").alias("temperature"), and not the column
             selection = node.meta.undo_aliases()
-            inputcolumns.update(dict.fromkeys(pl.LazyFrame(schema=schema).select(selection).collect_schema().names()))
+            inputcolumns.update(
+                dict.fromkeys(pl.LazyFrame(schema=estimatorcolumns).select(selection).collect_schema().names())
+            )
         else:
             pending.extend(node.meta.pop())
     return list(inputcolumns)
@@ -667,22 +656,21 @@ def get_sample_column(name: str, dtype: pl.DataType, rowcount: int, columnpositi
 
 
 def run_on_sample_frame(
-    expr: pl.Expr, estimatorcolumns: Collection[str], rowcount: int = SAMPLE_ROWCOUNTS[0]
+    expr: pl.Expr, estimatorcolumns: pl.Schema, rowcount: int = SAMPLE_ROWCOUNTS[0]
 ) -> pl.DataFrame:
     """Return the result of an expression on a sample frame of the columns that it reads. A fault gives a PolarsError.
 
     The schema alone does not find a type error, e.g. a str method on a float, or a filter that changes the number of
-    rows. A pl.Schema gives the types of the columns, and each column of a list of names takes the type Float64.
+    rows.
     """
     return get_sample_frame(expr, estimatorcolumns, rowcount).lazy().select(expr).collect()
 
 
-def get_sample_frame(expr: pl.Expr, estimatorcolumns: Collection[str], rowcount: int) -> pl.DataFrame:
+def get_sample_frame(expr: pl.Expr, estimatorcolumns: pl.Schema, rowcount: int) -> pl.DataFrame:
     """Return a sample frame of the columns that an expression reads, with the types of the estimator columns."""
-    schema = get_column_schema(estimatorcolumns)
-    inputcolumns = get_input_columns(expr, schema)
+    inputcolumns = get_input_columns(expr, estimatorcolumns)
     samplecolumns = [
-        get_sample_column(name, schema[name], rowcount, columnposition)
+        get_sample_column(name, estimatorcolumns[name], rowcount, columnposition)
         for columnposition, name in enumerate(inputcolumns)
     ]
     # an expression that reads no column can still give one value for each row, e.g. pl.repeat(1.0, pl.len()). A
@@ -695,7 +683,7 @@ def get_sample_frame(expr: pl.Expr, estimatorcolumns: Collection[str], rowcount:
 SAMPLE_PERMUTATION: t.Final = (8, 2, 19, 13, 0, 21, 5, 16, 11, 3, 22, 7, 14, 1, 18, 9, 20, 6, 12, 4, 17, 10, 15)
 
 
-def keeps_row_order(expr: pl.Expr, estimatorcolumns: Collection[str]) -> bool:
+def keeps_row_order(expr: pl.Expr, estimatorcolumns: pl.Schema) -> bool:
     """Return True if each value of an expression belongs to its own row, or if the expression gives one value.
 
     An expression of each row, or an aggregation, gives the same values for a sample with its rows in a different
@@ -721,7 +709,7 @@ def keeps_row_order(expr: pl.Expr, estimatorcolumns: Collection[str]) -> bool:
     return np.allclose(reordered, wanted, rtol=0, atol=1e-9 * scale, equal_nan=True)
 
 
-def get_typed_item_problem(item: str, estimatorcolumns: Collection[str]) -> tuple[str, str] | None:
+def get_typed_item_problem(item: str, estimatorcolumns: pl.Schema) -> tuple[str, str] | None:
     """Return the problem of an expression item that the user types in the window, and the problem with a hint.
 
     The window shows the problem before it adds the item. Each item that is not an expression gives None, because the
@@ -752,7 +740,7 @@ def get_typed_item_problem(item: str, estimatorcolumns: Collection[str]) -> tupl
     return problem, f"{problem}. {hint}"
 
 
-def parse_expression_item(text: str, estimatorcolumns: Collection[str]) -> pl.Expr:
+def parse_expression_item(text: str, estimatorcolumns: pl.Schema) -> pl.Expr:
     """Return the polars expression of the text of a plot item, with the text as the name of the expression.
 
     The text names the series in the styles of the subplot, see split_plotitem_styles. get_series_variables gives the
@@ -807,7 +795,7 @@ def complete_expression_name(text: str, name: str) -> str:
     return f"{head}{name}" if SQL_PLAIN_NAME_PATTERN.fullmatch(name) else f'{head}"{name}"'
 
 
-def get_series_variables(colexpr: pl.Expr, estimatorcolumns: Collection[str]) -> tuple[str, str, str]:
+def get_series_variables(colexpr: pl.Expr, estimatorcolumns: pl.Schema) -> tuple[str, str, str]:
     """Return the name of the series of an expression, the variable of its units, and the variable of its weight.
 
     The text of an expression item names its series, e.g. 'pl.col("Te") / 1e4'. Only a plain column keeps the units
@@ -876,7 +864,7 @@ def get_subplot_seriestype(subplot: Sequence[str], estimatorcolumns: Collection[
     return get_seriestype_of_names(names, estimatorcolumns)
 
 
-def normalise_plotitems(plotitems: t.Any, estimatorcolumns: Collection[str]) -> list[t.Any]:
+def normalise_plotitems(plotitems: t.Any, estimatorcolumns: pl.Schema) -> list[t.Any]:
     """Resolve variable aliases and move the plot directives to the end of the plot item list.
 
     A directive has the form "yscale=log" or ["_yscale", "log"]. A bare integer is an atomic number.

@@ -145,7 +145,7 @@ def add_direction_section(
         " packets (--plotvspecpol)"
     )
     usedegreescheck = QtWidgets.QCheckBox("--usedegrees")
-    usedegreescheck.setToolTip(helptexts.get("usedegrees", ""))
+    usedegreescheck.setToolTip(helptexts["usedegrees"])
     add_row(directiongrid, 0, [kindbox])
     averagechecks = {
         "phi": QtWidgets.QCheckBox("--average-over-phi-angle"),
@@ -190,7 +190,7 @@ def add_direction_section(
                 if kind in kinds:
                     kindbox.addItem(text, kind)
                     kindbox.setItemData(
-                        kindbox.count() - 1, f"{helptexts.get(dest, '')} (--{dest})", QtCore.Qt.ItemDataRole.ToolTipRole
+                        kindbox.count() - 1, f"{helptexts[dest]} (--{dest})", QtCore.Qt.ItemDataRole.ToolTipRole
                     )
         # a model with no virtual packets has one kind, thus the box gives no choice
         kindbox.setVisible(kindbox.count() > 1)
@@ -249,7 +249,7 @@ def add_direction_section(
         for averagekind, check in averagechecks.items():
             check.setEnabled(hasbins)
             check.setToolTip(
-                helptexts.get(f"average_over_{averagekind}_angle", "")
+                helptexts[f"average_over_{averagekind}_angle"]
                 if hasbins
                 else "The model and the data source give no plot of a direction bin, thus no average over an angle"
             )
@@ -442,7 +442,7 @@ def add_y_limits_row(
     for edit, dest in ((yminedit, "ymin"), (ymaxedit, "ymax")):
         edit.setFixedWidth(110)
         edit.setPlaceholderText("auto")
-        edit.setToolTip(helptexts.get(dest, ""))
+        edit.setToolTip(helptexts[dest])
     setrangebutton = QtWidgets.QPushButton("Set current y range")
     setrangebutton.setToolTip(
         "Set y min and y max to the current range of the y axis. The axis then stays the same when a different option"
@@ -494,7 +494,7 @@ def make_figscale_box(
     figscalebox.setSingleStep(0.1)
     figscalebox.setDecimals(2)
     figscalebox.setKeyboardTracking(False)
-    figscalebox.setToolTip(helptexts.get("figscale", ""))
+    figscalebox.setToolTip(helptexts["figscale"])
 
     def on_figscale(figscale: float) -> None:
         apply_rows(set_figscale_row(get_rows(), figscale, defaultfigscale))
@@ -517,7 +517,7 @@ def make_xscale_box(helptexts: "Mapping[str, str]") -> "QtWidgets.QComboBox":
     from PySide6 import QtWidgets
 
     xscalebox = QtWidgets.QComboBox()
-    for text, tooltip in (("Linear", "A linear x axis"), ("Log", f"--logscalex: {helptexts.get('logscalex', '')}")):
+    for text, tooltip in (("Linear", "A linear x axis"), ("Log", f"--logscalex: {helptexts['logscalex']}")):
         xscalebox.addItem(text)
         xscalebox.setItemData(xscalebox.count() - 1, tooltip, QtCore.Qt.ItemDataRole.ToolTipRole)
     xscalebox.setToolTip("The scale of the x axis. Log gives --logscalex")
@@ -536,7 +536,7 @@ def make_yscale_box(parser: "argparse.ArgumentParser", helptexts: "Mapping[str, 
         yscalebox.addItem(yscale.capitalize(), yscale)
     # the box keeps a width for the longest text of the item "auto"
     yscalebox.setSizeAdjustPolicy(QtWidgets.QComboBox.SizeAdjustPolicy.AdjustToContents)
-    yscalebox.setToolTip(helptexts.get("yscale", ""))
+    yscalebox.setToolTip(helptexts["yscale"])
     return yscalebox
 
 

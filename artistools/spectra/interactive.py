@@ -1653,7 +1653,7 @@ def open_window(
         ["Snap to Timesteps", "Continuous"],
         [
             "The time range holds whole timesteps, as plotspectra reads them by default",
-            f"--notimeclamp: {helptexts.get('notimeclamp', '')}",
+            f"--notimeclamp: {helptexts['notimeclamp']}",
         ],
     )
     timegrid.addWidget(modesegments, 0, 0, 1, 3, QtCore.Qt.AlignmentFlag.AlignLeft)
@@ -1719,7 +1719,7 @@ def open_window(
     xheader, xgrid = add_section(panellayout, "Horizontal axis", key="x axis")
     xunitbox = QtWidgets.QComboBox()
     xunitbox.addItems(list(XUNITS))
-    xunitbox.setToolTip(helptexts.get("xunit", ""))
+    xunitbox.setToolTip(helptexts["xunit"])
     xscalebox = make_xscale_box(helptexts)
     add_row(xgrid, 0, [QtWidgets.QLabel("--xunit"), xunitbox, QtWidgets.QLabel("x scale:"), xscalebox])
     xrangeslider, set_xrange_positions, connect_xrange, _ = make_range_slider(SLIDER_STEPS)
@@ -1735,7 +1735,7 @@ def open_window(
     )):
         if dest:
             widget.setFixedWidth(110)
-            widget.setToolTip(helptexts.get(dest, "") + zoomtip)
+            widget.setToolTip(helptexts[dest] + zoomtip)
         xgrid.addWidget(widget, 1, column)
     xgrid.setColumnStretch(2, 1)
 
@@ -1743,9 +1743,9 @@ def open_window(
     binmodebox = QtWidgets.QComboBox()
     for binmode, binmodetext, binmodetooltip in (
         ("", "Default bins", ""),
-        ("deltax", "--deltax", helptexts.get("deltax", "")),
-        ("deltalogx", "--deltalogx", helptexts.get("deltalogx", "")),
-        *((keyword, f"--deltalogx {keyword}", helptexts.get("deltalogx", "")) for keyword in DELTALOGX_SCALES),
+        ("deltax", "--deltax", helptexts["deltax"]),
+        ("deltalogx", "--deltalogx", helptexts["deltalogx"]),
+        *((keyword, f"--deltalogx {keyword}", helptexts["deltalogx"]) for keyword in DELTALOGX_SCALES),
     ):
         binmodebox.addItem(binmodetext, binmode)
         binmodebox.setItemData(binmodebox.count() - 1, binmodetooltip, QtCore.Qt.ItemDataRole.ToolTipRole)
@@ -1771,10 +1771,10 @@ def open_window(
     yvariablebox.addItems(viewer.yvariablechoices)
     normalisedcheck = QtWidgets.QCheckBox("--normalised")
     for widget, dest in ((yvariablebox, "yvariable"), (normalisedcheck, "normalised")):
-        widget.setToolTip(helptexts.get(dest, ""))
+        widget.setToolTip(helptexts[dest])
     # the index of an item: 0 for the UVOIR spectrum of the r-packets, and 1 for the gamma packets (--gamma)
     packetbox = QtWidgets.QComboBox()
-    gammatooltip = f"--gamma: {helptexts.get('gamma', '')}"
+    gammatooltip = f"--gamma: {helptexts['gamma']}"
     for text, tooltip in (
         ("UVOIR", "The ultraviolet, optical, and infrared (UVOIR) spectrum of the radiation packets (r-packets)"),
         ("\N{GREEK SMALL LETTER GAMMA}-rays", gammatooltip),
@@ -1791,9 +1791,9 @@ def open_window(
     add_row(axesgrid, 0, [QtWidgets.QLabel("--yvariable"), yvariablebox, packetbox, yscalebox, normalisedcheck])
     # the histogram draws the y value of each bin, and the band gives the uncertainty of each y value
     histogramcheck = QtWidgets.QCheckBox("--histogram")
-    histogramcheck.setToolTip(helptexts.get("histogram", ""))
+    histogramcheck.setToolTip(helptexts["histogram"])
     noisecheck = QtWidgets.QCheckBox("--shownoise")
-    noisecheck.setToolTip(helptexts.get("shownoise", ""))
+    noisecheck.setToolTip(helptexts["shownoise"])
     add_row(axesgrid, 2, [histogramcheck, noisecheck])
 
     _, emissiongrid = add_section(panellayout, "Emission and absorption")
@@ -1812,9 +1812,9 @@ def open_window(
         (groupbybox, "groupby"),
         (countbox, "maxseriescount"),
     ):
-        widget.setToolTip(helptexts.get(dest, ""))
+        widget.setToolTip(helptexts[dest])
     nostackcheck = QtWidgets.QCheckBox("--nostack")
-    nostackcheck.setToolTip(helptexts.get("nostack", ""))
+    nostackcheck.setToolTip(helptexts["nostack"])
     lockbutton = QtWidgets.QPushButton("Lock Series")
     lockbutton.setCheckable(True)
     lockbutton.setToolTip(
@@ -1825,7 +1825,7 @@ def open_window(
     hidenetcheck = QtWidgets.QCheckBox("--hidenetspectrum")
     hideothercheck = QtWidgets.QCheckBox("--hideother")
     for widget, dest in ((hidenetcheck, "hidenetspectrum"), (hideothercheck, "hideother")):
-        widget.setToolTip(helptexts.get(dest, ""))
+        widget.setToolTip(helptexts[dest])
     # show_rejections gives the tooltip of each item
     emissioneventbox = QtWidgets.QComboBox()
     for emissionevent, text, _ in EMISSION_EVENT_ITEMS:
@@ -1870,7 +1870,7 @@ def open_window(
     for text, source, tooltip in (
         ("Auto", "auto", "Read the packets files only when an option needs them"),
         ("Text files", "text", "Read the spectra and the emission files of exspec, e.g. spec.out and emission.out"),
-        ("Packets files", "packets", f"--frompackets: {helptexts.get('frompackets', '')}"),
+        ("Packets files", "packets", f"--frompackets: {helptexts['frompackets']}"),
     ):
         datasourcebox.addItem(text, source)
         datasourcebox.setItemData(datasourcebox.count() - 1, tooltip, QtCore.Qt.ItemDataRole.ToolTipRole)
@@ -1967,7 +1967,7 @@ def open_window(
             tooltip, width = f"The value of --deltalogx {binmode} in the plot", viewer.drawndeltalogx or default
         else:
             decimals, low, high, default = binwidthranges[binmode]
-            tooltip, width = helptexts.get(binmode, ""), float(lastbinwidths.get(binmode, default))
+            tooltip, width = helptexts[binmode], float(lastbinwidths.get(binmode, default))
         binwidthbox.setToolTip(tooltip)
         # setDecimals and setRange write the text again, which erases the number that the user types
         if (binwidthbox.decimals(), binwidthbox.maximum()) != (decimals, high):
@@ -2050,7 +2050,7 @@ def open_window(
             item.setToolTip(
                 reason
                 or (
-                    f"{get_standard_flag(f'--{dest}')}: {helptexts.get(dest, '')}"
+                    f"{get_standard_flag(f'--{dest}')}: {helptexts[dest]}"
                     if dest
                     else "The last emission or scattering of each packet"
                 )
@@ -2061,7 +2061,7 @@ def open_window(
         ):
             checkbox.setEnabled(reason is None)
             # show_flag_labels gave each tooltip its flag, and a new tooltip must keep it
-            checkbox.setToolTip(reason or f"{helptexts.get(dest, '')} (--{dest})")
+            checkbox.setToolTip(reason or f"{helptexts[dest]} (--{dest})")
 
     def add_time_grid_parts(row: SeriesRow) -> SeriesRow:
         """Give the row of a model the times of the model, and the mark of the model that gives the time controls."""

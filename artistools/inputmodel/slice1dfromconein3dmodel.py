@@ -391,10 +391,6 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
 
     print(f"Making model from slice around {args.axis} axis")
 
-    axes = ["x", "y", "z"]
-    args.other_axis1 = next(ax for ax in axes if ax != args.sliceaxis)
-    args.other_axis2 = next(ax for ax in axes if ax not in {args.sliceaxis, args.other_axis1})
-
     logprint = savetologfile(outputfolderpath=Path(args.outputfile), logfilename="make1dmodellog.txt")
 
     make_1d_model_files(args, logprint)
