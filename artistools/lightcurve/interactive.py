@@ -92,6 +92,7 @@ from artistools.viewertools.widgets import make_range_slider
 from artistools.viewertools.widgets import parse_command_tokens
 from artistools.viewertools.widgets import set_edit_text
 from artistools.viewertools.widgets import set_note_text
+from artistools.viewertools.widgets import set_spin_value
 from artistools.viewertools.widgets import show_status_note
 from artistools.viewertools.window import add_command_sections_with_figscale
 from artistools.viewertools.window import connect_plot_mouse
@@ -962,7 +963,7 @@ def open_window(
                 if values.topnucs
                 else "The files of the light curves of the ARTIS models"
             )
-            topnucsbox.setValue(values.topnucs)
+            set_spin_value(topnucsbox, values.topnucs)
             # the command refuses an option together with a different option, thus ask it about each option
             refusedreasons = get_refused_reasons(viewer, values)
             packetbox.setItemData(

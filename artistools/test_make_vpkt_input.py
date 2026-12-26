@@ -274,7 +274,8 @@ def test_velocity_grid_ranges_cover_a_shared_edge_or_stay_inactive() -> None:
             custom_lambda_ranges=[(3500.0, 5000.0), (5000.0, 7000.0)],
             vgrid_lambda_ranges=[(4000.0, 6500.0)],
         ),
+        # ARTIS reads the ranges of the velocity grid map only when the map is on
         at.misc.modelinfo.VpktConfig(vgrid_lambda_ranges=[]),
-        at.misc.modelinfo.VpktConfig(vgrid_lambda_ranges=[(0.0, 6000.0)]),
+        at.misc.modelinfo.VpktConfig(vgrid_lambda_ranges=[(0.0, 6000.0), (6000.0, 3500.0)]),
     ):
         assert at.make_vpkt_input.fatal_config_error(config) is None

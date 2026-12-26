@@ -404,11 +404,11 @@ def get_option_effects(topic: str, options: Mapping[str, str]) -> list[str]:
             if instant is True:
                 effects.append(
                     "the positrons, the electrons, and the alpha particles give their energy at once to their cell,"
-                    " thus their deposition_ rates are analytic and belong to the time step of their row"
+                    " thus their deposition_ rates are analytic and belong to the timestep of their row"
                 )
             elif instant is False:
                 effects.append(
-                    "the particles are Monte Carlo packets, thus their deposition_ rates belong to the time step"
+                    "the particles are Monte Carlo packets, thus their deposition_ rates belong to the timestep"
                     " before their row"
                 )
                 for schemename, method in THERMALISATIONMETHODS.items():
@@ -417,7 +417,7 @@ def get_option_effects(topic: str, options: Mapping[str, str]) -> list[str]:
         case "radiation field":
             if is_turned_on(options, "MULTIBIN_RADFIELD_MODEL_ON", "MULTIBIN_RADFIELD_FIRST_TIMESTEP"):
                 effects.append(
-                    "from the first time step of the binned radiation field (the option above), the photoionisation"
+                    "from the first timestep of the binned radiation field (the option above), the photoionisation"
                     " rates use a fit of TR and W to each frequency bin of J"
                 )
             if options.get("LTEPOP_EXCITATION_USE_TJ") == "true":
@@ -432,7 +432,7 @@ def get_option_effects(topic: str, options: Mapping[str, str]) -> list[str]:
         case "estimators":
             if is_turned_on(options, "DETAILED_BF_ESTIMATORS_ON", "DETAILED_BF_ESTIMATORS_FIRST_TIMESTEP"):
                 effects.append(
-                    "from the first time step above, the detailed bound-free estimators give the photoionisation rates"
+                    "from the first timestep above, the detailed bound-free estimators give the photoionisation rates"
                     " of the selected levels, in place of the radiation field"
                 )
         case _:

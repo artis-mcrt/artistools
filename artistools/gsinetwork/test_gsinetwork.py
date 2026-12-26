@@ -269,6 +269,14 @@ def test_comparetogsinetwork_species_take_the_symbols_of_artis() -> None:
             get_species_names([name])
 
 
+def test_comparetogsinetwork_species_needs_a_value(tmp_path: Path) -> None:
+    """An empty list of species gave an IndexError in the abundance plot."""
+    with pytest.raises(SystemExit):
+        at.gsinetwork.plot(
+            argsraw=[str(modelpath_classic_3d), "--nogsinet", "-mgi", "211", "-o", str(tmp_path), "-species"]
+        )
+
+
 def test_particledata_holds_the_last_abundance_after_the_network_ends(tmp_path: Path) -> None:
     """A time after the last network step has no step above it, and the abundance must then stay at its end value.
 

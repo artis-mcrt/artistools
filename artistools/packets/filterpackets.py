@@ -89,11 +89,7 @@ def filter_packets_file(packetsfile: Path, modelfolder: Path, fout: t.IO[bytes] 
     ARTIS ends each line with a line end. Thus the function raises a ValueError for a last line with no line end, and
     for a packet line with more or fewer values than the header. Such a file is not complete.
     """
-    try:
-        columns = get_packets_text_columns(packetsfile, modelfolder)
-    except AssertionError:
-        # a cut in the header or in the first packet gives two different numbers of columns
-        raise_cut_packets_file(packetsfile)
+    columns = get_packets_text_columns(packetsfile, modelfolder)
     if "escape_type_id" not in columns:
         # an empty file, or a cut in the only line
         raise_cut_packets_file(packetsfile)

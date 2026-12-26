@@ -195,7 +195,9 @@ def test_radfield_first_timestep_takes_each_name_of_the_option(tmp_path: Path, o
     assert at.radfield.core.get_multibin_radfield_first_timestep(tmp_path) == (6, optionname)
 
 
-def test_plotradfield_takes_the_cells_of_mgi_and_of_velocity(tmp_path: Path) -> None:
+def test_plotradfield_takes_the_cells_of_mgi_and_of_velocity(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     """--velocity dropped the cells of --modelgridindex with no message."""
     dfcell = at.radfield.read_radfield(modelpath, modelgridindex=[0]).filter(pl.col("timestep") == 40)
     dfcells = pl.concat([dfcell, dfcell.with_columns(modelgridindex=pl.lit(1, dfcell.schema["modelgridindex"]))])
@@ -213,6 +215,8 @@ def test_plotradfield_takes_the_cells_of_mgi_and_of_velocity(tmp_path: Path) -> 
         "plotradfield_cell00000_ts040.txt",
         "plotradfield_cell00001_ts040.txt",
     }
+    # --nospec draws no emergent spectrum, thus the log must not name its file
+    assert "spec.out" not in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(("outputformat", "suffix"), [("text", ".txt"), ("csv", ".csv"), ("json", ".json")])
