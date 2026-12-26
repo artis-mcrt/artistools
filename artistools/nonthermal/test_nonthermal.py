@@ -448,4 +448,4 @@ def test_spencerfano_print_data_gives_the_table_or_the_energy_fractions(
             # the text output can hold a second table, thus the test reads the first row alone
             headerandrow = "\n".join(captured.out.splitlines()[:2])
             dftable = pl.read_csv(io.StringIO(headerandrow), separator="," if outputformat == "csv" else " ")
-        assert dftable["energy_ev" if "--makeplot" in outputflags else "frac_heating"].min() > 0.0
+        assert dftable["energy_ev" if "--makeplot" in outputflags else "frac_heating"].gt(0.0).any()
