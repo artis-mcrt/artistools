@@ -660,6 +660,8 @@ def test_get_series_colors_matches_a_cycle_colour_by_any_spelling() -> None:
     """A cycle colour must leave the cycle whatever name the user gave it, not only its exact hex string."""
     at.plottools.set_mpl_style()
     cyclecolors = plt.rcParams["axes.prop_cycle"].by_key()["color"]
+    # each colour occurs one time, and the cycle holds no grey
+    assert len(set(cyclecolors)) == len(at.plottools.remove_greys(cyclecolors)) == len(cyclecolors)
     assert at.plottools.get_series_colors([False, False], [cyclecolors[0]]) == [cyclecolors[0], "C1"]
     assert at.plottools.get_series_colors([False, False], [cyclecolors[1]]) == [cyclecolors[1], "C0"]
 

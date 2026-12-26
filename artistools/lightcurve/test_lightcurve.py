@@ -729,6 +729,13 @@ def test_viewing_angle_scatter_plot_colours_each_direction_bin_of_the_data_file(
     assert np.allclose(mockscatter.call_args_list[0].kwargs["color"], dirbincolors)
 
 
+def test_plotlightcurves_refuses_two_colour_bars(capsys: pytest.CaptureFixture[str]) -> None:
+    """The colour bar shows one angle, and --colorbarphi replaced --colorbarcostheta with no message."""
+    with pytest.raises(SystemExit):
+        at.lightcurve.plot(argsraw=[str(modelpath_classic_3d), "--colorbarcostheta", "--colorbarphi"])
+    assert "not allowed with argument" in capsys.readouterr().err
+
+
 def test_viewing_angle_plots_refuse_the_options_that_they_dropped(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

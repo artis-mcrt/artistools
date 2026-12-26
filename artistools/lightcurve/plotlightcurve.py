@@ -2211,11 +2211,12 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         "--noangleaveraged", action="store_true", help="Don't plot angle averaged values on viewing angle scatter plots"
     )
 
-    arggroup(parser, "Viewing direction").add_argument(
+    colorbargroup = arggroup(parser, "Viewing direction").add_mutually_exclusive_group()
+    colorbargroup.add_argument(
         "--colorbarcostheta", action="store_true", help="Colour viewing angles by cos theta and show the colour bar"
     )
 
-    arggroup(parser, "Viewing direction").add_argument(
+    colorbargroup.add_argument(
         "--colorbarphi", action="store_true", help="Colour viewing angles by phi and show the colour bar"
     )
 

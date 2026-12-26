@@ -33,7 +33,7 @@ from artistools.misc import addarg_timedays
 from artistools.misc import addarg_timestep
 from artistools.misc import addarg_verbose
 from artistools.misc import exit_with_error
-from artistools.misc import firstexisting
+from artistools.misc import firstexisting_or_none
 from artistools.misc import format_frame_path
 from artistools.misc import format_range_list
 from artistools.misc import get_data_file_suffix
@@ -219,13 +219,12 @@ def plot_celltimestep(
     lineisvisible = (arr_lambda_lines >= xmin) & (arr_lambda_lines <= xmax)
     peak_value = max(ymax, float(np.max(jb_lambda_lines[lineisvisible], initial=0.0)))
     ymax = args.ymax if args.ymax is not None else peak_value
-    try:
-        print(f"Plotting {firstexisting('spec.out', folder=modelpath, tryzipped=True)}")
-    except FileNotFoundError:
+    specfile = None if args.nospec else firstexisting_or_none("spec.out", folder=modelpath)
+    if specfile is None and not args.nospec:
         print("Could not find spec.out")
-        args.nospec = True
 
-    if not args.nospec:
+    if specfile is not None:
+        print(f"Plotting {specfile}")
         plotkwargs: dict[str, t.Any] = {}
         if not normalised:
             # outer velocity
@@ -234,8 +233,9 @@ def plot_celltimestep(
             r_observer = megaparsec_to_cm
             scale_factor = (r_observer / r_surface) ** 2 / (2 * math.pi)
             print(
-                "Scaling emergent spectrum flux at 1 Mpc to specific intensity "
-                f"at surface (v={v_surface:.3e}, r={r_surface:.3e} {r_observer:.3e}) scale_factor: {scale_factor:.3e}"
+                "Scaling emergent spectrum flux F at 1 Mpc to the mean intensity J = F / (2 pi) at the surface, for an"
+                f" isotropic outward intensity and no inward radiation (v={v_surface:.3e},"
+                f" r={r_surface:.3e} {r_observer:.3e}) scale_factor: {scale_factor:.3e}"
             )
             plotkwargs["scale_factor"] = scale_factor
         else:
