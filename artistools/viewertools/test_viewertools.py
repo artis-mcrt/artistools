@@ -1019,6 +1019,22 @@ def test_viewer_save_gives_the_resolution_of_the_command(tmp_path: Path) -> None
         statusbar.message.setText.assert_called_with(f"Saved {filename}.{suffix}")
 
 
+def test_viewer_asks_before_the_added_suffix_replaces_a_file(tmp_path: Path) -> None:
+    """The file dialog tests the typed name "plot" only, thus the viewer must ask about plot.pdf."""
+    qtwidgets = pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
+    buttons = qtwidgets.QMessageBox.StandardButton
+    filename = str(tmp_path / "plot")
+    (tmp_path / "plot.pdf").touch()
+    with (
+        mock.patch("PySide6.QtWidgets.QFileDialog.getSaveFileName", return_value=(filename, "")),
+        mock.patch("PySide6.QtWidgets.QMessageBox.question", side_effect=[buttons.No, buttons.Yes]) as mockquestion,
+    ):
+        names = [viewermenus.ask_output_filename(mock.Mock(), "Save", "plotspectra", "pdf") for _ in range(2)]
+        assert names == ["", f"{filename}.pdf"]
+        assert viewermenus.ask_output_filename(mock.Mock(), "Save", "plotspectra", "gif") == f"{filename}.gif"
+    assert mockquestion.call_count == 2
+
+
 def test_viewer_saves_a_command_that_makes_the_figure_again(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, make_viewer: Callable[[str, list[str]], t.Any]
 ) -> None:
@@ -1327,6 +1343,10 @@ def test_figure_shows_data_only_inside_the_axis_limits() -> None:
     axis.set_xlim(3.5, 0.5)
     assert viewerwidgets.figure_shows_data(fig)
     axis.set_ylim(5.0, 6.0)
+    assert not viewerwidgets.figure_shows_data(fig)
+    # the x values of an axhline are 0 and 1 in the fractions of the axes, and not in the data
+    axis.axhline(5.5)
+    axis.set_xlim(0.5, 0.8)
     assert not viewerwidgets.figure_shows_data(fig)
     axis.imshow([[1.0, 2.0]])
     assert viewerwidgets.figure_shows_data(fig)

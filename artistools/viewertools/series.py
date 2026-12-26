@@ -1245,7 +1245,11 @@ def add_series_list(
         )
         if shown[0] == (key, paths) and order == paths:
             return
-        rows = make_series_rows(reference, paths, optionrows)
+        try:
+            rows = make_series_rows(reference, paths, optionrows)
+        except ValueError:
+            # the command rejects a wrong style, e.g. --linewidth abc, and the window then shows the old values again
+            return
         if actions.extend_row is not None:
             rows = [actions.extend_row(row) for row in rows]
         serieslist.clear()

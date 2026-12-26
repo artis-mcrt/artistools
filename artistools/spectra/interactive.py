@@ -123,6 +123,7 @@ from artistools.viewertools.widgets import make_row_layout
 from artistools.viewertools.widgets import make_segmented_control
 from artistools.viewertools.widgets import ROW_SPACING
 from artistools.viewertools.widgets import set_edit_text
+from artistools.viewertools.widgets import set_spin_value
 from artistools.viewertools.widgets import show_status_note
 from artistools.viewertools.window import add_command_sections_with_figscale
 from artistools.viewertools.window import connect_plot_mouse
@@ -1155,13 +1156,15 @@ class SpectrumViewer:
 
     def get_readout(self, x: float) -> str:
         """Return the value of each drawn spectrum at x, and the strongest emission at x for an emission plot."""
-        xunit = get_xunit(self.values.xunit)
+        # the controls can already hold the unit of the next plot
+        values = self.drawnvalues or self.values
+        xunit = get_xunit(values.xunit)
         emissioncolumns = [column for column in self.dfalldata.columns if column.startswith("emission_flambda.")]
         # the net spectrum is the first line of an emission plot, and only the legend holds its name
-        netlabel = ("" if self.values.hidenetspectrum else "Spectrum") if emissioncolumns else None
+        netlabel = ("" if values.hidenetspectrum else "Spectrum") if emissioncolumns else None
         parts = [f"{x:.5g} {xunit.label}", *(get_line_readouts(self.axes[0], x, netlabel) if len(self.axes) else [])]
         if emissioncolumns and "lambda_angstroms" in self.dfalldata.columns:
-            lambda_angstroms = convert_unit_to_angstroms(x, self.values.xunit)
+            lambda_angstroms = convert_unit_to_angstroms(x, values.xunit)
             row = self.dfalldata.row(
                 int(np.argmin(np.abs(self.dfalldata["lambda_angstroms"].to_numpy() - lambda_angstroms))), named=True
             )
@@ -1511,7 +1514,7 @@ KEYBOARD_HELP_ROWS: t.Final = (
     *TIME_KEY_HELP_ROWS,
     ("<b>Alt-Up</b>, <b>Alt-Down</b> in the list of spectra", "Move the spectrum up or down (Option on a Mac)"),
     ("<b>Double-click</b> a spectrum", "Set the label and the line style of the spectrum"),
-    ("<b>Right-click</b> a spectrum", "Move it, use its timesteps, copy its path, or open its folder"),
+    ("<b>Right-click</b> a spectrum", "Move it, set its style, use its timesteps, copy its path, or open its folder"),
     *get_plot_mouse_help_rows("x range", "default x range"),
 )
 
@@ -1956,7 +1959,7 @@ def open_window(
         deltaxstep = 10.0 ** math.floor(math.log10(xspan / 1000.0))
         # 3 more decimals than the default step let the user give a bin width that is not a multiple of the step
         decimals = max(0, -math.floor(math.log10(deltaxstep))) + 3
-        binwidthranges["deltax"] = (decimals, 10.0**-decimals, xspan, 2.0 * deltaxstep)
+        binwidthranges["deltax"] = (decimals, 10.0**-decimals, round(xspan, decimals), 2.0 * deltaxstep)
         # a -deltax of a different unit is not correct for the new unit
         lastbinwidths.pop("deltax", None)
         xunit = get_xunit(values.xunit)
@@ -1974,16 +1977,16 @@ def open_window(
         if binmode in DELTALOGX_SCALES:
             # the disabled box shows the value of the keyword in the drawn plot
             decimals, low, high, default = binwidthranges["deltalogx"]
-            binwidthbox.setToolTip(f"The value of --deltalogx {binmode} in the plot")
+            tooltip, width = f"The value of --deltalogx {binmode} in the plot", viewer.drawndeltalogx or default
+        else:
+            decimals, low, high, default = binwidthranges[binmode]
+            tooltip, width = helptexts.get(binmode, ""), float(lastbinwidths.get(binmode, default))
+        binwidthbox.setToolTip(tooltip)
+        # setDecimals and setRange write the text again, which erases the number that the user types
+        if (binwidthbox.decimals(), binwidthbox.maximum()) != (decimals, high):
             binwidthbox.setDecimals(decimals)
             binwidthbox.setRange(low, high)
-            binwidthbox.setValue(viewer.drawndeltalogx or default)
-            return
-        decimals, low, high, default = binwidthranges[binmode]
-        binwidthbox.setToolTip(helptexts.get(binmode, ""))
-        binwidthbox.setDecimals(decimals)
-        binwidthbox.setRange(low, high)
-        binwidthbox.setValue(float(lastbinwidths.get(binmode, default)))
+        set_spin_value(binwidthbox, round(width, decimals))
 
     # the time sliders have one position for each valid timestep, or SLIDER_STEPS positions for a continuous time
     slidermode: bool | None = None
@@ -2159,7 +2162,7 @@ def open_window(
             emissioncheck.setChecked(values.showemission)
             absorptioncheck.setChecked(values.showabsorption)
             groupbybox.setCurrentText(values.groupby or get_default_groupby(gamma=values.gamma))
-            countbox.setValue(values.maxseriescount)
+            set_spin_value(countbox, values.maxseriescount)
             emissionoptions.setVisible(values.showemission or values.showabsorption)
             nostackcheck.setEnabled(values.showemission or values.showabsorption)
             nostackcheck.setChecked(values.nostack)
@@ -2333,7 +2336,7 @@ def open_window(
         xminedit.setModified(False)
         xmaxedit.setModified(False)
         try:
-            low, high = float(xminedit.text()), float(xmaxedit.text())
+            low, high = read_finite_number(xminedit.text()), read_finite_number(xmaxedit.text())
         except ValueError:
             low, high = math.nan, math.nan
         if not 0.0 <= low < high:

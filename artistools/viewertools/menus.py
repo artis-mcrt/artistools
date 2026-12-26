@@ -694,6 +694,29 @@ class ViewerCommand(t.NamedTuple):
     get_python_code: "Callable[[], str]"
 
 
+def ask_output_filename(window: "QtWidgets.QWidget", title: str, commandname: str, suffix: str) -> str:
+    """Return the name of the file that the user selects, with the suffix, or an empty text if the user cancels.
+
+    The file dialog asks about the replacement of the typed name only, and a name with no suffix takes the suffix here.
+    Thus a different question protects the file of the full name.
+    """
+    from PySide6 import QtWidgets
+
+    filename, _ = QtWidgets.QFileDialog.getSaveFileName(
+        window, title, str(Path.cwd() / f"{commandname}.{suffix}"), f"{suffix.upper()} (*.{suffix})"
+    )
+    if not filename or Path(filename).suffix:
+        return filename
+    filename += f".{suffix}"
+    if Path(filename).exists():
+        answer = QtWidgets.QMessageBox.question(
+            window, title, f"{Path(filename).name} already exists. Do you want to replace it?"
+        )
+        if answer != QtWidgets.QMessageBox.StandardButton.Yes:
+            return ""
+    return filename
+
+
 def export_animation(
     window: "QtWidgets.QWidget",
     queue: "DrawQueue[t.Any]",
@@ -724,13 +747,9 @@ def export_animation(
         )
         if answer != QtWidgets.QMessageBox.StandardButton.Yes:
             return
-    filename, _ = QtWidgets.QFileDialog.getSaveFileName(
-        window, "Export the animation", str(Path.cwd() / f"{command.name}.gif"), "GIF (*.gif)"
-    )
+    filename = ask_output_filename(window, "Export the animation", command.name, "gif")
     if not filename:
         return
-    if not Path(filename).suffix:
-        filename += ".gif"
 
     def export() -> str | None:
         with tempfile.TemporaryDirectory() as folder:
@@ -781,20 +800,14 @@ def save_figure_of_command(
     The worker thread runs the command, as for Copy Figure. The command changes the rcParams of matplotlib, thus it
     must not run in the window thread while the worker thread draws a plot.
     """
-    from PySide6 import QtWidgets
-
     if queue.task is not None:
         show_status_message(statusbar, "A different task is in progress. Save the figure after it", "")
         return
     suffix, dpi = choice
     defaultdpi = parser.get_default("dpi")
-    filename, _ = QtWidgets.QFileDialog.getSaveFileName(
-        window, "Save the figure", str(Path.cwd() / f"{commandname}.{suffix}"), f"{suffix.upper()} (*.{suffix})"
-    )
+    filename = ask_output_filename(window, "Save the figure", commandname, suffix)
     if not filename:
         return
-    if not Path(filename).suffix:
-        filename += f".{suffix}"
     figurepath, workingfolder = Path(filename), Path.cwd()
     # with a relative path, a co-author can run the command in a different folder.
     # argparse reads a file name that starts with "-" as a flag, and the "./" prevents this
