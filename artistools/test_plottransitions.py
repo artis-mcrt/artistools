@@ -28,13 +28,13 @@ def test_transitions(mockplot: mock.MagicMock, get_plot_xy: Callable[[t.Any], tu
     # the cell has no NLTE row of Ni II and Ni III, thus these ions take the LTE populations of their very small
     # nnion_ estimators. The atol of 0 keeps such a small value in the comparison
     expected_integrals = [
-        0.05309512674525126,
-        376.57154726748985,
-        422.3699041724463,
-        11.76194204379188,
-        48.772050822952906,
-        1.6244959787077242e-11,
-        2.688040057176372e-12,
+        0.05310288116652582,
+        376.6308457992251,
+        422.44175395874163,
+        11.763770705279263,
+        48.77815890913631,
+        1.6248170574153116e-11,
+        2.688249763002999e-12,
     ]
     expected_maxima = [
         8.724265104752106e-05,
@@ -55,50 +55,88 @@ def test_transitions(mockplot: mock.MagicMock, get_plot_xy: Callable[[t.Any], tu
         assert np.isclose(yarr.max(), expected_max, rtol=1e-4, atol=0.0)
 
 
-def test_kurucz_transitions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """gfall.dat is fixed-width, and the wavelength field is 11 characters wide, not 12.
+def get_standard_air_index(lambda_vacuum_angstroms: float) -> float:
+    """Return the refractive index of standard air of Ciddor (1996, Appl. Opt., 35, 1566), equation 1."""
+    wavenumber_sq = (1e4 / lambda_vacuum_angstroms) ** 2  # in micrometre^-2
+    return 1.0 + 0.05792105 / (238.0185 - wavenumber_sq) + 0.00167917 / (57.362 - wavenumber_sq)
 
-    Reading 12 characters takes the first character of the loggf field with it, which is only harmless while that
-    character happens to be a space. Thus the loggf of the test fills its field. The second line gives the upper level
-    first, and a negative energy for a predicted level. The reader took the first level as the lower level and kept
-    the sign of the energy.
-    """
 
-    def get_gfall_line(energy1: float, j1: float, energy2: float, j2: float) -> str:
-        return (
-            f"{715.5170:11.4f}"  # 0-10  wavelength in nm
-            f"{-10.234:7.3f}"  # 11-17 log(gf)
-            f"{44.00:6.2f}"  # 18-23 element code Z.(ion_stage - 1)
-            f"{energy1:12.3f}"  # 24-35 energy of the first level in cm-1
-            f"{j1:5.1f}"  # 36-40 J of the first level
-            " a4F       "  # 41-51 configuration label
-            f"{energy2:12.3f}"  # 52-63 energy of the second level in cm-1
-            f"{j2:5.1f}" + " " + " 0" * 17 + "\n"  # 64-68 J of the second level
-            # the parser only reads lines with at least 24 whitespace-separated fields, and a loggf that fills its
-            # field joins the wavelength in one field
-        )
-
+def test_kurucz_transitions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The columns of gfall.dat give each value, and the level energies give the vacuum wavelength of an air value."""
+    # the first two lines are from gfall08oct17.dat. They have 21 and 22 words, and a loggf that fills its field joins
+    # the wavelength. The third line gives the upper level first, with the negative energy of a predicted level
+    endofline = " -0.71 -6.80 -8.00K13Q 0 0  0 0.000  0 0.000                     1330 1109     0"
+    level1, level2 = "    1872.600  4.5 d7 a4F    ", "   15844.649  4.5 d7 a2G    "
     (tmp_path / "gfall.dat").write_text(
-        get_gfall_line(25000.0, 4.5, 35000.0, 3.5) + get_gfall_line(-35000.0, 3.5, 25000.0, 4.5), encoding="utf-8"
+        "\n".join((
+            "",
+            f"   715.5174-11.210 26.01{level1}{level2}{endofline}",
+            f"   715.5174 -7.944 26.01{level1}{level2}{endofline}",
+            f"   715.5174 -7.944 26.01{level2.replace(' 15844', '-15844')}{level1}{endofline}",
+            f"   715.5174 -1 944 26.01{level1}{level2}{endofline}",
+        )),
+        encoding="utf-8",
     )
     monkeypatch.chdir(tmp_path)
 
     dftransitions, ionlist = at.plottransitions.get_kurucz_transitions()
 
-    assert ionlist == [(44, 1)]
-    assert len(dftransitions) == 2
+    assert ionlist == [(26, 2)]
+    assert "skipped 1 lines" in capsys.readouterr().err
     expected_values = {
-        "lambda_angstroms": 7155.170,
-        "lower_statweight": 2 * 4.5 + 1,
-        "upper_statweight": 2 * 3.5 + 1,
-        "lower_energy_ev": at.constants.hc_in_ev_cm * 25000.0,
-        "upper_energy_ev": at.constants.hc_in_ev_cm * 35000.0,
+        "lower_statweight": 10.0,
+        "upper_statweight": 10.0,
+        "lower_energy_ev": at.constants.hc_in_ev_cm * 1872.6,
+        "upper_energy_ev": at.constants.hc_in_ev_cm * 15844.649,
     }
     for colname, expected in expected_values.items():
-        assert dftransitions[colname].to_list() == pytest.approx([expected, expected]), colname
+        assert dftransitions[colname].to_list() == pytest.approx([expected] * 3), colname
+    # the shift from air to vacuum is 1.97 Å
+    lambda_vacuum = 7155.174 * get_standard_air_index(7157.15)
+    assert dftransitions["lambda_angstroms"].to_numpy() == pytest.approx([lambda_vacuum] * 3, rel=0.0, abs=0.01)
+    # A_ul = 0.667 g_l f_lu / (g_u lambda^2) with lambda in cm (e.g. Hilborn 1982, Am. J. Phys., 50, 982)
+    expected_a = 0.66702 * 10.0 ** np.array([-11.21, -7.944, -7.944]) / 10.0 / (lambda_vacuum * 1e-8) ** 2
+    assert dftransitions["A"].to_numpy() == pytest.approx(expected_a, rel=1e-3, abs=0.0)
 
-    # the two lines give the same transition, thus the same A value
-    assert np.isclose(dftransitions["A"][0], dftransitions["A"][1], rtol=1e-12)
+
+@pytest.mark.parametrize(
+    ("heading", "wavelength"),
+    [
+        ("Air (nm)", "715.51742"),
+        ("Air (Å)", "7155.1742"),
+        ("Vac (nm)", "715.71465"),
+        ("Vac (Å)", "7157.1465"),
+        ("Vac (\u00b5m)", "0.71571465"),
+        (None, "7157.1465"),
+    ],
+)
+def test_nist_transitions_take_the_medium_and_the_unit_of_the_heading(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], heading: str | None, wavelength: str
+) -> None:
+    """The Fe II line of the NIST list has the air wavelength 7155.1742 Å, which is 7157.147 Å in vacuum."""
+    lines = [f"{heading} | {heading} |{'|' * 14}"] if heading else []
+    lines += [f"   | {wavelength} | : | 1.90e-01 | C+ | 0.23217279 - 1.96448604 | | | | | | | 10 - 10 | M1 | | |"]
+    # NIST writes the heading in Latin-1
+    (tmp_path / "nist.txt").write_text("\n".join(lines), encoding="latin-1")
+
+    dftransitions = at.plottransitions.get_nist_transitions(tmp_path / "nist.txt")
+
+    lambda_vacuum = 7155.1742 * get_standard_air_index(7157.15)
+    assert dftransitions["lambda_angstroms"].to_list() == pytest.approx([lambda_vacuum], rel=0.0, abs=0.01)
+    output, warnings = capsys.readouterr()
+    assert ("assumes vacuum wavelengths" in warnings) == (heading is None)
+    assert ("gives air wavelengths" in output) == (heading is not None and heading.startswith("Air"))
+
+
+def test_gaussian_line_profile_is_symmetric() -> None:
+    """The window of a line holds the same count of points on each side of the centre."""
+    transitions = pl.DataFrame({"lambda_angstroms": [6000.0], "flux_factor": [1.0], "pop": [1.0]})
+    args = argparse.Namespace(xmin=5900.0, sigma_v=200.0, gaussian_window=1)
+    yvalues = at.plottransitions.generate_ion_spectrum(transitions, np.arange(5900.0, 6101.0, 4.0), "pop", 4.0, args)
+    assert np.count_nonzero(yvalues) == 5
+    assert yvalues == pytest.approx(yvalues[::-1])
 
 
 def test_lte_series_of_a_line_list_take_the_partition_function_of_the_line_levels() -> None:

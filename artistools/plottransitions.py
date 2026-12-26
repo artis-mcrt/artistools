@@ -3,6 +3,7 @@
 import argparse
 import dataclasses as dc
 import itertools
+import re
 import typing as t
 from collections.abc import Mapping
 from collections.abc import Sequence
@@ -19,8 +20,10 @@ from artistools.atomic import get_elsymbol
 from artistools.atomic import get_ionstring
 from artistools.atomic import get_levels
 from artistools.atomic import get_lte_partfunc
+from artistools.constants import angstroms_per_micron
 from artistools.constants import angstroms_per_nm
 from artistools.constants import C_cm_per_s
+from artistools.constants import hc_in_ev_angstrom
 from artistools.constants import hc_in_ev_cm
 from artistools.constants import km_to_cm
 from artistools.constants import me_c_over_8pi2_e2_s_per_angstrom2
@@ -95,45 +98,59 @@ def get_kurucz_transitions(
         upper_statweight: float
 
     translist = []
+    skippedcount = 0
     ionsfound: list[tuple[int, int]] = []
     wantedions = None if ionlist is None else set(ionlist)
-    with zopen(require_reference_data_file("gfall.dat", "data", "Kurucz line list"), encoding="utf-8") as fnist:
-        for line in fnist:
-            row = line.split()
-            if len(row) >= 24:
-                # a loggf of -10 or less fills its field and joins the wavelength, thus row[2] is not always the
-                # element code. The code is F6.2 (columns 18-23)
-                elementcode = line[18:24].split(".")
-                Z, ion_stage = int(elementcode[0]), int(elementcode[1]) + 1
-                if wantedions is not None and (Z, ion_stage) not in wantedions:
+    with zopen(require_reference_data_file("gfall.dat", "data", "Kurucz line list"), encoding="utf-8") as fgfall:
+        for line in fgfall:
+            if not line.strip():
+                continue
+            # gfall.dat is fixed-width, and a field can be blank or join the next one. Thus the columns give each value
+            try:
+                # the element code is F6.2 (columns 18-23), e.g. 26.01 for Fe II
+                Z, charge = divmod(round(float(line[18:24]) * 100), 100)
+                if wantedions is not None and (Z, charge + 1) not in wantedions:
                     continue
-                if (Z, ion_stage) not in ionsfound:
-                    ionsfound.append((Z, ion_stage))
-                # gfall.dat is fixed-width: wavelength in nm is F11.4 (columns 0-10) and loggf is F7.3 (columns 11-17)
-                lambda_angstroms = float(line[:11]) * angstroms_per_nm
-                loggf = float(line[11:18])
-                # gfall.dat does not order the two levels by energy, thus the sort finds the lower level.
-                # A negative energy marks a predicted level, and its absolute value is the energy
-                (lower_energy_ev, lower_statweight), (upper_energy_ev, upper_statweight) = sorted([
-                    (hc_in_ev_cm * abs(float(line[24:36])), 2 * float(line[36:42]) + 1),
-                    (hc_in_ev_cm * abs(float(line[52:64])), 2 * float(line[64:70]) + 1),
-                ])
-                fij = (10**loggf) / lower_statweight
-                A = fij / (
-                    me_c_over_8pi2_e2_s_per_angstrom2 * upper_statweight / lower_statweight * lambda_angstroms**2
+                loggf, energy1_per_cm, j1, energy2_per_cm, j2 = (
+                    float(line[start:end]) for start, end in ((11, 18), (24, 36), (36, 42), (52, 64), (64, 70))
                 )
-                translist.append(
-                    KuruczTransitionTuple(
-                        Z,
-                        ion_stage,
-                        lambda_angstroms,
-                        A,
-                        lower_energy_ev,
-                        upper_energy_ev,
-                        lower_statweight,
-                        upper_statweight,
-                    )
+            except ValueError:
+                skippedcount += 1
+                continue
+            ion_stage = charge + 1
+            if (Z, ion_stage) not in ionsfound:
+                ionsfound.append((Z, ion_stage))
+            # gfall.dat does not order the two levels by energy, thus the sort finds the lower level.
+            # A negative energy marks a predicted level, and its absolute value is the energy
+            (lower_energy_ev, lower_statweight), (upper_energy_ev, upper_statweight) = sorted([
+                (hc_in_ev_cm * abs(energy1_per_cm), 2 * j1 + 1),
+                (hc_in_ev_cm * abs(energy2_per_cm), 2 * j2 + 1),
+            ])
+            lambda_angstroms = hc_in_ev_angstrom / (upper_energy_ev - lower_energy_ev)
+            fij = (10**loggf) / lower_statweight
+            A = fij / (me_c_over_8pi2_e2_s_per_angstrom2 * upper_statweight / lower_statweight * lambda_angstroms**2)
+            translist.append(
+                KuruczTransitionTuple(
+                    Z,
+                    ion_stage,
+                    lambda_angstroms,
+                    A,
+                    lower_energy_ev,
+                    upper_energy_ev,
+                    lower_statweight,
+                    upper_statweight,
                 )
+            )
+
+    print_detail(
+        "gfall.dat gives air wavelengths above 2000 Å (kurucz.harvard.edu). The command takes the vacuum wavelength"
+        " hc / (E_upper - E_lower) from the level energies of each line, as ARTIS does"
+    )
+    if skippedcount > 0:
+        print_warning(
+            f"gfall.dat: the command skipped {skippedcount} lines, because the element code, the log(gf), a level"
+            " energy, or a J is not a number"
+        )
 
     dftransitions = pl.DataFrame(translist, orient="row", schema=list(KuruczTransitionTuple._fields))
     ionsfound.sort()
@@ -157,22 +174,38 @@ def get_nist_transitions(filename: Path | str) -> pl.DataFrame:
 
     translist = []
     assumedcount = 0
-    with zopen(require_reference_data_file(filename, "data", "NIST line list"), encoding="utf-8") as fnist:
+    wavelengthkinds: set[str] = set()
+    wavelengthkind = ""
+    angstroms_per_unit = 1.0
+    # NIST writes the units Å and micrometre of the heading in Latin-1
+    with zopen(
+        require_reference_data_file(filename, "data", "NIST line list"), encoding="utf-8", errors="replace"
+    ) as fnist:
         for line in fnist:
             row = line.split("|")
-            if len(row) == 17 and "-" in row[5]:
+            # a list that crosses 2000 Å or 20000 Å has one heading for each part, e.g. "Vac (nm)" and then "Air (nm)"
+            if len(row) == 17 and (heading := re.fullmatch(r"(Air|Vac) \((.+)\)", row[0].strip())):
+                wavelengthkind, unit = heading.groups()
+                if unit == "nm":
+                    angstroms_per_unit = angstroms_per_nm
+                else:
+                    angstroms_per_unit = angstroms_per_micron if unit.endswith("m") else 1.0
+            elif len(row) == 17 and "-" in row[5]:
                 if row[0].strip():
-                    lambda_angstroms = float(row[0])
+                    lambda_angstroms = float(row[0]) * angstroms_per_unit
                 elif row[1].strip():
-                    lambda_angstroms = float(row[1])
+                    lambda_angstroms = float(row[1]) * angstroms_per_unit
                 else:
                     continue
+                wavelengthkinds.add(wavelengthkind)
                 if row[3].strip():
                     A = float(row[3])
                 else:
                     A = ASSUMED_A_PER_S_OF_NIST_LINE
                     assumedcount += 1
                 lower_energy_ev, upper_energy_ev = (float(x.strip(" []")) for x in row[5].split("-"))
+                if wavelengthkind == "Air":
+                    lambda_angstroms = hc_in_ev_angstrom / (upper_energy_ev - lower_energy_ev)
                 lower_statweight, upper_statweight = (float(x.strip()) for x in row[12].split("-"))
                 translist.append(
                     NISTTransitionTuple(
@@ -180,6 +213,16 @@ def get_nist_transitions(filename: Path | str) -> pl.DataFrame:
                     )
                 )
 
+    if "Air" in wavelengthkinds:
+        print_detail(
+            f"{filename} gives air wavelengths. The command takes the vacuum wavelength hc / (E_upper - E_lower) from"
+            " the level energies of each of these lines, as ARTIS does"
+        )
+    if "" in wavelengthkinds:
+        print_warning(
+            f"{filename} has no heading that gives the wavelengths as air or vacuum, e.g. 'Air (nm)'. The command"
+            " assumes vacuum wavelengths in Å"
+        )
     if assumedcount > 0:
         print_warning(
             f"{filename}: {assumedcount} of {len(translist)} lines have no A value in the NIST list. The command"
@@ -215,7 +258,7 @@ def generate_ion_spectrum(
     halfwidth = (args.gaussian_window * sigma_gridpoints).astype(np.int64)
 
     window_left = np.clip(centre_index - halfwidth, 0, npoints)
-    window_right = np.clip(centre_index + halfwidth, 0, npoints)
+    window_right = np.clip(centre_index + halfwidth + 1, 0, npoints)
 
     for lineindex in np.flatnonzero(window_right > window_left):
         left = int(window_left[lineindex])
@@ -518,7 +561,7 @@ def get_model_conditions(
     warn_about_autoionising_levels(modelpath)
     figure_title = (
         f"{get_model_name(modelpath)}\n"
-        f"Cell {cell.modelgridindex} ({cell.velocity} km/s) with Te = {T_e:.1f} K, "
+        f"Cell {cell.modelgridindex} ({cell.velocity:.0f} km/s) with Te = {T_e:.1f} K, "
         f"TR = {T_R:.1f} K at timestep {cell.timestep} ({cell.time_days:.1f}d)"
     )
 
