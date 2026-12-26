@@ -38,7 +38,7 @@ from artistools.misc import suggest_names
 VARIABLE_ALIASES: t.Final[Mapping[str, str]] = MappingProxyType({"T_e": "Te", "n_e": "nne", "T_R": "TR", "T_J": "TJ"})
 
 
-# a series type groups the names that follow it, e.g. -plot averageionisation Fe Ni. Each one has its
+# a series type groups the names that follow it, e.g. --plot averageionisation Fe Ni. Each one has its
 # own function in get_subplot_plans, e.g. get_average_ionisation_plans. An ion series needs no entry here,
 # because the estimator columns name it, e.g. gamma_NT_Fe_II gives the series type gamma_NT
 SERIESTYPES = (
@@ -165,9 +165,8 @@ def is_ionseriestype(name: t.Any, estimatorcolumns: Collection[str], params: Seq
     if not all(isinstance(param, str) and is_valid_ion(param) for param in params):
         return False
 
-    # A column of one of the ions proves the reading, also for a name that is a variable of its own.
-    # The test takes one column and not every column. An element can lose its top ion here, e.g. a
-    # model that holds Fe I to Fe V has no gamma_NT_Fe_V.
+    # one column is sufficient, because an element can lose its top ion here, e.g. a model with Fe I to Fe V has no
+    # gamma_NT_Fe_V
     if any(get_column_name(name, *get_iontuple(param))[0] in estimatorcolumns for param in params):
         return True
 
@@ -182,7 +181,7 @@ DIRECTIVES = ("ionpoptype", "ymin", "ymax", "yscale")
 
 
 # The subplots share one horizontal axis, thus no directive can set it for one subplot alone. The
-# arguments -xmin and -xmax set it for the figure, and they also drop the data outside that range.
+# arguments --xmin and --xmax set it for the figure, and they also drop the data outside that range.
 FIGURE_ARGUMENTS = ("xmin", "xmax")
 
 
@@ -785,8 +784,7 @@ def get_expression_name_start(text: str) -> tuple[str, str] | None:
         head, _, start = text.rpartition('"')
         return f'{head}"', start
     match = re.fullmatch(r"(?s)(.*?)([A-Za-z_]\w*)?", text)
-    if match is None:
-        return None
+    assert match is not None
     head, start = match[1], match[2] or ""
     # a name cannot follow a number, a closing bracket, or a closed quote, e.g. in =Te * 1e4 or =LOG10(Te)
     before = head[-1:] if start else head.rstrip()[-1:]
@@ -927,7 +925,7 @@ def normalise_plotitems(plotitems: t.Any, estimatorcolumns: Collection[str]) -> 
             f"A polars expression gives a series of a subplot of variables, and this subplot holds {seriestype}",
             "Give the expression a --plot of its own",
         )
-    # the grouped form names the type of series first, e.g. -plot populations "Fe II" "Fe III"
+    # the grouped form names the type of series first, e.g. --plot populations "Fe II" "Fe III"
     if seriestype is not None and seriestype == plotvars[0]:
         if len(plotvars) == 1:
             # a level population names an ion and the index of its level

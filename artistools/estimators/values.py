@@ -128,9 +128,7 @@ def resolve_timesteps(args: argparse.Namespace, modelpath: Path) -> list[int]:
         args.timestep = f"0-{len(get_timestep_times(modelpath)) - 1}"
         print_detail("No time was given, thus the table holds every timestep")
 
-    timestepmin, timestepmax, args.timemin, args.timemax = get_time_range(
-        modelpath, args.timestep, args.timemin, args.timemax, args.timedays
-    )
+    timestepmin, timestepmax, _, _ = get_time_range(modelpath, args.timestep, args.timemin, args.timemax, args.timedays)
     if timestepmin == timestepmax == -1:
         exit_with_error("The time range is outside the timesteps of the model", "Give a time inside that range")
 
@@ -174,23 +172,23 @@ def get_method_lines(
         f"{len(cells)} cells with estimators: modelgridindex {cellstext}",
         "each row gives the values of one cell at one timestep, with no average over cells or timesteps",
         "time_days is the mid time of the timestep",
+        "a column name gives the units in square brackets, e.g. Te[K]",
     ])
     if path_is_codecomparison(modelpath):
         # a code comparison file holds the velocity and the density of each shell, and the path has no model.txt
         lines.extend([
             "vel_r_mid_kmps is the centre velocity of the shell, from the code comparison file",
             "rho, Te, nne, and nntot come from the code comparison file at the time of the row",
-            "the edge between two shells is the midpoint of their centre velocities. The first shell starts at 0",
-            "the last shell ends at its centre plus half of the distance to the previous centre",
-            "if the file has only one shell, its outer edge is two times its centre",
-            "volume = 4π/3 (v_out³ - v_in³) t³",
-            "a column name gives the units in square brackets, e.g. Te[K]",
         ])
+        if any(variable.startswith(("volume", "vel_r_min", "vel_r_max")) for variable in variables):
+            lines.extend([
+                "the edge between two shells is the midpoint of their centre velocities. The first shell starts at 0",
+                "the last shell ends at its centre plus half of the distance to the previous centre",
+                "if the file has only one shell, its outer edge is two times its centre",
+                "volume = 4π/3 (v_out³ - v_in³) t³",
+            ])
         return lines
-    lines.extend([
-        "vel_r_mid_kmps is the radial velocity at the middle of the cell, from the model file",
-        "a column name gives the units in square brackets, e.g. Te[K]",
-    ])
+    lines.append("vel_r_mid_kmps is the radial velocity at the middle of the cell, from the model file")
 
     if expanded := [variable for variable in variables if variable in EXPANDEDMODELCOLUMNS]:
         lines.append(

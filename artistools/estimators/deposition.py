@@ -290,7 +290,6 @@ def get_cell_deposition_rates(
         "timestep", "modelgridindex", dep_analytic=get_channel_sum_expression(analyticchannels) * pl.col("volume")
     )
     if montecarlochannels:
-        # each timestep needs the Monte Carlo rate from the row of the next timestep, thus the last timestep has none
         dfrates = (
             dfestim
             .select(
@@ -332,8 +331,7 @@ def aggregate_deposition_rates(
     An init_Ye range keeps the cells whose init_Ye is inside it. Both ends of the range count.
 
     configuredanalyticchannels gives the analytic channels from the options of the run, see
-    get_configured_analytic_channels. Without it, a channel that equals its emission_ana_ column in each row is
-    analytic. A Monte Carlo channel can also agree, e.g. when both are zero in the selected rows.
+    get_configured_analytic_channels. Without it, get_analytic_deposition_channels finds them from the rows.
     """
     colnames = dfestim.collect_schema().names()
     if "nntot" not in colnames:
@@ -540,8 +538,6 @@ def warn_about_gaps(
             if len(missing) <= 6
             else f"{len(missing)} timesteps, from {missing[0]} to {missing[-1]}"
         )
-        # that rule explains the last timestep of a Monte Carlo rate alone. An analytic channel gives the rate of its
-        # own row, thus a gap of an analytic selection or of a different timestep gets no reason
         reason = (
             " The rate of a timestep arrives in the file of the next timestep, "
             "thus the last timestep of a model gives none."

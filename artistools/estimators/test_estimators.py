@@ -471,7 +471,7 @@ def test_a_binned_line_with_empty_bins_ends_at_the_edge_of_its_bin() -> None:
         "yvalue_binned_max": [1.0, 2.0],
     })
     ax = mplfig.Figure().add_subplot()
-    args = argparse.Namespace(xbins=10, markers=False)
+    args = argparse.Namespace(xbins=10, markers=False, logscalex=False)
     draw_series(dflinepoints, None, ax, label=None, args=args, xbinwidth=1.0)
 
     assert np.allclose(ax.get_lines()[0].get_xdata(), [0.0, 0.5, 9.5, 10.0])
@@ -515,7 +515,7 @@ def test_a_velocity_line_with_no_value_in_the_inner_cells_does_not_go_to_zero() 
 
 def test_a_line_of_one_point_has_a_marker() -> None:
     """One outer shell gives a velocity line of one point, which has no length. Thus the plot showed no data."""
-    args = argparse.Namespace(markers=False)
+    args = argparse.Namespace(markers=False, logscalex=False)
     for pointcount, hasmarker in ((1, True), (2, False)):
         yvalues = [5000.0] * pointcount
         dflinepoints = pl.DataFrame({
@@ -573,7 +573,14 @@ def test_velocity_of_a_shell_does_not_depend_on_the_length_of_the_frame() -> Non
     """
     velocities = pl.Series("vel_r_mid", np.linspace(1.0e8, 3.0e9, 200), dtype=pl.Float32)
     args = argparse.Namespace(
-        xmin=None, xmax=None, xbins=None, markers=False, colorbyion=False, modelgridindex=None, histogram=False
+        xmin=None,
+        xmax=None,
+        xbins=None,
+        markers=False,
+        colorbyion=False,
+        modelgridindex=None,
+        histogram=False,
+        logscalex=False,
     )
 
     def get_xvalues(vel_r_mid: pl.Series) -> list[float]:
@@ -694,7 +701,14 @@ def test_histogram_of_one_x_value_takes_the_extent_of_the_cell() -> None:
         "vel_r_max": [2.0e8, 2.0e8],
     })
     args = argparse.Namespace(
-        xmin=None, xmax=None, xbins=1, markers=False, colorbyion=False, modelgridindex=None, histogram=True
+        xmin=None,
+        xmax=None,
+        xbins=1,
+        markers=False,
+        colorbyion=False,
+        modelgridindex=None,
+        histogram=True,
+        logscalex=False,
     )
     _, _, _, dfplot, _, xlimits = plotestimators.get_xlist("velocity", estimators, None, args)
     dfedges = dfplot.select("xbin_lower", "xbin_upper").unique().collect()
@@ -717,7 +731,14 @@ def test_histogram_x_limits_keep_the_cells_with_no_value() -> None:
         "Te": [5000.0, 6000.0, None],
     })
     args = argparse.Namespace(
-        xmin=None, xmax=None, xbins=None, markers=False, colorbyion=False, modelgridindex=None, histogram=True
+        xmin=None,
+        xmax=None,
+        xbins=None,
+        markers=False,
+        colorbyion=False,
+        modelgridindex=None,
+        histogram=True,
+        logscalex=False,
     )
     *_, xlimits = plotestimators.get_xlist("velocity", estimators, None, args)
     assert np.allclose(xlimits, (0.0, 3000.0), rtol=1e-9, atol=0.0)
@@ -5895,7 +5916,14 @@ def test_time_axis_takes_no_automatic_bins() -> None:
         "tmid_days": [tmid for tmid in tmids for _ in range(ncells)],
     })
     args = argparse.Namespace(
-        xmin=None, xmax=None, xbins=None, markers=False, colorbyion=False, modelgridindex=None, histogram=False
+        xmin=None,
+        xmax=None,
+        xbins=None,
+        markers=False,
+        colorbyion=False,
+        modelgridindex=None,
+        histogram=False,
+        logscalex=False,
     )
     xlist, _, timesteps, dfplot, _, _ = plotestimators.get_xlist("time", estimators, None, args)
     assert args.xbins is None
@@ -6571,17 +6599,21 @@ def test_default_plotitem_keeps_estimator_columns_named_like_elements() -> None:
     estimatorcolumns = ["timestep", "modelgridindex", "Te", "TR", "W", "nne", "rho", "nnelement_Fe", "nnion_Fe_II"]
 
     for plotitem in (["Te"], ["W"], ["TR"], ["rho"], ["nne"], [["averageionisation", ["Fe"]]]):
-        assert get_default_plotitem_skip_reason(plotitem, estimatorcolumns) is None, plotitem
+        assert get_default_plotitem_skip_reason(plotitem, estimatorcolumns, modelpath) is None, plotitem
 
     # an element that the model does not contain is still dropped
-    assert get_default_plotitem_skip_reason([["averageionisation", ["Sr"]]], estimatorcolumns) == (
+    assert get_default_plotitem_skip_reason([["averageionisation", ["Sr"]]], estimatorcolumns, modelpath) == (
         "the estimators have no Sr"
     )
-    assert get_default_plotitem_skip_reason([["populations", ["Sr I", "Sr II"]]], estimatorcolumns) is not None
+    assert (
+        get_default_plotitem_skip_reason([["populations", ["Sr I", "Sr II"]]], estimatorcolumns, modelpath) is not None
+    )
 
     # initabundances/initmasses come from the input model file, so they must not be gated on estimator columns
-    assert get_default_plotitem_skip_reason([["initabundances", ["Sr", "Ni_stable"]]], estimatorcolumns) is None
-    assert get_default_plotitem_skip_reason([["initmasses", ["Sr", "Ni_56"]]], estimatorcolumns) is None
+    assert (
+        get_default_plotitem_skip_reason([["initabundances", ["Sr", "Ni_stable"]]], estimatorcolumns, modelpath) is None
+    )
+    assert get_default_plotitem_skip_reason([["initmasses", ["Sr", "Ni_56"]]], estimatorcolumns, modelpath) is None
 
 
 def test_default_plotlist_leaves_out_an_element_with_no_ions_and_an_absent_variable() -> None:
@@ -6591,7 +6623,7 @@ def test_default_plotlist_leaves_out_an_element_with_no_ions_and_an_absent_varia
     kept TR, and the command stopped because TR was not an estimator variable.
     """
     estimatorcolumns = ["timestep", "modelgridindex", "Te", "rho", "nnelement_Sr", "nnelement_Fe", "nnion_Fe_II"]
-    plotlist, skippedplotlist = plotestimators.get_model_default_plotlist(estimatorcolumns, None)
+    plotlist, skippedplotlist = plotestimators.get_model_default_plotlist(estimatorcolumns, modelpath)
 
     assert plotlist == [["rho", ["_yscale", "log"]], [["averageexcitation", ["Fe II", "Fe III"]]]]
     assert [reason for _, reason in skippedplotlist] == [
@@ -6602,7 +6634,7 @@ def test_default_plotlist_leaves_out_an_element_with_no_ions_and_an_absent_varia
 
     # an ion series keeps the ions that the model holds, thus one ion is enough
     populations = [["populations", ["Fe II", "Fe III"]]]
-    assert plotestimators.get_default_plotitem_skip_reason(populations, estimatorcolumns) is None
+    assert plotestimators.get_default_plotitem_skip_reason(populations, estimatorcolumns, modelpath) is None
 
 
 def test_plot_item_gives_a_polars_expression(
@@ -7141,6 +7173,7 @@ def test_cumulative_population_does_not_change_with_the_x_range() -> None:
             histogram=False,
             classicartis=True,
             x="velocity",
+            logscalex=False,
         )
         _, _, _, dfinrange, dffullrange, _ = get_xlist("velocity", estimators, None, args)
         (plan,) = get_multi_ion_series_plans(
@@ -7184,6 +7217,7 @@ def test_cumulative_population_of_shells_with_several_cells_counts_each_cell_at_
         histogram=False,
         classicartis=True,
         x="velocity",
+        logscalex=False,
     )
     _, _, _, dfinrange, dffullrange, _ = get_xlist("velocity", estimators, None, args)
     (plan,) = get_multi_ion_series_plans(

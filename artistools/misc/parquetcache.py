@@ -217,18 +217,21 @@ def rankbatch_parquet_staleness(
     return None
 
 
+def read_parquet_metadata_or_none(parquetfilepath: Path) -> dict[str, str] | None:
+    """Return the metadata of a parquet file, or None for a file that is absent or damaged."""
+    try:
+        return pl.read_parquet_metadata(parquetfilepath)
+    except (pl.exceptions.PolarsError, OSError):
+        return None
+
+
 def parquet_is_readable(parquetfilepath: Path) -> bool:
     """Return True when polars can read the metadata of a parquet file.
 
     A damaged cache is no source of data at all. A reader that keeps a stale cache, because no text
     file remains to rebuild it, still needs this test.
     """
-    try:
-        pl.read_parquet_metadata(parquetfilepath)
-    except (pl.exceptions.PolarsError, OSError):
-        return False
-
-    return True
+    return read_parquet_metadata_or_none(parquetfilepath) is not None
 
 
 def read_parquet_cache_metadata(
