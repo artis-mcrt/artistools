@@ -1,61 +1,33 @@
 # Example outputs
 
-This page shows the output of some common commands. Each command runs in the model folder `tests/data/testmodel`. This
-folder holds a 1D model with one cell. The model covers 250 to 350 days. The [Python examples](data.md) use a different
-test model.
+This page shows the output of some common commands. Each command runs in the folder `tests/data` of the repository,
+which holds the test models. The script `tests/data/setuptestdata.sh` gets these models:
 
-Each build of this site runs the script `docs/make_examples.py`, which makes these outputs. The
-[commands page](commands.md) gives the arguments of each command.
+- `testmodel` is a 1D model with one cell. It covers 250 to 350 days.
+- `test-classicmode_3d` is a 3D model. It covers 3 to 8 days.
+
+The [Python examples](data.md) use the 3D model.
+
+Each build of this site runs the script `docs/make_examples.py`. The script runs each command that has an output
+directly below it, and it writes that output. Thus each output is the output of the command above it. The [commands page](commands.md) gives the
+arguments of each command.
 
 ## Plots
 
-### Spectrum
+This section shows each example of a plot command that can run on the test models. The examples are the examples of
+the help text, in which a path of `.` reads the model in the working folder. The examples of some commands need data
+that the test models do not have, thus this section does not show these commands. It also does not show
+`plotlogfiles`, which writes a PDF file with one page for each timestep.
 
-The spectrum at 300 days:
-
-```sh
-artistools plotspectra . -t 300
+```{include} generated/gallery.md
 ```
-
-![The spectrum of the test model at 300 days](examples/plotspectra.png)
-
-### Light curve
-
-The bolometric light curve:
-
-```sh
-artistools plotlightcurves .
-```
-
-![The light curve of the test model](examples/plotlightcurves.png)
-
-### Estimators
-
-The electron temperature and the radiation temperature at 300 days. The lines are flat because the test model has one
-cell.
-
-```sh
-artistools plotestimators Te TR . -t 300
-```
-
-![The temperatures of the test model at 300 days](examples/plotestimators.png)
-
-### Non-LTE populations
-
-Non-LTE means not in local thermodynamic equilibrium (LTE). The populations of the levels in one cell at 300 days:
-
-```sh
-artistools plotnltepops --modelpath . -t 300 --modelgridindex 0
-```
-
-![The level populations of the test model at 300 days](examples/plotnltepops.png)
 
 ## Text
 
 ### Summary of a model
 
 ```sh
-artistools describe .
+artistools describe testmodel
 ```
 
 ```{literalinclude} examples/describe.txt
@@ -85,7 +57,7 @@ table to a script.
 This output shows only the first lines of the table.
 
 ```sh
-artistools timesteps .
+artistools timesteps testmodel
 ```
 
 ```{literalinclude} examples/timesteps.txt
@@ -99,7 +71,7 @@ This command searches the names and the descriptions of the estimator variables 
 in the viewer of `artistools plotestimators --interactive` uses the same search.
 
 ```sh
-artistools plotestimators 'electron temperature' --listvariables .
+artistools plotestimators 'electron temperature' --listvariables testmodel
 ```
 
 ```{literalinclude} examples/search_variables.txt
@@ -109,7 +81,7 @@ artistools plotestimators 'electron temperature' --listvariables .
 The search finds `Te`. `artistools values` prints the value of each cell at 300 days, with no average:
 
 ```sh
-artistools values Te . -t 300
+artistools values Te testmodel -t 300
 ```
 
 ```{literalinclude} examples/values.txt
@@ -119,8 +91,10 @@ artistools values Te . -t 300
 `artistools plotestimators` plots a profile of the variable against the velocity:
 
 ```sh
-artistools plotestimators Te . -t 300
+artistools plotestimators Te testmodel -t 300
 ```
+
+![The electron temperature of the test model against the velocity at 300 days](examples/plotestimators_te.png)
 
 ### Plotted data as text
 
@@ -128,7 +102,7 @@ The option `--print-data` of a plot command prints the plotted data as tables. I
 the statistics of each series.
 
 ```sh
-artistools plotestimators Te . -t 300 --print-data
+artistools plotestimators Te testmodel -t 300 --print-data
 ```
 
 ```{literalinclude} examples/plotestimators_print_data.txt

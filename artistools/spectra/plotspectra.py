@@ -2642,6 +2642,8 @@ def addargs(parser: argparse.ArgumentParser) -> None:
 
     addarg_show(parser)
     addarg_darkmode(parser)
+    # an older script can hold this flag, which has no effect
+    parser.add_argument("--verbose", "-v", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument(
         "--interactive",
         action="store_true",
