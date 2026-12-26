@@ -150,7 +150,6 @@ from artistools.misc.fileio import write_file_atomic as write_file_atomic
 from artistools.misc.fileio import write_text_file_atomic as write_text_file_atomic
 from artistools.misc.fileio import write_zstd_lines as write_zstd_lines
 from artistools.misc.fileio import zopen as zopen
-from artistools.misc.fileio import zopenpl as zopenpl
 from artistools.misc.general import call_in_child_process as call_in_child_process
 from artistools.misc.general import contiguous_runs as contiguous_runs
 from artistools.misc.general import df_filter_minmax_bracketed as df_filter_minmax_bracketed

@@ -197,7 +197,7 @@ def polars_source(filename: Path | str) -> t.IO[bytes] | Path:
     """Return the path of a file that polars reads itself, or a file object that decompresses it.
 
     polars reads a plain file, a zstd file, and a gzip file from the path. It cannot read an xz file.
-    The caller gives the name of a file that exists. Use zopenpl to also find a compressed sibling.
+    The caller gives the name of a file that exists, see with_compressed_sibling.
     """
     check_local_path(filename)
     filepath = Path(filename)
@@ -221,15 +221,6 @@ def polars_source_open(filename: Path | str) -> Generator[t.IO[bytes] | Path]:
     else:
         with source:
             yield source
-
-
-def zopenpl(filename: Path | str) -> t.IO[bytes] | Path:
-    """Return a polars source for filename, or for a compressed sibling when the named file does not exist.
-
-    The named file wins, see with_compressed_sibling. If polars can read the file directly, this
-    returns a Path rather than a file object.
-    """
-    return polars_source(with_compressed_sibling(filename))
 
 
 @cache
