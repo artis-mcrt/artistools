@@ -311,6 +311,8 @@ def print_species_masses(dfmodel: pl.LazyFrame, args: argparse.Namespace, mass_m
         atomic_number = get_atomic_number(column)
 
         if species[-1].isdigit():
+            # isotopic species
+
             strtotiso = f"{species.rstrip(string.digits)}_isosum"
             speciesmasses[strtotiso] = speciesmasses.get(strtotiso, 0.0) + speciesabund_g
             mass_msun_isotopes += species_mass_msun
@@ -319,6 +321,7 @@ def print_species_masses(dfmodel: pl.LazyFrame, args: argparse.Namespace, mass_m
                 speciesmasses[species] = speciesabund_g
 
         else:
+            # elemental species
             mass_msun_elem += species_mass_msun
 
             if speciesabund_g > 0.0:
@@ -402,6 +405,7 @@ def print_species_masses(dfmodel: pl.LazyFrame, args: argparse.Namespace, mass_m
             elsymb = species.removesuffix("_isosum")
             elem_mass = speciesmasses.get(elsymb, 0.0)
             if mass_g == 0.0 or np.isclose(mass_g, elem_mass, rtol=1e-4):
+                # iso sum is zero or matches the element mass, so don't show it
                 continue
             percentofelement = mass_g / elem_mass * 100 if elem_mass > 0 else math.nan
             strcomment += f"({percentofelement:6.2f}% of {elsymb} element mass from abundances.txt)"

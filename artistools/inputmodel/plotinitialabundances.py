@@ -79,6 +79,7 @@ def get_nuclide_massfractions(
         dfsums
         .select(cs.exclude("mass_g", "ncells") / pl.col("mass_g"))
         .unpivot(variable_name="nuclide", value_name="massfraction")
+        # split X_Ni56 into its element symbol and mass number, then a join with the element table gives Z
         .with_columns(pl.col("nuclide").str.extract_groups(r"^X_(?<elsymbol>[A-Z][a-z]?)(?<A>\d+)$").struct.unnest())
         .with_columns(pl.col("A").cast(pl.Int32))
         .join(get_elsymbols_df().collect(), on="elsymbol", how="left", maintain_order="left")
@@ -188,6 +189,7 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         choices=["massfraction", "abundance"],
         help="Vertical axis quantity: mass fraction or number abundance",
     )
+    # plotopacity takes a velocity with a unit. A bare number keeps the meaning of a fraction of c
     for name, limit in (("vmin", "Minimum"), ("vmax", "Maximum")):
         parser.add_argument(
             f"-{name}",

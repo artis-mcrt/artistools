@@ -632,6 +632,7 @@ def get_trajectory_qdotintegral(particleid: int, traj_root: Path, nts_max: int, 
 
 def get_trajectory_abund_q(particleid: int, traj_root: Path, t_model_s: float) -> dict[tuple[int, int] | str, float]:
     """Return the nuclear mass fractions of a particle at a given time, and its integral of Qdot under the key "q"."""
+    # find the closest timestep to the required time
     try:
         nts = get_closest_network_timesteps(traj_root, particleid, [t_model_s])[0]
     except FileNotFoundError:
@@ -943,10 +944,12 @@ def make_model_from_single_trajectory(traj_root: Path, particleid: int, outputfo
     # the first column of a density profile can start at 0 or 1, and abundances.txt below takes the row number
     dfdensities = dfdensities.with_columns(inputcellid=pl.int_range(1, pl.len() + 1, dtype=pl.Int32))
 
+    # write abundances.txt
     dictelemabund = get_elemabund_from_nucabund(dfnucabund)
 
     dfelabundances = pl.DataFrame([dictelemabund | {"inputcellid": mgi + 1} for mgi in range(len(dfdensities))])
 
+    # write model.txt
     rowdict = {"X_Fegroup": 1.0, "X_Ni57": 0.0, "X_Co57": 0.0}
 
     for row in dfnucabund.iter_rows(named=True):

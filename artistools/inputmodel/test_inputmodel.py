@@ -2063,6 +2063,32 @@ def test_scan_modeldata_rejects_a_repeated_abundance_row(tmp_path: Path) -> None
         at.inputmodel.scan_modeldata(tmp_path, get_elemabundances=True)
 
 
+def test_abundance_rows_after_the_last_cell_have_no_effect(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """sn3d reads one row for each cell of model.txt, thus a model with more rows in abundances.txt is valid.
+
+    The last extra row repeats a cell, and it must not replace or repeat the first row of that cell.
+    """
+    lzmodel, modelmeta = get_empty_3d_model(ncoordgrid=2, vmax=1e9, t_model_init_days=1.0)
+    at.inputmodel.save_modeldata(lzmodel.with_columns(rho=pl.lit(1e-10)), outpath=tmp_path, modelmeta=modelmeta)
+    rows = [*(f"{i} 0.25\n" for i in range(1, 9)), "9 1\n", "10 1\n", "1 1\n"]
+    (tmp_path / "abundances.txt").write_text("".join(rows), encoding="utf-8")
+
+    dfmodel = at.inputmodel.scan_modeldata(tmp_path, get_elemabundances=True)[0].collect()
+    assert dfmodel["inputcellid"].to_list() == list(range(1, 9))
+    assert dfmodel["X_H"].to_list() == [0.25] * 8
+    assert "ignores the last 3 rows" in " ".join(capsys.readouterr().err.split())
+
+    source, modelmeta = at.inputmodel.scan_modeldata(tmp_path)
+    _, dfreduced, _, _ = at.inputmodel.dimension_reduce_model(
+        source, outputdimensions=0, dfelabundances=at.inputmodel.scan_initelemabundances(tmp_path), modelmeta=modelmeta
+    )
+    assert dfreduced is not None
+    assert dfreduced["X_H"].to_list() == pytest.approx([0.25])
+
+    output = at.inputmodel.downscale3dgrid.make_downscaled_3d_grid(tmp_path, outputgridsize=1)
+    assert at.inputmodel.scan_initelemabundances(output).collect()["X_H"].to_list() == pytest.approx([0.25])
+
+
 def test_dimension_reduction_logs_the_mass_outside_the_output_grid(capsys: pytest.CaptureFixture[str]) -> None:
     """The log must give the mass that the output model leaves out.
 
@@ -4737,6 +4763,16 @@ def test_model_shells_need_positive_widths(tmp_path: Path, inner: int, outer: in
     (tmp_path / "model.txt").write_text(f"2\n1.0\n1 {inner} -10 0 0 0 0 0\n2 {outer} -10 0 0 0 0 0\n", encoding="utf-8")
     with pytest.raises(ValueError, match="vel_r_max_kmps"):
         at.inputmodel.scan_modeldata(tmp_path)
+
+
+def test_thin_shells_can_have_one_float32_velocity(tmp_path: Path) -> None:
+    """sn3d compares the velocities as doubles, thus it accepts these two shells."""
+    cellrows = "1 49999.999 -10 0 0 0 0 0\n2 50000.000 -10 0 0 0 0 0\n"
+    (tmp_path / "model.txt").write_text(f"2\n1.0\n{cellrows}", encoding="utf-8")
+    assert np.float32(49999.999) == np.float32(50000.0)
+    dfmodel, modelmeta = at.inputmodel.scan_modeldata(tmp_path)
+    assert modelmeta["npts_model"] == 2
+    assert dfmodel.collect_schema()["vel_r_max_kmps"] == pl.Float32
 
 
 def test_cached_model_needs_positive_shell_widths(tmp_path: Path) -> None:
@@ -7611,6 +7647,54 @@ def test_merge_of_3d_cells_keeps_the_positive_nickel_fractions(nickel_model: Pat
     else:
         source, metadata = at.inputmodel.scan_modeldata(nickel_model)
         small, _, _, _ = at.inputmodel.dimension_reduce_model(source, outputdimensions=1, modelmeta=metadata)
+    np.testing.assert_allclose(small["X_Ni56"].to_numpy(), 5e-8, rtol=1e-6)
+
+
+def write_version_1_nickel_model(folder: Path, negativefraction: str) -> None:
+    """Write a 3D model of 8 cells with equal masses. Every second cell has the negative nickel fraction."""
+    lzmodel, modelmeta = get_empty_3d_model(ncoordgrid=2, vmax=1e9, t_model_init_days=1.0)
+    celllines = [
+        f"{cellid} {x:.6e} {y:.6e} {z:.6e} 1e-10 0.5 {negativefraction if cellid % 2 else '1e-7'} 0 0 0\n"
+        for cellid, x, y, z in lzmodel
+        .select("inputcellid", "pos_x_min", "pos_y_min", "pos_z_min")
+        .collect()
+        .iter_rows()
+    ]
+    header = f"8\n{modelmeta['t_model_init_days']}\n{modelmeta['vmax_cmps']}\n"
+    (folder / "model.txt").write_text(header + "".join(celllines), encoding="utf-8")
+    (folder / "abundances.txt").write_text("".join(f"{i} 1\n" for i in range(1, 9)), encoding="utf-8")
+
+
+@pytest.mark.parametrize("downscale", [False, True])
+@pytest.mark.parametrize("negativefraction", ["-5e-7", "-1e-3"])
+def test_merge_of_version_1_cells_uses_zero_for_negative_fractions(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], negativefraction: str, downscale: bool
+) -> None:
+    """sn3d reads a fraction from -1e-6 to 0 as 0 in each format version, and it stops for a lower fraction."""
+    write_version_1_nickel_model(tmp_path, negativefraction)
+    if downscale:
+        output = at.inputmodel.downscale3dgrid.make_downscaled_3d_grid(tmp_path, outputgridsize=1)
+        small = at.inputmodel.scan_modeldata(output)[0].collect()
+    else:
+        source, modelmeta = at.inputmodel.scan_modeldata(tmp_path)
+        small, _, _, _ = at.inputmodel.dimension_reduce_model(source, outputdimensions=0, modelmeta=modelmeta)
+    np.testing.assert_allclose(small["X_Ni56"].to_numpy(), 5e-8, rtol=1e-6)
+    assert ("X_Ni56 (4)" in " ".join(capsys.readouterr().err.split())) == (negativefraction == "-1e-3")
+
+
+def test_downscale_2d_of_version_1_uses_zero_for_negative_fractions(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    source.mkdir()
+    modelfile = write_2d_model(source, ncoordgridrcyl=2, ncoordgridz=4, vmax_cmps=1.0e9, t_model_days=1.0)
+    lines = modelfile.read_text(encoding="utf-8").splitlines()
+    for index in range(8):
+        values = lines[3 + index].split()
+        # each output cell merges two z rows of equal mass, one with -5e-7 and one with 1e-7, thus its mean is 5e-8
+        values[5] = "1e-7" if (index // 2) % 2 else "-5e-7"
+        lines[3 + index] = " ".join(values)
+    modelfile.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (source / "abundances.txt").write_text("".join(f"{i} 1\n" for i in range(1, 9)), encoding="utf-8")
+    small = at.inputmodel.scan_modeldata(downscale_2d_model(source))[0].collect()
     np.testing.assert_allclose(small["X_Ni56"].to_numpy(), 5e-8, rtol=1e-6)
 
 

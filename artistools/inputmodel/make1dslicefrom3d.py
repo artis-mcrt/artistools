@@ -116,6 +116,7 @@ def check_slice_output_folder(modelpath: Path | str, outputfolder: Path, force: 
                 f"The slice would replace the source model in {modelpath}", "Give a different folder with -o"
             )
     require_no_ye_file_of_earlier_model(outputfolder, modelpath)
+    # the slice deletes the gridcontributions.txt of an earlier model, thus the prompt also names that file
     confirm_overwrite([outputfolder], MODEL_FILE_NAMES, force=force)
 
 
@@ -181,7 +182,8 @@ def get_slice_abundances(inputfolder: Path | str, dict3dcellidto1dcellid: dict[i
         .with_columns(pl.col("inputcellid").replace_strict(dict3dcellidto1dcellid, return_dtype=pl.Int32))
         .collect()
     )
-    # A duplicate cell can hide a missing cell if the check uses only the row count.
+    # A duplicate cell can hide a missing cell if the check uses only the row count. save_initelemabundances writes
+    # 0.0 for a null value, thus a short line must also stop the command here.
     if (
         dfelabundances.height != len(dict3dcellidto1dcellid)
         or dfelabundances["inputcellid"].n_unique() != dfelabundances.height

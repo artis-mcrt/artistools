@@ -124,6 +124,7 @@ def get_cone_shells(
         .filter(pl.col("shellindex").is_between(0, nshells - 1))
         .group_by("shellindex")
         .agg(
+            # mass of each species in each 3D cell, summed over the cells
             (clamped_nuclide_massfrac(cs.by_name(speciescols)) * pl.col("mass_g")).sum(),
             (cs.by_name(massweightedcols) * pl.col("mass_g")).sum(),
             cs.by_name("tracercount", require_all=False).sum(),
@@ -185,8 +186,10 @@ def get_cone_shells(
             )
             break
 
+        # the species mass summed over the cells, divided by the shell mass
         composition = {species: shell[species] / total_mass_g for species in speciescols}
 
+        # Sum all composition values to ensure compositions are normalised to 1 in 3D model
         if not hasmass:
             logprint(
                 "\nSumming all mass weighted compositions in the shells. If these values significantly\n"
@@ -272,6 +275,7 @@ def make_1d_profile(args: argparse.Namespace, logprint: Callable[..., None]) -> 
         ]
         shellrows = get_cone_shells(cone, cone1d_bins, speciescols, logprint)
 
+        # Combine all bin results into a single DataFrame
         slice1d = pl.DataFrame(shellrows)
         slice1d = slice1d.with_columns(pl.col("r_bin_max_boundary") / (args.t_model * day_to_s * km_to_cm)).rename({
             "r_bin_max_boundary": "vel_r_max_kmps"
@@ -289,9 +293,11 @@ def make_1d_profile(args: argparse.Namespace, logprint: Callable[..., None]) -> 
             else pl.col(f"pos_{args.sliceaxis}_min")
         )
         slice1d = (
+            # Convert positions to velocities
             slice1d
             .with_columns((pos_outer / (args.t_model * day_to_s * km_to_cm)).alias(f"pos_{args.sliceaxis}_min"))
             .rename({f"pos_{args.sliceaxis}_min": "vel_r_max_kmps"})
+            # Remove columns we don't need
             .drop("inputcellid", f"pos_{args.other_axis1}_min", f"pos_{args.other_axis2}_min")
         )
     logprint("Using axis:", args.axis)
@@ -303,6 +309,7 @@ def make_1d_profile(args: argparse.Namespace, logprint: Callable[..., None]) -> 
     slice1d = slice1d.with_columns(logrho=LOGRHO_FROM_RHO).drop("rho")
 
     if not args.positive_axis and not args.makefromcone:
+        # Invert rows and *velocity by -1 to make velocities positive for slice on negative axis
         slice1d = slice1d.reverse().with_columns(pl.col("vel_r_max_kmps") * -1)
 
     return slice1d

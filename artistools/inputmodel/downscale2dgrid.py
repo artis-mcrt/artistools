@@ -10,7 +10,7 @@ import polars as pl
 
 from artistools.constants import day_to_s
 from artistools.inputmodel.core import add_derived_cols_to_modeldata
-from artistools.inputmodel.core import clamped_nuclide_massfrac
+from artistools.inputmodel.core import get_abundances_of_model_cells
 from artistools.inputmodel.core import get_gridcontributions_folder
 from artistools.inputmodel.core import remap_gridcontributions
 from artistools.inputmodel.core import renormalise_composition
@@ -19,6 +19,7 @@ from artistools.inputmodel.core import save_modeldata
 from artistools.inputmodel.core import scan_initelemabundances
 from artistools.inputmodel.core import scan_modeldata
 from artistools.inputmodel.core import with_ye_of_column_or_yefile
+from artistools.inputmodel.core import with_zero_for_negative_massfracs
 from artistools.inputmodel.downscale3dgrid import get_downscale_parent_folder
 from artistools.inputmodel.downscale3dgrid import require_contribution_cells_in_model
 from artistools.inputmodel.rprocess_from_trajectory import delete_gridparticlecontributions
@@ -84,19 +85,17 @@ def make_downscaled_2d_grid(
     colnames = lzmodel.collect_schema().names()
     weightedcols = [col for col in colnames if col.startswith("X_") or col in {"Ye", "q"}]
     sumcols = [col for col in ("tracercount",) if col in colnames]
-    if sourceformatversion == 2:
-        lzmodel = lzmodel.with_columns(
-            clamped_nuclide_massfrac(pl.col(col).cast(pl.Float64)) for col in weightedcols if col.startswith("X_")
-        )
+    lzmodel = with_zero_for_negative_massfracs(lzmodel, "The downscaled model")
     dfmodel = (
         add_derived_cols_to_modeldata(lzmodel, modelmeta)
         .select("inputcellid", "rho", "mass_g", *weightedcols, *sumcols)
         .collect()
     )
-    dfelem = scan_initelemabundances(modelpath=modelpath).sort("inputcellid").collect()
-    if not dfelem["inputcellid"].equals(dfmodel["inputcellid"]):
-        msg = f"The element abundances of {modelpath} must give one row for each cell of the model"
-        raise ValueError(msg)
+    dfelem = (
+        get_abundances_of_model_cells(scan_initelemabundances(modelpath=modelpath), dfmodel.lazy(), modelpath)
+        .sort("inputcellid")
+        .collect()
+    )
     dfcontributions = get_gridparticlecontributions_or_none(get_gridcontributions_folder(modelpath))
     if dfcontributions is not None:
         require_contribution_cells_in_model(dfcontributions, dfmodel, modelpath)
