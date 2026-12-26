@@ -55,7 +55,6 @@ from artistools.misc import print_warning
 from artistools.misc import raise_if_frame_paths_repeat
 from artistools.misc import resolve_outputfile
 from artistools.misc import zopen
-from artistools.nltepops import exclude_nlte_markers
 from artistools.nltepops import read_nltepops
 from artistools.packets import add_derived_columns_lazy
 from artistools.packets import addarg_maxpacketfiles
@@ -288,7 +287,7 @@ def get_line_luminosities_from_pops(
     })
 
     # one read gives the populations of every ion in the time bins, thus each feature filters this frame
-    dfnltepops_allions = exclude_nlte_markers(read_nltepops(modelpath, timestep=sorted(set(timesteps))))
+    dfnltepops_allions = read_nltepops(modelpath, timestep=sorted(set(timesteps)))
 
     dictlcdata = {"time": arr_tmid}
     for feature in emfeatures:
@@ -768,6 +767,8 @@ def make_luminosity_ratio_plot(args: argparse.Namespace) -> None:
 
         if args.floersmodelratiofile:
             dfcomparisons.append(plot_floers_model_ratios(axis, Path(args.floersmodelratiofile), args))
+    elif args.floersmodelratiofile:
+        print_warning("--floersmodelratiofile has no effect, because only the Fe II 7155/12570 ratio plot reads it")
     m18_tdays = np.array([206, 229, 303, 339])
     m18_pew = {(26, 2, 7155): np.array([618, 417, 406, 474]), (28, 2, 7378): np.array([157, 256, 236, 309])}
     if args.emfeaturesearch[1][:3] in m18_pew and args.emfeaturesearch[0][:3] in m18_pew:
@@ -1281,6 +1282,20 @@ def resolve_plot_args(args: argparse.Namespace) -> None:
             f" {len(args.timebins_tend)}. They must match"
         )
         raise ValueError(msg)
+
+    for tstart, tend in zip(args.timebins_tstart or (), args.timebins_tend or (), strict=True):
+        if tstart >= tend:
+            msg = f"The time bin from {tstart:g} to {tend:g} days must start before it ends"
+            raise ValueError(msg)
+
+    if args.plotemittingregions:
+        if args.xmin is not None or args.xmax is not None:
+            print_warning(
+                "--xmin and --xmax have no effect, because they give a time in days, and the horizontal axis of"
+                " --plotemittingregions is the electron density"
+            )
+        if args.floersmodelratiofile:
+            print_warning("--floersmodelratiofile has no effect, because --plotemittingregions plots no flux ratio")
 
     if args.plotemittingregions and args.timebins_tstart is None:
         # this plot needs concrete time bins, so fall back to the first model's timesteps. The flux ratio plot

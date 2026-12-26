@@ -29,6 +29,7 @@ from artistools.misc import confirm_overwrite
 from artistools.misc import get_model_coordinates
 from artistools.misc import model_path_from_text
 from artistools.misc import output_data
+from artistools.misc import output_path_from_text
 from artistools.misc import parse_cli_args
 from artistools.plottools import make_frame_figure
 from artistools.plottools import save_figure
@@ -51,7 +52,7 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         parser, kind="folder", default=Path("1dslice"), helptext="The folder for the 1D model.txt and abundances.txt"
     )
     # the earlier name of -o
-    parser.add_argument("-outputfolder", dest="outputfile", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("-outputfolder", dest="outputfile", type=output_path_from_text, help=argparse.SUPPRESS)
 
     parser.add_argument("-opdf", action="store", dest="pdfoutputfile", help="Path/filename for PDF plot")
     addarg_force(parser)
@@ -160,12 +161,12 @@ def slice_abundance_file(
 
 
 def make_plot(xlist: list[float], ylists: list[list[float]], pdfoutputfile: str, args: argparse.Namespace) -> None:
-    """Plot density and the Ni56 and Co mass fractions of the slice against velocity, and save it as a PDF."""
+    """Plot density and the Ni56 and Co56 mass fractions of the slice against velocity, and save it as a PDF."""
     fig, axesgrid = make_frame_figure()
     axis = axesgrid[0][0]
     axis.set_xlabel(r"Velocity [km/s]")
     axis.set_ylabel(r"Density [g/cm$^3$] or mass fraction")
-    ylabels = [r"$\rho$", "fNi56", "fCo"]
+    ylabels = [r"$\rho$", "fNi56", "fCo56"]
     for ylist, ylabel in zip(ylists, ylabels, strict=False):
         axis.plot(xlist, ylist, linewidth=1.5, label=ylabel)
     axis.set_yscale("log", nonpositive="clip")

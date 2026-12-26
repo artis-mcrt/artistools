@@ -320,7 +320,10 @@ def make_1d_model_files(args: argparse.Namespace, logprint: Callable[..., None])
     abundancecolumns = [
         column
         for column in slice1d.columns
-        if column.startswith("X_") and not any(i.isdigit() for i in column) and len(column) < 5
+        if column.startswith("X_")
+        and not any(i.isdigit() for i in column)
+        and column != "X_Fegroup"
+        and not column.endswith(OTHERSTABLE_SUFFIX)
     ]
 
     npts_model = slice1d.height
@@ -336,13 +339,7 @@ def make_1d_model_files(args: argparse.Namespace, logprint: Callable[..., None])
 
 def addargs(parser: argparse.ArgumentParser) -> None:
     """Add arguments to an argparse parser object."""
-    addarg_modelpath(
-        parser,
-        positional=True,
-        multiplepaths=True,
-        default=[],
-        helptext="Paths of the ARTIS models with model.txt and abundances.txt",
-    )
+    addarg_modelpath(parser, positional=True, helptext="Path of the 3D ARTIS model with model.txt and abundances.txt")
 
     addarg_sliceaxis(parser, default="+x", helptext="Slice axis")
 

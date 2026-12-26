@@ -12,13 +12,16 @@ import numpy as np
 import polars as pl
 
 from artistools.atomic import get_boltzmann_factor_expr
+from artistools.atomic import get_elsymbol
 from artistools.atomic import get_ionstring
 from artistools.atomic import get_kept_levels
 from artistools.misc import clear_at_reload
 from artistools.misc import folder_holds_match
+from artistools.misc import format_range_list
 from artistools.misc import get_rank_text_cache_only_copy_state
 from artistools.misc import is_remote_path
 from artistools.misc import on_model_host
+from artistools.misc import print_warning
 from artistools.misc import read_rank_outputfiles
 from artistools.misc import resolve_modelpath
 
@@ -290,7 +293,28 @@ def read_nltepops(
             " the timesteps and cells of a remote model can be several GB"
         )
         raise ValueError(msg)
-    return read_nltepops_cached(resolve_modelpath(modelpath), timesteps, cells)
+    return remove_failed_nlte_solutions(read_nltepops_cached(resolve_modelpath(modelpath), timesteps, cells))
+
+
+def remove_failed_nlte_solutions(dfpops: pl.DataFrame) -> pl.DataFrame:
+    """Return the rows without the elements that fell back to LTE in a cell at a timestep, and give a warning for them.
+
+    An ARTIS before 23 September 2026 then wrote the marker -1 times the density as the population of each excited
+    level. A later ARTIS writes no rows, thus the function also removes the ground levels of such an element.
+    """
+    keys = ["timestep", "modelgridindex", "Z"]
+    dfmarkers = dfpops.filter(pl.col("n_NLTE") < 0)
+    if dfmarkers.is_empty():
+        return dfpops
+    dffailed = dfmarkers.select(keys).unique()
+    elements = ", ".join(get_elsymbol(Z) for Z in dffailed["Z"].unique().sort())
+    print_warning(
+        f"ARTIS found no NLTE solution of {elements} in one or more of the cells"
+        f" {format_range_list(dffailed['modelgridindex'].unique().sort().to_list())} at the timesteps"
+        f" {format_range_list(dffailed['timestep'].unique().sort().to_list())}, thus it took LTE populations."
+        " artistools leaves out the rows of these elements"
+    )
+    return dfpops.join(dffailed, on=keys, how="anti", maintain_order="left")
 
 
 # a window reads the levels of one cell for its menu, and a cache of one read would then drop the frame of the plot.
@@ -321,24 +345,6 @@ def has_nlte_populations(modelpath: Path | str) -> bool:
     return folder_holds_match(Path(modelpath), "**/nlte_*.out*") or folder_holds_match(
         Path(modelpath), f"**/{NLTE_CACHE_FILENAME}"
     )
-
-
-@t.overload
-def exclude_nlte_markers(dfnltepops: pl.DataFrame) -> pl.DataFrame: ...
-
-
-@t.overload
-def exclude_nlte_markers(dfnltepops: pl.LazyFrame) -> pl.LazyFrame: ...
-
-
-def exclude_nlte_markers(dfnltepops: pl.DataFrame | pl.LazyFrame) -> pl.DataFrame | pl.LazyFrame:
-    """Exclude all ions of an element if ARTIS gave a negative population in that cell and timestep.
-
-    Older versions of ARTIS used negative populations to mark the absence of an NLTE solution.
-    A negative level index identifies a superlevel. Apply this filter before you select ions or levels.
-    """
-    marker = pl.col("n_NLTE") < 0
-    return dfnltepops.filter(~marker.any().over("timestep", "modelgridindex", "Z"))
 
 
 def read_nlte_solution_states(modelpath: Path) -> pl.DataFrame:

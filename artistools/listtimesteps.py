@@ -11,6 +11,7 @@ from artistools.misc import addarg_modelpath
 from artistools.misc import addarg_output_format
 from artistools.misc import addarg_timedays
 from artistools.misc import addarg_timestep
+from artistools.misc import get_model_folder
 from artistools.misc import get_model_logname
 from artistools.misc import get_timestep_of_timedays
 from artistools.misc import get_timestep_times
@@ -47,7 +48,7 @@ def get_timesteps_table(modelpath: Path | str) -> str:
         for timestep, (tstart, tmid, tend) in enumerate(zip(tstarts, tmids, tends, strict=True))
     )
     lines.append(
-        f"Select one with e.g. `--timestep {len(tmids) // 2}` or `--timedays {tmids[len(tmids) // 2]}`, "
+        f"Select one with e.g. `--timestep {len(tmids) // 2}` or `--timedays {tmids[len(tmids) // 2]:.3f}`, "
         f"a range with `--timestep {len(tmids) // 4}-{len(tmids) // 2}`, and `last` names timestep {len(tmids) - 1}"
     )
 
@@ -103,4 +104,5 @@ def addargs(parser: argparse.ArgumentParser) -> None:
 def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None = None, **kwargs: t.Any) -> None:
     """List the timesteps of an ARTIS model and the days that each one covers."""
     args = parse_cli_args(addargs, __doc__, args, argsraw, kwargs)
+    args.modelpath = get_model_folder(args.modelpath)
     print_timesteps(args, get_selected_timesteps(args.modelpath, args.timedays, args.timestep))

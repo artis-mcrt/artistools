@@ -1,6 +1,7 @@
 import itertools
 import math
 import re
+import shutil
 import typing as t
 from collections.abc import Callable
 from collections.abc import Sequence
@@ -567,14 +568,14 @@ def test_line_summary_takes_the_velocity_of_the_largest_tau() -> None:
 def test_line_populations_use_lte_for_an_element_with_a_negative_population() -> None:
     """Check that a negative population of Fe III excludes the NLTE populations of Fe II in the same cell."""
     dfnltepops = pl.DataFrame({
-        "timestep": [10, 10, 10],
-        "modelgridindex": [0, 0, 0],
-        "Z": [26, 26, 26],
-        "ion_stage": [2, 2, 3],
-        "level": [0, 1, 1],
-        "n_NLTE": [10.0, 1.0, -1.0],
+        "timestep": [10] * 4,
+        "modelgridindex": [0] * 4,
+        "Z": [26, 26, 26, 27],
+        "ion_stage": [2, 2, 3, 2],
+        "level": [0, 1, 1, 0],
+        "n_NLTE": [10.0, 1.0, -1.0, 5.0],
     })
-    with mock.patch.object(at.lines.linecontributions, "read_nltepops", return_value=dfnltepops):
+    with mock.patch("artistools.nltepops.core.read_nltepops_cached", return_value=dfnltepops):
         dfcells = at.lines.linecontributions.get_line_contributions(
             modelpath, 10, 7100.0, 7200.0, [(26, 2)], percell=True
         )
@@ -1511,6 +1512,12 @@ def test_plotopacity_calculates_only_the_bins_of_the_plot(tmp_path: Path, capsys
     pltest.assert_frame_equal(plotted[0][1], plotted[1][1], rel_tol=1e-9)
 
 
+def test_plotopacity_refuses_a_bin_width_of_zero(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        at.lines.plotopacity.main(argsraw=[str(modelpath), "-timestep", "40", "--deltalambda", "0"])
+    assert "--deltalambda" in capsys.readouterr().err
+
+
 def test_plotopacity_window_holds_the_nearest_whole_number_of_bins() -> None:
     """The window of the moving average holds the whole number of bins that is nearest to its width.
 
@@ -1719,8 +1726,10 @@ def test_plotopacity_writes_the_drawn_values(
     assert np.allclose(dfbins["planckmean_exopac_cm2_per_g"], mockaxhline.call_args.args[1], rtol=1e-12, atol=0.0)
 
     mockplot.reset_mock()
+    shutil.copy(tmp_path / "opac_movingaverage.txt", tmp_path / "noaverage_movingaverage.txt")
     at.lines.plotopacity.main(argsraw=[*commonargs, "-movingaveragewidth", "0", "-o", str(tmp_path / "noaverage.pdf")])
-    assert not (tmp_path / "noaverage_movingaverage.txt").exists()
+    # an empty table replaces the moving averages of an earlier command
+    assert "the table has no rows" in (tmp_path / "noaverage_movingaverage.txt").read_text(encoding="utf-8")
     dfbins = read_data_file(tmp_path / "noaverage.txt")
     assert "planckmean_exopac_cm2_per_g" not in dfbins.columns
     assert mockaxhline.call_count == 1

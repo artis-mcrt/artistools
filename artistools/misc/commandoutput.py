@@ -294,22 +294,26 @@ def print_collected_data(args: argparse.Namespace) -> None:
     output_data(printargs, tables, "")
 
 
-def resolve_outputfile(outputfile: Path | str | None, defaultoutputfile: Path | str) -> Path:
+def resolve_outputfile(
+    outputfile: Path | str | None, defaultoutputfile: Path | str, *, makefolder: bool = True
+) -> Path:
     """Return the output file path, appending the default filename if outputfile is unset or refers to a folder.
 
     This function treats a path with no file extension as a folder, and makes the folder if it does not exist.
     It also makes the parent folder of a path with a file extension. A command that reads for a long time can then save
-    its file.
+    its file. With makefolder=False, the function gives the same path and makes no folder.
     """
     if not outputfile:
         return Path(defaultoutputfile)
 
     outputfile = Path(outputfile)
     if outputfile.is_dir() or not outputfile.suffixes:
-        return make_output_folder(outputfile, "needs") / defaultoutputfile
+        if makefolder:
+            make_output_folder(outputfile, "needs")
+        return outputfile / defaultoutputfile
 
     # a field of a template gets its value later, thus the name of the folder is not known here
-    if "{" not in str(outputfile.parent):
+    if makefolder and "{" not in str(outputfile.parent):
         make_output_folder(outputfile.parent, "needs")
 
     return outputfile
@@ -417,7 +421,9 @@ def resolve_frameset_paths(
         )
         raise ValueError(msg)
 
-    productpath = frametemplate.parent / productname if productname is not None else None
+    # each frame has its own folder if the folder holds a field, thus the product goes in the folder above them
+    productfolder = next(folder for folder in frametemplate.parents if "{" not in str(folder))
+    productpath = productfolder / productname if productname is not None else None
     # a merge reads pdf files, thus frames in a different format, e.g. -o 'frame_{timestep}.png', stay separate files.
     # A suffix such as .{format} gets its value from the command, which merges only pdf frames
     framesuffix = frametemplate.suffix.lower()

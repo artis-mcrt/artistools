@@ -99,7 +99,7 @@ as a table named _summary, with one row for each series and the unit in each col
 line when you need a number. Examples of the lines are:
 
 - `Te: subplot 0, 540 points, x 5009 to 2.878e+04 km/s, min 3500 K at x = 1.711e+04, ..., mean 8.394e+04 K, weight of
-  the mean: cell volume times time step duration`. A point is a cell at a timestep, and the line names the weight;
+  the mean: cell volume times timestep duration`. A point is a cell at a timestep, and the line names the weight;
 - `B mymodel: 41 points from 261.6 to 299.3 d, peak -13.12 mag at 267.9 d (brightest point in the time range), Δm15 0.248 mag
   (linear interpolation of the magnitude at the peak time + 15 d)`;
 - `mymodel: 518 points from 2500 to 1.9e+04 angstrom, largest drawn flux 5.121e-16 at 4648 angstrom, luminosity
@@ -339,9 +339,9 @@ Possible errors:
   cell in erg/s, multiply that value by `volume_prevtimestep`. The last timestep has no Monte Carlo rate.
 - `deposition_gamma` always holds a Monte Carlo rate, and `deposition_spfission` always holds an analytic rate. An
   analytic rate is for the timestep of its own row. The positrons, the electrons, and the alpha particles have an
-  analytic rate if `PARTICLE_THERMALISATION_SCHEME` is `INSTANTFULLDEPOSITION`, or if `INSTANT_PARTICLE_DEPOSITION`
-  is true in an older ARTIS. `at.estimators.deposition.get_configured_analytic_channels(modelpath)` gives these
-  channels.
+  analytic rate if `PARTICLE_THERMALISATION_SCHEME` is `INSTANTFULLDEPOSITION`. An ARTIS from June 2024 to March 2026
+  gives this scheme the name `INSTANT`. An older ARTIS has the option `INSTANT_PARTICLE_DEPOSITION`, which is true for
+  this scheme. `at.estimators.deposition.get_configured_analytic_channels(modelpath)` gives these channels.
 - A statistic without a weight gives the same weight to a small outer cell and to a large inner cell. If the user
   asks for a typical value, also give a mean with the weight `mass_g`.
 

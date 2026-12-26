@@ -55,7 +55,6 @@ from artistools.misc import print_modelpath
 from artistools.misc import print_or_write_table
 from artistools.misc import print_warning
 from artistools.misc import resolve_table_outputfile
-from artistools.nltepops import exclude_nlte_markers
 from artistools.nltepops import has_nlte_populations
 from artistools.nltepops import read_nltepops
 from artistools.plottools import get_velocity_bin_index_expr
@@ -553,11 +552,8 @@ def get_cell_line_inputs(
     if has_nlte_populations(modelpath):
         dfreadpops = read_nltepops(modelpath, timestep=timestep)
         if not dfreadpops.is_empty():
-            dfnltepops = (
-                exclude_nlte_markers(dfreadpops.lazy())
-                .select(NLTEPOPS_SCHEMA.names())
-                .unique(subset=["modelgridindex", "Z", "ion_stage", "level"], keep="first", maintain_order=True)
-                .collect()
+            dfnltepops = dfreadpops.select(NLTEPOPS_SCHEMA.names()).unique(
+                subset=["modelgridindex", "Z", "ion_stage", "level"], keep="first", maintain_order=True
             )
         elif timestep < (numltetimesteps := get_num_lte_timesteps(Path(modelpath))):
             print_detail(

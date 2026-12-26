@@ -42,37 +42,6 @@ def test_nltepops_singletimestep(
         assert np.isclose(yarr.std(), expected_std, rtol=1e-4, atol=0.0)
 
 
-@pytest.mark.parametrize("departuremode", [False, True])
-def test_chianti_ratios_apply_only_to_departure_coefficients(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, read_data_file: Callable[[Path], pl.DataFrame], departuremode: bool
-) -> None:
-    """Keep the dimensionless ratios off the axis of the number density."""
-    monkeypatch.chdir(tmp_path)
-    data = tmp_path / "data"
-    data.mkdir()
-    (data / "fe_2-levelmap.txt").write_text("a b 1\nc d 2\n", encoding="utf-8")
-    (data / "chianti_Fe_2_test.txt").write_text(
-        "ne = 919815, Te = 5856.71, TR = 6987.19, W = 0\n2 a b\n5 c d\n", encoding="utf-8"
-    )
-    at.nltepops.plot(
-        argsraw=[],
-        modelpath=modelpath,
-        outputfile=tmp_path / "levels.pdf",
-        timestep=40,
-        ion_stages="2",
-        plotrefdata=True,
-        departuremode=departuremode,
-        write_data=True,
-    )
-    table = read_data_file(tmp_path / "levels.txt")
-    column = "chianti_Fe_2_test_depcoeff_over_first"
-    if departuremode:
-        assert table[column].drop_nulls().to_list() == pytest.approx([1.0, 2.5])
-    else:
-        assert "n_NLTE_per_cm3" in table.columns
-        assert column not in table.columns
-
-
 def make_model_without_plotted_cell_estimators(tmp_path: Path) -> None:
     """Fabricate a model whose estimator files cover timestep 40 but omit the plotted cell 0.
 
@@ -454,8 +423,10 @@ def test_plotnltepops_reads_the_folder_after_the_elements(tmp_path: Path) -> Non
     assert outputfile.is_file()
 
 
-def test_exclude_nlte_markers_keeps_superlevels_and_other_solutions() -> None:
-    """Check that the filter removes only the first two rows with the same element, cell and timestep."""
+def test_failed_nlte_solutions_keep_superlevels_and_other_solutions() -> None:
+    """Check that a marker removes only the rows with the same element, cell and timestep."""
+    from artistools.nltepops.core import remove_failed_nlte_solutions
+
     populations = pl.DataFrame({
         "timestep": [10, 10, 10, 10, 11],
         "modelgridindex": [0, 0, 0, 1, 0],
@@ -464,39 +435,7 @@ def test_exclude_nlte_markers_keeps_superlevels_and_other_solutions() -> None:
         "level": [0, 1, 1, -1, 1],
         "n_NLTE": [100.0, -0.5, 2.0, 3.0, 0.0],
     })
-    expected = populations.slice(2)
-    pltest.assert_frame_equal(at.nltepops.exclude_nlte_markers(populations), expected)
-    pltest.assert_frame_equal(at.nltepops.exclude_nlte_markers(populations.lazy()).collect(), expected)
-
-
-@pytest.mark.parametrize("xmode", ["index", "velocity", "time"])
-def test_nltepops_omits_an_element_with_a_negative_population(
-    tmp_path: Path, xmode: str, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """Check that a marker in Fe III excludes Fe II from the plot and the table."""
-    populations = at.nltepops.read_nltepops(modelpath, timestep=40, modelgridindex=0).with_columns(
-        n_NLTE=pl
-        .when((pl.col("Z") == 26) & (pl.col("ion_stage") == 3) & (pl.col("level") == 1))
-        .then(-1.0)
-        .otherwise(pl.col("n_NLTE"))
-    )
-    with (
-        mock.patch("artistools.nltepops.plotnltepops.read_nltepops", return_value=populations),
-        pytest.raises(SystemExit),
-    ):
-        at.nltepops.plot(
-            argsraw=[],
-            modelpath=modelpath,
-            outputfile=tmp_path,
-            x=xmode,
-            cell=0,
-            timestep=40,
-            ion_stages=[2],
-            levels=[1],
-            write_data=True,
-        )
-    assert "no NLTE population to plot" in capsys.readouterr().err
-    assert not list(tmp_path.iterdir())
+    pltest.assert_frame_equal(remove_failed_nlte_solutions(populations), populations.slice(2))
 
 
 def test_read_nltepops_of_a_numpy_cell_keeps_the_frame_of_the_plot() -> None:
@@ -921,6 +860,85 @@ def test_nltepops_versus_time_write_data_gives_the_points_inside_xmax(
 
     dftable = read_data_file(tmp_path / "plotnltepops_Fe.txt")
     assert dftable["time_days"].to_list() == times[:2]
+
+
+@pytest.mark.parametrize(
+    ("departuremode", "W", "expectedlabel"),
+    [
+        (True, "2.0e-05", "CHIANTI NLTE with dilute blackbody"),
+        (True, "0", "CHIANTI NLTE"),
+        (False, "1e-3", "CHIANTI NLTE with dilute blackbody"),
+    ],
+)
+def test_chianti_data_takes_the_quantity_of_the_axis(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, departuremode: bool, W: str, expectedlabel: str
+) -> None:
+    """The CHIANTI coefficients become populations on the axis of the populations, and W sets the label."""
+    import matplotlib.pyplot as plt
+
+    from artistools.nltepops.plotnltepops import plot_reference_data
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "data").mkdir()
+    # the level map counts from 1, and the last level has the position of the superlevel
+    (tmp_path / "data" / "ni_2-levelmap.txt").write_text("a 2D 1\nb 4F 2\nc 2F 5\n", encoding="utf-8")
+    (tmp_path / "data" / "chianti_Ni_2_test.txt").write_text(
+        f"ne = 1e5, Te = 6000, TR = 5000, W = {W}\n0.8 a 2D\n0.4 b 4F\n0.2 c 2F\n", encoding="utf-8"
+    )
+    dfpopthision = pl.DataFrame({
+        "level": [0, 1, 2, 4],
+        "config": ["a_2D", "b_4F", "d_2P", "superlevel"],
+        "n_LTE_T_e_normed": [100.0, 40.0, 20.0, 10.0],
+        "n_NLTE": [150.0, 30.0, 5.0, 1.0],
+    })
+
+    fig, ax = plt.subplots()
+    ((columnname, levels, values),) = plot_reference_data(
+        ax,
+        28,
+        2,
+        {"nne": 1e5, "Te": 6000.0, "TR": 5000.0, "W": 0.0},
+        dfpopthision,
+        annotatelines=False,
+        departuremode=departuremode,
+    )
+    plt.close(fig)
+
+    assert ax.get_lines()[0].get_label() == expectedlabel
+    assert list(levels) == [0, 1]
+    assert columnname == f"chianti_Ni_2_test_{'depcoeff_over_first' if departuremode else 'per_cm3'}"
+    # the populations have the ratio 100 to 0.5 * 40, and the sum of the ARTIS populations of the two levels
+    assert np.allclose(values, [1.0, 0.5] if departuremode else [150.0, 30.0], rtol=1e-12, atol=0.0)
+
+
+@pytest.mark.parametrize("xmode", ["index", "velocity"])
+def test_nltepops_leaves_out_an_element_that_fell_back_to_lte(
+    xmode: str, tmp_path: Path, capsys: pytest.CaptureFixture[str], read_data_file: Callable[[Path], pl.DataFrame]
+) -> None:
+    """An older ARTIS wrote -1 times the density for each excited level, which is no population."""
+    dfpops = at.nltepops.read_nltepops(modelpath, timestep=40, modelgridindex=0)
+    dffailed = dfpops.with_columns(
+        n_NLTE=pl.when((pl.col("Z") == 26) & (pl.col("level") != 0)).then(-1e-15).otherwise(pl.col("n_NLTE"))
+    )
+    outputfile = tmp_path / "{elsymbol}.pdf"
+    with mock.patch("artistools.nltepops.core.read_nltepops_cached", return_value=dffailed):
+        at.nltepops.plot(
+            argsraw=[],
+            modelpath=modelpath,
+            outputfile=outputfile,
+            timestep=40,
+            x=xmode,
+            elements=["Fe", "Co"],
+            ion_stages=[2],
+            levels=[0, 1],
+            write_data=True,
+        )
+
+    assert "ARTIS found no NLTE solution of Fe in one or more of the cells 0 at the timesteps 40" in " ".join(
+        capsys.readouterr().err.split()
+    )
+    assert [path.name for path in tmp_path.glob("*.pdf")] == ["Co.pdf"]
+    assert not read_data_file(tmp_path / "Co.txt").is_empty()
 
 
 def test_nltepops_timestep_range_with_a_timestep_of_no_rows(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

@@ -50,7 +50,6 @@ from artistools.misc import print_product
 from artistools.misc import print_warning
 from artistools.misc import read_rank_outputfiles
 from artistools.misc import read_wsv
-from artistools.nltepops import exclude_nlte_markers
 from artistools.nltepops import read_nltepops
 from artistools.plottools import addarg_cellvelocity
 from artistools.plottools import make_frame_figure
@@ -413,9 +412,7 @@ def get_artis_cell_data(
     )
 
     try:
-        dfnltepops: pl.DataFrame | None = exclude_nlte_markers(
-            read_nltepops(modelpath, timestep=timestep, modelgridindex=modelgridindex)
-        )
+        dfnltepops: pl.DataFrame | None = read_nltepops(modelpath, timestep=timestep, modelgridindex=modelgridindex)
     except FileNotFoundError:
         dfnltepops = None
     if dfnltepops is not None and dfnltepops.is_empty():
@@ -927,6 +924,11 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
         # this plot reads a stats file that an earlier command with -ostat wrote, thus it calls no solver
         make_ntstats_plot(args.plotstats, args)
         return
+
+    if args.write_data and not (args.makeplot or args.ostat):
+        print_warning(
+            "--write-data gives the data of a plot, and this command makes no plot. Give --makeplot or --ostat"
+        )
 
     if args.differentialform:
         print_warning("--differentialform has no effect. The solver gives only the integral form")

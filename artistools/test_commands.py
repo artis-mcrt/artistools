@@ -286,7 +286,7 @@ def test_shared_cli_args_consistent() -> None:
                 assert flags == {"-maxpacketfiles", "-maxpacketsfiles", "--maxpacketfiles", "--maxpacketsfiles"}, label
                 assert action.type is int, label
             elif dest == "figscale":
-                assert action.type is float, label
+                assert action.type is at.misc.positive_float_arg, label
             elif dest == "outputfile":
                 # both directions: a command that hand-rolls -o alone makes argparse read
                 # "-outputfile name" as "-o utputfile" plus a stray token
@@ -1059,6 +1059,8 @@ def test_every_time_and_wavelength_option_takes_a_unit() -> None:
         for action in subparser._actions:  # ruff:ignore[private-member-access]
             if type(action).__name__ == "UnsupportedArgument" or subcommand in {"plotspectra", "spec"}:
                 continue
+            if action.dest in {"timemin", "timemax", "timedays"}:
+                assert action.type is not float, f"{subcommand} {action.option_strings} reads no unit"
             for flag in set(unittypes).intersection(action.option_strings):
                 assert action.type in unittypes[flag], f"{subcommand} {flag} reads no unit"
                 checked += 1
@@ -1436,7 +1438,7 @@ def test_a_flag_with_letters_after_it_names_the_flag_that_the_user_means(capsys:
     import artistools.__main__
 
     parser = artistools.__main__.build_parser()
-    for token, flag in (("-timesteps", "-timestep"), ("-modelpaths", "-modelpath"), ("-tslast", "-ts")):
+    for token, flag in (("-timesteps", "--timestep"), ("-modelpaths", "--modelpath"), ("-tslast", "--ts")):
         with pytest.raises(SystemExit):
             parser.parse_args(["plotestimators", token, "40"])
 
@@ -1474,6 +1476,31 @@ def test_v_keeps_the_meaning_that_each_command_gave_it() -> None:
             assert flagsofdest["verbose"] == ["--verbose", "-v"], subcommand
 
     assert seen == set(olddestof), f"a command changed its name: {set(olddestof) - seen}"
+
+
+def test_each_command_with_verbose_reads_it() -> None:
+    """A module that adds --verbose reads args.verbose. Three plot commands took the flag, and it had no effect."""
+    sources = [path.read_text(encoding="utf-8") for path in at.get_path("artistools_dir").rglob("*.py")]
+    verbosesources = [source for source in sources if "    addarg_verbose(parser)\n" in source]
+    assert verbosesources
+    assert all("args.verbose" in source for source in verbosesources)
+
+
+def test_a_plot_command_accepts_the_idle_verbose_flag_of_an_older_script(capsys: pytest.CaptureFixture[str]) -> None:
+    """A script with --verbose still runs, but the help does not show a flag that has no effect."""
+    import artistools.__main__
+
+    parser = artistools.__main__.build_parser()
+    for command, flags in (
+        ("plotspectra", ("--verbose", "-v")),
+        ("plotnltepops", ("--verbose",)),
+        ("plotradfield", ("--verbose",)),
+    ):
+        with pytest.raises(SystemExit):
+            parser.parse_args([command, "--help"])
+        assert "--verbose" not in capsys.readouterr().out, command
+        for flag in flags:
+            assert parser.parse_args([command, flag]).verbose, f"{command} {flag}"
 
 
 def test_a_flag_of_another_command_names_the_mistake(capsys: pytest.CaptureFixture[str]) -> None:

@@ -2658,7 +2658,7 @@ def test_levelpopulation_and_averageexcitation_exclude_nlte_markers() -> None:
         "xvalue": 0.5,
         "xvalue_binned": 0.5,
     })
-    with mock.patch.object(plotestimators, "read_nltepops", return_value=dfnltepops):
+    with mock.patch("artistools.nltepops.core.read_nltepops_cached", return_value=dfnltepops):
         (excitation,) = plotestimators.get_average_excitation_plans(
             {}, ["Fe II"], [53, 54], [0], estimators, modelpath, "Te"
         )
@@ -2847,6 +2847,18 @@ def test_one_rewritten_rank_file_makes_its_batch_stale(tmp_path: Path) -> None:
     assert get_batch_textsource_state(mtimes, 5, 9) == (None, False)
     # a batch that holds only some of its ranks is incomplete
     assert get_batch_textsource_state(mtimes, 0, 3) == (newest + 100.0, False)
+
+
+def test_a_link_to_an_absent_rank_file_keeps_the_cache(
+    tmp_path: Path, copy_model_inputs: Callable[[Path, Path, Sequence[str]], None]
+) -> None:
+    """A link to a rank file that no longer exists stopped the read of a model with a readable cache."""
+    copy_model_inputs(modelpath, tmp_path, ["estimators_0000.out"])
+    dfestim = at.scan_estimators(tmp_path).collect()
+    rankfile = tmp_path / "estimators_0000.out"
+    rankfile.unlink()
+    rankfile.symlink_to(tmp_path / "absent.out")
+    pltest.assert_frame_equal(at.scan_estimators(tmp_path).collect(), dfestim, check_row_order=False)
 
 
 def test_the_stamp_reads_the_file_that_the_parser_reads(tmp_path: Path) -> None:
@@ -3116,7 +3128,7 @@ def test_estimator_valid_ion_accepts_an_ion_and_rejects_a_variable_typo() -> Non
     for good in ("Fe", "Fe II", "FeII", "26", "Fe56"):
         assert plotitems.is_valid_ion(good), good
 
-    for bad in ("te", "notanion", "zz"):
+    for bad in ("te", "notanion", "zz", "999"):
         assert not plotitems.is_valid_ion(bad), bad
 
 
@@ -3209,7 +3221,7 @@ def test_estimator_xmin_is_a_figure_argument_and_not_a_directive(
 
     assert excinfo.value.code == 1
     message = capsys.readouterr().err
-    assert "-xmin" in message
+    assert "--xmin" in message
     assert "share one horizontal axis" in message
 
 
@@ -3657,6 +3669,16 @@ def copy_classic_1d_model(
         estimfile.with_suffix("").write_text(text if lastbreak else text.removesuffix("\n"))
         estimfile.unlink()
     return folder
+
+
+def test_classic_job_folder_with_no_log_gives_one_warning(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """The warning about the first timestep names the job folder, thus it does not repeat for each rank file."""
+    from artistools.estimators.estimators_classic import read_classic_estimators
+
+    model = copy_classic_1d_model(tmp_path / "model", lambda rows: rows)
+    (model / "32086771.slurm" / "output_0-0.txt").unlink()
+    assert read_classic_estimators(model) is not None
+    assert capsys.readouterr().err.count("No first timestep found") == 1
 
 
 def test_classic_rows_of_a_force_lte_build_give_no_rates(tmp_path: Path) -> None:
@@ -4381,7 +4403,9 @@ def test_estimator_slice_of_two_axes_gives_a_line(mockplot: mock.MagicMock, tmp_
     assert np.allclose(yvalues[firstindex], dfexpected["Te"].to_numpy())
 
 
-def test_estimator_image_refuses_arguments_that_do_not_apply(tmp_path: Path) -> None:
+def test_estimator_image_refuses_arguments_that_do_not_apply(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     """An image and a slice stop the command for a model, a plane, or an argument that does not fit."""
     # get_cells_of_slice is a reader that a script can call, thus it raises ValueError and not SystemExit
     with pytest.raises(ValueError, match="--slice needs a model with 3D spherical coordinates or"):
@@ -4418,6 +4442,7 @@ def test_estimator_image_refuses_arguments_that_do_not_apply(tmp_path: Path) -> 
                 timestep="8",
                 **kwargs,
             )
+        assert " -slice" not in capsys.readouterr().err
 
 
 def test_estimator_listing_needs_no_time_with_an_image(capsys: pytest.CaptureFixture[str]) -> None:
@@ -5034,6 +5059,30 @@ def test_stable_nickel_leaves_out_all_the_radioactive_nickel() -> None:
     assert plan.dfseries.select("yvalue").collect().item() == pytest.approx(0.2, rel=1e-12)
 
 
+def test_a_special_species_with_no_column_gives_a_warning(capsys: pytest.CaptureFixture[str]) -> None:
+    """A version 1 model can lack each of these columns, and the plot stopped with a ColumnNotFoundError."""
+    estimators = pl.LazyFrame({"rho": [1.0], "deltavol_deltat": [1.0], "init_X_Fe": [0.5]})
+    plans = plotestimators.get_init_abundance_plans(
+        {}, ["Ni56", "Ni_stable", "Co56", "fegroup", "Fe"], estimators, "initabundances"
+    )
+    assert [plan.seriesname for plan in plans] == ["Fe"]
+    stderr = capsys.readouterr().err
+    for column in ("init_X_Ni56", "init_X_Ni", "init_X_Co56", "init_X_Fegroup"):
+        assert f"the model holds no {column}\n" in stderr
+
+
+@pytest.mark.parametrize("unknownname", ["Zz IX", "999", "foo"])
+def test_populations_leave_out_a_name_that_is_no_ion(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], unknownname: str
+) -> None:
+    """The plot draws the other ions, and a warning names the unknown one."""
+    at.estimators.plotestimators.main(
+        argsraw=["--plot", "populations", "Fe II", unknownname, str(modelpath), "-ts", "40", "-o", str(tmp_path)]
+    )
+    assert f"Can't plot populations for {unknownname} because" in capsys.readouterr().err
+    assert list(tmp_path.glob("*.pdf"))
+
+
 def test_a_species_with_a_suffix_takes_its_own_column(capsys: pytest.CaptureFixture[str]) -> None:
     """A species with a suffix, e.g. Ni_otherstable, takes its own column. A suffix with no column stops the command.
 
@@ -5253,6 +5302,15 @@ def test_plot_argument_takes_a_grouped_series_type() -> None:
         ["populations", ["Fe II"]],
         ["_yscale", "log"],
     ]
+
+    # a script can give a directive as a list, and an atomic number as an integer
+    for directive in (["_yscale", "log"], ["yscale", "log"]):
+        for plotitems_given in (["Fe II", directive], ["populations", "Fe II", directive]):
+            assert normalise_plotitems(plotitems_given, estimatorcolumns) == [
+                ["populations", ["Fe II"]],
+                ["_yscale", "log"],
+            ]
+    assert normalise_plotitems([26], estimatorcolumns) == [["populations", ["26"]]]
 
     # a plain estimator variable keeps its own shape
     assert normalise_plotitems(["Te", "TR"], estimatorcolumns) == ["Te", "TR"]
@@ -5549,6 +5607,10 @@ def test_a_variable_that_holds_a_separator_is_no_folder() -> None:
 
     assert args.modelpath == modelpath
     assert args.plotlist == [["heating_heating_dep/total_dep"]]
+
+
+def test_the_heating_fraction_has_its_name() -> None:
+    assert at.estimators.core.get_variable("heating_heating_dep/total_dep").name == "Heating fraction"
 
 
 def test_a_folder_after_plot_gives_the_model() -> None:
@@ -6147,6 +6209,12 @@ def test_image_takes_the_label_font_size_and_the_x_range(tmp_path: Path) -> None
     assert np.allclose(panelaxis.get_xlim(), (-xlimit_on_c, xlimit_on_c))
 
 
+def test_image_with_hidexlabel_has_no_x_label(tmp_path: Path) -> None:
+    (panelaxis, *_), *_ = get_image_panel_calls({"plotlist": [["Te"]], "slice": "xy", "hidexlabel": True}, tmp_path)
+    assert not panelaxis.get_xlabel()
+    assert panelaxis.get_ylabel()
+
+
 @mock.patch.object(mplax.Axes, "plot", side_effect=mplax.Axes.plot, autospec=True)
 def test_x_values_with_no_finite_value_are_left_out(
     mockplot: mock.MagicMock, tmp_path: Path, capsys: pytest.CaptureFixture[str]
@@ -6693,7 +6761,7 @@ def test_dirbin_selects_the_cells_and_a_mass_fraction_takes_the_mass_weight(
     rowfe = dfsummary.filter(pl.col("series") == "init_X_Fe").row(0, named=True)
     rowte = dfsummary.filter(pl.col("series") == "Te").row(0, named=True)
     assert rowfe["value_count"] == rowte["value_count"] == dfcells.height
-    assert rowfe["method"] == "cell mass times time step duration"
+    assert rowfe["method"] == "cell mass times timestep duration"
     massmean, volumemean, temean = dfcells.select(
         massmean=pl.col("init_X_Fe").dot("mass") / pl.col("mass").sum(),
         volumemean=pl.col("init_X_Fe").dot("volume") / pl.col("volume").sum(),

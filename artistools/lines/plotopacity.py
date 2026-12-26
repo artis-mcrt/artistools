@@ -59,6 +59,7 @@ from artistools.misc import is_in_range
 from artistools.misc import output_data
 from artistools.misc import parse_cli_args
 from artistools.misc import parse_velocity_argument
+from artistools.misc import positive_float_arg
 from artistools.misc import print_detail
 from artistools.misc import print_modelpath
 from artistools.misc import print_warning
@@ -483,7 +484,9 @@ def get_opacity_tables(
     ratiocolumns = {f"ratio_{column}_to_exopac": values for column, values in ratios.items()}
     if dfmovingaverages is None:
         # the line of each bin has a point at the lower edge, a point at the upper edge, and a NaN
-        return {"": dfbins.hstack(pl.DataFrame({name: values[::3] for name, values in ratiocolumns.items()}))}
+        dfbins = dfbins.hstack(pl.DataFrame({name: values[::3] for name, values in ratiocolumns.items()}))
+        # an empty table replaces the file of an earlier command that drew a moving average
+        return {"": dfbins, "_movingaverage": pl.DataFrame()}
     dfaverages = (
         dfmovingaverages
         .select(
@@ -661,7 +664,7 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "-deltalambda",
-        type=float,
+        type=positive_float_arg,
         help=(
             "Wavelength bin width in Angstroms. The default is expopac_deltalambda of artis/rpkt.h or"
             f" artis/rpkt.cc in the model folder, or {DEFAULT_DELTALAMBDA:g} if the model has no such value"
