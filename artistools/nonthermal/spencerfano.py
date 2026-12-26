@@ -937,6 +937,11 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
         make_ntstats_plot(args.plotstats, args)
         return
 
+    if args.write_data and not (args.makeplot or args.ostat):
+        print_warning(
+            "--write-data gives the data of a plot, and this command makes no plot. Give --makeplot or --ostat"
+        )
+
     if args.differentialform:
         print_warning("--differentialform has no effect. The solver gives only the integral form")
 

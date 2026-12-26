@@ -374,6 +374,18 @@ def test_ntstats_plot_shows_the_parameter_of_the_sweep(mockplot: mock.MagicMock,
     assert ostatfile.with_suffix(".pdf").is_file()
 
 
+def test_spencerfano_write_data_without_a_plot_gives_a_warning(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """--write-data gives the data of a plot, thus a command with no plot must say that it writes no file."""
+    at.nonthermal.spencerfano.main(
+        argsraw=[], composition="Fe", x_e=0.5, npts=50, noexcitation=True, outputfile=tmp_path, write_data=True
+    )
+
+    assert "--write-data gives the data of a plot" in capsys.readouterr().err
+    assert not list(tmp_path.iterdir())
+
+
 def test_spencerfano_quiet_keeps_the_energy_fractions(capsys: pytest.CaptureFixture[str]) -> None:
     """--quiet hides the progress messages, and the energy fractions are the product of the command.
 
