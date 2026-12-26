@@ -136,8 +136,8 @@ class CommandSpec:
 
 type CommandTree = dict[str, CommandSpec | CommandTree]
 
-# The --help listing shows the top-level commands under these headings, in this order. A command that no
-# tuple names appears under the last heading, thus a new command is still listed.
+# The --help listing shows the top-level commands under these headings, in this order. The last
+# heading takes each command that no other tuple names, thus a new command is still listed.
 COMMANDGROUPS: Mapping[str, tuple[str, ...]] = MappingProxyType({
     "Plot commands": (
         "comparetogsinetwork",
@@ -173,22 +173,7 @@ COMMANDGROUPS: Mapping[str, tuple[str, ...]] = MappingProxyType({
         "writecodecomparisondata",
         "writespectra",
     ),
-    "Other commands": (
-        "catalog",
-        "check",
-        "completions",
-        "corehours",
-        "describe",
-        "getpath",
-        "help",
-        "installskill",
-        "logsummary",
-        "python",
-        "report",
-        "timesteps",
-        "values",
-        "version",
-    ),
+    "Other commands": (),
 })
 
 # "artistools describeinputmodel" was a top-level command, thus a script of a user holds that name.
@@ -604,7 +589,7 @@ subcommandtree: CommandTree = {
         "plotlinefluxes",
         helptext="Plot the ratios of the line fluxes.",
         note="The ratios serve a comparison to Floers.",
-        examples=(("--modelpath .", "the fluxes of the default emission features against time"),),
+        examples=(("--modelpath .", "the ratio of the luminosities of the default emission features against time"),),
         exampletestfolder="test-classicmode_3d",
     ),
     "plotlogfiles": CommandSpec(
@@ -783,11 +768,9 @@ FLATGROUPHEADING = "Commands"
 
 
 def shorten_aliases(metavar: str) -> str:
-    """Return the name of a command with one alias alone, as the listing shows it.
+    """Return the name of a command with one alias alone, thus the listing keeps its width for the help text.
 
-    argparse names every alias, thus "plotlightcurves (lc, plotlightcurve)" took 36 columns of the
-    listing and left 38 for the text, which then wrapped over three lines. Every alias still works, and
-    the help of the command names them all.
+    The help of the command names every alias.
     """
     name, _, aliases = metavar.partition(" (")
     if not aliases:
@@ -867,14 +850,13 @@ def get_subcommand_of_script(scriptname: str) -> tuple[str, ...]:
     return get_script_subcommands().get(scriptname, ())
 
 
-def addcommandargs(parser: argparse.ArgumentParser, spec: CommandSpec) -> None:
+def addcommandargs(parser: SuggestingArgumentParser, spec: CommandSpec) -> None:
     """Add the arguments of one subcommand to a parser, and record how to run it."""
     submodule = importlib.import_module(f"artistools.{spec.module}")
     submodule.addargs(parser)
     # run_command alone implements --quiet, and __main__ implements --explain, thus no module declares them
     addarg_common(parser)
-    if isinstance(parser, SuggestingArgumentParser):
-        parser.add_standard_flags()
+    parser.add_standard_flags()
     # __main__ tests the arguments against the defaults of this parser, thus it needs the parser itself.
     # parse_cli_args cannot make that test, because it returns at once for a parsed namespace, which is
     # what the dispatcher gives it
@@ -910,17 +892,13 @@ def build_script_parser(scriptname: str) -> argparse.ArgumentParser | None:
     return parser
 
 
-def addsubparsers(parser: argparse.ArgumentParser, subcommandtree: CommandTree, path: tuple[str, ...] = ()) -> None:
+def addsubparsers(parser: SuggestingArgumentParser, subcommandtree: CommandTree, path: tuple[str, ...] = ()) -> None:
     """Register the subcommands in the tree on the parser. path holds the names of the groups above the tree."""
 
     def func(args: argparse.Namespace) -> None:
         # the help is the product, thus it goes to the standard output and not to the standard error. A call with no
         # command gives the short help of -h, which lists the commands in half the lines of --help and names --help
-        productstream = getattr(args, "productstream", None)
-        if isinstance(parser, SuggestingArgumentParser):
-            parser.print_short_help(productstream)
-        else:
-            parser.print_help(productstream)
+        parser.print_short_help(getattr(args, "productstream", None))
 
     parser.set_defaults(func=func)
     subparsers = parser.add_subparsers(
@@ -933,7 +911,7 @@ def addsubparsers(parser: argparse.ArgumentParser, subcommandtree: CommandTree, 
         if isinstance(spec, dict):
             subparser = subparsers.add_parser(
                 subcommand,
-                help=GROUPHELPTEXT.get(subcommand, "Command group."),
+                help=GROUPHELPTEXT[subcommand],
                 description=f"The {subcommand} commands of artistools.",
                 epilog=get_group_epilog((*path, subcommand), spec),
                 formatter_class=CommandListFormatter,

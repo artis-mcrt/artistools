@@ -73,8 +73,6 @@ from artistools.misc import resolve_table_outputfile
 from artistools.misc import scan_deposition
 from artistools.misc import zopen
 
-STATUSES: t.Final = ("ok", "warning", "error", "not checked")
-
 # a fraction of the cells of a timestep with Te at MINTEMP or MAXTEMP above this value gives a warning
 TEMPERATURE_LIMIT_FRACTION_MAX = 0.1
 
@@ -216,10 +214,10 @@ def check_temperature_limits(modelpath: Path) -> tuple[str, str]:
         return "error", detail
     # artisoptions.h gives the limits of the current build, and an earlier run of a different build can have other
     # limits. The options of an earlier build are not available, thus the check names the runs of other versions
-    versions = {fields.get("git version") for fields in get_run_versions(modelpath).values()} - {None}
+    versions = {fields["git version"] for fields in get_run_versions(modelpath).values() if "git version" in fields}
     if len(versions) > 1:
         detail += (
-            f"; the runs used {len(versions)} ARTIS versions ({', '.join(sorted(v for v in versions if v))}), and"
+            f"; the runs used {len(versions)} ARTIS versions ({', '.join(sorted(versions))}), and"
             " artisoptions.h gives the limits of the current build alone, thus a run of an earlier build can have"
             " other limits"
         )
@@ -312,15 +310,10 @@ def check_restarts(modelpath: Path) -> tuple[str, str]:
     }
     runnames = [get_runname(modelpath, folder) for folder in runfolders]
     # a job folder with no rank-0 log gives no version, and a job folder with no log gives no count
-    versions = [
-        (name, version)
-        for name, folder in zip(runnames, runfolders, strict=True)
-        if (version := versionofrun.get("." if folder == modelpath else folder.name)) is not None
-    ]
+    versions = [(name, version) for name in runnames if (version := versionofrun.get(name)) is not None]
     # the logs of the highest ranks can be missing, thus the rank-0 log gives the number of ranks if it can
     logcounts: list[tuple[str, int]] = []
     incompletelogs: list[str] = []
-    # the names of the logs do not give the number of ranks, because the logs of the highest ranks can be missing
     unknowncounts: list[str] = []
     for name, folder in zip(runnames, runfolders, strict=True):
         logranks = get_folder_log_ranks(folder)
@@ -621,7 +614,6 @@ def run_check(checkfunction: Callable[[], tuple[str, str]]) -> tuple[str, str]:
     # the row gives the error of one check, and the other checks still run
     except (Exception, pl.exceptions.PanicException) as exc:  # ruff:ignore[catch-exception-or-base-exception]
         return "error", " ".join(f"{type(exc).__name__}: {exc}".split())
-    assert status in STATUSES
     # a message of an exception can hold line breaks, and a detail is one line of the table
     return status, " ".join(detail.split())
 

@@ -294,11 +294,8 @@ def get_cache_only_copy_state(
 def get_only_copies(modelfolder: Path, caches: Sequence[Path]) -> dict[Path, str]:
     """Return each cache that is the only copy of its data, with the reason.
 
-    The text files of such a cache are absent, or they are older than the text of the cache. A cache that polars
-    cannot read holds no data. If artistools cannot identify the text files of a cache, e.g. because input.txt is
-    absent, the cache is also an only copy. A user can have the permission to delete a cache that the user cannot
-    read, e.g. in a shared model folder. Such a cache is also an only copy, because artistools cannot examine it. The
-    deletion must not lose data.
+    The text files of such a cache are absent or older than the text of the cache. A cache that artistools cannot
+    examine also counts, because the deletion must not lose data.
     """
     folderlistings: dict[Path, dict[str, os.DirEntry[str]]] = {}
     rankfilestats: dict[Path, dict[int, RankFileStat]] = {}
