@@ -78,8 +78,7 @@ def plot_line_estimators(
 
     The points are the wavelengths in Angstroms and J_lambda.
     """
-    # the detailed line estimators have bin_num < -1. Cell zero and timestep zero are falsy, so these filters must
-    # test against None rather than truthiness
+    # the detailed line estimators have bin_num < -1
     radfielddataselected = select_radfield_subset(
         radfielddata, pl.col("bin_num") < -1, modelgridindex, timestep
     ).select("nu_upper", "J_nu_avg")
@@ -149,15 +148,14 @@ def plot_celltimestep(
     normalised: bool = False,
     isframe: bool = False,
 ) -> bool:
-    """Plot a cell at a timestep things like the bin edges, fitted field, and emergent spectrum (from all cells).
+    """Plot the radiation field of one cell at one timestep, and return False if the timestep has no data.
 
     radfielddata_cell holds the radiation field data of the cell at every timestep. velocity_kmps is the
     mid-point radial velocity of the cell, which the title gives.
 
-    A plot that the merge takes in is one part of the product, thus --show and --open leave it alone.
-    merge_pdf_files also deletes such a file, thus an application that opened it would hold nothing.
+    isframe marks a part of a merged file. merge_pdf_files deletes this part, thus --show and --open do not apply to it.
     """
-    # each filter of a range takes the lower limit first, thus a reversed range gave no normalisation
+    # is_between takes the lower limit first, and a user can give a reversed range
     xmin, xmax = sorted((xmin, xmax))
     radfielddata = radfielddata_cell.filter(pl.col("timestep") == timestep)
     if radfielddata.is_empty():
@@ -175,9 +173,9 @@ def plot_celltimestep(
 
     xlist, yvalues = get_fullspecfittedfield(radfielddata, xmin, xmax, modelgridindex=modelgridindex, timestep=timestep)
 
-    label = r"Dilute blackbody model "
+    label = "Dilute blackbody model"
     axis.plot(xlist, yvalues, label=label, color="purple", linewidth=1.5)
-    drawnseries: list[tuple[str, npt.ArrayLike, npt.ArrayLike]] = [(label.strip(), xlist, yvalues)]
+    drawnseries: list[tuple[str, npt.ArrayLike, npt.ArrayLike]] = [(label, xlist, yvalues)]
     ymax = float(np.max(yvalues))
 
     if not args.nobandaverage:
@@ -189,7 +187,6 @@ def plot_celltimestep(
         )
 
     firstmultibin = get_multibin_radfield_first_timestep(modelpath)
-    firstnlteradfieldtimestep = None if firstmultibin is None else firstmultibin[0]
     if firstmultibin is not None:
         print(f"The artisoptions.h of the model gives {firstmultibin[1]} = {firstmultibin[0]}")
     else:
@@ -202,7 +199,7 @@ def plot_celltimestep(
         radfielddata,
         modelgridindex=modelgridindex,
         timestep=timestep,
-        usebinfits=firstnlteradfieldtimestep is None or timestep >= firstnlteradfieldtimestep,
+        usebinfits=firstmultibin is None or timestep >= firstmultibin[0],
     )
     ymax = max(
         [ymax] + [yval for xval, yval in zip(arr_lambda_fitted, j_lambda_fitted, strict=True) if xmin <= xval <= xmax]
@@ -227,7 +224,6 @@ def plot_celltimestep(
         print(f"Plotting {specfile}")
         plotkwargs: dict[str, t.Any] = {}
         if not normalised:
-            # outer velocity
             v_surface = modelmeta["vmax_cmps"]
             r_surface = time_days * day_to_s * v_surface
             r_observer = megaparsec_to_cm
@@ -277,8 +273,7 @@ def plot_celltimestep(
 
     set_legend(axis, args, loc="best", handlelength=2, frameon=False, numpoints=1)
 
-    if getattr(args, "print_data", False) or getattr(args, "write_data", False):
-        output_data(args, {"": get_drawn_series_table(drawnseries, xmin, xmax)}, outputfile)
+    output_data(args, {"": get_drawn_series_table(drawnseries, xmin, xmax)}, outputfile)
     # the suffix of the file name sets the format, e.g. .pdf or .png
     save_figure(fig, outputfile, args=args, isframe=isframe)
     return True
@@ -309,8 +304,6 @@ def get_drawn_series_table(
         )
         for label, arr_lambda, j_lambda in drawnseries
     ]
-    if not dfseries:
-        return pl.DataFrame(schema=schema)
     return pl.concat(dfseries).filter(pl.col("lambda_angstroms").is_between(xmin, xmax))
 
 
@@ -341,7 +334,11 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         wavelength_aliases=True,
     )
 
-    parser.add_argument("--normalised", action="store_true", help="Normalise the spectra to their peak values")
+    parser.add_argument(
+        "--normalised",
+        action="store_true",
+        help="Scale the emergent spectrum to the peak of the radiation field in the plot range",
+    )
 
     addarg_notitle(parser)
     addarg_legend(parser)
@@ -431,8 +428,7 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
 
     frameset, framepaths = get_frame_paths(args.outputfile, modelgridindexlist, timesteplist)
 
-    # one query of the model gives the velocity of every cell. A query in each frame ran the derivation
-    # of the model columns again for each cell and timestep
+    # one query before the loop serves every cell and timestep
     dfmodel, modelmeta = scan_modeldata(modelpath)
     dfcellvelocities = (
         add_derived_cols_to_modeldata(dfmodel, modelmeta=modelmeta)
@@ -475,5 +471,5 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
     # a run that holds data for one cell or one timestep alone makes one plot, and combine_frames
     # takes that plot for the product, because no plot of a merging run opened on its own
     productpath = frameset.finish(pdf_list, args)
-    if len(pdf_list) == 1 and productpath is not None and getattr(args, "write_data", False):
+    if len(pdf_list) == 1 and productpath is not None and args.write_data:
         move_table_to_product(Path(pdf_list[0]), Path(productpath), getattr(args, "output_format", None))

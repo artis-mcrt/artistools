@@ -60,22 +60,9 @@ def get_binaverage_field(
 
 
 def j_nu_dbb(arr_nu_hz: Sequence[float] | npt.NDArray[np.floating], W: float, T: float) -> list[float]:
-    """Calculate the spectral energy density of a dilute blackbody radiation field.
+    """Return the mean intensity J_nu [erg/s/cm^2/Hz/sr] of a dilute blackbody.
 
-    Parameters
-    ----------
-    arr_nu_hz : list
-        A list of frequencies (in Hz) at which to calculate the spectral energy density.
-    W : float
-        The dilution factor of the blackbody radiation field.
-    T : float
-        The temperature of the blackbody radiation field (in Kelvin).
-
-    Returns
-    -------
-    list
-        A list of spectral energy density values (in CGS units) corresponding to the input frequencies.
-
+    W is the dilution factor, and T is the temperature [K].
     """
     if W <= 0.0:
         return [0.0 for _ in arr_nu_hz]
