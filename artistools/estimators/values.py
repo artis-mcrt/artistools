@@ -12,7 +12,9 @@ from pathlib import Path
 
 import polars as pl
 
+from artistools.atomic import get_elsymbolset
 from artistools.constants import km_to_cm
+from artistools.estimators.core import ELEMENT_GROUP_Z_RANGES
 from artistools.estimators.core import get_units
 from artistools.estimators.core import scan_estimators
 from artistools.inputmodel import add_derived_cols_to_modeldata
@@ -39,6 +41,7 @@ from artistools.misc import get_model_name
 from artistools.misc import get_time_range
 from artistools.misc import get_time_range_text
 from artistools.misc import get_timestep_times
+from artistools.misc import is_remote_path
 from artistools.misc import parse_cli_args
 from artistools.misc import path_is_codecomparison
 from artistools.misc import print_detail
@@ -203,7 +206,15 @@ def get_method_lines(
             "volume_prevtimestep = init_volume (t_prev / t_model)^3, where t_prev is the mid time of the timestep"
             " before, and not time_days. The first timestep of the model has no timestep before, thus its value is nan"
         )
-    if fromfile := [variable for variable in variables if variable.startswith("init_")]:
+    elementcolumns = {f"init_X_{name}" for name in (*get_elsymbolset(), *ELEMENT_GROUP_Z_RANGES)}
+    if elementfractions := [variable for variable in variables if variable in elementcolumns]:
+        lines.append(
+            f"the values of {', '.join(elementfractions)} come from abundances.txt, or from the nuclide columns of a"
+            " model.txt of format version 2"
+        )
+    if fromfile := [
+        variable for variable in variables if variable.startswith("init_") and variable not in elementcolumns
+    ]:
         lines.append(
             f"the values of {', '.join(fromfile)} come from model.txt at the time of the model file, with no expansion"
         )
@@ -278,7 +289,9 @@ def require_model_folder(modelpath: Path) -> None:
         if nearby
         else "A model folder holds input.txt. Name one after the variables, e.g. `artistools values Te -t 300 mymodel`"
     )
-    exit_with_error(f"'{modelpath.resolve()}' is not an ARTIS model folder", helptext)
+    # the full path names the working folder, which is the default. resolve() would add that folder to a remote path
+    folder = modelpath if is_remote_path(modelpath) else modelpath.resolve()
+    exit_with_error(f"'{folder}' is not an ARTIS model folder", helptext)
 
 
 def addargs(parser: argparse.ArgumentParser) -> None:

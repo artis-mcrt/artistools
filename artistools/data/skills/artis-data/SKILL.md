@@ -339,9 +339,9 @@ Possible errors:
   cell in erg/s, multiply that value by `volume_prevtimestep`. The last timestep has no Monte Carlo rate.
 - `deposition_gamma` always holds a Monte Carlo rate, and `deposition_spfission` always holds an analytic rate. An
   analytic rate is for the timestep of its own row. The positrons, the electrons, and the alpha particles have an
-  analytic rate if `PARTICLE_THERMALISATION_SCHEME` is `INSTANTFULLDEPOSITION`, or if `INSTANT_PARTICLE_DEPOSITION`
-  is true in an older ARTIS. `at.estimators.deposition.get_configured_analytic_channels(modelpath)` gives these
-  channels.
+  analytic rate if `PARTICLE_THERMALISATION_SCHEME` is `INSTANTFULLDEPOSITION`. An ARTIS from June 2024 to March 2026
+  gives this scheme the name `INSTANT`. An older ARTIS has the option `INSTANT_PARTICLE_DEPOSITION`, which is true for
+  this scheme. `at.estimators.deposition.get_configured_analytic_channels(modelpath)` gives these channels.
 - A statistic without a weight gives the same weight to a small outer cell and to a large inner cell. If the user
   asks for a typical value, also give a mean with the weight `mass_g`.
 

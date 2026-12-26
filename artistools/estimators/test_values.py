@@ -110,6 +110,29 @@ def test_values_take_a_file_of_the_model_as_the_model_path(tmp_path: Path) -> No
     assert dfwritten.select("timestep", "modelgridindex").rows() == [(28, 14)]
 
 
+def test_values_name_the_file_of_each_mass_fraction(capsys: pytest.CaptureFixture[str]) -> None:
+    """The element mass fractions come from abundances.txt, and a nuclide and the iron group come from model.txt."""
+    from artistools.estimators.values import main
+
+    main(argsraw=["init_X_Fe", "init_X_Fegroup", "init_X_Ni56", "-ts", "28", "-cell", "14", str(modelpath_classic_3d)])
+    stdout = capsys.readouterr().out
+    assert "the values of init_X_Fe come from abundances.txt" in stdout
+    assert "the values of init_X_Fegroup, init_X_Ni56 come from model.txt" in stdout
+
+
+def test_values_name_a_remote_path_that_is_no_model(capsys: pytest.CaptureFixture[str]) -> None:
+    """The error gave the remote path as a path in the working folder."""
+    from artistools.estimators import values
+
+    with (
+        mock.patch.object(values, "folder_is_artis_model", return_value=False),
+        mock.patch.object(values, "artis_subfolders", return_value=[]),
+        pytest.raises(SystemExit),
+    ):
+        values.require_model_folder(Path("myhost:~/models/a"))
+    assert "'myhost:~/models/a' is not an ARTIS model folder" in capsys.readouterr().err
+
+
 def test_values_warn_about_a_cell_with_no_estimators_at_one_timestep(capsys: pytest.CaptureFixture[str]) -> None:
     """A cell that has estimators at one selected timestep and none at a second timestep gives a warning.
 

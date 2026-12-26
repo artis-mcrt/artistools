@@ -1032,6 +1032,9 @@ def test_get_ion_tuple() -> None:
     assert at.get_ion_tuple("Co II") == (27, 2)
     assert at.get_ion_tuple("Ni") == 28
     assert at.get_ion_tuple("26") == 26
+    for unknownelement in ("Xx II", "Zz_2"):
+        with pytest.raises(ValueError, match="Could not parse ionstr"):
+            at.get_ion_tuple(unknownelement)
 
 
 def test_get_ion_tuple_no_separator() -> None:
