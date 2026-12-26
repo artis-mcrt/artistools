@@ -1,12 +1,10 @@
 import dataclasses as dc
 import json
 import math
-import os
 import shlex
-import subprocess
-import sys
 import typing as t
 from collections.abc import Callable
+from collections.abc import Sequence
 from pathlib import Path
 from unittest import mock
 
@@ -23,20 +21,22 @@ from matplotlib.backends.backend_agg import FigureCanvasAgg
 import artistools as at
 from artistools.spectra import interactive
 from artistools.spectra import plotspectra
-from artistools.viewertools import application as viewerapplication
 from artistools.viewertools import core as viewercore
 from artistools.viewertools import series as viewerseries
 from artistools.viewertools.window import apply_values
+from artistools.viewertools.window import clear_output_caches_of_model
 from artistools.viewertools.window import draw_values
 from artistools.viewertools.window import fit_one_frame_column
 
 modelpath = at.get_path("testdata") / "testmodel"
 modelpath_classic_3d = at.get_path("testdata") / "test-classicmode_3d"
+modelpath_classic_1d = at.get_path("testdata") / "test-classicmode_1d"
+referencename = "sn2011fe_PTF11kly_20120822_norm.txt"
+
+type MakeViewer = Callable[[str, list[str]], interactive.SpectrumViewer]
 
 
-def test_deltalogx_largestscale_is_the_diagonal_of_a_cell(
-    make_viewer: Callable[[str, list[str]], interactive.SpectrumViewer],
-) -> None:
+def test_deltalogx_largestscale_is_the_diagonal_of_a_cell(make_viewer: MakeViewer) -> None:
     """-deltalogx largestscale gives Δv/c of the diagonal of a cell of a 3D grid, and the viewer keeps the keyword."""
     vmax_cmps = 2892020000.0
     expected = math.sqrt(3) * 2 * vmax_cmps / 10 / at.constants.C_cm_per_s
@@ -50,9 +50,7 @@ def test_deltalogx_largestscale_is_the_diagonal_of_a_cell(
     assert math.isclose(viewer.drawndeltalogx, expected, rel_tol=1e-6)
 
 
-def test_explicit_linear_yscale_with_logscaley_stops_the_command(
-    make_viewer: Callable[[str, list[str]], interactive.SpectrumViewer],
-) -> None:
+def test_explicit_linear_yscale_with_logscaley_stops_the_command(make_viewer: MakeViewer) -> None:
     """An explicit -yscale linear gives a different scale from --logscaley, also when linear is the default.
 
     resolve_yscale compared -yscale with the default of the command, thus it did not see an explicit linear as a
@@ -76,7 +74,7 @@ def test_interactive_command_tokens() -> None:
     parser = viewercore.make_parser(plotspectra.addargs)
     tokens = [
         "my model",
-        "sn2011fe_PTF11kly_20120822_norm.txt",
+        referencename,
         "-t300",
         "-xmin=3000",
         "-lambdamax",
@@ -111,7 +109,7 @@ def test_interactive_command_tokens() -> None:
     basetokens = viewercore.remove_options(parser, tokens, interactive.CONTROLLED_DESTS | viewercore.WINDOW_DESTS)
     assert viewercore.make_command_tokens(basetokens, ["-t", "306", "-xmin", "3000", "-xmax", "9000"]) == [
         "my model",
-        "sn2011fe_PTF11kly_20120822_norm.txt",
+        referencename,
         *("-t", "306", "-xmin", "3000", "-xmax", "9000"),
         # the viewer removes -plotviewingangle and also its negative value, which starts with "-"
         *("-label", "foo", "bar", "--", "-folder"),
@@ -140,9 +138,7 @@ def test_interactive_time_range_argument() -> None:
             assert bounds[0] <= float(text) <= bounds[1], (centre, width, text)
 
 
-def test_interactive_continuous_range_keeps_its_bounds(
-    make_viewer: Callable[[str, list[str]], interactive.SpectrumViewer],
-) -> None:
+def test_interactive_continuous_range_keeps_its_bounds(make_viewer: MakeViewer) -> None:
     """A --notimeclamp range of days keeps its bounds when the viewer opens, also inside one timestep.
 
     The viewer changed a range that holds the middle of one timestep or of no timestep into a single time, and a
@@ -163,8 +159,9 @@ def test_interactive_continuous_range_keeps_its_bounds(
     assert np.isclose(viewer.values.centre - halfwidth, viewer.grid.tstarts[15], rtol=1e-3)
     assert np.isclose(viewer.values.centre + halfwidth, viewer.grid.tends[15], rtol=1e-3)
     # with two models, the command takes the interval that holds the timestep of each model
-    classic1d = str(at.get_path("testdata") / "test-classicmode_1d")
-    viewer = make_viewer("spectra", [str(modelpath_classic_3d), classic1d, "-t", "5.2", "--notimeclamp"])
+    viewer = make_viewer(
+        "spectra", [str(modelpath_classic_3d), str(modelpath_classic_1d), "-t", "5.2", "--notimeclamp"]
+    )
     assert interactive.get_timedays_token(viewer, viewer.values) == "5.029381-5.230027"
     # one limit alone keeps its value
     viewer = make_viewer(
@@ -173,9 +170,7 @@ def test_interactive_continuous_range_keeps_its_bounds(
     assert np.isclose(viewer.values.centre + viewer.values.width / 2.0, 3.16)
 
 
-def test_interactive_continuous_width_is_never_zero(
-    make_viewer: Callable[[str, list[str]], interactive.SpectrumViewer],
-) -> None:
+def test_interactive_continuous_width_is_never_zero(make_viewer: MakeViewer) -> None:
     """Each width mode of a continuous range gives a width above 0, and the width follows the time.
 
     A continuous width of 0 selected the whole timestep that holds the time, which is the clamped range.
@@ -199,7 +194,7 @@ def test_interactive_continuous_width_is_never_zero(
     assert viewer.step_width(1).widthmode == "days"
 
 
-def test_interactive_valid_timesteps(make_viewer: Callable[[str, list[str]], interactive.SpectrumViewer]) -> None:
+def test_interactive_valid_timesteps(make_viewer: MakeViewer) -> None:
     """The time controls stay inside the valid times, thus a step after the last valid timestep gives None."""
     viewer = make_viewer("spectra", [str(modelpath), "--interactive"])
     validstart, validend = viewer.grid.timebounds
@@ -223,9 +218,7 @@ def test_interactive_valid_timesteps(make_viewer: Callable[[str, list[str]], int
         assert apply_values(viewer, dc.replace(viewer.values, centre=bound, widthmode="days", width=1.0)) is None
 
 
-def test_interactive_up_key_at_the_last_timestep_widens_the_range_backwards(
-    make_viewer: Callable[[str, list[str]], interactive.SpectrumViewer],
-) -> None:
+def test_interactive_up_key_at_the_last_timestep_widens_the_range_backwards(make_viewer: MakeViewer) -> None:
     """The Up key at the last valid timestep adds the timestep before the range, as the estimators viewer does.
 
     The viewer kept the first timestep of the range and clamped the last one, thus the Up key did nothing there.
@@ -238,9 +231,7 @@ def test_interactive_up_key_at_the_last_timestep_widens_the_range_backwards(
 
 
 @mock.patch.object(mplax.Axes, "plot", side_effect=mplax.Axes.plot, autospec=True)
-def test_interactive_command_reproduces_plot(
-    mockplot: mock.MagicMock, tmp_path: Path, make_viewer: Callable[[str, list[str]], interactive.SpectrumViewer]
-) -> None:
+def test_interactive_command_reproduces_plot(mockplot: mock.MagicMock, tmp_path: Path, make_viewer: MakeViewer) -> None:
     """The command that the viewer shows must draw the same data as the viewer."""
     viewer = make_viewer("spectra", [str(modelpath), "-t", "290", "--interactive"])
     # a continuous range gives --notimeclamp, and the snapped range below gives whole timesteps
@@ -255,7 +246,6 @@ def test_interactive_command_reproduces_plot(
     assert "Timesteps 58 to 62" in viewer.get_time_range_text()
     command = viewer.get_command()
 
-    # each plot clears the frame first, thus the frame holds only the series of the model
     [viewerline] = viewer.axes[0].get_lines()
     viewerx, viewery = np.asarray(viewerline.get_xdata()), np.asarray(viewerline.get_ydata())
 
@@ -266,7 +256,7 @@ def test_interactive_command_reproduces_plot(
     assert np.allclose(np.array(mockplot.call_args[0][2]), viewery, rtol=1e-12, atol=0.0)
 
 
-def test_interactive_emission_options(make_viewer: Callable[[str, list[str]], interactive.SpectrumViewer]) -> None:
+def test_interactive_emission_options(make_viewer: MakeViewer) -> None:
     """A change that plotspectra rejects must keep the old values, and --showabsorption draws a taller frame."""
     # the test model has no emission.out, thus plotspectra cannot draw its emission plot
     viewer = make_viewer("spectra", [str(modelpath), "-t", "300", "--interactive"])
@@ -293,7 +283,7 @@ def test_interactive_emission_options(make_viewer: Callable[[str, list[str]], in
     assert "nuclide" in rejection
 
 
-def test_interactive_xunit_and_references(make_viewer: Callable[[str, list[str]], interactive.SpectrumViewer]) -> None:
+def test_interactive_xunit_and_references(make_viewer: MakeViewer) -> None:
     """A new x unit converts and sorts the limits, and a reference spectrum goes after the model paths."""
     viewer = make_viewer("spectra", [str(modelpath), "-t", "300", "--deltax", "20", "--interactive"])
     # a frequency increases where the wavelength decreases, thus the limit of 19000 Å becomes the minimum
@@ -308,16 +298,15 @@ def test_interactive_xunit_and_references(make_viewer: Callable[[str, list[str]]
     back = interactive.convert_xunit(inelectronvolts, "angstrom", gamma=False)
     assert np.allclose([float(back.xmin), float(back.xmax)], [6562.0, 6563.0], rtol=0.0, atol=0.05)
 
-    reference = "sn2011fe_PTF11kly_20120822_norm.txt"
-    assert apply_values(viewer, dc.replace(inhertz, spectra=(*inhertz.spectra, reference))) is None
+    assert apply_values(viewer, dc.replace(inhertz, spectra=(*inhertz.spectra, referencename))) is None
     tokens = shlex.split(viewer.get_command())[2:]
-    assert tokens[:4] == [str(modelpath), reference, "-t", "300"]
+    assert tokens[:4] == [str(modelpath), referencename, "-t", "300"]
     assert "--xunit" in tokens
     assert len(viewer.axes[0].get_lines()) == 2
 
 
 def test_interactive_spectra_hold_the_models_and_the_references(
-    monkeypatch: pytest.MonkeyPatch, make_viewer: Callable[[str, list[str]], interactive.SpectrumViewer]
+    monkeypatch: pytest.MonkeyPatch, make_viewer: MakeViewer
 ) -> None:
     """The list of spectra holds each ARTIS model and each reference, also the model of the working folder.
 
@@ -330,49 +319,44 @@ def test_interactive_spectra_hold_the_models_and_the_references(
     assert viewerseries.get_series_item_text(interactive.REFERENCE_DATA, ".") == f"Model: {modelpath.absolute()}"
     assert shlex.split(viewer.get_command())[2:4] == ["-t", "300"]
 
-    reference = "sn2011fe_PTF11kly_20120822_norm.txt"
     # the second model is the same model folder, because the other test models do not cover 300 days
-    spectra = (*viewer.values.spectra, str(modelpath), reference)
+    spectra = (*viewer.values.spectra, str(modelpath), referencename)
     assert apply_values(viewer, dc.replace(viewer.values, spectra=spectra)) is None
-    assert shlex.split(viewer.get_command())[2:5] == [".", str(modelpath), reference]
+    assert shlex.split(viewer.get_command())[2:5] == [".", str(modelpath), referencename]
     assert len(viewer.axes[0].get_lines()) == 3
-    assert viewerseries.get_series_item_text(interactive.REFERENCE_DATA, reference).startswith("Reference: /")
+    assert viewerseries.get_series_item_text(interactive.REFERENCE_DATA, referencename).startswith("Reference: /")
 
 
-def test_interactive_new_first_model_gives_the_time_grid(
-    make_viewer: Callable[[str, list[str]], interactive.SpectrumViewer],
-) -> None:
+def test_interactive_new_first_model_gives_the_time_grid(make_viewer: MakeViewer) -> None:
     """A new order of the models gives the time controls the timesteps of the new first model.
 
     A snapped range keeps its middle and its count of timesteps on the new grid. The new first model has longer
     timesteps, thus the days of the old range contain only 3 of them.
     """
-    classic1dpath = at.get_path("testdata") / "test-classicmode_1d"
-    viewer = make_viewer("spectra", [str(modelpath_classic_3d), str(classic1dpath), "-t", "4.5-5", "--interactive"])
+    viewer = make_viewer(
+        "spectra", [str(modelpath_classic_3d), str(modelpath_classic_1d), "-t", "4.5-5", "--interactive"]
+    )
     first, last = interactive.get_grid_selection(viewer.grid, viewer.values)
     assert last - first + 1 == 4
     centre = viewer.values.centre
 
-    viewer.values = interactive.set_models(viewer, [str(classic1dpath), str(modelpath_classic_3d)], "")
-    assert viewer.grid.modelfolders[0] == classic1dpath
+    viewer.values = interactive.set_models(viewer, [str(modelpath_classic_1d), str(modelpath_classic_3d)], "")
+    assert viewer.grid.modelfolders[0] == modelpath_classic_1d
     first, last = interactive.get_grid_selection(viewer.grid, viewer.values)
     assert last - first + 1 == 4
     assert viewer.values.centre == pytest.approx(centre, rel=0.05)
     assert viewer.grid.tmids[first] < centre < viewer.grid.tmids[last]
 
 
-def test_interactive_time_grid_of_a_later_model(
-    make_viewer: Callable[[str, list[str]], interactive.SpectrumViewer],
-) -> None:
+def test_interactive_time_grid_of_a_later_model(make_viewer: MakeViewer) -> None:
     """A model that is not first can give its timesteps to the time controls, and the valid times apply to all models.
 
     plotspectra rejects a time outside the timesteps of each model, thus the valid times stay inside both models.
     """
-    classic1dpath = at.get_path("testdata") / "test-classicmode_1d"
-    spectra = [str(modelpath_classic_3d), str(classic1dpath)]
+    spectra = [str(modelpath_classic_3d), str(modelpath_classic_1d)]
     viewer = make_viewer("spectra", [*spectra, "-t", "4.5-5", "--interactive"])
-    viewer.values = interactive.set_models(viewer, spectra, str(classic1dpath))
-    assert viewer.grid.gridfolder == classic1dpath
+    viewer.values = interactive.set_models(viewer, spectra, str(modelpath_classic_1d))
+    assert viewer.grid.gridfolder == modelpath_classic_1d
     assert viewer.values.spectra == tuple(spectra)
     first, last = interactive.get_grid_selection(viewer.grid, viewer.values)
     assert last - first + 1 == 4
@@ -389,31 +373,27 @@ def test_interactive_time_fits_the_timestep_of_each_model() -> None:
 
     plotspectra clamps the time to the timestep of each model, and it then rejects the days of that timestep.
     """
-    classic1dpath = at.get_path("testdata") / "test-classicmode_1d"
-    tstarts = at.get_timestep_times(classic1dpath, loc="start")
-    tends = at.get_timestep_times(classic1dpath, loc="end")
+    tstarts = at.get_timestep_times(modelpath_classic_1d, loc="start")
+    tends = at.get_timestep_times(modelpath_classic_1d, loc="end")
     timestep = 25
     # the valid times end in the middle of the timestep
     validend = (tstarts[timestep] + tends[timestep]) / 2.0
     modeltimes = interactive.ModelTimes(tstart=tstarts[0], tend=tends[-1], validstart=tstarts[0], validend=validend)
     earlytime = f"{tstarts[timestep] + 0.25 * (tends[timestep] - tstarts[timestep]):.6f}"
     assert float(earlytime) < validend
-    assert not interactive.fits_each_model([(classic1dpath, modeltimes)], earlytime)
-    assert interactive.fits_each_model([(classic1dpath, modeltimes)], f"{tstarts[timestep - 1] + 0.001:.6f}")
+    assert not interactive.fits_each_model([(modelpath_classic_1d, modeltimes)], earlytime)
+    assert interactive.fits_each_model([(modelpath_classic_1d, modeltimes)], f"{tstarts[timestep - 1] + 0.001:.6f}")
 
 
-def test_interactive_series_styles_stay_on_their_spectrum(
-    make_viewer: Callable[[str, list[str]], interactive.SpectrumViewer],
-) -> None:
+def test_interactive_series_styles_stay_on_their_spectrum(make_viewer: MakeViewer) -> None:
     """A new order of the spectra keeps each --label and each --color on its spectrum.
 
     Each option gives its values in the order of the spectra. Thus a spectrum with no value in front of a spectrum with
     a value takes the token default, and plotspectra then gives it the automatic label, e.g. with the time.
     """
-    reference = "sn2011fe_PTF11kly_20120822_norm.txt"
-    oldspectra = (str(modelpath), reference, str(modelpath_classic_3d))
+    oldspectra = (str(modelpath), referencename, str(modelpath_classic_3d))
     rows = (("--label", ("First",)), ("--color", ("red", "blue")))
-    newspectra = (str(modelpath_classic_3d), reference, str(modelpath))
+    newspectra = (str(modelpath_classic_3d), referencename, str(modelpath))
 
     moved = viewercore.move_series_styles(rows, oldspectra, newspectra)
     assert dict(moved) == {"--label": ("default", "default", "First"), "--color": ("default", "blue", "red")}
@@ -422,7 +402,7 @@ def test_interactive_series_styles_stay_on_their_spectrum(
 
     viewer = make_viewer("spectra", [*oldspectra[:2], "-t", "300", "--interactive"])
     labelledrows = viewercore.set_series_rows(
-        viewer.values.otheroptions, oldspectra[:2], reference, {"--label": "Observed"}
+        viewer.values.otheroptions, oldspectra[:2], referencename, {"--label": "Observed"}
     )
     labelled = dc.replace(viewer.values, otheroptions=labelledrows)
     assert viewercore.get_row_values(labelled.otheroptions, "--label") == ("default", "Observed")
@@ -430,20 +410,18 @@ def test_interactive_series_styles_stay_on_their_spectrum(
     legendlabels = [line.get_label() for line in viewer.axes[0].get_lines()]
     assert legendlabels[1] == "Observed"
     assert str(legendlabels[0]).startswith("TEST MODEL +300")
-    unlabelledrows = viewercore.set_series_rows(labelledrows, oldspectra[:2], reference, {"--label": None})
+    unlabelledrows = viewercore.set_series_rows(labelledrows, oldspectra[:2], referencename, {"--label": None})
     assert viewercore.get_row_values(unlabelledrows, "--label") is None
 
 
-def test_interactive_list_gives_a_reference_spectrum_its_legend_label(
-    tmp_path: Path, make_viewer: Callable[[str, list[str]], interactive.SpectrumViewer]
-) -> None:
+def test_interactive_list_gives_a_reference_spectrum_its_legend_label(tmp_path: Path, make_viewer: MakeViewer) -> None:
     """The list of spectra gives a reference spectrum the label of its line in the legend.
 
     A reference file with no label in its metadata takes the path of the command as its label. The list showed the
     name of the file, which is not the label in the legend.
     """
     reference = tmp_path / "myref.txt"
-    reference.write_bytes(plotspectra.find_reference_spectrum_file("sn2011fe_PTF11kly_20120822_norm.txt").read_bytes())
+    reference.write_bytes(plotspectra.find_reference_spectrum_file(referencename).read_bytes())
     viewer = make_viewer("spectra", [str(modelpath), str(reference), "-t", "300", "--interactive"])
     legendlabel = viewer.axes[0].get_lines()[1].get_label()
     assert legendlabel == str(reference)
@@ -462,19 +440,16 @@ def test_reference_spectrum_names_are_files_that_plotspectra_finds() -> None:
     assert all(plotspectra.find_reference_spectrum_file_or_none(name) is not None for name in names)
 
 
-def test_interactive_paths_keep_their_place(
-    make_viewer: Callable[[str, list[str]], interactive.SpectrumViewer],
-) -> None:
+def test_interactive_paths_keep_their_place(make_viewer: MakeViewer) -> None:
     """Each path of the command stays a path and keeps its place, also a path after an option.
 
     The viewer took the paths only from the start of the command, and it put the references after the models. Thus a
     path after an option left the command, and -label named the wrong series.
     """
-    reference = "sn2011fe_PTF11kly_20120822_norm.txt"
     viewer = make_viewer(
-        "spectra", [reference, str(modelpath), "-label", "Observed", "Model", "-t", "300", "--interactive"]
+        "spectra", [referencename, str(modelpath), "-label", "Observed", "Model", "-t", "300", "--interactive"]
     )
-    assert shlex.split(viewer.get_command())[2:4] == [reference, str(modelpath)]
+    assert shlex.split(viewer.get_command())[2:4] == [referencename, str(modelpath)]
 
     viewer = make_viewer("spectra", ["-t", "300", "--notitle", str(modelpath), "--interactive"])
     assert viewer.values.spectra == (str(modelpath),)
@@ -490,9 +465,7 @@ def test_interactive_paths_keep_their_place(
     assert str(modelpath_classic_3d) in shlex.split(viewer.get_command())
 
 
-def test_interactive_command_gives_the_series_count_of_the_box(
-    make_viewer: Callable[[str, list[str]], interactive.SpectrumViewer],
-) -> None:
+def test_interactive_command_gives_the_series_count_of_the_box(make_viewer: MakeViewer) -> None:
     """The command gives the count of the box, also when that count is the default without -fixedionlist.
 
     plotspectra gives a missing count the length of -fixedionlist, thus a count of 14 with a list needs the option.
@@ -506,7 +479,7 @@ def test_interactive_command_gives_the_series_count_of_the_box(
         assert args.maxseriescount == maxseriescount
 
 
-def test_interactive_fixed_y_axis(make_viewer: Callable[[str, list[str]], interactive.SpectrumViewer]) -> None:
+def test_interactive_fixed_y_axis(make_viewer: MakeViewer) -> None:
     """A fixed y axis keeps a negative --ymin through the command, and the limits stay when the time changes."""
     viewer = make_viewer("spectra", [str(modelpath), "-t", "300", "--interactive"])
     assert apply_values(viewer, dc.replace(viewer.values, ymin="-1e-13", ymax="3e-13")) is None
@@ -516,9 +489,7 @@ def test_interactive_fixed_y_axis(make_viewer: Callable[[str, list[str]], intera
     assert np.allclose(viewer.axes[0].get_ylim(), (-1e-13, 3e-13), rtol=1e-9, atol=0.0)
 
 
-def test_interactive_figwidthscale_fills_the_plot_area(
-    make_viewer: Callable[[str, list[str]], interactive.SpectrumViewer],
-) -> None:
+def test_interactive_figwidthscale_fills_the_plot_area(make_viewer: MakeViewer) -> None:
     """The viewer sets --figwidthscale to give the figure the shape of the plot area, and the command shows it."""
     viewer = make_viewer("spectra", [str(modelpath), "-t", "300", "--figwidthscale", "1.5", "--interactive"])
     for areawidth, areaheight in ((1600.0, 500.0), (600.0, 500.0)):
@@ -530,9 +501,7 @@ def test_interactive_figwidthscale_fills_the_plot_area(
         assert f" --figwidthscale {figwidthscale:g}" in viewer.get_command()
 
 
-def test_maxseriescount_cuts_the_fixedionlist(
-    make_viewer: Callable[[str, list[str]], interactive.SpectrumViewer],
-) -> None:
+def test_maxseriescount_cuts_the_fixedionlist(make_viewer: MakeViewer) -> None:
     """A smaller -maxseriescount removes the last entries of -fixedionlist, and a list alone keeps each entry.
 
     Before the correction, a -fixedionlist kept each entry, and -maxseriescount applied only to the names in the
@@ -551,9 +520,7 @@ def test_maxseriescount_cuts_the_fixedionlist(
         assert args.maxseriescount == maxseriescount
 
 
-def test_interactive_render_changes_nothing_until_the_window_shows_the_plot(
-    make_viewer: Callable[[str, list[str]], interactive.SpectrumViewer],
-) -> None:
+def test_interactive_render_changes_nothing_until_the_window_shows_the_plot(make_viewer: MakeViewer) -> None:
     """A render draws a new figure and changes nothing of the viewer. Only the function that it returns shows the plot.
 
     The worker thread runs the render while the window reads the viewer. Thus a render that changed the figure or the
@@ -573,9 +540,7 @@ def test_interactive_render_changes_nothing_until_the_window_shows_the_plot(
     assert viewer.fig.canvas is oldfig.canvas, "the canvas of the window must show the new figure"
 
 
-def test_interactive_assertion_of_plotspectra_is_a_rejection(
-    make_viewer: Callable[[str, list[str]], interactive.SpectrumViewer],
-) -> None:
+def test_interactive_assertion_of_plotspectra_is_a_rejection(make_viewer: MakeViewer) -> None:
     """An AssertionError of plotspectra is a rejection, and the viewer keeps the old values.
 
     The viewer caught fewer errors than the CLI, thus the error left the window with the rejected values.
@@ -589,23 +554,8 @@ def test_interactive_assertion_of_plotspectra_is_a_rejection(
     assert viewer.values == oldvalues
 
 
-def test_interactive_rejected_frames_leave_a_plot_on_the_figure(
-    make_viewer: Callable[[str, list[str]], interactive.SpectrumViewer],
-) -> None:
-    """An error of the new frames empties the figure, and the next plot must make new frames on it.
-
-    The viewer kept the key of the old frames, thus each later plot went to axes that the figure did not hold.
-    """
-    viewer = make_viewer("spectra", [str(modelpath), "-t", "290", "--interactive"])
-    assert apply_values(viewer, dc.replace(viewer.values, otheroptions=(("-figscale", ("-10",)),))) is not None
-    assert apply_values(viewer, viewer.step_time(1) or viewer.values) is None
-    assert viewer.fig.axes, "the figure must hold the frames of the plot"
-
-
 def test_interactive_measurements_agree_with_the_command_of_the_plot(
-    tmp_path: Path,
-    make_viewer: Callable[[str, list[str]], interactive.SpectrumViewer],
-    read_data_file: Callable[[Path], pl.DataFrame],
+    tmp_path: Path, make_viewer: MakeViewer, read_data_file: Callable[[Path], pl.DataFrame]
 ) -> None:
     """The measurements follow a new x range, and they stay those of the plot on the screen after a rejected change."""
     maskedpath = tmp_path / "masked.txt"
@@ -630,13 +580,8 @@ def test_interactive_measurements_agree_with_the_command_of_the_plot(
     assert lines[1:] == ["no point in the x range"]
 
 
-def test_interactive_redraw_matches_a_new_plot(
-    make_viewer: Callable[[str, list[str]], interactive.SpectrumViewer],
-) -> None:
-    """A plot that the viewer draws again gives the same pixels as a new plot of the same command.
-
-    The viewer keeps the tick objects and the title position from one plot to the next.
-    """
+def test_interactive_redraw_matches_a_new_plot(make_viewer: MakeViewer) -> None:
+    """A plot that the viewer draws again gives the same pixels as a new plot of the same command."""
     viewer = make_viewer("spectra", [str(modelpath_classic_3d), "-t", "4", "--interactive"])
     later = viewer.step_time(2)
     assert later is not None
@@ -656,13 +601,8 @@ def test_interactive_redraw_matches_a_new_plot(
     assert np.array_equal(pixels[0], pixels[1])
 
 
-def test_interactive_tick_labels_come_back_after_hidexticklabels(
-    make_viewer: Callable[[str, list[str]], interactive.SpectrumViewer],
-) -> None:
-    """The tick labels come back when the user removes --hidexticklabels from the table.
-
-    cla() keeps the tick parameters, and the plot hides the labels only when the command gives the option.
-    """
+def test_interactive_tick_labels_come_back_after_hidexticklabels(make_viewer: MakeViewer) -> None:
+    """The tick labels come back when the user removes --hidexticklabels from the table."""
     viewer = make_viewer("spectra", [str(modelpath), "-t", "300", "--interactive"])
     for otheroptions, labelsvisible in (((("--hidexticklabels", ()),), False), ((), True)):
         assert apply_values(viewer, dc.replace(viewer.values, otheroptions=otheroptions)) is None
@@ -670,9 +610,7 @@ def test_interactive_tick_labels_come_back_after_hidexticklabels(
         assert viewer.axes[0].xaxis.get_major_ticks()[0].label1.get_visible() is labelsvisible
 
 
-def test_interactive_status_line_gives_the_error(
-    make_viewer: Callable[[str, list[str]], interactive.SpectrumViewer],
-) -> None:
+def test_interactive_status_line_gives_the_error(make_viewer: MakeViewer) -> None:
     """The status line gives the error of argparse, and not the usage line that argparse prints before it."""
     viewer = make_viewer("spectra", [str(modelpath), "-t", "300", "--interactive"])
     rejection = viewer.get_rejection(dc.replace(viewer.values, deltax="20", otheroptions=(("-deltalambda", ("5",)),)))
@@ -680,9 +618,7 @@ def test_interactive_status_line_gives_the_error(
     assert rejection.startswith("Argument --deltalambda")
 
 
-def test_interactive_zero_xmin_keeps_its_side_in_a_new_unit(
-    make_viewer: Callable[[str, list[str]], interactive.SpectrumViewer],
-) -> None:
+def test_interactive_zero_xmin_keeps_its_side_in_a_new_unit(make_viewer: MakeViewer) -> None:
     """A minimum wavelength of 0 becomes a range of frequencies above the other limit, and not below it.
 
     The zero limit took the default limit at the same position, thus the range went to the other side of 5000 Å.
@@ -714,19 +650,16 @@ def test_interactive_reference_name_finds_the_picked_file(tmp_path: Path, monkey
     plotspectra searches the working folder first, thus a file of the same name there took the place of the file
     that the user selected.
     """
-    name = "sn2011fe_PTF11kly_20120822_norm.txt"
-    bundledfile = plotspectra.find_reference_spectrum_file_or_none(name)
+    bundledfile = plotspectra.find_reference_spectrum_file_or_none(referencename)
     assert bundledfile is not None
     monkeypatch.chdir(tmp_path)
     find = plotspectra.find_reference_spectrum_file_or_none
-    assert viewerseries.get_reference_token(str(bundledfile), find) == name
-    (tmp_path / name).write_text("1000 1\n2000 2\n")
+    assert viewerseries.get_reference_token(str(bundledfile), find) == referencename
+    (tmp_path / referencename).write_text("1000 1\n2000 2\n")
     assert viewerseries.get_reference_token(str(bundledfile), find) == str(bundledfile)
 
 
-def test_interactive_valid_times_of_each_model(
-    make_viewer: Callable[[str, list[str]], interactive.SpectrumViewer],
-) -> None:
+def test_interactive_valid_times_of_each_model(make_viewer: MakeViewer) -> None:
     """The time controls stay inside the times that are valid for every model of the command.
 
     plotspectra checks the times of each model, and the viewer took the valid times of the first model only.
@@ -738,26 +671,7 @@ def test_interactive_valid_times_of_each_model(
     assert viewer.grid.timebounds == (270.0, 320.0)
 
 
-def test_interactive_command_of_a_dispatcher_call() -> None:
-    """A call of the dispatcher from Python code gives its own words to the viewer, and not the words of sys.argv."""
-    from artistools.__main__ import main as dispatcher_main
-
-    with (
-        mock.patch.object(viewerapplication, "run_viewer_application") as mockrunviewer,
-        mock.patch.object(sys, "argv", ["myscript.py", "--flag", "x"]),
-    ):
-        dispatcher_main(argsraw=["plotspectra", str(modelpath), "-t", "300", "--interactive"])
-    mockrunviewer.assert_called_once()
-    assert mockrunviewer.call_args.args[2:] == (
-        interactive.open_window,
-        [str(modelpath), "-t", "300", "--interactive"],
-        interactive.DOCUMENT_TYPES,
-    )
-
-
-def test_interactive_unlock_gives_the_default_count(
-    make_viewer: Callable[[str, list[str]], interactive.SpectrumViewer],
-) -> None:
+def test_interactive_unlock_gives_the_default_count(make_viewer: MakeViewer) -> None:
     """A count that came from the length of -fixedionlist becomes the default count when the lock ends."""
     viewer = make_viewer("spectra", [str(modelpath), "-t", "300", "--interactive"])
     locked = dc.replace(viewer.values, fixedionlist=("Fe II", "Co II"), maxseriescount=2, countfromlist=True)
@@ -767,7 +681,7 @@ def test_interactive_unlock_gives_the_default_count(
     assert interactive.set_packet_type(locked, gamma=True).maxseriescount == plotspectra.DEFAULT_MAXSERIESCOUNT
 
 
-def test_interactive_data_source(make_viewer: Callable[[str, list[str]], interactive.SpectrumViewer]) -> None:
+def test_interactive_data_source(make_viewer: MakeViewer) -> None:
     """The data source gives --frompackets, Auto names the files that it selects, and Text files refuses the packets.
 
     The --frompackets box showed only the flag of the user. An option that needs the packets, e.g. -groupby element,
@@ -793,9 +707,7 @@ def test_interactive_data_source(make_viewer: Callable[[str, list[str]], interac
     assert viewer.values == oldvalues
 
 
-def test_interactive_direction_and_bin_controls(
-    make_viewer: Callable[[str, list[str]], interactive.SpectrumViewer],
-) -> None:
+def test_interactive_direction_and_bin_controls(make_viewer: MakeViewer) -> None:
     """The controls of the viewing direction and the bins take the options of the user, and give each option one time.
 
     The deprecated --average-every-tenth-viewing-angle becomes --average-over-phi-angle, and the table of the other
@@ -883,15 +795,11 @@ def test_interactive_option_rows() -> None:
         not {"--timedays", "--xmin", "--groupby", "--yvariable", "--plotviewingangle", "--timedayslist", "-h"}
         & actions.keys()
     )
-    # no option of the table has choices now, but a new option with choices gets a list in the table
     allactions = viewercore.get_actions_by_flag(parser)
-    kinds = {flag: viewercore.get_option_kind(allactions[flag]) for flag in ("--notitle", "--yvariable", "--dpi")}
-    assert kinds == {"--notitle": "flag", "--yvariable": "choice", "--dpi": "int"}
-    assert [viewercore.get_option_kind(actions[flag]) for flag in ("--filtersavgol", "--label", "--title")] == [
-        "values",
-        "list",
-        "text",
-    ]
+    kinds = {flag: viewercore.get_option_kind(allactions[flag]) for flag in ("--notitle", "--dpi")}
+    assert kinds == {"--notitle": "flag", "--dpi": "int"}
+    tableflags = ("--filtersavgol", "--label", "--title", "--residualtype")
+    assert [viewercore.get_option_kind(actions[flag]) for flag in tableflags] == ["values", "list", "text", "choice"]
     # an option with no default needs a value from the user before the command can give it. Export Figure asks for
     # -dpi, thus the table does not offer it
     assert "--dpi" not in actions
@@ -899,9 +807,7 @@ def test_interactive_option_rows() -> None:
     assert viewercore.get_default_tokens(actions["--title"]) is None
 
 
-def test_interactive_other_options_reach_the_command(
-    make_viewer: Callable[[str, list[str]], interactive.SpectrumViewer],
-) -> None:
+def test_interactive_other_options_reach_the_command(make_viewer: MakeViewer) -> None:
     """The command contains each row of the table, and a row that plotspectra rejects keeps the old options."""
     viewer = make_viewer("spectra", [str(modelpath), "-t", "300", "--filtermovingavg", "3", "--interactive"])
     assert viewer.values.otheroptions == (("--filtermovingavg", ("3",)),)
@@ -919,7 +825,7 @@ def test_interactive_other_options_reach_the_command(
     assert viewer.values.otheroptions == otheroptions
 
 
-def test_interactive_lock_series(make_viewer: Callable[[str, list[str]], interactive.SpectrumViewer]) -> None:
+def test_interactive_lock_series(make_viewer: MakeViewer) -> None:
     """A locked list of series keeps the colour of each series when the time changes."""
     viewer = make_viewer("spectra", [str(modelpath_classic_3d), "-t", "4", "--showemission", "--interactive"])
 
@@ -948,7 +854,9 @@ def test_interactive_lock_series(make_viewer: Callable[[str, list[str]], interac
     assert all(colours[name] == latercolours[name] for name in shared)
 
 
-def test_interactive_time_stays_inside_the_models_of_the_list(tmp_path: Path) -> None:
+def test_interactive_time_stays_inside_the_models_of_the_list(
+    tmp_path: Path, link_model_files: Callable[[Path, Path, tuple[str, ...]], None]
+) -> None:
     """A model that the user adds can have a shorter valid time, and the time controls then stay inside it.
 
     The viewer read the valid times of the models of the command only. After Add Model, the first time of the slider
@@ -956,10 +864,7 @@ def test_interactive_time_stays_inside_the_models_of_the_list(tmp_path: Path) ->
     """
     # a copy of the model with a smaller maximum velocity gives a longer range of arrival times
     widemodel = tmp_path / "widemodel"
-    widemodel.mkdir()
-    for path in modelpath.iterdir():
-        if path.name != "model.txt":
-            (widemodel / path.name).symlink_to(path.absolute())
+    link_model_files(modelpath, widemodel, ("model.txt",))
     modeltext = (modelpath / "model.txt").read_text(encoding="utf-8")
     (widemodel / "model.txt").write_text(modeltext.replace("8000.", "1000.", 1), encoding="utf-8")
 
@@ -985,9 +890,7 @@ def test_interactive_spectrum_path_is_the_same_for_each_spelling(monkeypatch: py
     assert get_full_path(".") != get_full_path(str(modelpath.parent))
 
 
-def test_interactive_switch_between_r_packets_and_gamma_packets(
-    make_viewer: Callable[[str, list[str]], interactive.SpectrumViewer],
-) -> None:
+def test_interactive_switch_between_r_packets_and_gamma_packets(make_viewer: MakeViewer) -> None:
     """The packet control switches the plot between the r-packets and the gamma packets, with the units of each.
 
     --gamma was an option of the table, thus the x unit, the x range, and the grouping kept the defaults of the
@@ -998,7 +901,7 @@ def test_interactive_switch_between_r_packets_and_gamma_packets(
     assert apply_values(viewer, interactive.set_packet_type(viewer.values, gamma=True)) is None
     tokens = viewer.get_plot_tokens()
     assert "--gamma" in tokens
-    assert "-xunit" not in tokens, "keV is the default x unit of a gamma-ray spectrum"
+    assert "--xunit" not in tokens, "keV is the default x unit of a gamma-ray spectrum"
     assert viewer.values.xunit == "kev"
     assert apply_values(viewer, interactive.set_packet_type(viewer.values, gamma=False)) is None
     assert "--gamma" not in viewer.get_plot_tokens()
@@ -1021,7 +924,7 @@ def test_interactive_switch_between_r_packets_and_gamma_packets(
     assert packetsviewer.values.datasource == "auto"
     assert "--frompackets" not in packetsviewer.get_plot_tokens()
     # a model folder with neither file has no gamma-ray spectrum, thus the window disables the gamma packets
-    assert not interactive.has_gamma_spectrum([at.get_path("testdata") / "test-classicmode_1d"])
+    assert not interactive.has_gamma_spectrum([modelpath_classic_1d])
 
 
 def test_interactive_gamma_spectrum_needs_one_source_for_all_models(tmp_path: Path) -> None:
@@ -1040,9 +943,7 @@ def test_interactive_gamma_spectrum_needs_one_source_for_all_models(tmp_path: Pa
     assert not interactive.has_gamma_spectrum([specmodel, packetsmodel])
 
 
-def test_interactive_direction_kinds_follow_the_first_model(
-    make_viewer: Callable[[str, list[str]], interactive.SpectrumViewer],
-) -> None:
+def test_interactive_direction_kinds_follow_the_first_model(make_viewer: MakeViewer) -> None:
     """The kinds of viewing direction come from the first model of the list, also after a change of the list.
 
     The kinds came from the first model of the command, thus a new first model with no vpkt.txt kept -plotvspecpol.
@@ -1079,10 +980,7 @@ def test_viewer_command_keeps_the_time_grid_of_a_later_model() -> None:
     The command holds no choice of "Timesteps of". The viewer snapped the time to the timesteps of the first model,
     thus a copied command or a restored session drew a different time range.
     """
-    models = [
-        str(at.get_path("testdata") / "test-classicmode_3d"),
-        str(at.get_path("testdata") / "test-classicmode_1d"),
-    ]
+    models = [str(at.get_path("testdata") / "test-classicmode_3d"), str(modelpath_classic_1d)]
 
     def make(tokens: list[str]) -> interactive.SpectrumViewer:
         return interactive.SpectrumViewer(tokens, mplfig.Figure())
@@ -1112,7 +1010,7 @@ def test_interactive_window_opens_at_the_time_of_the_command(timetokens: list[st
 
     The window took the middle of the range of both models, thus it opened with one more timestep of the first model.
     """
-    models = [modelpath_classic_3d, at.get_path("testdata") / "test-classicmode_1d"]
+    models = [modelpath_classic_3d, modelpath_classic_1d]
     viewer = interactive.SpectrumViewer([*(str(model) for model in models), *timetokens], mplfig.Figure())
     timedays = interactive.get_timedays_token(viewer, viewer.values)
     giventime = (
@@ -1149,11 +1047,7 @@ def test_interactive_window_opens_at_the_time_of_the_command(timetokens: list[st
     ],
 )
 def test_interactive_residual_baseline_skips_a_model_with_no_spectrum(
-    paths: tuple[str, ...],
-    options: list[str],
-    newpaths: tuple[str, ...],
-    baseline: str,
-    make_viewer: Callable[[str, list[str]], interactive.SpectrumViewer],
+    paths: tuple[str, ...], options: list[str], newpaths: tuple[str, ...], baseline: str, make_viewer: MakeViewer
 ) -> None:
     """The residual baseline must stay the reference spectrum if the plot skips a model before or after the change.
 
@@ -1161,9 +1055,9 @@ def test_interactive_residual_baseline_skips_a_model_with_no_spectrum(
     """
     tokens = {
         "classic3d": str(modelpath_classic_3d),
-        "nospectrum": str(at.get_path("testdata") / "test-classicmode_1d"),
+        "nospectrum": str(modelpath_classic_1d),
         "late": str(modelpath),
-        "ref": "sn2011fe_PTF11kly_20120822_norm.txt",
+        "ref": referencename,
     }
     viewer = make_viewer(
         "spectra", [*(tokens[path] for path in paths), "-t", "5", *(tokens.get(word, word) for word in options)]
@@ -1179,10 +1073,10 @@ def test_interactive_new_reference_spectrum_keeps_the_timesteps_of_the_models() 
     The viewer dropped the --timedays of the command, and the shorter text selected a different timestep of the second
     model.
     """
-    models = [str(at.get_path("testdata") / "test-classicmode_1d"), str(modelpath_classic_3d)]
+    models = [str(modelpath_classic_1d), str(modelpath_classic_3d)]
     viewer = interactive.SpectrumViewer([*models, "-t", "5.06"], mplfig.Figure())
     assert interactive.get_timedays_token(viewer, viewer.values) == "5.06"
-    viewer.values = interactive.set_models(viewer, [*models, "sn2011fe_PTF11kly_20120822_norm.txt"], "")
+    viewer.values = interactive.set_models(viewer, [*models, referencename], "")
     assert interactive.get_timedays_token(viewer, viewer.values) == "5.06"
     # a different time grid selects other timesteps, thus the viewer does not keep the time of the command
     viewer.values = interactive.set_models(viewer, models[1:], "")
@@ -1191,7 +1085,7 @@ def test_interactive_new_reference_spectrum_keeps_the_timesteps_of_the_models() 
 
 def test_interactive_timemin_alone_goes_to_the_end_of_each_model(capsys: pytest.CaptureFixture[str]) -> None:
     """A command with --timemin alone runs to the end of each model, and not to the end of the first model."""
-    models = [modelpath_classic_3d, at.get_path("testdata") / "test-classicmode_1d"]
+    models = [modelpath_classic_3d, modelpath_classic_1d]
     viewer = interactive.SpectrumViewer(
         [*(str(model) for model in models), "--timemin", "5", "--plotinvalidpart"], mplfig.Figure()
     )
@@ -1203,9 +1097,7 @@ def test_interactive_timemin_alone_goes_to_the_end_of_each_model(capsys: pytest.
     assert "The window shows" not in capsys.readouterr().err
 
 
-def test_interactive_models_with_no_common_time_take_valid_timesteps(
-    make_viewer: Callable[[str, list[str]], interactive.SpectrumViewer],
-) -> None:
+def test_interactive_models_with_no_common_time_take_valid_timesteps(make_viewer: MakeViewer) -> None:
     """With no timestep that fits each model, the controls must take the valid timesteps of the model of the grid.
 
     The viewer selected the first timestep, which plotspectra rejects, thus the user could not get to the second model.
@@ -1233,9 +1125,7 @@ def test_interactive_window_names_the_valid_times_of_a_cut_range(capsys: pytest.
     assert "The window shows" not in capsys.readouterr().err
 
 
-def test_interactive_command_reads_one_grid_of_the_models(
-    make_viewer: Callable[[str, list[str]], interactive.SpectrumViewer],
-) -> None:
+def test_interactive_command_reads_one_grid_of_the_models(make_viewer: MakeViewer) -> None:
     """The worker thread makes the command from the timestep grid while the window can load the models again.
 
     A new model replaced the grid during a plot, and the worker then read a timestep of the old grid in the new grid.
@@ -1320,17 +1210,15 @@ def test_interactive_continuous_range_keeps_the_days_of_the_snapped_range(
     assert interactive.get_grid_selection(viewer.grid, snapped) == (firsttimestep, lasttimestep)
 
 
-def test_interactive_reload_reads_the_data_source_again(tmp_path: Path) -> None:
+def test_interactive_reload_reads_the_data_source_again(
+    tmp_path: Path, link_model_files: Callable[[Path, Path, tuple[str, ...]], None]
+) -> None:
     """Reload Data must read again which files Auto selects, e.g. after exspec writes gamma_spec.out.
 
     The window kept the result of the old files, thus the data source box stayed at "Auto (packets)".
     """
-    from artistools.viewertools.window import clear_output_caches_of_model
-
     modelfolder = tmp_path / "model"
-    modelfolder.mkdir()
-    for path in modelpath.iterdir():
-        (modelfolder / path.name).symlink_to(path)
+    link_model_files(modelpath, modelfolder, ())
     assert not (modelfolder / "gamma_spec.out").exists()
     viewer = interactive.SpectrumViewer([str(modelfolder), "-t", "300", "--gamma", "--interactive"], mplfig.Figure())
     assert interactive.get_auto_reason(viewer, viewer.values) == "--gamma with no gamma_spec.out"
@@ -1436,17 +1324,10 @@ window.close()
 """
 
 
-def test_interactive_window_keeps_typed_numbers_and_refuses_wrong_values(tmp_path: Path) -> None:
+def test_interactive_window_keeps_typed_numbers_and_refuses_wrong_values(
+    tmp_path: Path, run_window_check: Callable[[str, Sequence[str]], str]
+) -> None:
     """The end of a plot keeps the number that the user types, and a wrong limit or style gives no traceback."""
-    pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
-    result = subprocess.run(  # ruff:ignore[subprocess-without-shell-equals-true]
-        [sys.executable, "-c", FIELD_CHECK_CODE, str(modelpath_classic_3d), str(tmp_path)],
-        capture_output=True,
-        text=True,
-        check=False,
-        env=os.environ | {"QT_QPA_PLATFORM": "offscreen", viewercore.MACOS_BUNDLE_VARIABLE: "1"},
-        timeout=300,
-    )
-    assert result.returncode == 0, result.stderr[-3000:]
-    results = json.loads(next(line for line in result.stdout.splitlines() if line.startswith('{"count"')))
+    output = run_window_check(FIELD_CHECK_CODE, [str(modelpath_classic_3d), str(tmp_path)])
+    results = json.loads(next(line for line in output.splitlines() if line.startswith('{"count"')))
     assert results == {"count": "7", "binwidth": "7", "xmax": "19000", "otheroptions": []}

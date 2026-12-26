@@ -3,7 +3,6 @@ import dataclasses as dc
 import importlib
 import io
 import json
-import os
 import shlex
 import shutil
 import signal
@@ -25,6 +24,7 @@ import pytest
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 
 import artistools as at
+from artistools.misc import SuggestingArgumentParser
 from artistools.plottools import set_exponent_label
 from artistools.viewertools import application as viewerapplication
 from artistools.viewertools import core as viewercore
@@ -41,6 +41,8 @@ if t.TYPE_CHECKING:
 modelpath = at.get_path("testdata") / "testmodel"
 modelpath_classic_3d = at.get_path("testdata") / "test-classicmode_3d"
 
+type MakeViewer = Callable[[str, list[str]], t.Any]
+
 
 def wait_until(app: "QtCore.QCoreApplication", is_done: Callable[[], bool]) -> None:
     """Run the events of the Qt application until is_done gives True, for 10 seconds at most."""
@@ -50,15 +52,25 @@ def wait_until(app: "QtCore.QCoreApplication", is_done: Callable[[], bool]) -> N
         time.sleep(0.005)
 
 
+@pytest.fixture
+def qtapp() -> "QtCore.QCoreApplication":
+    """Return the Qt application of this process, which loads no plugin of a display."""
+    # PySide6 is an optional dependency. CI does not install it for each Python version, and a CI machine with no
+    # libEGL.so.1 gives an ImportError that is not a ModuleNotFoundError. The spinner and the banner of the queue
+    # need QtWidgets, which needs libEGL.so.1, thus each queue test skips without QtWidgets
+    pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
+    from PySide6 import QtCore
+
+    return QtCore.QCoreApplication.instance() or QtCore.QCoreApplication([])
+
+
 def queue_is_idle(queue: viewerwindow.DrawQueue[t.Any]) -> bool:
     """Return True if the queue has no plot or task in progress and no values that wait."""
     return queue.rendering is None and queue.task is None and queue.requestedvalues is None
 
 
 @pytest.mark.parametrize("kind", ["spectra", "lightcurve"])
-def test_viewer_gives_the_standard_spellings_for_older_ones(
-    kind: str, make_viewer: Callable[[str, list[str]], t.Any]
-) -> None:
+def test_viewer_gives_the_standard_spellings_for_older_ones(kind: str, make_viewer: MakeViewer) -> None:
     """A command with the older spellings gives a viewer command with the standard spellings, as the help shows them.
 
     The viewers made their commands with the older spellings, e.g. -figwidthscale, thus a copied command disagreed
@@ -77,7 +89,7 @@ def test_viewer_gives_the_standard_spellings_for_older_ones(
 
 
 @pytest.mark.parametrize("kind", ["spectra", "lightcurve"])
-def test_viewer_reads_a_bare_residual_baseline_flag(kind: str, make_viewer: Callable[[str, list[str]], t.Any]) -> None:
+def test_viewer_reads_a_bare_residual_baseline_flag(kind: str, make_viewer: MakeViewer) -> None:
     """A bare --residualbaselineseries after the paths gives a row with no value and a residual panel."""
     timetokens = ["-t", "300"] if kind == "spectra" else []
     viewer = make_viewer(kind, [str(modelpath), str(modelpath), *timetokens, "--residualbaselineseries"])
@@ -87,9 +99,7 @@ def test_viewer_reads_a_bare_residual_baseline_flag(kind: str, make_viewer: Call
 
 @pytest.mark.parametrize("kind", ["spectra", "lightcurve"])
 @pytest.mark.parametrize("flag", ["-residualbaselineseries", "-residuals", "-residual", "--residuals"])
-def test_viewer_keeps_paths_after_a_bare_residual_flag(
-    kind: str, flag: str, make_viewer: Callable[[str, list[str]], t.Any]
-) -> None:
+def test_viewer_keeps_paths_after_a_bare_residual_flag(kind: str, flag: str, make_viewer: MakeViewer) -> None:
     """Both viewers keep the paths after a bare residual flag."""
     timetokens = ["-t", "300"] if kind == "spectra" else []
     paths = (str(modelpath), str(modelpath))
@@ -103,7 +113,7 @@ def test_viewer_keeps_paths_after_a_bare_residual_flag(
 
 
 @pytest.mark.parametrize("kind", ["spectra", "lightcurve"])
-def test_viewer_selects_the_residual_series(kind: str, make_viewer: Callable[[str, list[str]], t.Any]) -> None:
+def test_viewer_selects_the_residual_series(kind: str, make_viewer: MakeViewer) -> None:
     """Both viewers use the residual indices and the baseline index from the option table."""
     timetokens = ["-t", "300"] if kind == "spectra" else []
     viewer = make_viewer(kind, [str(modelpath)] * 3 + timetokens + ["-residual"])
@@ -123,7 +133,7 @@ def test_viewer_selects_the_residual_series(kind: str, make_viewer: Callable[[st
 
 
 @pytest.mark.parametrize("kind", ["spectra", "lightcurve"])
-def test_viewer_selects_the_residual_type(kind: str, make_viewer: Callable[[str, list[str]], t.Any]) -> None:
+def test_viewer_selects_the_residual_type(kind: str, make_viewer: MakeViewer) -> None:
     """Both viewers use the residual type from the option table. The type relativelog also sets a log scale."""
     timetokens = ["-t", "300"] if kind == "spectra" else []
     viewer = make_viewer(kind, [str(modelpath)] * 2 + timetokens + ["--residual"])
@@ -150,7 +160,7 @@ def test_viewer_selects_the_residual_type(kind: str, make_viewer: Callable[[str,
 
 
 @pytest.mark.parametrize("kind", ["spectra", "lightcurve"])
-def test_viewer_sets_the_residual_y_maximum(kind: str, make_viewer: Callable[[str, list[str]], t.Any]) -> None:
+def test_viewer_sets_the_residual_y_maximum(kind: str, make_viewer: MakeViewer) -> None:
     """Both viewers pass the residual maximum of a log residual axis through the option table and the command."""
     timetokens = ["-t", "300"] if kind == "spectra" else []
     viewer = make_viewer(kind, [str(modelpath)] * 2 + timetokens + ["-residual", "-residualtype", "relativelog"])
@@ -163,11 +173,7 @@ def test_viewer_sets_the_residual_y_maximum(kind: str, make_viewer: Callable[[st
 
 @pytest.mark.parametrize(("kind", "timetokens"), [("spectra", ["-t", "300"]), ("lightcurve", ["--plotcmf"])])
 def test_viewer_takes_back_a_folder_of_a_list_option(
-    kind: str,
-    timetokens: list[str],
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    make_viewer: Callable[[str, list[str]], t.Any],
+    kind: str, timetokens: list[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, make_viewer: MakeViewer
 ) -> None:
     """A model folder that --label took must be a series of the window, as the command gives the folder back.
 
@@ -197,9 +203,7 @@ def test_viewer_takes_back_a_folder_of_a_list_option(
         ("estimators", ["Te", str(modelpath), "-timestep", "50"]),
     ],
 )
-def test_viewer_command_opens_no_file(
-    kind: str, tokens: list[str], make_viewer: Callable[[str, list[str]], t.Any]
-) -> None:
+def test_viewer_command_opens_no_file(kind: str, tokens: list[str], make_viewer: MakeViewer) -> None:
     """The command of a window must not hold --show or --open.
 
     Copy Figure and Export Animation run the command for a temporary file, and --open opened each such file.
@@ -288,6 +292,28 @@ def test_session_keeps_a_label_that_names_a_folder(monkeypatch: pytest.MonkeyPat
     ]
 
 
+@pytest.mark.parametrize(
+    ("command", "kind", "tokens"),
+    [
+        ("plotspectra", "spectra", [str(modelpath), "-t", "300", "--interactive"]),
+        ("plotestimators", "estimators", ["Te", str(modelpath), "--interactive"]),
+        ("plotlightcurves", "lightcurve", [str(modelpath), "--interactive"]),
+    ],
+)
+def test_viewer_takes_the_words_of_a_dispatcher_call(command: str, kind: str, tokens: list[str]) -> None:
+    """A call of the dispatcher from Python code gives its own words to the viewer, and not the words of sys.argv."""
+    from artistools.__main__ import main as dispatcher_main
+
+    interactive = importlib.import_module(f"artistools.{kind}.interactive")
+    with (
+        mock.patch.object(viewerapplication, "run_viewer_application") as mockrunviewer,
+        mock.patch.object(sys, "argv", ["myscript.py", "--flag", "x"]),
+    ):
+        dispatcher_main(argsraw=[command, *tokens])
+    mockrunviewer.assert_called_once()
+    assert mockrunviewer.call_args.args[2:] == (interactive.open_window, tokens, interactive.DOCUMENT_TYPES)
+
+
 def test_session_window_takes_no_option_of_the_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     """A window of the last session must open with its saved command, without the -figscale of the Settings window.
 
@@ -308,48 +334,44 @@ def test_session_window_takes_no_option_of_the_settings(monkeypatch: pytest.Monk
     open_window.assert_called_once_with(["mymodel", "-t", "300"], [], newwindow=False)
 
 
-def test_quit_keeps_the_session_windows_that_did_not_open(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_quit_keeps_the_session_windows_that_did_not_open(
+    monkeypatch: pytest.MonkeyPatch, qtapp: "QtCore.QCoreApplication"
+) -> None:
     """A quit while the windows of the last session open must keep the other windows for the next start."""
-    pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
-    from PySide6 import QtCore
-
-    app = QtCore.QCoreApplication.instance() or QtCore.QCoreApplication([])
     saved: list[list[str]] = []
     monkeypatch.setattr(viewerapplication, "take_session_windows", lambda: [["model1"], ["model2"], ["model3"]])
     monkeypatch.setattr(viewerapplication, "add_session_window", saved.append)
 
     def quit_in_window(*_args: t.Any, **_kwargs: t.Any) -> None:
-        app.setProperty("quittime", 0.0)
-        app.quit()
+        qtapp.setProperty("quittime", 0.0)
+        qtapp.quit()
 
     open_window = mock.Mock(side_effect=quit_in_window)
     try:
         viewerapplication.reopen_session_windows(open_window, [])
-        app.exec()
+        qtapp.exec()
     finally:
-        app.setProperty("quittime", None)
+        qtapp.setProperty("quittime", None)
     open_window.assert_called_once_with(["model1"], [], newwindow=False)
     assert saved == [["model2"], ["model3"]]
 
 
-def test_interrupt_quits_the_event_loop() -> None:
+def test_interrupt_quits_the_event_loop(qtapp: "QtCore.QCoreApplication") -> None:
     """Ctrl-C in the terminal must quit a viewer, also while no Python code runs in the event loop."""
-    pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
     from PySide6 import QtCore
 
-    app = QtCore.QCoreApplication.instance() or QtCore.QCoreApplication([])
     # a background job starts with an ignored SIGINT, and the viewer then keeps that state
     handler = signal.signal(signal.SIGINT, signal.default_int_handler)
     # the second timer ends a loop that the signal did not end
     interrupt = threading.Timer(0.1, signal.raise_signal, [signal.SIGINT])
     latequit = QtCore.QTimer()
     latequit.setSingleShot(True)
-    latequit.timeout.connect(lambda: app.exit(1))
+    latequit.timeout.connect(lambda: qtapp.exit(1))
     try:
-        with viewerapplication.quit_at_interrupt(t.cast("t.Any", app)):
+        with viewerapplication.quit_at_interrupt(t.cast("t.Any", qtapp)):
             interrupt.start()
             latequit.start(20000)
-            assert app.exec() == 0
+            assert qtapp.exec() == 0
         # a Python session that opened the viewer must get the KeyboardInterrupt of a later Ctrl-C
         assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
         assert signal.set_wakeup_fd(-1) == -1
@@ -359,17 +381,15 @@ def test_interrupt_quits_the_event_loop() -> None:
         signal.signal(signal.SIGINT, handler)
 
 
-def test_interrupt_waits_for_the_window_that_opens() -> None:
+def test_interrupt_waits_for_the_window_that_opens(qtapp: "QtCore.QCoreApplication") -> None:
     """Ctrl-C must quit the application only after a window is complete, because the session then saves the window."""
-    pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
     from PySide6 import QtCore
 
-    app = QtCore.QCoreApplication.instance() or QtCore.QCoreApplication([])
     steps: list[str] = []
 
     def quit_application() -> None:
         steps.append("quit")
-        app.exit(0)
+        qtapp.exit(0)
 
     application = t.cast("t.Any", QtCore.QObject())
     application.quit = quit_application
@@ -381,16 +401,16 @@ def test_interrupt_waits_for_the_window_that_opens() -> None:
     handler = signal.signal(signal.SIGINT, signal.default_int_handler)
     latequit = QtCore.QTimer()
     latequit.setSingleShot(True)
-    latequit.timeout.connect(lambda: app.exit(1))
+    latequit.timeout.connect(lambda: qtapp.exit(1))
     try:
         with viewerapplication.quit_at_interrupt(application):
             QtCore.QTimer.singleShot(0, open_window)
             latequit.start(20000)
-            assert app.exec() == 0
+            assert qtapp.exec() == 0
         assert steps == ["the window is open", "quit"]
         # a shell script starts a background job with Ctrl-C ignored, thus a Ctrl-C for the script keeps the viewer
         signal.signal(signal.SIGINT, signal.SIG_IGN)
-        with viewerapplication.quit_at_interrupt(t.cast("t.Any", app)):
+        with viewerapplication.quit_at_interrupt(t.cast("t.Any", qtapp)):
             assert signal.getsignal(signal.SIGINT) is signal.SIG_IGN
     finally:
         latequit.stop()
@@ -438,9 +458,6 @@ def test_viewer_save_waits_for_the_task_in_progress(tmp_path: Path) -> None:
     Save ran the command in the window thread while the worker thread drew a plot, and both changed the rcParams.
     """
     pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
-    from artistools.misc import SuggestingArgumentParser
-    from artistools.viewertools import menus as viewermenus
-
     parser = SuggestingArgumentParser()
     parser.add_argument("--dpi", type=int, default=250)
     commandmain = mock.Mock()
@@ -514,26 +531,17 @@ window.close()
 """
 
 
-def test_viewer_window_keeps_the_typed_bin_width_and_the_keys_of_a_field(tmp_path: Path) -> None:
+def test_viewer_window_keeps_the_typed_bin_width_and_the_keys_of_a_field(
+    tmp_path: Path, run_window_check: Callable[[str, Sequence[str]], str]
+) -> None:
     """A different control keeps -deltax, the Up key in a text field keeps the time, and each box has a tooltip.
 
     The bin width box rounded -deltax 12.34567 to 12.346 when the user checked Show noise. The Up key in the field of
-    -xmin made the time range one timestep wider. The box of the bin width had no tooltip. A fresh interpreter opens
-    the window, because a QCoreApplication of a different test in this process cannot show a widget.
+    -xmin made the time range one timestep wider. The box of the bin width had no tooltip.
     """
-    pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
-    environment = os.environ | {"QT_QPA_PLATFORM": "offscreen", viewercore.MACOS_BUNDLE_VARIABLE: "1"}
-    result = subprocess.run(  # ruff:ignore[subprocess-without-shell-equals-true]
-        [sys.executable, "-c", WINDOW_CHECK_CODE, str(modelpath), str(tmp_path)],
-        capture_output=True,
-        text=True,
-        check=False,
-        env=environment,
-        timeout=300,
-    )
-    assert result.returncode == 0, result.stderr[-3000:]
+    output = run_window_check(WINDOW_CHECK_CODE, [str(modelpath), str(tmp_path)])
     # the window prints its command when it closes, thus the results are on the line of the JSON object
-    results = json.loads(next(line for line in result.stdout.splitlines() if line.startswith('{"noisecommand"')))
+    results = json.loads(next(line for line in output.splitlines() if line.startswith('{"noisecommand"')))
     assert "-deltax 12.34567" in results["noisecommand"]
     assert " -t 300 " in results["keycommand"]
     assert results["untipped"] == []
@@ -573,24 +581,13 @@ print(chip.grab().toImage().pixelColor(10, 10).name(), max(pixels, key=QtGui.QCo
 """
 
 
-def test_window_takes_the_colours_of_a_new_palette() -> None:
+def test_window_takes_the_colours_of_a_new_palette(run_window_check: Callable[[str, Sequence[str]], str]) -> None:
     """A chip and a symbol of plotestimators kept the colours of a light window after a change to Dark Mode.
 
     Qt reads palette(base) in a style sheet one time only, and a symbol is an image in one colour. Thus the window must
     apply them again. Qt gives the change of the application palette to event() and not to changeEvent().
     """
-    pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
-    environment = os.environ | {"QT_QPA_PLATFORM": "offscreen"}
-    result = subprocess.run(  # ruff:ignore[subprocess-without-shell-equals-true]
-        [sys.executable, "-c", PALETTE_CHECK_CODE],
-        capture_output=True,
-        text=True,
-        check=False,
-        env=environment,
-        timeout=120,
-    )
-    assert result.returncode == 0, result.stderr[-3000:]
-    assert result.stdout.strip().splitlines()[-1] == "#202020 #ff0000"
+    assert run_window_check(PALETTE_CHECK_CODE, []).strip().splitlines()[-1] == "#202020 #ff0000"
 
 
 def test_viewer_queue_moves_a_clamped_control_back() -> None:
@@ -598,14 +595,12 @@ def test_viewer_queue_moves_a_clamped_control_back() -> None:
 
     The queue returned before it showed the values, thus a slider stayed at a position that the plot did not show.
     """
-    # PySide6 is an optional dependency. CI does not install it for each Python version, and a CI machine with no
-    # libEGL.so.1 gives an ImportError that is not a ModuleNotFoundError. The spinner and the banner of the queue
-    # need QtWidgets, which needs libEGL.so.1, thus each queue test skips without QtWidgets
     pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
-    qtcore = pytest.importorskip("PySide6.QtCore", exc_type=ImportError)
+    from PySide6 import QtCore
+
     viewer = mock.Mock(values=5)
     showvalues = mock.Mock()
-    queue = viewerwindow.DrawQueue(qtcore.QObject(), viewer, mock.Mock(), showvalues, mock.Mock(), render=mock.Mock())
+    queue = viewerwindow.DrawQueue(QtCore.QObject(), viewer, mock.Mock(), showvalues, mock.Mock(), render=mock.Mock())
     queue.apply(5)
     showvalues.assert_called_once_with()
     assert queue.requestedvalues is None, "unchanged values must draw no plot"
@@ -618,9 +613,10 @@ def test_viewer_undo_reverts_a_drag_in_one_step_and_skips_a_rejected_change() ->
     A rejected change leaves the old values, thus its step of Undo holds the current values and changes nothing.
     """
     pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
-    qtcore = pytest.importorskip("PySide6.QtCore", exc_type=ImportError)
+    from PySide6 import QtCore
+
     viewer = mock.Mock(values=1)
-    queue = viewerwindow.DrawQueue(qtcore.QObject(), viewer, mock.Mock(), mock.Mock(), mock.Mock(), render=mock.Mock())
+    queue = viewerwindow.DrawQueue(QtCore.QObject(), viewer, mock.Mock(), mock.Mock(), mock.Mock(), render=mock.Mock())
     # the test needs no plot, and a timer of a plot that stays in the process crashed a later test of this worker
     with mock.patch.object(queue, "redraw"):
         # a drag gives a new value at each movement of the mouse
@@ -636,11 +632,12 @@ def test_viewer_undo_reverts_a_drag_in_one_step_and_skips_a_rejected_change() ->
         assert viewer.values == 1
         queue.redo()
         assert viewer.values == 4
+        queue.undo()
         queue.apply(7)
         assert not queue.can_redo(), "a new change must remove the steps of Redo"
         queue.apply(8, undoable=False)
         queue.undo()
-        assert viewer.values == 4, "a change of the window, e.g. a step of Play, must give no step of Undo"
+        assert viewer.values == 1, "a change of the window, e.g. a step of Play, must give no step of Undo"
     queue.close()
 
 
@@ -709,17 +706,14 @@ def test_viewer_undo_ignores_the_parts_that_the_window_sets() -> None:
     queue.close()
 
 
-def test_viewer_rejection_marks_the_field_of_its_own_plot() -> None:
+def test_viewer_rejection_marks_the_field_of_its_own_plot(qtapp: "QtCore.QCoreApplication") -> None:
     """A rejection marks the text field that gave its own change, and a field that Qt deleted gets no mark.
 
     The queue kept one field for all the plots, thus a second edit during a plot took the mark of the first plot. A
     new card of a subplot replaces its fields, and a mark of the deleted field raised an error, so the window then
     showed the rejected values.
     """
-    pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
     from PySide6 import QtCore
-
-    app = QtCore.QCoreApplication.instance() or QtCore.QCoreApplication([])
 
     def render(values: int) -> Callable[[], str | None]:
         time.sleep(0.2)
@@ -743,17 +737,17 @@ def test_viewer_rejection_marks_the_field_of_its_own_plot() -> None:
         mock.patch.object(viewerwindow, "show_plot_banner"),
     ):
         queue.apply(1)
-        app.processEvents()
+        qtapp.processEvents()
         # the plot of 1 is in progress, and the command accepts it. The command rejects the next change
         queue.apply(2)
-        wait_until(app, lambda: queue_is_idle(queue))
+        wait_until(qtapp, lambda: queue_is_idle(queue))
         mockmark.assert_called_once_with(fields[1], "rejected 2")
         queue.apply(3)
-        wait_until(app, lambda: queue_is_idle(queue))
+        wait_until(qtapp, lambda: queue_is_idle(queue))
         assert mockmark.call_args == mock.call(fields[2], "rejected 3")
         showvalues.reset_mock()
         queue.apply(4)
-        wait_until(app, lambda: queue_is_idle(queue))
+        wait_until(qtapp, lambda: queue_is_idle(queue))
         assert mockmark.call_count == 2, "a field that Qt deleted must get no mark"
         assert showvalues.called, "the window must show the values of the plot after a rejection"
     queue.close()
@@ -809,15 +803,13 @@ def test_viewer_thread_output_keeps_the_output_of_each_thread(monkeypatch: pytes
     assert terminal.getvalue() == "a line of the window\n"
 
 
-def test_viewer_cancel_discards_the_plot_in_progress() -> None:
+def test_viewer_cancel_discards_the_plot_in_progress(qtapp: "QtCore.QCoreApplication") -> None:
     """Cancel Plot keeps the plot on the screen, and the plot in progress does not replace it when it ends.
 
     A change after Cancel Plot waits for the end of the discarded plot, and then the queue draws it.
     """
-    pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
     from PySide6 import QtCore
 
-    app = QtCore.QCoreApplication.instance() or QtCore.QCoreApplication([])
     shown: list[int] = []
 
     def render(values: int) -> "Callable[[], str | None]":
@@ -833,33 +825,30 @@ def test_viewer_cancel_discards_the_plot_in_progress() -> None:
     queue = viewerwindow.DrawQueue(QtCore.QObject(), viewer, mock.Mock(), mock.Mock(), mock.Mock(), render=render)
 
     queue.apply(1)
-    app.processEvents()
+    qtapp.processEvents()
     assert queue.is_busy()
     queue.cancel()
     assert viewer.values == 0, "the controls must show the values of the plot on the screen"
     assert not queue.is_busy()
-    wait_until(app, lambda: queue_is_idle(queue))
+    wait_until(qtapp, lambda: queue_is_idle(queue))
     assert not shown, "the discarded plot must not replace the plot on the screen"
     queue.apply(2)
-    app.processEvents()
+    qtapp.processEvents()
     queue.cancel()
     queue.apply(3)
-    wait_until(app, lambda: queue_is_idle(queue))
+    wait_until(qtapp, lambda: queue_is_idle(queue))
     assert shown == [3]
     assert queue.drawnvalues == viewer.values == 3
     queue.close()
 
 
-def test_viewer_queue_draws_in_a_worker_thread() -> None:
+def test_viewer_queue_draws_in_a_worker_thread(qtapp: "QtCore.QCoreApplication") -> None:
     """The window stays free during a plot, and a drag during a plot gives a plot of the last values alone.
 
     The window thread drew each plot, thus a drag of the time slider stopped until the plot ended.
     """
-    # the queue needs the timers of Qt alone, and a QCoreApplication loads no plugin of a display
-    pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
     from PySide6 import QtCore
 
-    app = QtCore.QCoreApplication.instance() or QtCore.QCoreApplication([])
     renderthreads: list[str] = []
     showthreads: list[str] = []
     rendered: list[int] = []
@@ -882,15 +871,15 @@ def test_viewer_queue_draws_in_a_worker_thread() -> None:
     queue = viewerwindow.DrawQueue(QtCore.QObject(), viewer, mock.Mock(), mock.Mock(), afterdraw, render=render)
 
     queue.apply(1)
-    wait_until(app, lambda: rendered == [1])
+    wait_until(qtapp, lambda: rendered == [1])
     # the plot of 1 waits for the release, thus the window thread runs these changes while the plot is in progress
     queue.apply(2)
     queue.apply(3)
-    app.processEvents()
+    qtapp.processEvents()
     assert rendered == [1], "a change during a plot must wait for the end of that plot"
     assert viewer.values == 3, "the window must show the values of a change at once"
     releaseplot.set()
-    wait_until(app, lambda: queue_is_idle(queue))
+    wait_until(qtapp, lambda: queue_is_idle(queue))
     assert rendered == [1, 3]
     assert "MainThread" not in renderthreads
     assert showthreads == ["MainThread", "MainThread"]
@@ -898,7 +887,7 @@ def test_viewer_queue_draws_in_a_worker_thread() -> None:
 
     # a rejection keeps the values of the last plot
     queue.apply(-1)
-    wait_until(app, lambda: queue_is_idle(queue))
+    wait_until(qtapp, lambda: queue_is_idle(queue))
     assert viewer.values == queue.drawnvalues == 3
     afterdraw.assert_called_with("rejected")
     queue.close()
@@ -997,17 +986,11 @@ def test_viewer_save_gives_the_resolution_of_the_command(tmp_path: Path) -> None
         savedtokens.append(list(argsraw))
         Path(argsraw[-1]).write_text("figure", encoding="utf-8")
 
-    from artistools.misc import SuggestingArgumentParser
-
     parser = SuggestingArgumentParser()
     parser.add_argument("--dpi", type=int, default=250)
     parser.add_argument("--figscale", type=float, default=1.0)
 
-    def run_task(task: Callable[[], str | None], _statustext: str, on_done: Callable[[str | None], None]) -> bool:
-        on_done(task())
-        return True
-
-    queue = mock.Mock(task=None, run_task=run_task)
+    queue = mock.Mock(task=None, run_task=run_task_at_once)
     statusbar = mock.Mock()
     for suffix in ("png", "pdf"):
         filename = str(tmp_path / "plot")
@@ -1038,7 +1021,7 @@ def test_viewer_asks_before_the_added_suffix_replaces_a_file(tmp_path: Path) -> 
 
 
 def test_viewer_saves_a_command_that_makes_the_figure_again(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, make_viewer: Callable[[str, list[str]], t.Any]
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, make_viewer: MakeViewer
 ) -> None:
     """A shell in the working folder can run the command of the text file, and it writes the same figure.
 
@@ -1112,8 +1095,6 @@ def test_viewer_copy_gives_the_file_of_the_selected_format() -> None:
     Qt gave only a TIFF image to the clipboard of macOS, thus a copy could not give a PDF or an SVG file.
     """
     pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
-    from artistools.misc import SuggestingArgumentParser
-
     parser = SuggestingArgumentParser()
     parser.add_argument("--dpi", type=int, default=250)
     parser.add_argument("--figscale", type=float, default=1.0)
@@ -1123,11 +1104,7 @@ def test_viewer_copy_gives_the_file_of_the_selected_format() -> None:
         commands.append(list(argsraw))
         Path(argsraw[-1]).write_text("<svg/>", encoding="utf-8")
 
-    def run_task(task: Callable[[], str | None], _statustext: str, on_done: Callable[[str | None], None]) -> bool:
-        on_done(task())
-        return True
-
-    queue = mock.Mock(run_task=run_task)
+    queue = mock.Mock(run_task=run_task_at_once)
     statusbar = mock.Mock()
     with mock.patch.object(viewermenus, "put_file_on_clipboard", return_value=None) as mockclipboard:
         viewermenus.copy_figure_of_command(
@@ -1147,16 +1124,14 @@ def test_viewer_row_wraps_its_groups() -> None:
     assert viewerwidgets.get_wrapped_lines([50, 400, 50], 300, 12) == [[0], [1], [2]]
 
 
-def test_viewer_queue_runs_a_task_between_plots() -> None:
+def test_viewer_queue_runs_a_task_between_plots(qtapp: "QtCore.QCoreApplication") -> None:
     """A task of the worker thread, e.g. Reload Data, waits for the plot in progress, and a new plot waits for it.
 
     A plot that the user asked for during a reload took the time of the reload as its plot time. Play then made no
     pause.
     """
-    pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
     from PySide6 import QtCore
 
-    app = QtCore.QCoreApplication.instance() or QtCore.QCoreApplication([])
     events: list[str] = []
 
     def render(values: int) -> Callable[[], str | None]:
@@ -1174,28 +1149,16 @@ def test_viewer_queue_runs_a_task_between_plots() -> None:
     viewer = mock.Mock(values=0, warning="")
     queue = viewerwindow.DrawQueue(QtCore.QObject(), viewer, statusbar, mock.Mock(), mock.Mock(), render=render)
     queue.apply(1)
-    app.processEvents()
+    qtapp.processEvents()
     assert queue.run_task(task, "Reload in progress...", ondone)
     assert not queue.run_task(task, "Reload in progress...", ondone), "a second task must wait for the first"
     queue.apply(2)
-    wait_until(app, lambda: queue_is_idle(queue))
+    wait_until(qtapp, lambda: queue_is_idle(queue))
     assert events == ["plot 1", "task", "plot 2"]
     ondone.assert_called_once_with(None)
     assert queue.plotseconds < 0.4, "the time of the task is not the time of a plot"
     assert "Reload in progress..." in [call.args[0] for call in statusbar.drawtime.setText.call_args_list]
     queue.close()
-
-
-def test_viewer_typed_centre_gives_back_the_range() -> None:
-    """The centre that the time field shows gives back the same range of timesteps, also for an even count.
-
-    The viewer took the timestep that holds the centre as the middle, and an even range then moved one timestep.
-    """
-    tmids = at.get_timestep_times(at.get_path("testdata") / "testmodel", loc="mid")
-    for count in (1, 2, 3, 4):
-        for start in range(len(tmids) - count + 1):
-            centre = float(f"{(tmids[start] + tmids[start + count - 1]) / 2.0:.4g}")
-            assert viewercore.get_nearest_range_start(tmids, centre, count) == start, (count, start)
 
 
 def test_range_slider_keeps_a_range_of_one_position_and_stays_inside_the_slider() -> None:
@@ -1289,11 +1252,7 @@ VIEWER_CASES: t.Final = (
 
 @pytest.mark.parametrize(("kind", "timetokens"), [("spectra", ["-t", "300"]), ("lightcurve", [])])
 def test_viewer_takes_the_model_of_the_path_option(
-    kind: str,
-    timetokens: list[str],
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    make_viewer: Callable[[str, list[str]], t.Any],
+    kind: str, timetokens: list[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, make_viewer: MakeViewer
 ) -> None:
     """A viewer must plot the model of -modelpath, and not read the working folder, which is not a model folder."""
     monkeypatch.chdir(tmp_path)
@@ -1304,9 +1263,7 @@ def test_viewer_takes_the_model_of_the_path_option(
 
 
 @pytest.mark.parametrize(("kind", "tokens"), VIEWER_CASES)
-def test_viewer_command_opens_the_same_plot(
-    kind: str, tokens: list[str], make_viewer: Callable[[str, list[str]], t.Any]
-) -> None:
+def test_viewer_command_opens_the_same_plot(kind: str, tokens: list[str], make_viewer: MakeViewer) -> None:
     """The command that a viewer shows must open a viewer with the same command.
 
     A user copies the command of a window and runs it later, e.g. in a script. An option that the window gives but
@@ -1319,9 +1276,7 @@ def test_viewer_command_opens_the_same_plot(
 
 
 @pytest.mark.parametrize(("kind", "tokens"), VIEWER_CASES)
-def test_viewer_keeps_its_plot_after_a_rejected_change(
-    kind: str, tokens: list[str], make_viewer: Callable[[str, list[str]], t.Any]
-) -> None:
+def test_viewer_keeps_its_plot_after_a_rejected_change(kind: str, tokens: list[str], make_viewer: MakeViewer) -> None:
     """A change that the command rejects must keep the values and the figure of the last plot, and give the reason."""
     viewer = make_viewer(kind, tokens)
     oldvalues, oldfig = viewer.values, viewer.fig
@@ -1426,9 +1381,7 @@ def test_direction_data_follows_the_files_and_the_data_source(tmp_path: Path) ->
         assert has_data(folder, "vpkt", lightcurveres, "", frompackets=True) == hascache
 
 
-def test_direction_data_of_gamma_rays_ignores_the_files_of_the_r_packets(
-    make_viewer: Callable[[str, list[str]], t.Any],
-) -> None:
+def test_direction_data_of_gamma_rays_ignores_the_files_of_the_r_packets(make_viewer: MakeViewer) -> None:
     """A direction bin of the gamma rays needs the packets files, also if the model has spec_res.out.
 
     The window enabled the direction bins from the files of the r-packets, and the plot then failed.
@@ -1509,7 +1462,7 @@ def test_series_order_keeps_the_residual_series() -> None:
     ],
 )
 def test_drawn_series_counts_agree_with_the_plot(
-    kind: str, options: list[str], make_viewer: Callable[[str, list[str]], t.Any], tmp_path: Path
+    kind: str, options: list[str], make_viewer: MakeViewer, tmp_path: Path
 ) -> None:
     """The count of the series of each path must agree with the series that the command gives to the residual panel.
 
@@ -1545,14 +1498,11 @@ def test_drawn_series_counts_agree_with_the_plot(
 
 
 def test_drawn_series_counts_leave_out_a_light_curve_with_no_direction_bins(
-    make_viewer: Callable[[str, list[str]], t.Any], tmp_path: Path
+    make_viewer: MakeViewer, tmp_path: Path, link_model_files: Callable[[Path, Path, tuple[str, ...]], None]
 ) -> None:
     """A model with spectra of the direction bins and no light curves of them gives no curve, thus it counts 0."""
     spectramodel = tmp_path / "spectramodel"
-    spectramodel.mkdir()
-    for path in modelpath_classic_3d.iterdir():
-        if not path.name.startswith(("light_curve_res", "packets")):
-            (spectramodel / path.name).symlink_to(path.resolve())
+    link_model_files(modelpath_classic_3d, spectramodel, ("light_curve_res", "packets"))
     module = importlib.import_module("artistools.lightcurve.interactive")
     paths = [str(spectramodel), str(modelpath_classic_3d), "AT2017gfo_smarttetal2017.txt"]
     viewer = make_viewer("lightcurve", [*paths, "--plotviewingangle", "0", "1", "--residual"])
@@ -1566,7 +1516,7 @@ def test_option_rows_of_a_moved_series_stay_in_the_command() -> None:
 
     argparse read the "--" of the style as the end of the options. It also read the label at the end as a model path.
     """
-    parser = viewercore.make_parser(importlib.import_module("artistools.spectra.plotspectra").addargs)
+    parser = viewercore.make_parser(at.spectra.plotspectra.addargs)
     paths = ("a", str(modelpath))
     rows = (("--linestyle", ("--", "-.")), ("--label", (str(modelpath), "A")))
     for baserows in (rows, viewercore.move_series_styles(rows, paths, paths[::-1])):
@@ -1654,16 +1604,14 @@ def test_pointer_readout_gives_the_power_of_ten_one_time() -> None:
     assert viewerwindow.get_line_readouts(axis, 2.0, "") == ["1e-10 reference"]
 
 
-def test_viewer_queue_draws_the_waiting_values_after_an_error_of_the_controls() -> None:
+def test_viewer_queue_draws_the_waiting_values_after_an_error_of_the_controls(qtapp: "QtCore.QCoreApplication") -> None:
     """An error of the controls at the end of a plot must not stop the plot that waits.
 
     show_rendered stopped at the error with values in requestedvalues. The queue then started no plot for any later
     change, and the status bar gave no message.
     """
-    pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
     from PySide6 import QtCore
 
-    app = QtCore.QCoreApplication.instance() or QtCore.QCoreApplication([])
     firstplotcanend = threading.Event()
     rendered: list[int] = []
 
@@ -1678,10 +1626,10 @@ def test_viewer_queue_draws_the_waiting_values_after_an_error_of_the_controls() 
 
     with mock.patch.object(viewerwindow, "set_plot_busy"), mock.patch.object(viewerwindow, "show_plot_banner"):
         queue.apply(1)
-        wait_until(app, lambda: queue.rendering is not None)
+        wait_until(qtapp, lambda: queue.rendering is not None)
         queue.apply(2)
         # the queue reads the signal of the new values during the plot, as in a window
-        app.processEvents()
+        qtapp.processEvents()
         queue.rendertimer.stop()
         firstplotcanend.set()
         future = queue.rendering
@@ -1691,21 +1639,19 @@ def test_viewer_queue_draws_the_waiting_values_after_an_error_of_the_controls() 
         with pytest.raises(ValueError, match="Invalid value"):
             queue.show_rendered()
         showvalues.side_effect = None
-        wait_until(app, lambda: queue_is_idle(queue))
+        wait_until(qtapp, lambda: queue_is_idle(queue))
     assert rendered == [1, 2]
     queue.close()
 
 
-def test_viewer_queue_polls_a_task_that_after_draw_starts() -> None:
+def test_viewer_queue_polls_a_task_that_after_draw_starts(qtapp: "QtCore.QCoreApplication") -> None:
     """A task that after_draw starts must end, and a later plot must start after it.
 
     show_rendered stopped the timer after after_draw. A task that after_draw started then had no timer, and the queue
     refused each later plot.
     """
-    pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
     from PySide6 import QtCore
 
-    app = QtCore.QCoreApplication.instance() or QtCore.QCoreApplication([])
     ondone = mock.Mock()
     rendered: list[int] = []
 
@@ -1722,10 +1668,10 @@ def test_viewer_queue_polls_a_task_that_after_draw_starts() -> None:
 
     with mock.patch.object(viewerwindow, "set_plot_busy"), mock.patch.object(viewerwindow, "show_plot_banner"):
         queue.apply(1)
-        wait_until(app, lambda: queue_is_idle(queue))
+        wait_until(qtapp, lambda: queue_is_idle(queue))
         ondone.assert_called_once_with(None)
         queue.apply(2)
-        wait_until(app, lambda: queue_is_idle(queue))
+        wait_until(qtapp, lambda: queue_is_idle(queue))
     assert rendered == [1, 2]
     queue.close()
 
@@ -1748,7 +1694,7 @@ def run_task_at_once(task: Callable[[], str | None], _statustext: str, on_done: 
 @pytest.mark.parametrize("keepsfolder", [False, True])
 @pytest.mark.parametrize("kind", ["spectra", "lightcurve"])
 def test_viewer_reload_of_a_removed_folder_gives_an_error(
-    kind: str, keepsfolder: bool, tmp_path: Path, make_viewer: Callable[[str, list[str]], t.Any]
+    kind: str, keepsfolder: bool, tmp_path: Path, make_viewer: MakeViewer
 ) -> None:
     """Reload Data must name the folder that the user moved, deleted, or emptied, and it must keep the plot.
 
@@ -1775,7 +1721,7 @@ def test_viewer_reload_of_a_removed_folder_gives_an_error(
 
 @pytest.mark.parametrize("kind", ["spectra", "lightcurve"])
 def test_viewer_reload_reads_the_other_models_of_a_removed_folder(
-    kind: str, tmp_path: Path, make_viewer: Callable[[str, list[str]], t.Any], capsys: pytest.CaptureFixture[str]
+    kind: str, tmp_path: Path, make_viewer: MakeViewer, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Reload Data must read the new data of a model also if the folder of the first model does not exist."""
     models = [copy_model(tmp_path / name) for name in ("removedmodel", "othermodel")]

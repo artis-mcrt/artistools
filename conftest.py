@@ -140,6 +140,22 @@ def copy_model_inputs() -> "Callable[[Path, Path, Sequence[str]], None]":
 
 
 @pytest.fixture
+def link_model_files() -> "Callable[[Path, Path, tuple[str, ...]], None]":
+    """Return a function that makes a folder with a link to each file of a model folder.
+
+    The function leaves out each file whose name starts with one of the excluded prefixes.
+    """
+
+    def link_model_files(source: Path, folder: Path, excludedprefixes: tuple[str, ...]) -> None:
+        folder.mkdir()
+        for path in source.iterdir():
+            if not path.name.startswith(excludedprefixes):
+                (folder / path.name).symlink_to(path)
+
+    return link_model_files
+
+
+@pytest.fixture
 def write_packets_runfolder() -> "Callable[[Path, str, float], None]":
     """Return a function that writes the packets text files of two ranks into a job folder.
 
@@ -346,6 +362,35 @@ def make_viewer() -> "Callable[[str, list[str]], t.Any]":
         return viewer
 
     return make_viewer
+
+
+@pytest.fixture
+def run_window_check() -> "Callable[[str, Sequence[str]], str]":
+    """Return a function that runs code in a new interpreter with the offscreen platform of Qt, and gives its output.
+
+    A QCoreApplication of a different test in this process cannot show a widget.
+    """
+    import os
+    import subprocess  # ruff:ignore[suspicious-subprocess-import]
+    import sys
+
+    from artistools.viewertools.core import MACOS_BUNDLE_VARIABLE
+
+    pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
+
+    def run_window_check(code: str, arguments: "Sequence[str]") -> str:
+        result = subprocess.run(  # ruff:ignore[subprocess-without-shell-equals-true]
+            [sys.executable, "-c", code, *arguments],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=os.environ | {"QT_QPA_PLATFORM": "offscreen", MACOS_BUNDLE_VARIABLE: "1"},
+            timeout=300,
+        )
+        assert result.returncode == 0, result.stderr[-3000:]
+        return result.stdout
+
+    return run_window_check
 
 
 @pytest.fixture
