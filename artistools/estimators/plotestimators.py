@@ -1500,7 +1500,7 @@ def get_multi_ion_series_plans(
             cs.starts_with("xvalue", "xbin_"),
         )
 
-        plotlabel = str(
+        plotlabel = (
             ion_stage
             if isinstance(ion_stage, str) and ion_stage != "ALL"
             else get_ionstring(atomic_number, ion_stage, style="chargelatex")
