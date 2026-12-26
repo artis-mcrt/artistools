@@ -120,6 +120,7 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
 def convert_cmfgen_snapshot(snapshot: str, outputpath: Path, *, force: bool) -> None:
     """Write the ARTIS model for a CMFGEN snapshot."""
     require_no_ye_file_of_earlier_model(outputpath, snapshot)
+    # the converter deletes the gridcontributions.txt of an earlier model, thus the prompt also names that file
     confirm_overwrite([outputpath], MODEL_FILE_NAMES, force=force)
     a = rd_sn_hydro_data(snapshot)
 

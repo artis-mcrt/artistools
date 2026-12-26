@@ -428,6 +428,18 @@ def test_style_change_keeps_the_warning_of_the_data(
     assert viewer.warning == warning
 
 
+def test_plot_after_a_cancelled_plot_shows_the_warning_of_its_data(
+    make_viewer: Callable[[str, list[str]], interactive.EstimatorViewer],
+) -> None:
+    """A cancelled plot left its data in the viewer, thus the same plot after it lost the warning of the data."""
+    viewer = make_viewer("estimators", [str(modelpath_classic_3d), "-timestep", "10", "--interactive"])
+    values = dc.replace(viewer.values, subplots=(("populations", "Fe II", "Fe VIII"),))
+    # the window discards the function that shows a cancelled plot
+    viewer.render(values)
+    assert viewer.render(values)() is None
+    assert "compositiondata.txt" in viewer.warning
+
+
 def test_style_colour_keeps_the_colours_of_the_other_series(
     make_viewer: Callable[[str, list[str]], interactive.EstimatorViewer],
 ) -> None:
@@ -1387,6 +1399,12 @@ def test_interactive_smoothing_and_section_rows(
         rows = interactive.set_smoothing(viewer.values.otheroptions, mode, (*numbers, 2)[:2] if numbers else (5, 2))
         assert interactive.get_smoothing(rows) == (mode, numbers)
         assert apply_values(viewer, dc.replace(viewer.values, otheroptions=(*rows, ("--notitle", ())))) is None
+    # the Savitzky-Golay filter takes an odd window length of at least 3
+    for length, order, expected in ((10, 2, (11, 2)), (2, 4, (3, 2))):
+        assert interactive.get_smoothing(interactive.set_smoothing((), "savgol", (length, order))) == (
+            "savgol",
+            expected,
+        )
     assert "--notitle" in viewer.get_plot_tokens()
     # the option table shows the rows that a section sets too, and only the row of --classicartis stays out
     assert "--notitle" not in viewer.modelformatflags
@@ -1403,14 +1421,22 @@ def test_interactive_level_populations(make_viewer: Callable[[str, list[str]], i
     assert viewer.nltetypes == ("averageexcitation", "levelpopulation", "levelpopulation_dn_on_dvel")
     columns = viewer.modeldata.estimatorcolumns
     assert "levelpopulation" in subplotcards.get_subplot_types(columns, viewer.nltetypes)
-    levelnames = subplotcards.get_level_names(viewer.modelpath, 50, viewer.modeldata.cells[0])
+    levelnames = subplotcards.get_level_names(viewer.modelpath, viewer.modeldata.cells[0])
     assert levelnames[:2] == ["Fe I 0", "Fe I 1"]
     # the NLTE populations hold only the ground level of the top ion, and no level of Ni
     assert "Fe V 0" in levelnames
     assert "Fe V 1" not in levelnames
     assert not any(name.startswith("Ni") for name in levelnames)
-    # timestep 0 comes before the first NLTE timestep, and the other timesteps of the cell then give the levels
-    assert subplotcards.get_level_names(viewer.modelpath, 0, viewer.modeldata.cells[0]) == levelnames
+    # an element that is in LTE at one timestep has no rows of its excited levels there
+    dfpops = at.nltepops.read_nltepops(viewer.modelpath, modelgridindex=viewer.modeldata.cells[0])
+    dfwithlte = dfpops.filter((pl.col("timestep") != 50) | (pl.col("Z") != 26) | (pl.col("level") == 0))
+    assert dfwithlte.height < dfpops.height
+    with mock.patch.object(subplotcards, "read_nltepops", return_value=dfwithlte):
+        assert subplotcards.get_level_names(viewer.modelpath, viewer.modeldata.cells[0]) == levelnames
+    # Reload Data clears the names, e.g. after a read that failed
+    viewer.levelnames = []
+    interactive.reload_model_data(viewer, viewer.modeldata)
+    assert viewer.levelnames is None
     subplot = subplotcards.change_subplot_type(("Te",), "levelpopulation", columns, levelnames)
     assert subplot == ("levelpopulation", "Fe I 0")
     assert subplotcards.get_series_suggestions(subplot, columns, levelnames)[:2] == ["Fe I 1", "Fe I 2"]

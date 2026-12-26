@@ -540,16 +540,19 @@ def map_particles_to_spherical_grid(
         f" {np.count_nonzero(hasnocellinkernel)}, with the mass {particlemass[hasnocellinkernel].sum()}. "
         + ("Each one gives its mass to the cell that holds it" if normalisekernelweights else "They give no mass")
     )
-    if np.any(weightsums > 0.0):
-        quantiles = np.quantile(weightsums[weightsums > 0.0], [0.05, 0.5, 0.95])
+    hascellinkernel = isinside & (weightsums > 0.0)
+    if np.any(hascellinkernel):
+        quantiles = np.quantile(weightsums[hascellinkernel], [0.05, 0.5, 0.95])
         logprint(
-            "Sum of the weights of a particle before the normalisation:"
+            "Sum of the weights of a particle inside the outer radius"
+            f"{' before the normalisation' if normalisekernelweights else ''}:"
             f" 5% quantile {quantiles[0]:.3g}, median {quantiles[1]:.3g}, 95% quantile {quantiles[2]:.3g}."
             " The sum is 1 for a kernel that the cells resolve"
         )
+    insidepaircount = np.count_nonzero(isinside[pairparticle])
     logprint(
-        f"Pairs of a particle and a cell: {pairmass.size}, which is"
-        f" {pairmass.size / max(1, np.count_nonzero(isinside)):.1f} for each particle inside the outer radius"
+        f"Pairs of a particle and a cell: {pairmass.size}. The particles inside the outer radius have"
+        f" {insidepaircount} of them, which is {insidepaircount / max(1, np.count_nonzero(isinside)):.1f} for each one"
     )
 
     cellmass = np.bincount(paircell, weights=pairmass, minlength=ncells)
@@ -809,7 +812,7 @@ def maptogrid(
     arrgz = arrgx
 
     particlesused = set()
-    particlesinsidegrid = set()
+    particlesreachinggrid = set()
 
     logprint(f"Modifysmoothinglength: {modifysmoothinglength}")
     # the search box below and the kernel must use the same smoothing length
@@ -827,7 +830,7 @@ def maptogrid(
         khigh = min(math.ceil((z[n] + maxdist - z0) / dz), ncellsperaxis - 1)
 
         if min(ihigh, jhigh, khigh) >= 0 and max(ilow, jlow, klow) <= ncellsperaxis - 1:
-            particlesinsidegrid.add(n)
+            particlesreachinggrid.add(n)
 
         # a kernel that ends two cells or more before the grid gives a negative slice end. A slice reads that
         # as an offset from the end of the axis, thus skip the particle, because its box is empty
@@ -865,8 +868,8 @@ def maptogrid(
         contrib_rho.append(grho_contrib)
 
     logprint(
-        f"Particles with any cell contribution: {len(particlesused)} of {len(particlesinsidegrid)} inside grid out of"
-        f" {npart} total"
+        f"Particles with any cell contribution: {len(particlesused)} of the {len(particlesreachinggrid)} with a kernel"
+        f" box that reaches the grid, out of {npart} total"
     )
     unusedparticles = [n for n in range(npart) if n not in particlesused]
     for n in unusedparticles:

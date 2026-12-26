@@ -10,17 +10,16 @@ import polars as pl
 
 from artistools.constants import day_to_s
 from artistools.inputmodel.core import add_derived_cols_to_modeldata
-from artistools.inputmodel.core import get_abundances_of_model_cells
 from artistools.inputmodel.core import get_gridcontributions_folder
 from artistools.inputmodel.core import remap_gridcontributions
 from artistools.inputmodel.core import renormalise_composition
 from artistools.inputmodel.core import require_no_ye_file_of_earlier_model
 from artistools.inputmodel.core import save_modeldata
-from artistools.inputmodel.core import scan_initelemabundances
 from artistools.inputmodel.core import scan_modeldata
 from artistools.inputmodel.core import with_ye_of_column_or_yefile
 from artistools.inputmodel.core import with_zero_for_negative_massfracs
 from artistools.inputmodel.downscale3dgrid import get_downscale_parent_folder
+from artistools.inputmodel.downscale3dgrid import get_elemabundances_in_cell_order
 from artistools.inputmodel.downscale3dgrid import require_contribution_cells_in_model
 from artistools.inputmodel.rprocess_from_trajectory import delete_gridparticlecontributions
 from artistools.inputmodel.rprocess_from_trajectory import get_gridparticlecontributions_or_none
@@ -91,11 +90,7 @@ def make_downscaled_2d_grid(
         .select("inputcellid", "rho", "mass_g", *weightedcols, *sumcols)
         .collect()
     )
-    dfelem = (
-        get_abundances_of_model_cells(scan_initelemabundances(modelpath=modelpath), dfmodel.lazy(), modelpath)
-        .sort("inputcellid")
-        .collect()
-    )
+    dfelem = get_elemabundances_in_cell_order(modelpath, dfmodel)
     dfcontributions = get_gridparticlecontributions_or_none(get_gridcontributions_folder(modelpath))
     if dfcontributions is not None:
         require_contribution_cells_in_model(dfcontributions, dfmodel, modelpath)

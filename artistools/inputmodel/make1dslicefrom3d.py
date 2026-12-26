@@ -37,6 +37,7 @@ from artistools.misc import is_remote_path
 from artistools.misc import make_output_folder
 from artistools.misc import model_path_from_text
 from artistools.misc import output_data
+from artistools.misc import output_path_from_text
 from artistools.misc import parse_cli_args
 from artistools.misc import require_cartesian3d_model
 from artistools.misc import without_compressed_extension
@@ -61,7 +62,7 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         parser, kind="folder", default=Path("1dslice"), helptext="The folder for the 1D model.txt and abundances.txt"
     )
     # the earlier name of -o
-    parser.add_argument("-outputfolder", dest="outputfile", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("-outputfolder", dest="outputfile", type=output_path_from_text, help=argparse.SUPPRESS)
 
     parser.add_argument("-opdf", action="store", dest="pdfoutputfile", help="Path/filename for PDF plot")
     addarg_force(parser)

@@ -55,6 +55,7 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
 def convert_shen_model(inputpath: Path | str, outputfolder: Path, *, force: bool) -> None:
     """Write the ARTIS model for a detonation model."""
     require_no_ye_file_of_earlier_model(outputfolder, inputpath)
+    # the converter deletes the gridcontributions.txt of an earlier model, thus the prompt also names that file
     confirm_overwrite([outputfolder], MODEL_FILE_NAMES, force=force)
     datain = read_wsv(inputpath)
     # If a row disappears, the next shell gets its mass.
