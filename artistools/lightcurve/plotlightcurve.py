@@ -527,6 +527,7 @@ def plot_bol_reflightcurve(
     summaryfields, summaryparts, summarywarnings = get_peak_summary(
         time_days, yvalues, lumunit, ismagnitude=lumunit == "mag"
     )
+    print_heading(seriesname)
     print_series_summary(seriesname, summaryparts, summarywarnings, fields=summaryfields, summaryrows=summaryrows)
 
     # a marker and a line have different default zorders. With an equal zorder, matplotlib draws
@@ -582,7 +583,10 @@ def plot_energy_rates(
     line width is the only style that the caller sets.
     """
     lumunit = get_plot_lum_unit(args)
-    depdata = scan_deposition(modelpath).collect()
+    # a hidden point sets the y range too, thus the curves keep only one point beyond each end, as the light curves do
+    depdata = df_filter_minmax_bracketed(
+        scan_deposition(modelpath), colname="tmid_days", minval=args.timemin, maxval=args.timemax
+    ).collect()
     modellogname = get_model_logname(modelpath)
 
     get_next_color(axis)  # skip a colour, thus the energy rates have a different colour from the light curve
@@ -826,9 +830,6 @@ def plot_artis_lightcurve(
     print_heading(linelabel or get_model_name(modelpath))
     print_detail(f"modelpath: {modelpath.resolve().parts[-1]}")
 
-    if hasattr(args, "title") and args.title:
-        set_plot_title(axis, args.title if isinstance(args.title, str) else linelabel, args)
-
     # resolve the direction bins first, because "-plotviewingangle -2" expands to every bin. The
     # packet-derived data must hold the same bin keys that the plot loop reads.
     dirbins, angle_definition = parse_directionbin_args(modelpath, args)
@@ -938,6 +939,9 @@ def draw_artis_lightcurve(
                 label_with_tags = label_dirbin_series(
                     dirbin, dirbins, angle_definition, linelabel, linelabel_is_custom, plotkwargs
                 )
+                if args.nomodelname and not linelabel_is_custom:
+                    # the label keeps the mark of the gamma rays and the name of the nuclide
+                    label_with_tags = (label_with_tags or "").removeprefix(get_model_name(modelpath)).lstrip()
 
         if pellet_nucname is not None:
             plotkwargs["color"] = None
@@ -1128,6 +1132,7 @@ def draw_plot(
     dflightcurves: list[pl.DataFrame] = []
     dfenergyrates: list[pl.DataFrame] = []
     summaryrows: list[dict[str, t.Any]] = []
+    firstseriesname: str | None = None
     for lcindex, modelpath in enumerate(modelpaths):
         if residualstarts is not None:
             residualstarts.append(len(residualseries or []))
@@ -1148,7 +1153,7 @@ def draw_plot(
                 timemax=args.timemax,
                 summaryrows=summaryrows,
             )
-            print_heading(lightcurvelabel)
+            firstseriesname = firstseriesname or lightcurvelabel
             plottedsomething = True
 
         else:
@@ -1214,6 +1219,8 @@ def draw_plot(
                     )
 
             plottedsomething = plottedsomething or plottedthismodel
+            if plottedthismodel:
+                firstseriesname = firstseriesname or get_series_label(args.label, lcindex, get_model_name(modelpath))
 
             if plottedthismodel and (shows_energy_rates(args) or args.thermalisation):
                 # the rates belong to the model, not to one escape type or pellet nuclide, and the style
@@ -1249,6 +1256,7 @@ def draw_plot(
                 bolreflightcurve,
                 lumunit,
                 color=args.refspeccolors[refindex],
+                label=args.label[len(modelpaths) + refindex],
                 residualseries=residualseries,
                 linewidth=args.linewidth[len(modelpaths) + refindex] or None,
                 alpha=args.linealpha[len(modelpaths) + refindex],
@@ -1264,6 +1272,9 @@ def draw_plot(
             "The plot holds no light curve, because the command skipped each path",
             "The warnings above give the reason for each path",
         )
+
+    if args.title:
+        set_plot_title(axis, args.title if isinstance(args.title, str) else firstseriesname, args)
 
     set_legend(axis, args, loc=args.legendposition, handlelength=2, frameon=False, numpoints=1)
     if thermaxis is not None:
@@ -1501,20 +1512,6 @@ def make_band_lightcurves_plot(modelpaths: Sequence[str | Path], args: argparse.
                 # kept clear of the assigned colours
                 plotkwargs["color"] = args.color[modelnumber] if dirbin == dirbins[0] else None
 
-                text_key = FILTERNAME_ALIASES.get(band_name, band_name)
-
-                if args.subplots:
-                    assert isinstance(text_key, str)
-                    axis.annotate(
-                        text_key,
-                        xy=(1.0, 1.0),
-                        xycoords="axes fraction",
-                        textcoords="offset points",
-                        xytext=(-30, -30),
-                        horizontalalignment="right",
-                        verticalalignment="top",
-                    )
-
                 if dirbin != -1 and (args.colorbarcostheta or args.colorbarphi):
                     # the colour bar names the direction bin, thus the legend needs no entry for it. The
                     # user gives -label to name the model, thus only the first bin keeps that label
@@ -1569,7 +1566,9 @@ def make_band_lightcurves_plot(modelpaths: Sequence[str | Path], args: argparse.
             args.refspeccolors[refindex],
             args.refspecmarkers[refindex],
             ax,
+            label=args.label[len(modelpaths) + refindex],
             linewidth=args.linewidth[len(modelpaths) + refindex] or None,
+            alpha=args.linealpha[len(modelpaths) + refindex],
             residualseries=residualseries,
             plottedpoints=dfrefbands,
             timemin=args.timemin,
@@ -1581,6 +1580,19 @@ def make_band_lightcurves_plot(modelpaths: Sequence[str | Path], args: argparse.
         plot_hesma_lightcurve(
             axes, bandnames, args, residualseries, plottedpoints=dfhesmabands, summaryrows=summaryrows
         )
+
+    if args.subplots:
+        # the grid can hold more panels than bands
+        for axis, band_name in zip(axes, bandnames, strict=False):
+            axis.annotate(
+                FILTERNAME_ALIASES.get(band_name, band_name),
+                xy=(1.0, 1.0),
+                xycoords="axes fraction",
+                textcoords="offset points",
+                xytext=(-30, -30),
+                horizontalalignment="right",
+                verticalalignment="top",
+            )
 
     ax = set_axis_properties(ax, args, xlimits=(args.timemin, args.timemax, "-timemin"))
     fig, ax = set_lightcurve_plot_labels(fig, ax, args, band_name=bandnames[0] if bandnames else None)
@@ -1731,7 +1743,9 @@ def colour_evolution_plot(modelpaths: Sequence[str | Path], args: argparse.Names
                 args.refspecmarkers[refindex],
                 ax,
                 plotnumber,
+                label=args.label[len(modelpaths) + refindex],
                 linewidth=args.linewidth[len(modelpaths) + refindex] or None,
+                alpha=args.linealpha[len(modelpaths) + refindex],
                 plottedpoints=dfrefcolours,
                 timemin=args.timemin,
                 timemax=args.timemax,
@@ -1799,7 +1813,9 @@ def plot_lightcurve_from_refdata(
     color: t.Any,
     marker: t.Any,
     ax: npt.NDArray[np.object_] | mplax.Axes,
+    label: str | None = None,
     linewidth: float | None = None,
+    alpha: float | None = None,
     residualseries: list[ResidualSeries] | None = None,
     plottedpoints: list[pl.DataFrame] | None = None,
     timemin: float | None = None,
@@ -1808,12 +1824,13 @@ def plot_lightcurve_from_refdata(
 ) -> str | None:
     """Plot an observed band light curve, dereddened with CCM89, and return its legend label.
 
-    The points have no line, thus --linewidth sets the size of each marker. plottedpoints takes the points of each band
+    The label of the file metadata replaces a label of None, and an empty label gives no legend entry. The points have
+    no line, thus --linewidth sets the size of each marker. plottedpoints takes the points of each band
     in the form of get_magnitude_table, and summaryrows takes the fields of the summary line of each band. Only the
     points from timemin to timemax go into the figure and plottedpoints.
     """
     lightcurve_data, metadata = read_reflightcurve_band_data(lightcurvefilename)
-    linename = metadata["label"]
+    linename = metadata["label"] if label is None else label
     assert linename is None or isinstance(linename, str)
     seriesname = linename or str(lightcurvefilename)
     filterdir = Path(get_path("artistools_dir"), "data/filters/")
@@ -1835,6 +1852,7 @@ def plot_lightcurve_from_refdata(
             markersize=linewidth,
             label=linename,
             color=color,
+            alpha=alpha,
         )
         summaryfields, summaryparts, summarywarnings = get_peak_summary(
             dfband["time"], dfband["magnitude"], "mag", ismagnitude=True, isband=True
@@ -1865,14 +1883,17 @@ def plot_color_evolution_from_data(
     marker: t.Any,
     ax: npt.NDArray[np.object_] | mplax.Axes,
     plotnumber: int,
+    label: str | None = None,
     linewidth: float | None = None,
+    alpha: float | None = None,
     plottedpoints: list[pl.DataFrame] | None = None,
     timemin: float | None = None,
     timemax: float | None = None,
 ) -> None:
     """Plot the observed colour evolution between two bands, dereddened with CCM89.
 
-    The points have no line, thus --linewidth sets the size of each marker. plottedpoints takes the points in the form
+    The label of the file metadata replaces a label of None, and an empty label gives no legend entry. The points have
+    no line, thus --linewidth sets the size of each marker. plottedpoints takes the points in the form
     of get_magnitude_table. Only the points from timemin to timemax go into the figure and plottedpoints.
     """
     lightcurve_from_data, metadata = read_reflightcurve_band_data(lightcurvefilename)
@@ -1890,7 +1911,7 @@ def plot_color_evolution_from_data(
     )
     colour_mag = merge_dataframes["magnitude"] - merge_dataframes["magnitude_second"]
     if plottedpoints is not None:
-        seriesname = metadata["label"] or str(lightcurvefilename)
+        seriesname = label or metadata["label"] or str(lightcurvefilename)
         plottedpoints.append(
             get_magnitude_table(
                 seriesname,
@@ -1908,8 +1929,9 @@ def plot_color_evolution_from_data(
         marker=marker,
         linestyle="None",
         markersize=linewidth,
-        label=metadata["label"],
+        label=metadata["label"] if label is None else label,
         color=color,
+        alpha=alpha,
     )
 
 
@@ -2499,6 +2521,12 @@ def get_refused_options(args: argparse.Namespace) -> list[RefusedOption]:
                 "Give --frompackets, or remove --use-pellet-decay-time",
             )
         )
+    for flag, isgiven in (("--colorbarcostheta", args.colorbarcostheta), ("--colorbarphi", args.colorbarphi)):
+        if isgiven and isobserver:
+            reason = f"{flag} gives the angles of the direction bins, and vpkt.txt gives the angles of each observer"
+            refused.append(RefusedOption(flag, reason, f"Remove --plotvspecpol or {flag}"))
+        elif isgiven and otherplotflag == "--colour-evolution":
+            refused.append(RefusedOption(flag, f"--colour-evolution does not read {flag}", f"Remove {flag}"))
     if args.plot_hesma_model and otherplotflag != "--filter":
         refused.append(
             RefusedOption(
@@ -2518,15 +2546,19 @@ def get_refused_options(args: argparse.Namespace) -> list[RefusedOption]:
             )
         )
     refused.extend(get_refused_average_options(args))
-    peakmagflag = next((get_standard_flag(f"--{dest}") for dest in PEAKMAGDESTS if getattr(args, dest)), None)
-    if args.colouratpeak and peakmagflag is not None:
-        refused.append(
-            RefusedOption(
-                "--colouratpeak",
-                f"{peakmagflag} and --colouratpeak each make a different plot, and one command makes one of them",
-                f"Remove --colouratpeak or {peakmagflag}",
-            )
+    refused.extend(
+        RefusedOption(
+            flag,
+            f"{otherplotflag} and {flag} each make a different plot, and one command makes one of them",
+            f"Remove {flag} or {otherplotflag}",
         )
+        for flag, isgiven in (
+            ("--colouratpeak", args.colouratpeak),
+            ("--brightnessattime", args.brightnessattime),
+            ("--colour-evolution", args.colour_evolution),
+        )
+        if isgiven and flag != otherplotflag
+    )
     if args.test_viewing_angle_fit and not any(getattr(args, dest) for dest in PEAKMAGDESTS):
         refused.append(
             RefusedOption(
@@ -2549,6 +2581,14 @@ def get_refused_average_options(args: argparse.Namespace) -> list[RefusedOption]
         return [
             RefusedOption(
                 flag, f"{flag} groups the direction bins of --plotviewingangle, and the command gives none", None
+            )
+            for flag, isgiven, _ in averageflags
+            if isgiven
+        ]
+    if args.colouratpeak:
+        return [
+            RefusedOption(
+                flag, f"--colouratpeak plots each direction bin, and it does not read {flag}", f"Remove {flag}"
             )
             for flag, isgiven, _ in averageflags
             if isgiven

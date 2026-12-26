@@ -1395,6 +1395,79 @@ def test_plotdeposition(mockplot: mock.MagicMock, lumunit: str) -> None:
 
 
 @mock.patch.object(mplax.Axes, "plot", side_effect=mplax.Axes.plot, autospec=True)
+def test_energy_rates_keep_the_time_range_of_the_light_curve(mockplot: mock.MagicMock, tmp_path: Path) -> None:
+    """The points outside the time range set the y range, except for the nearest one beyond each end."""
+    at.lightcurve.plot(
+        argsraw=[],
+        modelpath=[modelpath_classic_3d],
+        deposition=["gamma"],
+        timemin=5.8,
+        timemax=6.5,
+        outputfile=tmp_path / "lc.pdf",
+    )
+    times = np.asarray(mockplot.call_args.args[1])
+    assert times.min() <= 5.8 < times[1]
+    assert times[-2] < 6.5 <= times.max()
+
+
+@pytest.mark.parametrize(
+    ("options", "expectedtitle"),
+    [
+        ([str(modelpath), "--title", "--rpkt", "--gamma"], "TEST MODEL"),
+        ([str(REFLIGHTCURVE), "--title", "My title"], "My title"),
+    ],
+)
+def test_title_names_the_model_or_takes_the_text(options: list[str], expectedtitle: str, tmp_path: Path) -> None:
+    """The gamma-ray curve that the model does not have changed the title, and a reference file gave no title."""
+    with mock.patch.object(mplax.Axes, "set_title", autospec=True) as mocktitle:
+        at.lightcurve.plot(argsraw=[*options, "-o", str(tmp_path / "lc.pdf")])
+    assert [callargs.args[1] for callargs in mocktitle.call_args_list] == [expectedtitle]
+
+
+@mock.patch.object(mplax.Axes, "legend", side_effect=mplax.Axes.legend, autospec=True)
+def test_nomodelname_applies_to_the_direction_bins(mocklegend: mock.MagicMock, tmp_path: Path) -> None:
+    """The legend of the bolometric plot kept the model name."""
+    at.lightcurve.plot(
+        argsraw=[],
+        modelpath=[modelpath_classic_3d],
+        plotviewingangle=[0, 1],
+        nomodelname=True,
+        outputfile=tmp_path / "lc.pdf",
+    )
+    labels = mocklegend.call_args.kwargs["labels"]
+    assert len(labels) == 2
+    assert all(label.startswith("-1.0 ≤ cos θ") for label in labels), labels
+
+
+@pytest.mark.parametrize("plotkwargs", [{}, {"filter": ["B", "V"]}, {"colour_evolution": ["B-V"]}])
+def test_reference_series_take_their_label_and_alpha(plotkwargs: dict[str, t.Any], tmp_path: Path) -> None:
+    """The --label entry of a --reflightcurves file had no effect, and each panel had one band name for each model."""
+    reffile = tmp_path / "ref.txt"
+    reffile.write_text(
+        "time band magnitude\n" + "".join(f"{time} {band} -13\n" for time in (260, 280) for band in "BV")
+        if plotkwargs
+        else "260 1e40\n280 9e39\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "ref.txt.meta.yml").write_text("label: ref\ntimecorrection: 0\ndist_mpc: 1\n", encoding="utf-8")
+    with mock.patch.object(at.lightcurve.plotlightcurve, "save_figure") as mocksave:
+        at.lightcurve.plot(
+            argsraw=[],
+            modelpath=[modelpath, modelpath],
+            reflightcurves=[str(reffile)],
+            label=["first", "second", "My reference"],
+            linealpha=[1.0, 1.0, 0.3],
+            outputfile=tmp_path / "lc.pdf",
+            **plotkwargs,
+        )
+    axes = mocksave.call_args.args[0].axes
+    for axis in axes:
+        assert [line.get_alpha() for line in axis.lines if line.get_label() == "My reference"] == [0.3]
+    if len(axes) > 1:
+        assert [[text.get_text() for text in axis.texts] for axis in axes] == [["B"], ["V"]]
+
+
+@mock.patch.object(mplax.Axes, "plot", side_effect=mplax.Axes.plot, autospec=True)
 def test_plotthermalisation(mockplot: mock.MagicMock, tmp_path: Path) -> None:
     """--plotthermalisation draws the deposition rate over the emission rate of each particle, and the Barnes curves.
 
@@ -1815,7 +1888,7 @@ def test_alpha_deposition_colour_is_taken_only_when_it_is_drawn(mockcolor: mock.
         _fig, axis = plt.subplots()
         args = argparse.Namespace(
             plotdeposition=True, plotalphadeposition=plotalphadeposition, plotthermalisation=False,
-            magnitude=False, Lsun=False,
+            magnitude=False, Lsun=False, timemin=None, timemax=None,
         )  # fmt: skip
         at.lightcurve.plotlightcurve.resolve_energy_rate_args(args)
 
@@ -3622,6 +3695,13 @@ def test_brightness_at_time_takes_the_output_folder_and_one_time(
     assert [path.name for path in (tmp_path / "sub").iterdir()] == ["plotviewinganglebrightnessat5.0days.pdf"]
     assert not list(tmp_path.glob("*.pdf"))
 
+    # the title gave the time of --timedays, and not the time of the plotted points
+    capsys.readouterr()
+    with mock.patch.object(viewingangleanalysis, "set_plot_title") as mocktitle:
+        at.lightcurve.plot(argsraw=[], modelpath=[modelpath_classic_3d], brightnessattime=True, timedays="300")
+    assert mocktitle.call_args.args[1] == "time = 7.87 days"
+    assert "--timedays 300 is outside the light curve" in capsys.readouterr().err
+
     with pytest.raises(SystemExit):
         at.lightcurve.plot(argsraw=[], modelpath=[modelpath_classic_3d], brightnessattime=True, timedays="4-5")
     assert "takes one time" in capsys.readouterr().err
@@ -3835,6 +3915,15 @@ def test_options_that_change_nothing_give_a_warning(capsys: pytest.CaptureFixtur
         (["--filter", "B", "--plotcmf", "--plotvspecpol", "0"], "--filter does not read --plotcmf"),
         (["--filter", "B", "--gamma", "--plotvspecpol", "0"], "--filter does not read --gamma"),
         (["--filter", "B", "V", "--colouratpeak", "--plot-hesma-model", "x.dat"], "Remove --colouratpeak or"),
+        (["--filter", "B", "--colour-evolution", "B-V"], "Remove --colour-evolution or --filter"),
+        (["--colouratpeak", "--brightnessattime", "--timedays", "5"], "Remove --brightnessattime or --colouratpeak"),
+        (["--colour-evolution", "B-V", "--plotviewingangle", "0", "--colorbarphi"], "Remove --colorbarphi"),
+        # the colour bar took the number of the observer as a direction bin
+        (["--filter", "B", "--plotvspecpol", "0", "--colorbarcostheta"], "Remove --plotvspecpol or --colorbarcostheta"),
+        (
+            ["--filter", "B", "V", "--colouratpeak", "--plotviewingangle", "-2", "--average-over-phi-angle"],
+            "--colouratpeak plots each direction bin",
+        ),
     ],
 )
 def test_option_with_no_effect_on_the_selected_plot_stops_the_command(
