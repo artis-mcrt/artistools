@@ -87,18 +87,15 @@ if t.TYPE_CHECKING:
 LEVEL_CHOICES_PER_ION: t.Final = 20
 
 
-def get_level_names(modelpath: Path, timestep: int, cell: int) -> list[str]:
+def get_level_names(modelpath: Path, cell: int) -> list[str]:
     """Return the names of the lowest NLTE levels of each ion for a plot of level populations, e.g. "Fe II 0".
 
-    Each cell has the same NLTE levels, thus one cell gives them. A timestep before the first NLTE timestep has no
-    populations, and all the timesteps of the cell then give the levels.
+    Each cell has the same NLTE levels, thus one cell gives them. One timestep can lack the levels of an element that
+    is in LTE at that timestep, thus all the timesteps of the cell give the levels.
     """
-    dfpops = read_nltepops(modelpath, timestep=timestep, modelgridindex=cell)
-    if dfpops.is_empty():
-        dfpops = read_nltepops(modelpath, modelgridindex=cell)
     # a negative level is the superlevel of an ion, which is not one level
     dflevels = (
-        dfpops
+        read_nltepops(modelpath, modelgridindex=cell)
         .filter(pl.col("level") >= 0)
         .select("Z", "ion_stage", "level")
         .unique()
@@ -1115,23 +1112,19 @@ def add_subplot_section(
             resetaction=resetaction,
         )
 
-    # the names of the NLTE levels of the model, which get_levelnames reads when a card first needs them
-    levelnamescache: list[list[str]] = []
-
     def get_levelnames(seriestype: str) -> list[str]:
         """Return the names of the levels for a level population, or no names for another type of series.
 
         If get_level_names cannot read the NLTE populations, the terminal shows the error, and the level population
-        offers no level.
+        offers no level until Reload Data.
         """
         if not seriestype.startswith("levelpopulation") or not viewer.modeldata.cells:
             return []
-        if not levelnamescache:
+        if viewer.levelnames is None:
             names: list[str] = []
-            timestep, cell = viewer.values.last, viewer.modeldata.cells[0]
-            run_command_step(lambda: names.extend(get_level_names(viewer.modelpath, timestep, cell)))
-            levelnamescache.append(names)
-        return levelnamescache[0]
+            run_command_step(lambda: names.extend(get_level_names(viewer.modelpath, viewer.modeldata.cells[0])))
+            viewer.levelnames = names
+        return viewer.levelnames
 
     def show_variable_menu(row: int, button: QtWidgets.QToolButton) -> None:
         """Show a menu of the variables in groups, with the units of each variable at the right.
