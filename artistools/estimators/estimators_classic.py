@@ -27,7 +27,6 @@ from artistools.misc import zopen
 def parse_ion_row_classic(row: list[str], outdict: dict[str, t.Any], atomic_composition: dict[int, list[int]]) -> None:
     """Parse the per-ion populations of one estimator row into outdict."""
     i = 6  # skip first 6 numbers in est file. These are n, TR, Te, W, TJ, grey_depth.
-    # Numbers after these 6 are populations
     for atomic_number, ion_stages in atomic_composition.items():
         for ion_stage in ion_stages:
             value_thision = float(row[i])
@@ -295,14 +294,6 @@ def read_classic_estimators_cached(modelpath: Path) -> dict[tuple[int, int], t.A
                         )
                         raise ValueError(msg)
                     laterfirst = max(previousfirst, thisfirst)
-                    if timestep < laterfirst:
-                        msg = (
-                            f"{estfilepath.parent} and {previousfolder} both give timestep {timestep} of cell "
-                            f"{modelgridindex}. A restarted job repeats only its first timestep and the later "
-                            "timesteps. Thus the logs of these folders give first timesteps that do not agree with "
-                            "their estimator files"
-                        )
-                        raise ValueError(msg)
                     # sn3d moves the restart point when the update of the grid ends. Thus a job that stopped during
                     # that update leaves rows of one more timestep. The later job writes these rows again. It also
                     # repeats the first timestep, and the earlier job keeps that row if its own first timestep is lower
