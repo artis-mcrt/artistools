@@ -42,8 +42,8 @@ from artistools.misc import get_file_copies
 from artistools.misc import get_model_folder
 from artistools.misc import get_run_subfolders
 from artistools.misc import get_runfolders
-from artistools.misc import get_text_compression
 from artistools.misc import is_remote_path
+from artistools.misc import MTIME_TOLERANCE_S
 from artistools.misc import parse_cli_args
 from artistools.misc import path_is_dir
 from artistools.misc import print_detail
@@ -292,7 +292,7 @@ def get_cache_only_copy_state(
 
 
 def input_cache_only_copy_reason(cachepath: Path, source: str, metadata: dict[str, str]) -> str | None:
-    """Return the reason to keep an input cache if the original text is absent or too old."""
+    """Return the reason to keep an input cache if its text file is absent, empty, or older than the cache."""
     if source == "linelist.out":
         source = metadata.get("textsource", source)
         if source not in {"linelist.out", "linestat.out"}:
@@ -301,13 +301,11 @@ def input_cache_only_copy_reason(cachepath: Path, source: str, metadata: dict[st
     if textfile is None:
         return f"the text file {source} is absent"
     stat = textfile.stat()
-    if not stat.st_size or (
-        metadata.get("textsource_compression") == get_text_compression([textfile])
-        and stat.st_size < int(metadata.get("textsource_size", "0"))
-    ):
-        return f"the text file {source} can be incomplete"
+    if not stat.st_size:
+        return f"the text file {source} is empty"
     stamp = metadata.get("textsource_mtime")
-    if stamp is not None and stat.st_mtime < float(stamp):
+    # a copy tool can keep only the whole seconds of a time
+    if stamp is not None and stat.st_mtime < float(stamp) - MTIME_TOLERANCE_S:
         return f"the text file {source} is older than the text of the cache"
     return None
 
@@ -365,7 +363,7 @@ def get_only_copies(modelfolder: Path, caches: Sequence[Path]) -> dict[Path, str
                 foldertext = f" from {textfolder.relative_to(modelfolder)}"
             else:
                 foldertext = f" from {textfolder}"
-            onlycopies[cachepath] = f"the text files of {ranktext} are absent{foldertext} or incomplete"
+            onlycopies[cachepath] = f"the text files of {ranktext} are absent{foldertext}"
         elif text_is_older:
             onlycopies[cachepath] = "its text files are older than the text of the cache and cannot hold newer data"
     return onlycopies

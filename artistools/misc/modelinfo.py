@@ -934,8 +934,10 @@ def get_inputparams(modelpath: Path) -> dict[str, t.Any]:
 
         params["pre_zseed"] = int(read_values(1)[0])
 
+        # number of timesteps
         params["ntstep"] = int(read_values(1)[0])
 
+        # the first timestep and the last timestep
         params["itstep"], params["ftstep"] = (int(x) for x in read_values(2))
 
         params["tmin"], params["tmax"] = (float(x) for x in read_values(2))
@@ -1183,91 +1185,32 @@ TEXT_BATCH_ROWS = 30_000_000
 RANK_CACHE_ZSTD_LEVEL = 9
 
 
-class RankTextSource(t.NamedTuple):
-    """The ranks and the text files of one job folder."""
+def get_folder_text_files(
+    folderpath: Path, filenameformat: str, ranks_with_matter: Sequence[int], selectscells: bool
+) -> tuple[list[Path], list[int]]:
+    """Return the text files of a read of a job folder, and each rank with no text in it.
 
-    ranks: list[int]
-    selectedranks: list[int]
-    rankfiles: dict[int, Path]
-    allranksfile: Path | None
-
-    def get_folder_text_files(self, *, selectscells: bool = False) -> tuple[list[Path], list[int]]:
-        """Return the text files for the read and the ranks with no file.
-
-        A read of some cells takes the files of their ranks. A full read takes the file of all ranks
-        unless a rank has a newer file. An absent rank file also selects the file of all ranks.
-        """
-        ranks = self.selectedranks if selectscells else self.ranks
-        missingranks = [rank for rank in ranks if rank not in self.rankfiles]
-        if self.allranksfile is not None and (
-            missingranks
-            or (
-                not selectscells
-                and max((self.rankfiles[rank].stat().st_mtime for rank in ranks), default=0.0)
-                <= self.allranksfile.stat().st_mtime
-            )
-        ):
-            return [self.allranksfile], []
-        if missingranks:
-            return [], missingranks
-        return [self.rankfiles[rank] for rank in ranks], []
-
-
-def get_rank_text_source(
-    modelpath: Path, folderpath: Path, filenameformat: str, cachefilename: str | None, selectedcells: Sequence[int] = ()
-) -> RankTextSource:
-    """Find the ranks of one job and the ranks that write the selected cells.
-
-    A restart can change the rank count in input.txt and the assignments in the model folder.
-    The log of rank 0 and the assignments of the job folder give the layout of that job.
-    Without these files, the output files and the cache can show ranks above the current count.
+    A read of some cells takes the files of their ranks. A read of all cells takes the file of all ranks, unless a
+    file of a rank is newer. A missing file of a rank also selects the file of all ranks.
     """
-    from artistools.logs import get_logged_rank_count
-
     prefix, suffix = re.split(r"\{mpirank[^}]*\}", filenameformat)
     rankfiles = get_rank_outputfiles(folderpath, filenameformat)
+    missingranks = [rank for rank in ranks_with_matter if rank not in rankfiles]
     allranksfile = firstexisting_or_none(
         f"{prefix}allranks{suffix}", folder=folderpath, tryzipped=True, search_subfolders=False
     )
-    cachedranks: set[int] = set()
-    if cachefilename is not None:
-        metadata = read_parquet_cache_metadata(folderpath / cachefilename, RANK_CACHE_VERSION, None)[0]
-        if metadata is not None and (rankstamp := metadata.get("textsource_ranks")):
-            cachedranks = {int(rank) for rank in rankstamp.split(",")}
-
-    loggedcount = get_logged_rank_count(folderpath)
-    assignments = get_rankassignments(folderpath)
-    if loggedcount is not None:
-        nprocs = loggedcount
-    elif assignments is not None:
-        nprocs = assignments.height
-    else:
-        nprocs = max(get_nprocs(modelpath), max(rankfiles, default=-1) + 1, max(cachedranks, default=-1) + 1)
-    if assignments is None:
-        assignments = get_rankassignments(modelpath)
-    hasotherlayout = assignments is not None and assignments.height != nprocs
-    if hasotherlayout:
-        assignments = None
-
-    packetevents = Path(prefix).name in RANK_FILE_PREFIXES_OF_PACKET_EVENTS
-    if packetevents:
-        ranks = list(range(nprocs))
-    elif assignments is not None:
-        countcolumn = "ndo_nonempty" if "ndo_nonempty" in assignments.columns else "ndo"
-        ranks = assignments.filter(pl.col(countcolumn) > 0)["rank"].to_list()
-    else:
-        ranks = list(range(min(nprocs, get_npts_model(modelpath))))
-    # Each absent source rank can make the cache the only copy, also after a change of the layout.
-    ranks = sorted(cachedranks.union(ranks))
-    selectedranks = ranks
-    if selectedcells:
-        cellranks = get_ranks_of_cells_in_layout(
-            np.asarray(selectedcells, dtype=np.int64), get_npts_model(modelpath), assignments, lambda: nprocs
+    if allranksfile is not None and (
+        missingranks
+        or (
+            not selectscells
+            and max((rankfiles[rank].stat().st_mtime for rank in ranks_with_matter), default=0.0)
+            <= allranksfile.stat().st_mtime
         )
-        # With no matching layout, each rank can hold the cell. The filter of the rows selects the cell.
-        if not packetevents and not hasotherlayout:
-            selectedranks = sorted(set(cellranks.tolist()).intersection(ranks))
-    return RankTextSource(ranks, selectedranks, rankfiles, allranksfile)
+    ):
+        return [allranksfile], []
+    if missingranks:
+        return [], missingranks
+    return [rankfiles[rank] for rank in ranks_with_matter], []
 
 
 def read_rank_file_rows(filepath: Path, line_filter: pl.Expr | None = None) -> pl.DataFrame | None:
@@ -1405,41 +1348,13 @@ def get_rank_text_state(textfiles: Sequence[Path]) -> tuple[float, int]:
     return max(filestat.st_mtime for filestat in filestats), sum(filestat.st_size for filestat in filestats)
 
 
-def rank_text_is_older(
-    metadata: "Mapping[str, str] | None", textfiles: Sequence[Path], textstate: tuple[float, int]
-) -> bool:
-    """Check whether the text is older than the cache. Reject shorter text if it can omit data."""
-    if metadata is None:
-        return False
-    mtime, size = textstate
+def rank_text_is_older(metadata: "Mapping[str, str] | None", textsource_mtime: float) -> bool:
+    """Return True if the text is older than the text of the cache. A cache with no valid time gives False."""
     try:
-        stampedmtime = float(metadata["textsource_mtime"])
+        stampedmtime = float((metadata or {})["textsource_mtime"])
     except (KeyError, ValueError):
-        stampedmtime = math.nan
-    if math.isfinite(stampedmtime) and mtime < stampedmtime - MTIME_TOLERANCE_S:
-        return True
-    stampedsize = metadata.get("textsource_size", "")
-    if not stampedsize.isdecimal() or size >= int(stampedsize):
         return False
-    if metadata.get("textsource_compression") != get_text_compression(textfiles):
-        return False
-    # Earlier caches give only the first rank. After a restart, input.txt can give fewer ranks.
-    if "textsource_ranks" not in metadata and "allranks" not in textfiles[0].name:
-        msg = "The cache gives no list of ranks. The rank files hold less text than the source of the cache"
-        raise ValueError(msg)
-    return False
-
-
-def require_complete_rank_text(textfiles: Sequence[Path]) -> None:
-    """Protect the cache if a rank file has only a header or ends with a cut line."""
-    # One rank can gain more bytes than a different rank lost.
-    for path in textfiles:
-        with zopen(path, encoding="utf-8") as stream:
-            lines = (line for line in stream if line.strip())
-            next(lines, None)
-            if not next(lines, None) or rank_file_has_cut_line(path):
-                msg = f"{path} has no data or ends with a cut line"
-                raise ValueError(msg)
+    return math.isfinite(stampedmtime) and textsource_mtime < stampedmtime - MTIME_TOLERANCE_S
 
 
 def get_rank_text_cache_only_copy_state(
@@ -1452,17 +1367,21 @@ def get_rank_text_cache_only_copy_state(
     the files takes their names, thus a link to an absent file needs a separate test. The reader keeps a cache when
     the text is older than the text of the cache, because older text cannot hold newer data.
     """
-    source = get_rank_text_source(modelpath, folderpath, filenameformat, cachefilename)
-    textfiles, missingranks = source.get_folder_text_files()
-    if not missingranks and len(textfiles) == len(source.ranks):
-        missingranks = [rank for rank, textfile in zip(source.ranks, textfiles, strict=True) if not textfile.is_file()]
+    nonemptycounts = get_nonempty_cellcounts(modelpath)
+    ranks_with_matter = [
+        rank
+        for rank in get_mpiranklist(modelpath, only_ranks_withgridcells=True)
+        if nonemptycounts is None or nonemptycounts.get(rank) != 0
+    ]
+    textfiles, missingranks = get_folder_text_files(folderpath, filenameformat, ranks_with_matter, selectscells=False)
+    if not missingranks and len(textfiles) == len(ranks_with_matter):
+        missingranks = [
+            rank for rank, textfile in zip(ranks_with_matter, textfiles, strict=True) if not textfile.is_file()
+        ]
     if missingranks or not textfiles:
         return missingranks, False
     pqmetadata = read_parquet_cache_metadata(folderpath / cachefilename, RANK_CACHE_VERSION, None)[0]
-    if rank_text_is_older(pqmetadata, textfiles, get_rank_text_state(textfiles)):
-        return [], True
-    require_complete_rank_text(textfiles)
-    return [], False
+    return [], rank_text_is_older(pqmetadata, get_rank_text_state(textfiles)[0])
 
 
 def rank_text_cache_is_readable(folderpath: Path, cachefilename: str | None) -> bool:
@@ -1473,17 +1392,21 @@ def rank_text_cache_is_readable(folderpath: Path, cachefilename: str | None) -> 
 
 
 def scan_rank_text_cache(
-    folderpath: Path, cachefilename: str, source: RankTextSource, selectedfiles: Sequence[Path]
+    folderpath: Path,
+    filenameformat: str,
+    cachefilename: str,
+    allranks_with_matter: Sequence[int],
+    selectedfiles: Sequence[Path],
 ) -> pl.LazyFrame | None:
     """Return a scan of the parquet cache of a job folder, or None if the read must take the text.
 
-    A read of some ranks takes the text unless a file is incomplete. A read of less text than
-    MIN_TEXT_BYTES_FOR_RANK_CACHE also takes the text if the folder has no cache. A read with no text file takes
-    the cache. Text that is older than the text of the cache cannot replace the cache.
+    A read of some ranks takes the text, because the conversion needs the text of every rank. A read of less text
+    than MIN_TEXT_BYTES_FOR_RANK_CACHE also takes the text, if the folder has no cache. A read with no text file, e.g.
+    of an archived model, takes the cache. Text that is older than the text of the cache cannot replace the cache.
     """
     parquetfilepath = folderpath / cachefilename
     if not selectedfiles:
-        if remainingfiles := list(source.rankfiles.values()):
+        if remainingfiles := list(get_rank_outputfiles(folderpath, filenameformat).values()):
             stalereason = rankbatch_parquet_staleness(
                 parquetfilepath, RANK_CACHE_VERSION, get_rank_text_state(remainingfiles)[0], textsource_complete=False
             )
@@ -1494,19 +1417,27 @@ def scan_rank_text_cache(
                 )
         return pl.scan_parquet(parquetfilepath, glob=False)
 
-    textfiles, missingranks = source.get_folder_text_files()
-    readstext_of_all_ranks = list(selectedfiles) == textfiles or len(selectedfiles) == len(source.ranks)
-    if missingranks or not textfiles:
+    textfiles, missingranks = get_folder_text_files(
+        folderpath, filenameformat, allranks_with_matter, selectscells=False
+    )
+    readstext_of_all_ranks = list(selectedfiles) == textfiles or len(selectedfiles) == len(allranks_with_matter)
+    if missingranks or not textfiles or not readstext_of_all_ranks:
         return None
 
-    # A concurrent write must not change the cache between the checks and the replacement.
+    textsource_mtime, textsize = get_rank_text_state(textfiles)
+    # write_parquet_atomic replaces the cache only if it is still the file that the checks below read,
+    # thus the code reads the identity of the file before the checks
     identity_of_stale_file = get_file_identity(parquetfilepath)
+    # older text cannot hold newer data, e.g. an old file of all ranks after a user archives the file of a rank
     pqmetadata = read_parquet_cache_metadata(parquetfilepath, RANK_CACHE_VERSION, None)[0]
-    checkedfiles = textfiles if readstext_of_all_ranks else selectedfiles
-    textsource_mtime, textsize = get_rank_text_state(checkedfiles)
-    textsource = without_compressed_extension(checkedfiles[0]).name
-    textcompression = get_text_compression(checkedfiles)
-    # Compression can change the size without a change of the time.
+    if rank_text_is_older(pqmetadata, textsource_mtime):
+        print_warning(f"The text in {folderpath} is older than the text of {cachefilename}. The read uses the cache")
+        return pl.scan_parquet(parquetfilepath, glob=False)
+
+    # the stamp names the form of the text, because a file of all ranks and the files of the ranks have the same time
+    textsource = without_compressed_extension(textfiles[0]).name
+    textcompression = get_text_compression(textfiles)
+    # a compression keeps the time of the text and changes its size, thus only the same compression can compare sizes
     comparesize = pqmetadata is not None and pqmetadata.get("textsource_compression") == textcompression
     _, stalereason = read_parquet_cache_metadata(
         parquetfilepath,
@@ -1515,31 +1446,19 @@ def scan_rank_text_cache(
         textsource=textsource,
         textsource_size=textsize if comparesize else None,
     )
-    if pqmetadata is not None:
-        try:
-            textisolder = readstext_of_all_ranks and rank_text_is_older(
-                pqmetadata, textfiles, (textsource_mtime, textsize)
-            )
-            sametext = pqmetadata.get("textsource") == textsource
-            if not readstext_of_all_ranks or (not textisolder and stalereason is not None and sametext):
-                require_complete_rank_text(checkedfiles)
-        except (ValueError, OSError, EOFError, *get_decompress_errors()) as exc:
-            print_warning(f"{parquetfilepath}. {exc}. The read uses the cache")
-            return pl.scan_parquet(parquetfilepath, glob=False)
-        if textisolder:
-            print_warning(
-                f"The text in {folderpath} is older than the text of {cachefilename}. The read uses the cache"
-            )
-            return pl.scan_parquet(parquetfilepath, glob=False)
-    if not readstext_of_all_ranks:
-        return None
-
     if stalereason is not None:
         # a stale cache must not stay at its path, because a read serves it after the text is archived
         if identity_of_stale_file is None and textsize < MIN_TEXT_BYTES_FOR_RANK_CACHE:
             return None
         if identity_of_stale_file is not None:
             print(f"  {parquetfilepath} is not a current cache of the text, because {stalereason}")
+            stampedsize = (pqmetadata or {}).get("textsource_size", "")
+            if comparesize and stampedsize.isdecimal() and textsize < int(stampedsize):
+                # a new simulation in the same folder can also write less text, thus the text replaces the cache
+                print_warning(
+                    f"The text in {folderpath} has {textsize} bytes, but it had {stampedsize} bytes when artistools"
+                    f" wrote {cachefilename}. artistools replaces the cache with the new text"
+                )
         print(f"  Write {parquetfilepath} from {len(textfiles)} text files...")
         metadata = {
             "cacheversion": str(RANK_CACHE_VERSION),
@@ -1547,7 +1466,6 @@ def scan_rank_text_cache(
             "textsource_mtime": str(textsource_mtime),
             "textsource_size": str(textsize),
             "textsource_compression": textcompression,
-            "textsource_ranks": ",".join(map(str, source.ranks)),
         }
         if not convert_rank_text_to_parquet(
             textfiles, parquetfilepath, metadata, (textsource_mtime, textsize), identity_of_stale_file
@@ -1576,7 +1494,8 @@ def read_rank_outputfiles(
 
     reducerows makes a smaller frame from the rows of each file or cache, e.g. one row for each element of a cell. The
     memory then never holds all the rows of a large model. The smaller frame must keep the timestep and the cell.
-    For a restart, the column sourcerowcount gives the number of original rows that each row represents.
+    Its column sourcerowcount gives the number of original rows of each row. The choice between two job folders of a
+    repeated timestep then agrees with a read of all the rows.
 
     With the option WRITE_COMBINED_ALLRANK_OUT_FILES, ARTIS writes the rows of all ranks into one file of a job
     folder, e.g. radfield_allranks.out. The script scripts/combine_allrank_out_files.py of ARTIS makes the same file
@@ -1595,7 +1514,17 @@ def read_rank_outputfiles(
     timesteps: list[int] = [timestep] if isinstance(timestep, int) else list(timestep or [])
     # a negative timestep selects all timesteps
     selectedtimesteps: list[int] = timesteps if all(ts >= 0 for ts in timesteps) else []
+    # get_mpiranklist also stops with an error for a cell that is not in the model
+    mpiranks = get_mpiranklist(modelpath, modelgridindex=modelgridindex, only_ranks_withgridcells=True)
+    # a rank whose cells all hold no matter writes no file, and a file of all ranks has no row for its cells
+    nonemptycounts = get_nonempty_cellcounts(modelpath)
+    ranks_with_matter = [rank for rank in mpiranks if nonemptycounts is None or nonemptycounts.get(rank) != 0]
+    if selectedcells and not ranks_with_matter:
+        cellstext = f"Cell {selectedcells[0]} holds" if len(selectedcells) == 1 else f"The cells {selectedcells} hold"
+        msg = f"{cellstext} no matter. ARTIS writes no {filefamily} data for a cell with no matter"
+        raise ValueError(msg)
     holdspacketevents = Path(prefix).name in RANK_FILE_PREFIXES_OF_PACKET_EVENTS
+    ranks_with_text = list(range(get_nprocs(Path(modelpath)))) if holdspacketevents else ranks_with_matter
 
     # a restart that repeats a timestep can hold a cell that the earlier folder never wrote. Thus each folder that holds
     # a selected timestep counts, and the rows decide below
@@ -1638,6 +1567,32 @@ def read_rank_outputfiles(
             if any(folder.glob(f"{prefix}*{suffix}*")) or rank_text_cache_is_readable(folder, cachefilename)
         ]
 
+    filepathsofeachfolder: list[list[Path]] = []
+    folders_with_text: list[Path] = []
+    for folderpath in runfolders:
+        folderfilepaths, missingranks = get_folder_text_files(
+            folderpath, filenameformat, ranks_with_text, selectscells=bool(selectedcells) and not holdspacketevents
+        )
+        if missingranks and rank_text_cache_is_readable(folderpath, cachefilename):
+            filepathsofeachfolder.append([])
+            folders_with_text.append(folderpath)
+        elif missingranks and folderpath not in folders_with_dropped_timestep:
+            # the rank handles a cell that holds matter, thus the file is missing. firstexisting
+            # names every compressed form that it looked for
+            firstexisting(
+                filenameformat.format(mpirank=missingranks[0]),
+                folder=folderpath,
+                tryzipped=True,
+                search_subfolders=False,
+            )
+        elif folderfilepaths:
+            filepathsofeachfolder.append(folderfilepaths)
+            folders_with_text.append(folderpath)
+
+    if not filepathsofeachfolder:
+        msg = f"No {filefamily} files found in {modelpath}"
+        raise FileNotFoundError(msg)
+
     # A file of all ranks holds every cell. Thus a filter of the raw lines on the timestep and the cell keeps the
     # memory of a read small. The filter keeps the header line, which starts with "timestep modelgridindex"
     leadingfields = pl.col("line").str.extract_groups(r"^[ \t]*(?<timestep>[^ \t]+)[ \t]+(?<cell>[^ \t]+)")
@@ -1662,36 +1617,28 @@ def read_rank_outputfiles(
             dffile = reducerows(dffile.lazy()).collect()
         return None if dffile is None else dffile.with_columns(pl.lit(folderindex, dtype=pl.Int32).alias("folderindex"))
 
+    allranks_with_matter: Sequence[int] = ()
+    if cachefilename is not None and holdspacketevents:
+        allranks_with_matter = ranks_with_text
+    elif cachefilename is not None:
+        allranks_with_matter = [
+            rank
+            for rank in get_mpiranklist(modelpath, only_ranks_withgridcells=True)
+            if nonemptycounts is None or nonemptycounts.get(rank) != 0
+        ]
     cacheconditions: list[pl.Expr] = [
         *([pl.col("timestep").is_in(selectedtimesteps)] if selectedtimesteps else []),
         *([pl.col("modelgridindex").is_in(readscells)] if readscells else []),
     ]
 
     dfsoffiles: list[pl.DataFrame] = []
-    filepathsofeachfolder: list[list[Path]] = []
-    folders_with_text: list[Path] = []
-    for folderpath in runfolders:
-        source = get_rank_text_source(Path(modelpath), folderpath, filenameformat, cachefilename, selectedcells)
-        if not source.selectedranks:
-            continue
-        folderfilepaths, missingranks = source.get_folder_text_files(
-            selectscells=bool(selectedcells) and not holdspacketevents
-        )
-        if missingranks and not rank_text_cache_is_readable(folderpath, cachefilename):
-            if folderpath in folders_with_dropped_timestep:
-                continue
-            # firstexisting names every compressed form of the absent file.
-            firstexisting(
-                filenameformat.format(mpirank=missingranks[0]),
-                folder=folderpath,
-                tryzipped=True,
-                search_subfolders=False,
-            )
-        folderindex = len(folders_with_text)
-        folders_with_text.append(folderpath)
-        filepathsofeachfolder.append(folderfilepaths)
+    for folderindex, (folderpath, folderfilepaths) in enumerate(
+        zip(folders_with_text, filepathsofeachfolder, strict=True)
+    ):
         cachescan = (
-            None if cachefilename is None else scan_rank_text_cache(folderpath, cachefilename, source, folderfilepaths)
+            None
+            if cachefilename is None
+            else scan_rank_text_cache(folderpath, filenameformat, cachefilename, allranks_with_matter, folderfilepaths)
         )
         if cachescan is not None:
             selectedrows = cachescan.filter(cacheconditions) if cacheconditions else cachescan
@@ -1706,15 +1653,6 @@ def read_rank_outputfiles(
             for filepath in folderfilepaths
             if (dffile := read_file(filepath, folderindex, line_filter)) is not None
         )
-    if not folders_with_text:
-        if selectedcells and runfolders:
-            cellstext = (
-                f"Cell {selectedcells[0]} holds" if len(selectedcells) == 1 else f"The cells {selectedcells} hold"
-            )
-            msg = f"{cellstext} no matter. ARTIS writes no {filefamily} data for a cell with no matter"
-            raise ValueError(msg)
-        msg = f"No {filefamily} files found in {modelpath}"
-        raise FileNotFoundError(msg)
     if not dfsoffiles:
         msg = f"Each {filefamily} file of {modelpath} is empty"
         raise ValueError(msg)

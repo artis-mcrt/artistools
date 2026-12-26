@@ -25,9 +25,7 @@ from artistools.misc import without_compressed_extension
 from artistools.misc import write_file_atomic
 from artistools.misc import write_zstd_lines
 from artistools.misc import zopen
-from artistools.packets.core import check_packet_count
 from artistools.packets.core import find_packets_textsources
-from artistools.packets.core import get_cached_packet_counts
 from artistools.packets.core import get_packets_mpirank_groups
 from artistools.packets.core import get_packets_text_columns
 from artistools.packets.core import get_packets_textfilename
@@ -261,13 +259,11 @@ def write_filtered_packets_file(packetsfile: Path, modelfolder: Path) -> Path:
     return outpath
 
 
-def get_rebuildable_packets_caches(
-    modelfolder: Path, packetsfiles: dict[int, Path], countsofrank: dict[int, PacketCounts]
-) -> dict[int, Path | None]:
+def get_rebuildable_packets_caches(modelfolder: Path, packetsfiles: dict[int, Path]) -> dict[int, Path | None]:
     """Return each rank that the filter can change and the cache to remove, if applicable.
 
     The reader continues to use the cache of an incomplete batch. A change to the text files has no effect on
-    the data that the reader returns. Check the counts of all ranks before the filter removes the first cache.
+    the data that the reader returns.
     """
     folderlistings: dict[Path, dict[str, os.DirEntry[str]]] = {}
     textfolder = next((path.parent for path in packetsfiles.values()), None)
@@ -289,11 +285,6 @@ def get_rebuildable_packets_caches(
             caches.update(dict.fromkeys(ranks))
         else:
             caches.update(dict.fromkeys(ranks, cachepath))
-
-    cachedcounts = get_cached_packet_counts({path for path in caches.values() if path is not None})
-    for rank, path in caches.items():
-        if path is not None:
-            check_packet_count(packetsfiles[rank], countsofrank[rank].packets_in, path, cachedcounts.get(rank, 0))
     return caches
 
 
@@ -395,7 +386,7 @@ def filter_packets_of_models(modelfolders: "Sequence[Path]", dry_run: bool, forc
             skippedmodels.append(modelfolder)
             continue
         try:
-            parquetcaches = get_rebuildable_packets_caches(modelfolder, packetsfiles_of_rank, countsofrank)
+            parquetcaches = get_rebuildable_packets_caches(modelfolder, packetsfiles_of_rank)
         except (OSError, ValueError, pl.exceptions.PolarsError) as exc:
             print_warning(str(exc))
             skippedmodels.append(modelfolder)

@@ -1755,39 +1755,48 @@ def test_filterpackets_keeps_a_batch_with_an_absent_rank(
     assert cachepath.name in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("filterpackets", [False, True])
-def test_packets_reader_and_filterpackets_keep_a_cache_with_more_packets_for_one_rank(
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-    write_packets_runfolder: Callable[[Path, str, float], None],
-    filterpackets: bool,
+def test_packets_reader_replaces_the_cache_after_a_new_simulation_with_fewer_packets(
+    tmp_path: Path, write_packets_runfolder: Callable[[Path, str, float], None]
 ) -> None:
-    """Check the packet count of each rank. A transfer between ranks can leave the total unchanged."""
+    """Convert new text files with fewer packets of one rank. The number of escaped packets of a rank can change."""
     write_packets_runfolder(tmp_path, "100.slurm", 1e40)
-    (tmp_path / "artisoptions.h").write_text(
-        "constexpr bool KEEP_ESCAPED_GAMMAS = false;\nconstexpr int MPKTS = 1000;\n", encoding="utf-8"
-    )
+    textfile = tmp_path / "100.slurm" / "packets00_0001.out"
+    lines = textfile.read_bytes().splitlines(keepends=True)
+    textfile.write_bytes(b"".join([*lines, lines[-1]]))
     _, (cachepath,) = at.packets.get_packets_batch_parquet_paths(tmp_path)
-    rank0, rank1 = (tmp_path / "100.slurm" / f"packets00_{rank:04d}.out" for rank in (0, 1))
-    lines = rank1.read_bytes().splitlines(keepends=True)
-    rank1.write_bytes(b"".join(lines[:-1]))
-    rank0.write_bytes(rank0.read_bytes() + lines[-1])
-    assert at.packets.filterpackets.get_written_packet_count(tmp_path, 1) is None
-    contents = {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
+    earliercount = pl.read_parquet(cachepath).height
+    textfile.write_bytes(b"".join(lines).replace(b"1e+40", b"2e+40"))
 
-    if filterpackets:
-        with pytest.raises(SystemExit) as exitinfo:
-            at.packets.filterpackets.main(argsraw=[str(tmp_path), "-f"])
-        assert exitinfo.value.code == 1
-        message = capsys.readouterr().err
+    assert at.packets.get_packets_batch_parquet_paths(tmp_path)[1] == [cachepath]
+
+    dfpackets = pl.read_parquet(cachepath)
+    assert dfpackets.height == earliercount - 1
+    assert dfpackets.filter(mpirank=1)["e_rf"].unique().to_list() == pytest.approx([2e40])
+
+
+@pytest.mark.parametrize("textisnewer", [True, False])
+def test_packets_reader_replaces_a_cache_with_no_record_only_with_newer_text_in_its_folder(
+    tmp_path: Path, write_packets_runfolder: Callable[[Path, str, float], None], textisnewer: bool
+) -> None:
+    """A user can keep the text files in packets/ for exspec, and the cache then has the same folder."""
+    write_packets_runfolder(tmp_path, "packets", 1e40)
+    _, (cachepath,) = at.packets.get_packets_batch_parquet_paths(tmp_path)
+    metadata = pl.read_parquet_metadata(cachepath)
+    pl.read_parquet(cachepath).write_parquet(
+        cachepath, metadata={key: metadata[key] for key in ("cacheversion", "textsource_mtime")}
+    )
+    newtime = float(metadata["textsource_mtime"]) + (3600 if textisnewer else -3600)
+    for textfile in (tmp_path / "packets").glob("packets00_*.out"):
+        textfile.write_bytes(textfile.read_bytes().replace(b"1e+40", b"2e+40"))
+        os.utime(textfile, (newtime, newtime))
+
+    if textisnewer:
+        assert at.packets.get_packets_batch_parquet_paths(tmp_path)[1] == [cachepath]
     else:
-        with pytest.raises(ValueError, match="packets for this rank") as error:
+        with pytest.raises(FileExistsError, match=cachepath.name):
             at.packets.get_packets_batch_parquet_paths(tmp_path)
-        message = str(error.value)
 
-    assert {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()} == contents
-    assert rank1.name in message
-    assert cachepath.name in message
+    assert pl.read_parquet(cachepath)["e_rf"].unique().to_list() == pytest.approx([2e40 if textisnewer else 1e40])
 
 
 def test_filterpackets_keeps_a_file_with_no_escaped_rpkt(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
