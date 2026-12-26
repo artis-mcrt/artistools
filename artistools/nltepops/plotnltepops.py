@@ -117,12 +117,17 @@ def plot_reference_data(
     estimators_celltimestep: dict[str, t.Any],
     dfpopthision: pl.DataFrame,
     annotatelines: bool,
+    departuremode: bool,
 ) -> list[LevelSeries]:
     """Overplot the CHIANTI level populations for the same conditions, and return the series that the axes draw.
 
-    The function draws a series only when a level map file is available.
+    The function draws a series only when a level map file is available. The file gives departure coefficients. Without
+    departuremode, the LTE populations at T_e change them to populations, which have the same sum as the ARTIS
+    populations of the same levels.
     """
     drawnseries: list[LevelSeries] = []
+    # the reference data has no superlevel
+    dfresolved = dfpopthision.filter(pl.col("config") != "superlevel")
     nne, Te, TR, W = (estimators_celltimestep[s] for s in ("nne", "Te", "TR", "W"))
     # comparison to Chianti file
     elsym = get_elsymbol(atomic_number)
@@ -140,7 +145,7 @@ def plot_reference_data(
                 file_nne = float(firstline[firstline.find("ne = ") + 5 :].split(",")[0])
                 file_Te = float(firstline[firstline.find("Te = ") + 5 :].split(",")[0])
                 file_TR = float(firstline[firstline.find("TR = ") + 5 :].split(",")[0])
-                file_W = float(firstline[firstline.find("W = ") + 5 :].split(",")[0])
+                file_W = float(firstline[firstline.find("W = ") + 4 :].split(",")[0])
                 if math.isclose(file_nne, nne, rel_tol=0.01) and math.isclose(file_Te, Te, abs_tol=10):
                     if file_W > 0:
                         bbstr = " with dilute blackbody"
@@ -163,14 +168,29 @@ def plot_reference_data(
                         row = line.split()
                         with contextlib.suppress(KeyError, IndexError, ValueError):
                             levelnum = levelnumofconfigterm[row[1], row[2]]
-                            if levelnum in dfpopthision["level"].to_numpy():
+                            if levelnum in dfresolved["level"].to_numpy():
                                 levelnums.append(levelnum)
                                 if firstdep < 0:
                                     firstdep = float(row[0])
                                 depcoeffs.append(float(row[0]) / firstdep)
+                    if departuremode:
+                        columnname, yvalues = "depcoeff_over_first", pl.Series(depcoeffs, dtype=pl.Float64)
+                    else:
+                        ltepop = pl.col("depcoeff") * pl.col("n_LTE_T_e_normed")
+                        columnname = "per_cm3"
+                        yvalues = (
+                            pl
+                            .DataFrame(
+                                {"level": levelnums, "depcoeff": depcoeffs},
+                                schema={"level": dfresolved.schema["level"], "depcoeff": pl.Float64},
+                            )
+                            .join(dfresolved, on="level", how="left", maintain_order="left")
+                            .select(ltepop * pl.col("n_NLTE").sum() / ltepop.sum())
+                            .to_series()
+                        )
                     ax.plot(
                         levelnums,
-                        depcoeffs,
+                        yvalues,
                         linewidth=1.5,
                         color=color,
                         label=f"CHIANTI NLTE{bbstr}",
@@ -178,7 +198,7 @@ def plot_reference_data(
                         marker=marker,
                         zorder=-1,
                     )
-                    drawnseries.append((f"{depfilepath.stem}_depcoeff_over_first", levelnums, depcoeffs))
+                    drawnseries.append((f"{depfilepath.stem}_{columnname}", levelnums, yvalues))
 
         if annotatelines and atomic_number == 28 and ion_stage == 2:
             annotate_emission_line(ax=ax, y=0.04, upperlevel=6, lowerlevel=0, label=r"7378$~\mathrm{{\AA}}$")
@@ -598,7 +618,13 @@ def make_ionsubplot(
     # a comparison with reference data needs the estimator values of the cell, thus skip it if they are absent
     if args.plotrefdata and {"Te", "TR", "W", "nne"} <= estimators.get((timestep, modelgridindex), {}).keys():
         referenceseries += plot_reference_data(
-            ax, atomic_number, ion_stage, estimators[timestep, modelgridindex], dfpopthision, annotatelines=True
+            ax,
+            atomic_number,
+            ion_stage,
+            estimators[timestep, modelgridindex],
+            dfpopthision,
+            annotatelines=True,
+            departuremode=args.departuremode,
         )
 
     if not (args.print_data or args.write_data):
@@ -784,6 +810,13 @@ def plot_populations_with_time_or_velocity(
             if args.x == "time"
             else read_nltepops(modelpath, timestep=timesteps[0])
         )
+        dfpop_all = remove_failed_nlte_solutions(
+            dfpop_all.filter(
+                pl.col("Z").is_in([Z for Z, _ in levelnames_of_ion]),
+                pl.col("timestep").is_in(timesteps),
+                pl.col("modelgridindex").is_in(modelgridindex_list),
+            )
+        )
         for (Z, ion_stage), levelnames in levelnames_of_ion.items():
             populations = get_level_populations(dfpop_all, Z, ion_stage, timesteps, modelgridindex_list, ionlevels)
             ionlabel = f"{get_ionstring(Z, ion_stage)} " if len(levelnames_of_ion) > 1 else ""
@@ -819,6 +852,23 @@ def plot_populations_with_time_or_velocity(
                     )
 
     return seriestables
+
+
+def remove_failed_nlte_solutions(dfpop: pl.DataFrame) -> pl.DataFrame:
+    """Return the rows without the elements that fell back to LTE in a cell at a timestep, and give a warning for them.
+
+    An ARTIS before 23 September 2026 then wrote the marker -1 times the density as the population of each excited
+    level. A later ARTIS writes no rows, thus the function also removes the ground levels of such an element.
+    """
+    isfailed = (pl.col("n_NLTE") < 0).any().over("timestep", "modelgridindex", "Z")
+    for (Z,), dffailed in dfpop.filter(isfailed).group_by("Z", maintain_order=True):
+        print_warning(
+            f"ARTIS found no NLTE solution of {get_elsymbol(int(Z))} in the cells"
+            f" {format_range_list(sorted(dffailed['modelgridindex'].unique()))} at the timesteps"
+            f" {format_range_list(sorted(dffailed['timestep'].unique()))}, thus it took LTE populations. The plot"
+            " leaves out these populations"
+        )
+    return dfpop.filter(~isfailed)
 
 
 def get_level_populations(
@@ -947,7 +997,7 @@ def make_singletimestep_plot(
 
     # every cell gets the same rows of subplots, thus the ion stages come from the cells together. The
     # first cell alone can hold no population, e.g. a cell of low density
-    dfpop_element = dfpop_allcells.filter(pl.col("Z") == atomic_number)
+    dfpop_element = remove_failed_nlte_solutions(dfpop_allcells.filter(pl.col("Z") == atomic_number))
     if dfpop_element.is_empty():
         print(f"No NLTE population data for Z={atomic_number} at timestep {timestep}")
         # an empty table replaces the table of an earlier command
@@ -1034,14 +1084,10 @@ def make_singletimestep_plot(
             W = math.nan
             nne = math.nan
 
-        dfpop = dfpop_allcells.filter(pl.col("modelgridindex") == modelgridindex)
-
-        if dfpop.is_empty():
+        if modelgridindex not in mgis_withdata:
             print(f"No NLTE population data for modelgrid cell {modelgridindex} timestep {timestep}")
             # skip this cell alone. A return would discard the panels that the earlier cells filled
             continue
-
-        dfpop = dfpop.filter(pl.col("Z") == atomic_number)
 
         subplot_title = modelname
         if len(subplot_title) > 10:
@@ -1058,7 +1104,7 @@ def make_singletimestep_plot(
                 modelpath,
                 atomic_number,
                 int(ion_stage),
-                dfpop,
+                dfpop_element,
                 adata,
                 estimators,
                 T_e,
