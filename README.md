@@ -171,22 +171,7 @@ These commands accept a model path of the form `host:path`, where `host` is a na
   - `writebollightcurvedata`;
   - `writespectra`.
 
-In a Python script, give such a path as `Path("host:path")`. Many readers then read the model on its host, e.g.:
-
-- the estimators and the times:
-  - `at.scan_estimators`;
-  - `at.get_timestep_times`;
-  - `at.get_timestep_of_timedays`;
-  - `at.misc.get_time_range`;
-- the input model and the parameters:
-  - `at.scan_modeldata`;
-  - `at.get_inputparams`;
-  - `at.get_composition_data`;
-  - `at.scan_deposition`;
-- `at.nltepops.read_nltepops`, which needs a `timestep` or a `modelgridindex` for a remote model;
-- `at.spectra.scan_spectra` and `at.spectra.scan_spectra_from_packets`;
-- `at.lightcurve.find_lightcurve_file`, `at.lightcurve.scan_lightcurve`, and `at.lightcurve.scan_lightcurve_from_packets`;
-- `at.packets.get_packets_column_names`, `at.misc.get_artis_options`, and `at.misc.get_artis_option`.
+In a Python script, give such a path as `Path("host:path")`. Many readers then read the model on its host, e.g. `at.scan_estimators`, `at.scan_modeldata`, and `at.spectra.scan_spectra`. The [skill](https://github.com/artis-mcrt/artistools/blob/main/artistools/data/skills/artis-data/SKILL.md) gives the list.
 
 A command or a reader with no support for a remote model stops with an error.
 
@@ -338,5 +323,3 @@ The initial composition, the temperatures, and the ion fractions against the vel
 
 ## License
 artistools has the MIT license. [LICENSE.txt](https://github.com/artis-mcrt/artistools/blob/main/LICENSE.txt) gives the full text.
-
-[https://github.com/artis-mcrt/artistools](https://github.com/artis-mcrt/artistools)

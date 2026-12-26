@@ -16,6 +16,7 @@ use std::ffi::CString;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
+/// The symbol of each element by atomic number. The table must agree with artistools/data/elements.csv
 const ELSYMBOLS: [&str; 119] = [
     "n", "H", "He", "Li", "Be", "B", "C", "N", "O", "F", "Ne", "Na", "Mg", "Al", "Si", "P", "S",
     "Cl", "Ar", "K", "Ca", "Sc", "Ti", "V", "Cr", "Mn", "Fe", "Co", "Ni", "Cu", "Zn", "Ga", "Ge",
@@ -896,8 +897,7 @@ pub fn estimparse_allranks_textbatches(
 ///
 /// The scan parses only the timestep of each cell header, thus it is much faster than a full parse of the file. A
 /// header counts when its line is complete, i.e. a newline ends it. The end of a cut file can cut a header line,
-/// e.g. "timestep " or "timestep 1" of "timestep 11". Such a line gave an error, or it named a timestep that the file
-/// does not hold, thus the scan ignores it.
+/// e.g. "timestep 1" of "timestep 11". Thus the scan ignores a header line with no newline.
 #[pyfunction]
 #[expect(clippy::needless_pass_by_value)]
 pub fn estimtimesteps(py: Python<'_>, filepath: PathBuf) -> PyResult<Vec<i32>> {

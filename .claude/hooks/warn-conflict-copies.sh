@@ -4,7 +4,6 @@
 # This repository is below ~/Library/Mobile Documents. iCloud Drive keeps a
 # second copy of a file that it cannot merge, and it adds " 2" or " 3" to the
 # name. Such a copy in tests/data can confuse a search for a data file.
-# git ignores these copies, thus no other check reports them.
 
 set -u
 

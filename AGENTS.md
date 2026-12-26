@@ -10,7 +10,7 @@ For a function, give the alias the decorator `warnings.deprecated`. The type che
 not use a deprecated alias in the code of artistools. A later release can delete the alias.
 
 ```python
-@warnings.deprecated("get_modeldata is deprecated. Use scan_modeldata, which returns the same values.")
+@warnings.deprecated("get_modeldata is deprecated. Use scan_modeldata.")
 def get_modeldata(
     modelpath: Path | str = ".", get_elemabundances: bool = False, printwarningsonly: bool = False
 ) -> tuple[pl.LazyFrame, dict[t.Any, t.Any]]:
@@ -102,7 +102,7 @@ Do not report that a check passed if you did not run it. Tell the user which che
 - Give a full annotation to every function. The type checkers run in strict mode, and they report an untyped def or an untyped call as an error.
 - Do not prefix a function name with an underscore.
 - Do not add a class unless it makes the code much simpler or much more robust. Three fields is the minimum for a `NamedTuple` or a dataclass. For two values, use a plain tuple or separate variables.
-- A type alias takes the same minimum of three items. Below that, write the type itself: `tuple[float, float]` needs no name. A shorter alias is permitted only when its parts are long and many signatures repeat them, e.g. `type SubplotItem = tuple[list[SeriesPlan], Callable[[], None] | None]`.
+- A type alias takes the same minimum of three items. Below that, write the type itself: `tuple[float, float]` needs no name. A shorter alias is permitted only when its parts are long and many signatures repeat them, e.g. `type LevelSeries = tuple[str, Sequence[int] | pl.Series, Sequence[float] | npt.NDArray[np.floating] | pl.Series]`.
 - Use the modern generics: `list[str]`, `X | None`, and PEP 695 (`def f[T](...)`, `type Alias = ...`). Do not use `typing.List` or `typing.Optional`. Use `Any` only if no more accurate type is possible.
 - Pyrefly must infer the parameter types of a lambda from the call site (`implicit-any-lambda`). A lambda accepts no annotations. Thus, if pyrefly cannot infer the types of the key of `sorted`, `min`, or `max`, write an annotated `def`. Use a comprehension in place of `filter(lambda ...)`.
 - Put the message of an exception in a variable. Do not use a literal:
@@ -293,7 +293,7 @@ The commands plotspectra, plotlightcurves, and plotestimators each have a viewer
 - Before you write a join or a reshape (`pivot`, `unpivot`, or `explode`), calculate the result size for a large model. A join on a key that repeats on both sides multiplies the rows. For example, a kilonova model on a 50³ grid has 125 000 cells, 2500 nuclides, and 500 000 pairs of particle and cell in `gridcontributions.txt`. Commit 3cc0d9fb joined these pairs with a dataframe in long format, which had approximately 800 nuclides for each particle. That join made approximately 400 million rows, thus `makeartismodelfromparticlegridmap` used more than 16 GB of memory until the operating system stopped it. The streaming engine did not prevent this, because the `group_by` after the join held one group for each pair of cell and nuclide.
 - If a dataframe in long format has too many rows, use the wide format, e.g. one column for each nuclide. If a join of all the columns is still too large, join one batch of columns in each query. A loop that calls `.collect()` for each batch is then permitted, because each query reads only dataframes in memory. For an example, see `get_dfnucabundances` in `artistools/inputmodel/rprocess_from_trajectory.py`.
 - The tests use small models, thus they do not find a problem with the time or the memory on a large model. After you rewrite a query that joins or reshapes dataframes, run the command on a large model. If you do not know the path of a large model, ask the user. Measure the time and the maximum memory, e.g. with `/usr/bin/time -l` on macOS or `/usr/bin/time -v` on Linux. Measure the same values for the code before your change. Give both sets of values in the commit message.
-- Use the lazy scanner that reads all the cells and timesteps of a model, e.g. `at.scan_estimators`. The eager reader `at.estimators.read_estimators` operates on one cell, and it is very slow for many cells and timesteps. Do not call an eager reader in a loop over the cells.
+- Use the lazy scanner that reads all the cells and timesteps of a model, e.g. `at.scan_estimators`. The eager reader `at.estimators.read_estimators` makes a Python dict for each row, thus it is very slow for many cells and timesteps. Do not call an eager reader in a loop over the cells.
 - A reader with the decorator `on_model_host` runs on the host of a remote model. A clone can then start the release on that host. Increase `SERVER_PROTOCOL` in `artistools/misc/remote.py` when such a reader changes its arguments or its result. Examples are a new column, and a new option that the reader reads from `args`. Also increase it when the format of a message changes. A test finds a change of a signature, of a type that a signature names, and of the code of a message. It does not find the other changes.
 
 ## Repository rules

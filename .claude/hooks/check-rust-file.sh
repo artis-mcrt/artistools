@@ -47,7 +47,7 @@ check_checkout() (
 
     cd "$rustdir" || exit 0
 
-    # rustfmt reads rust/rustfmt.toml, thus it gives the same result as `cargo fmt`
+    # the edition is that of rust/Cargo.toml, thus rustfmt gives the same result as `cargo fmt`
     reformattedfiles=""
     while IFS= read -r filepath; do
         before="$(cat -- "$filepath")"

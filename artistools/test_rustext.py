@@ -129,6 +129,20 @@ def test_estimparse_roman_numerals_agree_with_the_python_table(tmp_path: Path) -
         at.get_ionstring(26, stages.stop)
 
 
+def test_estimparse_element_symbols_agree_with_the_python_table(tmp_path: Path) -> None:
+    atomic_numbers = range(1, len(at.atomic.get_elsymbolslist()))
+    (tmp_path / "estimators_0000.out").write_text(
+        "timestep 0 modelgridindex 0 TR 2000 Te 2000 W 1 TJ 2000 nne 1.0\n"
+        + "".join(f"populations    Z={atomic_number} 1: {atomic_number}.0\n" for atomic_number in atomic_numbers)
+        + "\n",
+        encoding="utf-8",
+    )
+    dfrank = at.rustext.estimparse(tmp_path, 0, 0)
+    for atomic_number in atomic_numbers:
+        ioncolumn = f"nnion_{at.get_elsymbol(atomic_number)}_I"
+        assert dfrank[ioncolumn].item() == pytest.approx(float(atomic_number))
+
+
 @pytest.mark.parametrize(
     ("line", "message"),
     [

@@ -244,8 +244,8 @@ dict with one LazyFrame for each direction bin. Each spectrum is the mean over t
 - `nu` (Hz), the frequency of the bin;
 - `f_nu` (erg/s/cm^2/Hz), the flux per unit frequency at a distance of 1 Mpc.
 
-The flux is at a distance of 1 Mpc. Give `gamma=True` for the gamma-ray spectrum. Give only the direction bins that you
-need. For a bin of 0 or more, artistools reads the large file `spec_res.out`.
+Give `gamma=True` for the gamma-ray spectrum. Give only the direction bins that you need. For a bin of 0 or more,
+artistools reads the large file `spec_res.out`.
 
 `at.spectra.scan_spectra_from_packets(modelpath, timelowdays, timehighdays, directionbins=[-1])` makes the spectrum from the
 packets files for a time range in days. It is slower than `scan_spectra`. Each row of a spectrum from packets is a bin.

@@ -90,9 +90,6 @@ def get_commands_page() -> str:
     for heading in COMMANDGROUPS:
         members = [name for name in subcommandtree if groupofcommand.get(name, lastheading) == heading]
         commands = [command for name in members for command in iter_visible_commands(name, subcommandtree[name])]
-        if not commands:
-            continue
-
         lines += [f"## {heading}", ""]
         lines += [GROUPHELPTEXT[name] + "\n" for name in members if name in GROUPHELPTEXT]
         lines += ["| Command | Other names | Description |", "| --- | --- | --- |"]
