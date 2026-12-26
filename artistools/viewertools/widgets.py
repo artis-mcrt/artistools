@@ -1005,6 +1005,9 @@ def figure_shows_data(fig: "mplfig.Figure") -> bool:
         xlow, xhigh = sorted(axis.get_xlim())
         ylow, yhigh = sorted(axis.get_ylim())
         for line in axis.get_lines():
+            # a line with a position in the fractions of the axes is no data, e.g. an axhline
+            if not all(line.get_transform().contains_branch_seperately(axis.transData)):
+                continue
             points = np.asarray(line.get_xydata(), dtype=float)
             if points.size == 0:
                 continue

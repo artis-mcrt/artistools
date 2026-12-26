@@ -45,6 +45,7 @@ from artistools.misc.modelpaths import modelpath_cache
 from artistools.misc.modelpaths import path_is_codecomparison
 from artistools.misc.modelpaths import resolve_modelpath
 from artistools.misc.modelpaths import subfolder_belongs_to_model
+from artistools.misc.parquetcache import CUT_MTIME_TOLERANCE_S
 from artistools.misc.parquetcache import get_file_identity
 from artistools.misc.parquetcache import get_file_state
 from artistools.misc.parquetcache import MTIME_TOLERANCE_S
@@ -1342,6 +1343,25 @@ def get_rank_text_state(textfiles: Sequence[Path]) -> tuple[float, int]:
     return max(filestat.st_mtime for filestat in filestats), sum(filestat.st_size for filestat in filestats)
 
 
+def get_rank_textsource_name(textfiles: Sequence[Path]) -> str:
+    """Return the name of the form of the text, because a file of all ranks and the files of the ranks have one time."""
+    return without_compressed_extension(textfiles[0]).name
+
+
+def rank_text_is_older_than_cache(pqmetadata: "Mapping[str, str] | None", textfiles: Sequence[Path]) -> bool:
+    """Return True if the text is older than the text of the cache, thus it cannot hold newer data.
+
+    A cache of the other form of the text has only the tolerance CUT_MTIME_TOLERANCE_S, as for the estimators. The
+    files of the ranks can hold one more timestep than a file of all ranks that is a few seconds older.
+    """
+    stampedmtime = (pqmetadata or {}).get("textsource_mtime")
+    if pqmetadata is None or stampedmtime is None:
+        return False
+    issameform = pqmetadata.get("textsource") == get_rank_textsource_name(textfiles)
+    tolerance_s = MTIME_TOLERANCE_S if issameform else CUT_MTIME_TOLERANCE_S
+    return get_rank_text_state(textfiles)[0] < float(stampedmtime) - tolerance_s
+
+
 def get_rank_text_cache_only_copy_state(
     modelpath: Path, folderpath: Path, filenameformat: str, cachefilename: str
 ) -> tuple[list[int], bool]:
@@ -1366,11 +1386,7 @@ def get_rank_text_cache_only_copy_state(
     if missingranks or not textfiles:
         return missingranks, False
     pqmetadata = read_parquet_cache_metadata(folderpath / cachefilename, RANK_CACHE_VERSION, None)[0]
-    stampedmtime = (pqmetadata or {}).get("textsource_mtime")
-    textisolder = (
-        stampedmtime is not None and get_rank_text_state(textfiles)[0] < float(stampedmtime) - MTIME_TOLERANCE_S
-    )
-    return [], textisolder
+    return [], rank_text_is_older_than_cache(pqmetadata, textfiles)
 
 
 def rank_text_cache_is_readable(folderpath: Path, cachefilename: str | None) -> bool:
@@ -1419,12 +1435,11 @@ def scan_rank_text_cache(
     identity_of_stale_file = get_file_identity(parquetfilepath)
     # older text cannot hold newer data, e.g. an old file of all ranks after a user archives the file of a rank
     pqmetadata = read_parquet_cache_metadata(parquetfilepath, RANK_CACHE_VERSION, None)[0]
-    if pqmetadata is not None and textsource_mtime < float(pqmetadata["textsource_mtime"]) - MTIME_TOLERANCE_S:
+    if rank_text_is_older_than_cache(pqmetadata, textfiles):
         print_warning(f"The text in {folderpath} is older than the text of {cachefilename}. The read uses the cache")
         return pl.scan_parquet(parquetfilepath, glob=False)
 
-    # the stamp names the form of the text, because a file of all ranks and the files of the ranks have the same time
-    textsource = without_compressed_extension(textfiles[0]).name
+    textsource = get_rank_textsource_name(textfiles)
     textcompression = get_text_compression(textfiles)
     # a compression keeps the time of the text and changes its size, thus only the same compression can compare sizes
     comparesize = pqmetadata is not None and pqmetadata.get("textsource_compression") == textcompression
