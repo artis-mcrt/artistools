@@ -154,6 +154,8 @@ def plot_celltimestep(
     radfielddata_cell holds the radiation field data of the cell at every timestep. velocity_kmps is the
     mid-point radial velocity of the cell, which the title gives.
 
+    A plot that the merge takes in is one part of the product, thus --show and --open leave it alone.
+    merge_pdf_files also deletes such a file, thus an application that opened it would hold nothing.
     """
     # each filter of a range takes the lower limit first, thus a reversed range gave no normalisation
     xmin, xmax = sorted((xmin, xmax))

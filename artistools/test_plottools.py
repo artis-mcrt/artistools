@@ -32,6 +32,15 @@ def test_velocity_bins_include_the_lower_edge_and_the_last_upper_edge() -> None:
     assert bins.to_series().to_list() == [None, *range(50), 49, None, None]
 
 
+def test_velocity_bins_keep_a_float32_velocity_that_rounds_below_the_first_edge() -> None:
+    """Give the first bin, and not the index -1, to a Float32 velocity that is_between puts in the range."""
+    edges = np.linspace(0.7, 1.7, 6).tolist()
+    data = pl.DataFrame({"v": pl.Series([0.7], dtype=pl.Float32)})
+    assert float(data["v"].item()) < edges[0]
+    bins = data.select(at.plottools.get_velocity_bin_index_expr(pl.col("v"), edges))
+    assert bins.item() == 0
+
+
 def test_residuals_take_the_reference_at_each_model_point() -> None:
     """Keep the model points inside the panel and reference ranges, with gaps for non-finite values."""
     model = at.plottools.ResidualSeries(

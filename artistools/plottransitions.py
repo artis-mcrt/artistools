@@ -75,6 +75,9 @@ defaultoutputfile = "plottransitions_cell{cell:05d}_ts{timestep:03d}_{timedays:.
 
 ASSUMED_A_PER_S_OF_NIST_LINE = 1e8
 
+# this limits the size of a vector file. A line that is narrower than the spacing can then be absent
+MAX_PLOT_POINTS: t.Final = 100_000
+
 
 def get_kurucz_transitions(
     ionlist: Sequence[tuple[int, int]] | None = None,
@@ -188,6 +191,28 @@ def get_nist_transitions(filename: Path | str) -> pl.DataFrame:
         )
 
     return pl.DataFrame(translist, orient="row", schema=list(NISTTransitionTuple._fields))
+
+
+def get_plot_wavelengths(args: argparse.Namespace) -> npt.NDArray[np.floating]:
+    """Return the wavelengths [Å] of the plot, with a spacing that resolves the narrowest line where possible.
+
+    The spacing is at most sigma of a line at xmin, which is the narrowest line. The exception is a plot that needs
+    more than MAX_PLOT_POINTS points. The spacing is then larger, and a narrow line can be absent.
+    """
+    wavelengthrange = args.xmax - args.xmin
+    narrowest_sigma = max(args.xmin, 0.0) * args.sigma_v * km_to_cm / C_cm_per_s
+    # the window has a full width of 2 * gaussian_window * sigma, and this width must hold a point
+    needed_spacing = narrowest_sigma * min(1.0, 2 * args.gaussian_window)
+    smallest_spacing = wavelengthrange / MAX_PLOT_POINTS
+    if needed_spacing < smallest_spacing:
+        print_warning(
+            f"The spacing of the plot is {smallest_spacing:.3g} Å, because the plot has a maximum of"
+            f" {MAX_PLOT_POINTS} points. A line with a profile that is narrower than this spacing can be absent"
+        )
+
+    spacing = min(max(1, int(wavelengthrange / 1000)), max(needed_spacing, smallest_spacing))
+    print(f"The spacing of the plot is {spacing:.3g} Å. Sigma of a line at xmin is {narrowest_sigma:.3g} Å")
+    return np.arange(args.xmin, args.xmax, step=spacing, dtype=np.float64)
 
 
 def generate_ion_spectrum(
@@ -855,9 +880,6 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
             if ion not in ionsfound:
                 print_warning(f"gfall.dat holds no {get_ionstring(ion[0], ion[1], style='spectral')} transition")
 
-    # resolution of the plot in Angstroms
-    plot_resolution = max(1, int((args.xmax - args.xmin) / 1000))
-
     adata = get_transition_atomic_data(modelpath, ionlist, from_model) if args.atomicdatabase == "artis" else None
 
     conditions = (
@@ -866,7 +888,7 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
         else get_fixed_temperature_conditions(args, ionlist)
     )
 
-    xvalues = np.arange(args.xmin, args.xmax, step=plot_resolution)
+    xvalues = get_plot_wavelengths(args)
     yvalues, depcoeffs = get_ion_spectra(xvalues, ionlist, conditions, adata, dftransgfall, args)
 
     if cell is not None:

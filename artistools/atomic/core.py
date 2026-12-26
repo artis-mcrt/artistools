@@ -562,6 +562,7 @@ def get_ion_levels(modelpath: Path, atomic_number: int, ion_stage: int) -> pl.Da
     dfion = get_levels(modelpath, ionlist=[(atomic_number, ion_stage)])
     if dfion.is_empty():
         return None
+    # an object column of a level frame, e.g. the transitions of each level, has no Arrow form
     dflevels: pl.DataFrame = dfion["levels"].item()
     return dflevels.select(pl.exclude(pl.Object))
 

@@ -1827,6 +1827,7 @@ def test_plotspherical_one_pass_matches_one_pass_per_time_range() -> None:
     dfpackets = at.packets.add_derived_columns_lazy(dfpackets, modelpath=modelpath)
     tstarts = at.get_timestep_times(modelpath, loc="start")
     tends = at.get_timestep_times(modelpath, loc="end")
+    # the last range repeats the first one, as every frame does when the observer never gets light from the full ejecta
     timeranges = [(tstarts[ts], tends[ts]) for ts in (60, 61, 62, 60)]
     plotvars = ["luminosity", "emvelocityoverc", "emlosvelocityoverc", "emvelocityoverc_sigma"]
 

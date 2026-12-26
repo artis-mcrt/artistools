@@ -66,6 +66,20 @@ def test_gaussian_uses_the_wavelength_of_the_transition() -> None:
     assert np.allclose(values, [0, np.exp(-4.5), np.exp(-0.5), np.exp(-0.5), np.exp(-4.5), 0], rtol=1e-12, atol=0)
 
 
+@pytest.mark.parametrize("gaussian_window", [3.0, 0.2])
+def test_each_narrow_line_has_a_point_of_the_plot(gaussian_window: float) -> None:
+    """Keep each line when its sigma is smaller than a thousandth of the wavelength range."""
+    args = argparse.Namespace(xmin=3500.0, xmax=30000.0, sigma_v=100.0, gaussian_window=gaussian_window)
+    wavelengths = at.plottransitions.get_plot_wavelengths(args)
+    for centre in np.random.default_rng(seed=1).uniform(3600.0, 29900.0, size=50):
+        transitions = pl.DataFrame({"lambda_angstroms": [centre], "flux_factor": [1.0], "pop": [1.0]})
+        values = at.plottransitions.generate_ion_spectrum(transitions, wavelengths, "pop", args)
+        assert values.max() > 0.0
+        if gaussian_window >= 3.0:
+            # a Gaussian with a cut at three sigma keeps 0.9973 of its area
+            assert np.isclose(np.trapezoid(values, wavelengths), np.sqrt(2 * np.pi) * 0.9973, rtol=0.01, atol=0.0)
+
+
 @pytest.mark.parametrize(("ion", "upper", "lower", "wavelength"), [((26, 2), 16, 5, 7157.15), ((28, 2), 6, 0, 7379.86)])
 def test_departure_coefficient_checks_the_air_wavelength(
     ion: tuple[int, int], upper: int, lower: int, wavelength: float
