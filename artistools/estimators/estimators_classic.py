@@ -211,14 +211,13 @@ def read_classic_estimators_cached(modelpath: Path) -> dict[tuple[int, int], t.A
     folderorder = {folder: index for index, folder in enumerate(get_run_subfolders(modelpath))}
     # the first timestep where the rows of the later job replace the rows of the earlier job, for each pair of folders
     firstreplacedtimestep: dict[tuple[Path, Path], int] = {}
+    for folder in dict.fromkeys(estfilepath.parent for estfilepath in estimfiles):
+        if str(folder) not in first_timesteps_in_dir:
+            print_warning(f"No first timestep found for {folder}, assuming the run starts at timestep 0")
     # a restarted job writes its first timestep again, as sn3d does, and the check of a repeated key below decides
     # which row stays
     for estfilepath in estimfiles:
-        if str(estfilepath.parent) in first_timesteps_in_dir:
-            timestep = first_timesteps_in_dir[str(estfilepath.parent)]
-        else:
-            print_warning(f"No first timestep found for {estfilepath.parent}, assuming the run starts at timestep 0")
-            timestep = 0
+        timestep = first_timesteps_in_dir.get(str(estfilepath.parent), 0)
         with zopen(estfilepath) as estfile:
             previousclassicindex = -1
             # a stopped job can cut only the last row of a file, because sn3d writes a row in one operation. A cut in

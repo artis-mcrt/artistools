@@ -755,12 +755,13 @@ def get_init_abundance_plans(
                     "Give an element (e.g. Ni), a nuclide (e.g. Ni56), or a column of the model (e.g. Ni_otherstable)."
                     " A model of format version 2 can hold Ni_otherstable",
                 )
-            elif speciescolumn not in columnnames:
-                print_warning(
-                    f"artistools cannot plot {seriestype} for {speciesstr}, because the model holds no {speciescolumn}"
-                )
-                continue
             expr_yvalue = pl.col(speciescolumn)
+
+        if absentcolumns := [column for column in expr_yvalue.meta.root_names() if column not in columnnames]:
+            print_warning(
+                f"artistools cannot plot {seriestype} for {speciesstr}, because the model holds no {absentcolumns[0]}"
+            )
+            continue
 
         series = (
             get_mass_of_each_x_point(estimators, expr_yvalue)
@@ -1099,7 +1100,7 @@ def get_levelpop_plans(
                 f"Give a level index from 0 to {ionlevels.height - 1}, or -1 for the superlevel",
             )
 
-        print(f"get_levelpop_plans {label}")
+        print(f"  Plotting {seriestype} {paramvalue}")
 
         dflevelpops = dfnltepops_allions.filter(
             (pl.col("Z") == atomic_number) & (pl.col("ion_stage") == ion_stage) & (pl.col("level") == levelindex)
@@ -3069,7 +3070,8 @@ def draw_image_figure(
         # the image has its own y range, thus only the x range and the font size come from the arguments
         set_axis_properties(ax, args, xlimits=(xmin_on_c, xmax_on_c, "-xmin"), setyaxis=False)
         ax.set_aspect("equal")
-        ax.set_xlabel(r"v$_{r,xy}$ [$c$]" if plotaxis1 == "rcyl" else rf"v$_{plotaxis1}$ [$c$]")
+        if not args.hidexlabel:
+            ax.set_xlabel(r"v$_{r,xy}$ [$c$]" if plotaxis1 == "rcyl" else rf"v$_{plotaxis1}$ [$c$]")
         ax.set_ylabel(rf"v$_{plotaxis2}$ [$c$]")
     for ax in list(axesgrid.flat)[len(figuredata.styles) :]:
         ax.set_visible(False)
@@ -3513,7 +3515,7 @@ def set_x_and_timesteps(args: argparse.Namespace, modelpath: Path) -> tuple[int,
         # the reader then found no cell and named the model, which hid the time that the user gave
         given = " and ".join(
             f"{name} {value}"
-            for name, value in (("-timemin", given_timemin), ("-timemax", given_timemax))
+            for name, value in (("--timemin", given_timemin), ("--timemax", given_timemax))
             if value is not None
         )
         tstarts = get_timestep_times(modelpath, loc="start")
@@ -3563,7 +3565,7 @@ def resolve_snapshot_arguments(args: argparse.Namespace) -> None:
     if not isimage and not conditions:
         return
 
-    selection = "-projection" if projection else "-slice" if conditions else "--dimensionreduce 2"
+    selection = "--projection" if projection else "--slice" if conditions else "--dimensionreduce 2"
     if args.readonlymgi or args.modelgridindex is not None:
         exit_with_error(
             f"{selection} selects the cells of the plot, thus --readonlymgi and --cell do not apply",
@@ -3579,9 +3581,9 @@ def resolve_snapshot_arguments(args: argparse.Namespace) -> None:
         ignored = [
             name
             for name, given in (
-                ("-xbins", args.xbins is not None),
-                ("-filtermovingavg", bool(args.filtermovingavg)),
-                ("-filtersavgol", bool(args.filtersavgol)),
+                ("--xbins", args.xbins is not None),
+                ("--filtermovingavg", bool(args.filtermovingavg)),
+                ("--filtersavgol", bool(args.filtersavgol)),
                 ("--markers", bool(args.markers)),
                 ("--histogram", bool(args.histogram)),
                 ("--logscalex", bool(getattr(args, "logscalex", False))),

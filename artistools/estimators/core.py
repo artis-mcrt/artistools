@@ -160,7 +160,7 @@ VARIABLES: Mapping[str, VariableInfo] = MappingProxyType({
     "gamma_R_bfest": VariableInfo(units="s$^{-1}$", name=r"$\Gamma_{\rm phot}$"),
     "grey_depth": VariableInfo(note="grey optical depth"),
     "heating": VariableInfo(units="erg/s/cm$^3$", group="heating rate of each process"),
-    "heating_dep/total_dep": VariableInfo(units="Ratio", name="Heating fraction", note="ratio"),
+    "heating_heating_dep/total_dep": VariableInfo(units="Ratio", name="Heating fraction"),
     "heating_gamma/gamma_dep": VariableInfo(units="Ratio", name="Gamma-ray heating fraction", note="ratio"),
     "init": VariableInfo(group="value of the model snapshot model.txt, before the first timestep"),
     "init_X": VariableInfo(units="mass fraction"),
@@ -607,8 +607,13 @@ def get_rankfile_stats(folderpath: Path | str) -> dict[int, RankFileStat]:
     """
     stats = {}
     for rank, rankfile in get_rank_outputfiles(Path(folderpath), RANK_TEXTFILENAME_FORMAT).items():
-        filestat = rankfile.stat()
-        stats[rank] = RankFileStat(rankfile, filestat.st_mtime, filestat.st_size)
+        # get_rank_outputfiles takes the names of the files, thus a link to an absent file gives no stat result
+        try:
+            filestat = rankfile.stat()
+        except OSError:
+            continue
+        if stat.S_ISREG(filestat.st_mode):
+            stats[rank] = RankFileStat(rankfile, filestat.st_mtime, filestat.st_size)
     return stats
 
 
@@ -675,16 +680,7 @@ def get_estimator_cache_only_copy_state(
         mpiranks = get_mpiranklist(modelpath, only_ranks_withgridcells=True)
 
     if runfolder not in rankfilestats:
-        rankfile_stats: dict[int, RankFileStat] = {}
-        for rank, rankfile in get_rank_outputfiles(runfolder, RANK_TEXTFILENAME_FORMAT).items():
-            # get_rank_outputfiles takes the names of the files, thus a link to an absent file gives no stat result
-            try:
-                filestat = rankfile.stat()
-            except OSError:
-                continue
-            if stat.S_ISREG(filestat.st_mode):
-                rankfile_stats[rank] = RankFileStat(rankfile, filestat.st_mtime, filestat.st_size)
-        rankfilestats[runfolder] = rankfile_stats
+        rankfilestats[runfolder] = get_rankfile_stats(runfolder)
     rankfile_stats = rankfilestats[runfolder]
     textfile, textsource_mtime, complete = get_estimator_textsource(runfolder, mpiranks, rankfile_stats)
     if textfile is None and not complete:

@@ -22,6 +22,7 @@ from artistools.atomic import decode_roman_numeral
 from artistools.atomic import get_atomic_number
 from artistools.atomic import get_elsymbol
 from artistools.atomic import get_elsymbolset
+from artistools.atomic import get_elsymbolslist
 from artistools.atomic import get_ion_tuple
 from artistools.atomic import get_ionstring
 from artistools.estimators.core import VARIABLES
@@ -93,7 +94,7 @@ def is_valid_ion(ionstr: str) -> bool:
     reads as tellurium. This test rejects that name, so that the caller can suggest the variable "Te".
     """
     atomic_number, param = get_iontuple(ionstr)
-    if atomic_number < 1:
+    if not 1 <= atomic_number < len(get_elsymbolslist()):
         return False
 
     if isinstance(param, int):
@@ -108,10 +109,6 @@ def is_valid_ion(ionstr: str) -> bool:
 
 def could_be_ion(plotvar: t.Any) -> bool:
     """Return True when plotvar can name part of an ion population plot: an ion, an element, or an atomic number."""
-    # lists are plot directives and bare integers are atomic numbers
-    if isinstance(plotvar, (list, int)):
-        return True
-
     if not isinstance(plotvar, str) or is_expression_item(plotvar):
         return False
 
@@ -201,7 +198,7 @@ def get_directive_name(seriestype: str) -> str | None:
     if given.lower() in FIGURE_ARGUMENTS:
         exit_with_error(
             f"'{given}' belongs to the whole figure and not to one subplot, because the subplots "
-            f"share one horizontal axis. Give -{given.lower()} instead, which also drops the data outside"
+            f"share one horizontal axis. Give --{given.lower()} instead, which also drops the data outside"
         )
 
     if given.lower() == "xscale":
@@ -882,24 +879,30 @@ def get_subplot_seriestype(subplot: Sequence[str], estimatorcolumns: Collection[
 
 
 def normalise_plotitems(plotitems: t.Any, estimatorcolumns: Collection[str]) -> list[t.Any]:
-    """Resolve variable aliases and move any 'key=value' plot directives to the end of the plot item list.
+    """Resolve variable aliases and move the plot directives to the end of the plot item list.
+
+    A directive has the form "yscale=log" or ["_yscale", "log"]. A bare integer is an atomic number.
 
     A list of ions such as ["Sr I", "Sr II"] is rewritten as a populations plot [["populations", ["Sr I", "Sr II"]]].
     The text of a polars expression becomes the expression, see parse_expression_item.
     """
     # the client draws the series styles, see draw_line_figure, thus the data needs the names alone
     plotitems, _ = split_plotitem_styles(plotitems)
+    plotitems = [str(plotvar) if isinstance(plotvar, int) else plotvar for plotvar in plotitems]
 
     # an expression can hold an "=", e.g. pl.col("Te").clip(lower_bound=0), and it is never a directive
     isdirective = [
-        isinstance(plotvar, str) and "=" in plotvar and not is_expression_item(plotvar) for plotvar in plotitems
+        get_directive_name(plotvar[0]) is not None
+        if isinstance(plotvar, (list, tuple))
+        else isinstance(plotvar, str) and "=" in plotvar and not is_expression_item(plotvar)
+        for plotvar in plotitems
     ]
     # the underscore of a directive is optional, thus "-p rho yscale=log" and "_yscale=log" are the same.
     # One shape here lets get_subplot_plans find an unknown directive whichever spelling the user gave
     plot_directives = [
         ["_" + key.removeprefix("_"), value]
         for key, value in (
-            plotvar.split("=", maxsplit=1)
+            plotvar.split("=", maxsplit=1) if isinstance(plotvar, str) else plotvar
             for plotvar, directive in zip(plotitems, isdirective, strict=True)
             if directive
         )
