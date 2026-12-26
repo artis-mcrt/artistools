@@ -1,7 +1,6 @@
 """Build ARTIS model abundances from r-process nucleosynthesis trajectory calculations."""
 
 import argparse
-import gc
 import math
 import posixpath
 import tarfile
@@ -427,7 +426,7 @@ def describe_leftout_files(traj_root: Path, particleid: int) -> str:
     """Return a sentence that names the files that the cache of a trajectory left out as corrupt, for an error."""
     try:
         leftoutfiles = pl.read_parquet_metadata(get_trajectory_cache_path(traj_root, particleid)).get("leftoutfiles")
-    except (FileNotFoundError, pl.exceptions.PolarsError, OSError):
+    except (pl.exceptions.PolarsError, OSError):
         leftoutfiles = None
     if leftoutfiles:
         return f"The cache left out these files of the archive as corrupt: {leftoutfiles}."
@@ -437,10 +436,8 @@ def describe_leftout_files(traj_root: Path, particleid: int) -> str:
 def get_network_timesteps_table(traj_root: Path, particleid: int, columns: tuple[str, ...]) -> pl.DataFrame:
     """Return the network timesteps of a trajectory that hold a value in each of the given columns.
 
-    The table holds nstep, time_s, and the given columns, in the order of nstep. A column of heating.dat, e.g.
-    "hbeta", keeps the rows of that file, as a read of the file alone did. A table with no row, or with no
-    column of the given ones, raises FileNotFoundError, because the callers leave out a trajectory with no
-    network data.
+    The table holds nstep, time_s, and the given columns, in the order of nstep. A missing column or an empty table
+    raises FileNotFoundError, because the callers leave out a trajectory with no network data.
     """
     dftimesteps = get_trajectory_timesteps(traj_root, particleid)
     missingcol = next((col for col in columns if col not in dftimesteps.columns), None)
@@ -493,11 +490,10 @@ def get_closest_network_timesteps(
     'greaterorequal', a time with no network timestep on that side gives None.
     """
     dfevol = get_traj_network_timesteps(traj_root, particleid).unique(subset=["timesec"], keep="first").sort("timesec")
-    # the times of the file are Float32, thus a time compares in Float32 as the polars filters did before
+    # the times of the network are Float32, thus the wanted time takes the same type
     arrtimesec = dfevol["timesec"].to_numpy()
     arrnstep: list[int] = dfevol["nstep"].to_list()
     arrtime_wanted = np.atleast_1d(np.asarray(timesec, dtype=np.float32))
-    # one binary search for all the times replaces one polars query for each time
     if cond == "lessorequal":
         indices = np.searchsorted(arrtimesec, arrtime_wanted, side="right") - 1
         return [arrnstep[index] if index >= 0 else None for index in indices]
@@ -506,17 +502,13 @@ def get_closest_network_timesteps(
         indices = np.searchsorted(arrtimesec, arrtime_wanted, side="left")
         return [arrnstep[index] if index < len(arrnstep) else None for index in indices]
 
-    if cond == "nearest":
-        if not arrnstep:
-            msg = f"The trajectory of particle {particleid} has no network timestep with an abundance file"
-            raise FileNotFoundError(msg)
-        upper = np.clip(np.searchsorted(arrtimesec, arrtime_wanted, side="left"), 0, len(arrnstep) - 1)
-        lower = np.clip(upper - 1, 0, len(arrnstep) - 1)
-        islowercloser = np.abs(arrtime_wanted - arrtimesec[lower]) <= np.abs(arrtimesec[upper] - arrtime_wanted)
-        return [arrnstep[index] for index in np.where(islowercloser, lower, upper)]
-
-    msg = f"Unknown cond value {cond}"
-    raise AssertionError(msg)
+    if not arrnstep:
+        msg = f"The trajectory of particle {particleid} has no network timestep with an abundance file"
+        raise FileNotFoundError(msg)
+    upper = np.clip(np.searchsorted(arrtimesec, arrtime_wanted, side="left"), 0, len(arrnstep) - 1)
+    lower = np.clip(upper - 1, 0, len(arrnstep) - 1)
+    islowercloser = np.abs(arrtime_wanted - arrtimesec[lower]) <= np.abs(arrtimesec[upper] - arrtime_wanted)
+    return [arrnstep[index] for index in np.where(islowercloser, lower, upper)]
 
 
 def check_traj_time_matches(
@@ -631,18 +623,12 @@ def get_trajectory_qdotintegral(particleid: int, traj_root: Path, nts_max: int, 
 
 def get_trajectory_abund_q(particleid: int, traj_root: Path, t_model_s: float) -> dict[tuple[int, int] | str, float]:
     """Return the nuclear mass fractions of a particle at a given time, and its integral of Qdot under the key "q"."""
-    # find the closest timestep to the required time
     try:
         nts = get_closest_network_timesteps(traj_root, particleid, [t_model_s])[0]
-    except FileNotFoundError:
-        return {}
-    # the nearest timestep always exists, thus only "lessorequal" and "greaterorequal" can give None
-    assert nts is not None
-    abundancefile = f"nz-plane{nts:05d}"
-
-    try:
+        # the nearest timestep always exists, thus only "lessorequal" and "greaterorequal" can give None
+        assert nts is not None
+        abundancefile = f"nz-plane{nts:05d}"
         dftrajnucabund, traj_time_s = get_trajectory_timestepfile_nuc_abund(traj_root, particleid, abundancefile)
-
     except FileNotFoundError:
         return {}
 
@@ -670,11 +656,7 @@ def get_trajectory_abund_q(particleid: int, traj_root: Path, t_model_s: float) -
 
 
 def get_gridparticlecontributions_or_none(gridcontribpath: Path | str) -> pl.DataFrame | None:
-    """Return the particle contributions, or None when the grid folder holds no contributions file.
-
-    A caller that tested for the plain file itself could not see a compressed one, and so skipped the loader, which
-    finds such a file. The function does not search the subfolders (see get_gridparticlecontributions).
-    """
+    """Return the particle contributions, or None when the grid folder holds no contributions file."""
     contribfile = firstexisting_or_none(
         "gridcontributions.txt", folder=gridcontribpath, tryzipped=True, search_subfolders=False
     )
@@ -891,7 +873,6 @@ def add_abundancecontributions(
     print("Creating dfnucabundances...", end="", flush=True)
     dfnucabundances = get_dfnucabundances(dfcontribs, particleids, list_traj_nuc_abund)
     del list_traj_nuc_abund
-    gc.collect()
     print(f" Took {time.perf_counter() - timestart:.1f} seconds")
 
     timestart = time.perf_counter()
@@ -942,13 +923,10 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
     # the first column of a density profile can start at 0 or 1, and abundances.txt below takes the row number
     dfdensities = dfdensities.with_columns(inputcellid=pl.int_range(1, pl.len() + 1, dtype=pl.Int32))
 
-    # write abundances.txt
     dictelemabund = get_elemabund_from_nucabund(dfnucabund)
 
     dfelabundances = pl.DataFrame([dictelemabund | {"inputcellid": mgi + 1} for mgi in range(len(dfdensities))])
     save_initelemabundances(dfelabundances=dfelabundances, outpath=args.outputfile)
-
-    # write model.txt
 
     rowdict = {
         "X_Fegroup": 1.0,
