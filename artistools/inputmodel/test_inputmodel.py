@@ -606,7 +606,9 @@ def test_downsampled_snapshot_keeps_the_total_mass() -> None:
     The sample kept the mass of each particle, thus -downsamplefactor N gave a model with approximately 1/N of the mass.
     """
     snapshotpath = testdatapath / "kilonova" / "ejectasnapshot.dat"
-    dfsnapshot = at.inputmodel.modelfromhydro.read_ejectasnapshot(snapshotpath, usecols=None, downsamplefactor=None)
+    dfsnapshot = at.inputmodel.modelfromhydro.read_ejectasnapshot(
+        snapshotpath, usecols=["id", "pmass"], downsamplefactor=1
+    )
     dfsample = at.inputmodel.modelfromhydro.read_ejectasnapshot(
         snapshotpath, usecols=["id", "pmass"], downsamplefactor=3
     )

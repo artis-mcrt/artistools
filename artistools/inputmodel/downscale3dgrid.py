@@ -144,8 +144,8 @@ def make_downscaled_3d_grid(
 ) -> Path:
     """Get a 3D model with smallgrid^3 cells from a 3D model with grid^3 cells.
 
-    Should be same as downscale_3d_grid.pro. args gives the options of the diagnostic plot, e.g. --darkmode.
-    formatversion is the format version of the small model.txt, and None keeps the version of the model.
+    args gives the options of the diagnostic plot, e.g. --darkmode. formatversion is the format version of the small
+    model.txt, and None keeps the version of the model.
 
     The small model keeps the column Ye of the model. A model with no column Ye gives the electron fractions of its
     Ye.txt to the column Ye of the small model, because Ye.txt has the cells of the model. For a small model of
@@ -171,8 +171,6 @@ def make_downscaled_3d_grid(
     outputfolder = get_downscale_outputfolder(modelpath, outputgridsize, outputfolder)
     if formatversion == 1:
         require_no_ye_file_of_earlier_model(outputfolder, modelpath)
-    # the Ye.txt of a model with no column Ye has the cells of the source model, thus the small model gets its values
-    # in the column Ye of model.txt
     pldfmodel = with_ye_of_column_or_yefile(pldfmodel, modelpath, modelmeta)
     # save_modeldata also writes Ye, q, and tracercount, thus the downscaled model must keep them
     modelcolnames = pldfmodel.collect_schema().names()
@@ -193,11 +191,9 @@ def make_downscaled_3d_grid(
     abundcols = [x for x in dfmodel.columns if x.startswith("X_")]
     elemcolnames = [col for col in dfelemabund.columns if col.startswith("X_")]
 
-    print("Reading model file")
     t_model_days = modelmeta["t_model_init_days"]
     vmax = modelmeta["vmax_cmps"]
 
-    # the flat cell lists vary x fastest, so a Fortran-order reshape gives an array indexed [x, y, z]
     rho = dfmodel["rho"].to_numpy().astype(np.float64).reshape((grid, grid, grid), order="F")
     rho_small = downscale_cell_sums(rho, merge) / merge**3
 
@@ -271,8 +267,6 @@ def make_downscaled_3d_grid(
 
     if plot:
         print("Making diagnostic plot")
-        # no ModuleNotFoundError fallback here: artistools.plottools imports matplotlib at module scope, so
-        # this module cannot be imported at all without it
         import matplotlib.pyplot as plt
         from mpl_toolkits.axes_grid1 import make_axes_locatable
 

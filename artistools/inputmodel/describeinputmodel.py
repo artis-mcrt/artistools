@@ -14,7 +14,6 @@ import polars.selectors as cs
 
 from artistools.atomic import get_atomic_number
 from artistools.atomic import get_z_a_nucname
-from artistools.constants import amu_g
 from artistools.constants import C_cm_per_s
 from artistools.constants import day_to_s
 from artistools.constants import km_to_cm
@@ -46,8 +45,8 @@ def calculate_model_electron_frac(dfmodel: pl.LazyFrame) -> float | None:
         atomic_number, mass_number = get_z_a_nucname(column)
         if atomic_number == 0:
             continue
-        exprs_protons.append(atomic_number / (mass_number * amu_g) * pl.col(column) * pl.col("mass_g"))
-        exprs_nucleons.append(1 / amu_g * pl.col(column) * pl.col("mass_g"))
+        exprs_protons.append(atomic_number / mass_number * pl.col(column) * pl.col("mass_g"))
+        exprs_nucleons.append(pl.col(column) * pl.col("mass_g"))
 
     if not exprs_nucleons:
         return None
@@ -135,7 +134,7 @@ def describe_model(modelpath: Path | str, args: argparse.Namespace) -> None:
         print_product(args, f"  {minmaxlabel} density: {rho:.2e} g/cm³. Cells with this density: {cellcount}")
 
     mgi = get_single_modelgridindex(args.modelgridindex)
-    # a negative cell number selects no cell, as -cell -1 did before
+    # a negative cell number selects no cell
     if mgi is not None and mgi >= 0:
         npts_model = modelmeta["npts_model"]
         if mgi >= npts_model:
@@ -314,8 +313,6 @@ def print_species_masses(dfmodel: pl.LazyFrame, args: argparse.Namespace, mass_m
         atomic_number = get_atomic_number(column)
 
         if species[-1].isdigit():
-            # isotopic species
-
             strtotiso = f"{species.rstrip(string.digits)}_isosum"
             speciesmasses[strtotiso] = speciesmasses.get(strtotiso, 0.0) + speciesabund_g
             mass_msun_isotopes += species_mass_msun
@@ -324,7 +321,6 @@ def print_species_masses(dfmodel: pl.LazyFrame, args: argparse.Namespace, mass_m
                 speciesmasses[species] = speciesabund_g
 
         else:
-            # elemental species
             mass_msun_elem += species_mass_msun
 
             if speciesabund_g > 0.0:
@@ -394,7 +390,7 @@ def print_species_masses(dfmodel: pl.LazyFrame, args: argparse.Namespace, mass_m
     mass_g_min = min(speciesmasses.values())
     mass_g_max = max(speciesmasses.values())
     mass_g_min_lim = max(mass_g_min, mass_g_max * 1e-4)
-    # one species alone gives a range of zero, and the bar of each species then divided by zero
+    # one species alone gives a range of zero, which cannot be a divisor
     logmassrange = math.log(mass_g_max / mass_g_min_lim) if mass_g_max > mass_g_min_lim > 0.0 else 0.0
     try:
         maxbarchars = os.get_terminal_size()[0] - 57
@@ -456,8 +452,6 @@ def addargs(parser: argparse.ArgumentParser) -> None:
 def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None = None, **kwargs: t.Any) -> None:
     """Describe an ARTIS input model, such as the mass, velocity structure, and abundances."""
     args = parse_cli_args(addargs, __doc__, args, argsraw, kwargs)
-
-    assert args is not None
     args.modelpath = normalize_path_list(args.modelpath)
 
     for modelpath in args.modelpath:

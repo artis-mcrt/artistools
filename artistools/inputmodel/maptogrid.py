@@ -32,22 +32,16 @@ from artistools.misc import get_file_copies
 from artistools.misc import parse_cli_args
 from artistools.misc import write_text_file_atomic
 
-itable = 40000  # wie fein Kernelfkt interpoliert wird
+itable = 40000  # the number of steps of the kernel table in v^2
 itab = itable + 5
 
-#
-# --maximum interaction length and step size
-#
-v2max = 4.0
+v2max = 4.0  # the kernel is zero beyond the distance 2h
 dvtable = v2max / itable
 i1 = int(1.0 // dvtable)
 
 
 def get_wij() -> npt.NDArray[np.float64]:
     """Return a lookup table of the normalised cubic spline kernel sampled on a grid of v^2."""
-    #
-    # --normalisation constant
-    #
     cnormk = 1.0 / math.pi
     # build the tables. The entries above itable stay zero
     wij = np.zeros(itab + 1)
@@ -58,8 +52,7 @@ def get_wij() -> npt.NDArray[np.float64]:
     # v less than 1 for the entries up to i1, and v greater than 1 above
     vsum = np.where(i <= i1, 1.0 - 1.5 * v2 + 0.75 * (v * v2), 0.25 * dif2 * dif2 * dif2)
     wij[1 : itable + 1] = cnormk * vsum
-    # the kernel at v = 0 takes the v < 1 branch, which gives 1 before the normalisation. Entry 0 held
-    # zero, thus kernelvals2 gave too small a weight to each pair inside one step of the table
+    # the kernel at v = 0 is 1 before the normalisation
     wij[0] = cnormk
 
     return wij
@@ -196,7 +189,7 @@ def get_modified_smoothing_lengths(
     dis: npt.NDArray[np.float64],
     rmean: float,
     hmean: float,
-    modifysmoothinglength: str,
+    rule: str,
     cellwidth: float | None = None,
 ) -> npt.NDArray[np.float64]:
     """Return the smoothing length of each particle after the rule of --modifysmoothinglength.
@@ -213,12 +206,11 @@ def get_modified_smoothing_lengths(
     - min-0.75-cellwidths-beyond-rmean: a minimum of 0.75 cell widths, beyond the mean radius.
 
     cellwidth is the width of a Cartesian cell. A spherical map gives no cell width, thus it stops for each rule
-    in CELL_WIDTH_RULES. The function also accepts the older names of the rules, e.g. option4.
+    in CELL_WIDTH_RULES.
     """
-    rule = get_smoothing_length_rule(modifysmoothinglength)
     if rule not in SMOOTHING_LENGTH_RULE_ALIASES.values():
         msg = (
-            f"Unknown --modifysmoothinglength {modifysmoothinglength!r}. The rules are"
+            f"Unknown --modifysmoothinglength {rule!r}. The rules are"
             f" {', '.join(SMOOTHING_LENGTH_RULE_ALIASES.values())}"
         )
         raise ValueError(msg)
@@ -314,10 +306,11 @@ def get_spherical_grid_edges(
             " is --setgrid-fractionrmax times the largest radius of the particles"
         )
         raise ValueError(msg)
-    phi_edges = np.linspace(0.0, 2.0 * math.pi, ngridphi + 1)
-    # the last value of linspace can differ from 2 pi in the last bit
-    phi_edges[-1] = 2.0 * math.pi
-    return np.linspace(0.0, r_outer, ngridr + 1), np.linspace(-1.0, 1.0, ngridcostheta + 1), phi_edges
+    return (
+        np.linspace(0.0, r_outer, ngridr + 1),
+        np.linspace(-1.0, 1.0, ngridcostheta + 1),
+        np.linspace(0.0, 2.0 * math.pi, ngridphi + 1),
+    )
 
 
 def get_spherical_cell_volumes(
@@ -647,10 +640,6 @@ def maptogrid(
         raise FileNotFoundError(msg)
 
     outputfolderpath = Path(outputfolderpath)
-    if not outputfolderpath.exists():
-        outputfolderpath.mkdir(parents=True)
-
-    # save the printed output to a log file
     logprint = savetologfile(outputfolderpath=outputfolderpath, logfilename="maptogridlog.txt")
 
     wij = get_wij()
@@ -667,7 +656,7 @@ def maptogrid(
         )
         raise ValueError(msg)
 
-    snapshot_columns_used = ["id", "h", "x", "y", "z", "vx", "vy", "vz", "pmass", "rho", "p", "rho_rst", "ye"]
+    snapshot_columns_used = ["id", "h", "x", "y", "z", "vx", "vy", "vz", "pmass", "rho", "rho_rst", "ye"]
 
     dfsnapshot = read_ejectasnapshot(
         ejectasnapshotpath, usecols=snapshot_columns_used, downsamplefactor=downsamplefactor, logprint=logprint
@@ -676,8 +665,6 @@ def maptogrid(
     logprint(dfsnapshot)
     if coordinates == "cartesian3d":
         logprint(f"Ncoordgrid: {ncoordgrid[0]}")
-
-    assert len(dfsnapshot.columns) == len(snapshot_columns_used)
 
     npart = len(dfsnapshot)
 
@@ -688,9 +675,6 @@ def maptogrid(
         dfsnapshot
         .with_columns(
             dis_orig=(pl.col("x") ** 2 + pl.col("y") ** 2 + pl.col("z") ** 2).sqrt(),
-            x_orig=pl.col("x"),
-            y_orig=pl.col("y"),
-            z_orig=pl.col("z"),
             x=pl.col("x") + pl.col("vx") * dtextra,
             y=pl.col("y") + pl.col("vy") * dtextra,
             z=pl.col("z") + pl.col("vz") * dtextra,
@@ -742,11 +726,6 @@ def maptogrid(
     logprint(f"Smoothing length min {hmin} mean {hmean}")
     logprint("Mean ratio of vperp to vrad", dfsnapshot.select(pl.col("vperp") / pl.col("vrad")).mean().item(0, 0))
 
-    # check maybe cm and correct by shifting
-
-    # ...
-
-    # set up grid
     logprint(
         f"setgrid_fractionrmax={setgrid_fractionrmax}: gridmax is set to {setgrid_fractionrmax}*rmax"
         " of the SPH particles"
@@ -784,7 +763,7 @@ def maptogrid(
     # x0 is a fraction of the largest radius of the SPH particles
     x0 = -setgrid_fractionrmax * rmax
 
-    dx = 2.0 * abs(x0) / (ncellsperaxis)  # -1 to be symmetric, right?
+    dx = 2.0 * abs(x0) / ncellsperaxis
 
     y0 = x0
     z0 = x0
@@ -829,13 +808,11 @@ def maptogrid(
         klow = max(math.floor((z[n] - maxdist - z0) / dz), 0)
         khigh = min(math.ceil((z[n] + maxdist - z0) / dz), ncellsperaxis - 1)
 
-        if min(ihigh, jhigh, khigh) >= 0 and max(ilow, jlow, klow) <= ncellsperaxis - 1:
-            particlesreachinggrid.add(n)
-
         # a kernel that ends two cells or more before the grid gives a negative slice end. A slice reads that
         # as an offset from the end of the axis, thus skip the particle, because its box is empty
         if ilow > ihigh or jlow > jhigh or klow > khigh:
             continue
+        particlesreachinggrid.add(n)
 
         distx2 = (arrgx[ilow : ihigh + 1] - x[n]) ** 2
         disty2 = (arrgy[jlow : jhigh + 1] - y[n]) ** 2
@@ -857,7 +834,6 @@ def maptogrid(
         # mass-weighted electron fraction (needs to be normalised by cell density afterwards)
         gye[cells] += grho_contrib * Ye[n]
 
-        # count number of particles contributing to each grid cell
         gparticlecounter[cells] += 1
         particlesused.add(n)
 
@@ -912,8 +888,6 @@ def maptogrid(
         )
         logprint(f"Saved {gridcontribpath}")
 
-    # check some stuff on the grid
-
     gmass = np.sum(grho) * dx * dy * dz
 
     isempty = grho == 0.0
@@ -942,10 +916,6 @@ def maptogrid(
         f"Number of central cells (dis<rmean) with rho=0 {nzerocentral}, ratio"
         f" {(nzerocentral) / (4.0 * math.pi / 3.0 * rmean**3 / (dx * dy * dz))}"
     )
-
-    logprint("Probably we want to choose grid size, i.e. x0, as compromise between mapped mass and rho=0 cells")
-
-    # output grid - adapt as you need output
 
     with Path(outputfolderpath, "grid.dat").open("w", encoding="utf-8") as fgrid:
         fgrid.write(f"{ncellsperaxis**3} # ncoordgrid\n")
@@ -1008,7 +978,8 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         type=float,
         default=0.5,
         help="The size of the grid as a fraction of rmax, which is the largest radius of the particles. The size is the"
-        " half width of a Cartesian grid, and the outer radius of a spherical grid",
+        " half width of a Cartesian grid, and the outer radius of a spherical grid. A smaller grid can lose mass"
+        " outside its edge, and a larger grid has more empty cells",
     )
     parser.add_argument(
         "-downsamplefactor",
@@ -1054,7 +1025,7 @@ def get_map_ncoordgrid(args: argparse.Namespace) -> tuple[int, ...]:
                 "--sample-cell-lower-corner applies to a Cartesian grid only",
                 "Remove --sample-cell-lower-corner, or give --coordinates cartesian3d",
             )
-        if get_smoothing_length_rule(args.modifysmoothinglength) in CELL_WIDTH_RULES:
+        if args.modifysmoothinglength in CELL_WIDTH_RULES:
             exit_with_error(
                 f"--modifysmoothinglength {args.modifysmoothinglength} sets the smoothing length from the width of a"
                 " Cartesian cell",
@@ -1093,7 +1064,7 @@ def print_next_step(snapshotfolder: Path, gridfolder: Path) -> None:
 
 
 def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None = None, **kwargs: t.Any) -> None:
-    """Map tracer particle trajectories to a Cartesian grid or a spherical grid."""
+    """Map SPH ejecta particles to a Cartesian grid or a spherical grid."""
     args = parse_cli_args(addargs, __doc__, args, argsraw, kwargs)
 
     ncoordgrid = get_map_ncoordgrid(args)

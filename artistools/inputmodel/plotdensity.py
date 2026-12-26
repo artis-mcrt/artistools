@@ -166,10 +166,8 @@ def plot_density_profiles(
 ) -> tuple[float, dict[str, pl.DataFrame]]:
     """Plot the enclosed mass, dM/dv, and Ye profile of each model, and return the largest vmax [c] and the tables.
 
-    The tables are empty if the command gives no data output. The enclosed mass and the binned profile have different
-    velocity grids, thus each one has its own table.
+    The enclosed mass and the binned profile have different velocity grids, thus each one has its own table.
     """
-    makestable = getattr(args, "print_data", False) or getattr(args, "write_data", False)
     dfenclosedmass: list[pl.DataFrame] = []
     dfmassprofiles: list[pl.DataFrame] = []
     max_vmax_on_c = float("-inf")
@@ -208,26 +206,24 @@ def plot_density_profiles(
         if plotye:
             axes[2].plot(binned_xvals, binned_yevals, label=label, color=color)
 
-        if makestable:
-            # two models can have one label, thus the path names the model of each row and keeps the lines apart
-            pathcolumn = pl.lit(str(modelpath)).alias("modelpath")
-            dfenclosedmass.append(
-                pl.DataFrame(
-                    {"model": label, "vel_r_on_c": enclosed_xvals, "mass_enclosed_msun": enclosed_yvals},
-                    schema={"model": pl.String, "vel_r_on_c": pl.Float64, "mass_enclosed_msun": pl.Float64},
-                ).select("model", pathcolumn, pl.exclude("model"))
-            )
-            dfmassprofiles.append(
-                get_mass_profile_table(
-                    label, massprofile_xvals, massprofile_yvals, binned_yevals if plotye else None
-                ).select("model", pathcolumn, pl.exclude("model"))
-            )
+        # two models can have one label, thus the path names the model of each row and keeps the lines apart
+        pathcolumn = pl.lit(str(modelpath)).alias("modelpath")
+        dfenclosedmass.append(
+            pl.DataFrame(
+                {"model": label, "vel_r_on_c": enclosed_xvals, "mass_enclosed_msun": enclosed_yvals},
+                schema={"model": pl.String, "vel_r_on_c": pl.Float64, "mass_enclosed_msun": pl.Float64},
+            ).select("model", pathcolumn, pl.exclude("model"))
+        )
+        dfmassprofiles.append(
+            get_mass_profile_table(
+                label, massprofile_xvals, massprofile_yvals, binned_yevals if plotye else None
+            ).select("model", pathcolumn, pl.exclude("model"))
+        )
 
-    tables = {
-        "": pl.concat(dfenclosedmass) if dfenclosedmass else pl.DataFrame(),
-        "_massprofile": pl.concat(dfmassprofiles, how="diagonal_relaxed") if dfmassprofiles else pl.DataFrame(),
+    return max_vmax_on_c, {
+        "": pl.concat(dfenclosedmass),
+        "_massprofile": pl.concat(dfmassprofiles, how="diagonal_relaxed"),
     }
-    return max_vmax_on_c, tables
 
 
 def get_mass_profile_table(
@@ -281,12 +277,7 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
     # the bins cover the whole model, thus the tables take the velocities of -xmin and -xmax here
     output_data(
         args,
-        {
-            suffix: dftable.filter(is_in_range("vel_r_on_c", args.xmin, args.xmax))
-            if not dftable.is_empty()
-            else dftable
-            for suffix, dftable in tables.items()
-        },
+        {suffix: dftable.filter(is_in_range("vel_r_on_c", args.xmin, args.xmax)) for suffix, dftable in tables.items()},
         args.outputfile,
     )
     save_figure(fig, args.outputfile, args=args)

@@ -129,8 +129,6 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
         )
 
 
-# the names before the rule non-lowercase-function-name. Each alias gives a DeprecationWarning that names the new
-# function
 @warnings.deprecated("opacity_by_Ye is deprecated. Use opacity_by_ye.")
 def opacity_by_Ye(outputfilepath: Path | str, griddata: pl.DataFrame) -> None:  # ruff:ignore[non-lowercase-function-name]
     """Return the result of opacity_by_ye, the new name of this function."""

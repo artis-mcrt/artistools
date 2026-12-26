@@ -57,6 +57,7 @@ from artistools.misc import has_mirror_plane
 from artistools.misc import normalize_path_list
 from artistools.misc import parse_cli_args
 from artistools.misc import print_warning
+from artistools.misc import require_cartesian3d_model
 from artistools.misc import resolve_outputfile
 from artistools.misc import SPHERICAL_EDGE_COORDINATES
 
@@ -379,9 +380,7 @@ def make_cylindrical_slice(
     radialaxis: str,
 ) -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame | None, dict[str, t.Any]]:
     """Make a cylindrical model from one central half-plane of a 3D Cartesian model."""
-    if get_model_coordinates(modelmeta) != "cartesian3d":
-        msg = "A cylindrical slice needs a 3D Cartesian model"
-        raise ValueError(msg)
+    require_cartesian3d_model(modelmeta, "A cylindrical slice needs", "Give a 3D Cartesian model")
 
     if sliceaxis not in {"x", "y", "z"} or radialaxis not in {"+x", "+y", "+z", "-x", "-y", "-z"}:
         msg = "A cylindrical slice needs a Cartesian slice axis and a signed Cartesian radius axis"
@@ -497,8 +496,6 @@ def reduce_model_dimensions(
 
     dfelabundances = scan_initelemabundances(modelpath)
     dfgridcontributions = get_gridparticlecontributions_or_none(get_gridcontributions_folder(modelpath))
-    # the Ye.txt of a model with no column Ye has the cells of the source model, thus the reduced model gets its
-    # values in its column Ye, also in version 1
     dfmodel = with_ye_of_column_or_yefile(dfmodel, modelpath, modelmeta)
 
     if sliceaxis is not None and radialaxis is not None:
@@ -669,13 +666,11 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
         return
 
     if args.dimensionreduce is not None:
-        ndim_out = args.dimensionreduce
-        assert ndim_out in {0, 1, 2}
         for modelpath, outdir in zip(args.modelpath, outputfolders["dimensionreduce"], strict=True):
             reduce_model_dimensions(
                 modelpath,
                 outdir,
-                ndim_out,
+                args.dimensionreduce,
                 get_output_format_version(args, modelpath),
                 args.make2dmodelfromsliceaxis,
                 args.modelrcoordaxis2d,

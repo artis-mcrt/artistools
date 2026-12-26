@@ -438,7 +438,7 @@ subcommandtree: CommandTree = {
         ),
         "maptogrid": CommandSpec(
             "inputmodel.maptogrid",
-            helptext="Map tracer particle trajectories to a Cartesian grid or a spherical grid.",
+            helptext="Map SPH ejecta particles to a Cartesian grid or a spherical grid.",
             examples=(
                 ("-i . --ncoordgrid 50", "a cartesian3d grid of 50 cells on each axis from ejectasnapshot.dat"),
                 (

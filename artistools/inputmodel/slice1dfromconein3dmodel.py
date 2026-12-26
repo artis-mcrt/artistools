@@ -59,9 +59,8 @@ def make_cone(
     logprint(f"Using cone angle of {args.coneangle} degrees")
     halfangle_radians = math.radians(args.coneangle / 2)
 
-    # a model of equal cell widths can give only wid_init, as add_derived_cols_to_modeldata reads it
     centre1, centre2, axiscentre = (
-        get_cell_centre_from_layer_index_expr(axis, modelmeta.get(f"wid_init_{axis}", modelmeta["wid_init"]))
+        get_cell_centre_from_layer_index_expr(axis, modelmeta[f"wid_init_{axis}"])
         for axis in (args.other_axis1, args.other_axis2, args.sliceaxis)
     )
     # the angle from the half-axis is correct also for a cone of more than 180 degrees, where the tangent is negative.
@@ -184,10 +183,8 @@ def get_cone_shells(
             )
             break
 
-        # the species mass summed over the cells, divided by the shell mass
         composition = {species: shell[species] / total_mass_g for species in speciescols}
 
-        # Sum all composition values to ensure compositions are normalised to 1 in 3D model
         if not hasmass:
             logprint(
                 "\nSumming all mass weighted compositions in the shells. If these values significantly\n"
@@ -263,7 +260,7 @@ def make_1d_profile(args: argparse.Namespace, logprint: Callable[..., None]) -> 
                 cone1d_bins.append(r_outer)
             cone1d_bins.insert(0, 0.0)
         else:
-            shell_spacing_power = args.coneshellspacingexponent  # Change this to get the desired velocity bin spacing
+            shell_spacing_power = args.coneshellspacingexponent
             logprint(f"Spacing shells in 1D model so they are equally spaced on a radius^{shell_spacing_power} grid")
             cone_radius_spacing = np.linspace(0, r_max**shell_spacing_power, N_shells + 1)
             cone1d_bins = list(np.power(cone_radius_spacing, (1 / shell_spacing_power)))
@@ -273,7 +270,6 @@ def make_1d_profile(args: argparse.Namespace, logprint: Callable[..., None]) -> 
         ]
         shellrows = get_cone_shells(cone, cone1d_bins, speciescols, logprint)
 
-        # Combine all bin results into a single DataFrame
         slice1d = pl.DataFrame(shellrows)
         slice1d = slice1d.with_columns(pl.col("r_bin_max_boundary") / (args.t_model * day_to_s * km_to_cm)).rename({
             "r_bin_max_boundary": "vel_r_max_kmps"
@@ -291,11 +287,9 @@ def make_1d_profile(args: argparse.Namespace, logprint: Callable[..., None]) -> 
             else pl.col(f"pos_{args.sliceaxis}_min")
         )
         slice1d = (
-            # Convert positions to velocities
             slice1d
             .with_columns((pos_outer / (args.t_model * day_to_s * km_to_cm)).alias(f"pos_{args.sliceaxis}_min"))
             .rename({f"pos_{args.sliceaxis}_min": "vel_r_max_kmps"})
-            # Remove columns we don't need
             .drop("inputcellid", f"pos_{args.other_axis1}_min", f"pos_{args.other_axis2}_min")
         )
     logprint("Using axis:", args.axis)
@@ -400,8 +394,6 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
     axes = ["x", "y", "z"]
     args.other_axis1 = next(ax for ax in axes if ax != args.sliceaxis)
     args.other_axis2 = next(ax for ax in axes if ax not in {args.sliceaxis, args.other_axis1})
-
-    # remember: models before scaling down to artis input have x and z axis swapped compared to artis input files
 
     logprint = savetologfile(outputfolderpath=Path(args.outputfile), logfilename="make1dmodellog.txt")
 

@@ -148,17 +148,16 @@ def plot_slice_modelcolumn(
     colname: str,
     plotaxis1: str,
     plotaxis2: str,
-    t_model_d: float,
     args: argparse.Namespace,
-    colorbarlimits: tuple[float | None, float | None] = (None, None),
-    maskbelowvelocity: float | None = None,
+    colorbarlimits: tuple[float | None, float | None],
+    maskbelowvelocity: float | None,
 ) -> AxesImage:
     """Draw one model column as a colour image on the axes, and return the image.
 
     colorbarlimits gives the minimum and the maximum of the colour bar. A value of None keeps the default limit.
     maskbelowvelocity hides a cell whose velocity, from its distance from the origin in the plane of the two plot
     axes, is below maskbelowvelocity. A value of None keeps every cell. The velocity uses the unit of
-    -velocityunitplot.
+    --velocityunitplot.
     """
     print(f"Plotting {colname}")
     colorscale = (
@@ -166,7 +165,7 @@ def plot_slice_modelcolumn(
     ).to_numpy()
 
     unitfactor = 1.0 / {"c": C_cm_per_s, "kmps": km_to_cm}[args.velocityunitplot]
-    t_model_s = t_model_d * day_to_s
+    t_model_s = modelmeta["t_model_init_days"] * day_to_s
 
     if dfmodelslice["rho"].null_count() > 0:
         # a point of an image of a spherical model that is outside the grid has no cell. The floor of a log scale
@@ -174,7 +173,6 @@ def plot_slice_modelcolumn(
         colorscale = np.ma.masked_where(dfmodelslice["rho"].is_null().to_numpy(), colorscale)
 
     if args.hideemptycells:
-        # Don't plot empty cells:
         colorscale = np.ma.masked_where(colorscale == 0.0, colorscale)
 
     if maskbelowvelocity is not None:
@@ -184,7 +182,6 @@ def plot_slice_modelcolumn(
         colorscale = np.ma.masked_where(cellvelocity < maskbelowvelocity, colorscale)
 
     if args.logcolorscale:
-        # logscale for colormap
         if args.floorval is not None:
             if not args.floorval > 0:
                 # the floor is a linear value that the clamp below applies before the logarithm
@@ -230,7 +227,7 @@ def plot_slice_modelcolumn(
         vmin = None
         vmax = None
 
-    # the limits are linear values, as -floorval is, thus a log colour scale takes the logarithm
+    # the limits are linear values, as --floorval is, thus a log colour scale takes the logarithm
     colorbarmin, colorbarmax = colorbarlimits
     if colorbarmin is not None:
         vmin = math.log10(colorbarmin) if args.logcolorscale else colorbarmin
@@ -329,7 +326,7 @@ def get_slice_table(
     """Return one row for each pixel of the slice, with the velocities of the pixel centre and the value of each panel.
 
     The values come from the images, thus they have the floor and the log10 of the colour scale. A cell that
-    --hideemptycells hides has a null value. The velocities use c or km/s, as -velocityunitplot selects.
+    --hideemptycells hides has a null value. The velocities use c or km/s, as --velocityunitplot selects.
     """
     xmin, xmax, ymin, ymax = images[0].get_extent()
     firstarray = images[0].get_array()
@@ -398,13 +395,10 @@ def plot_2d_initial_abundances(modelpath: Path | str, args: argparse.Namespace) 
             plotaxis2=plotaxis2,
             positive_axis=args.positive_axis,
         )
-    elif modelmeta["dimensions"] == 2:
+    else:
         df2dslice, modelmeta = get_full_grid_of_cylindrical_model(dfmodel, modelmeta)
         plotaxis1 = "rcyl"
         plotaxis2 = "z"
-    else:
-        msg = f"Model dimensions {modelmeta['dimensions']} not supported"
-        raise ValueError(msg)
 
     nrows = 1
     ncols = len(args.plotvars)
@@ -430,7 +424,6 @@ def plot_2d_initial_abundances(modelpath: Path | str, args: argparse.Namespace) 
             colname,
             plotaxis1,
             plotaxis2,
-            modelmeta["t_model_init_days"],
             args,
             (colorbarmins[column], colorbarmaxs[column]),
             args.vminbyplotvar[column],
@@ -461,7 +454,7 @@ def plot_2d_initial_abundances(modelpath: Path | str, args: argparse.Namespace) 
     defaultfilename = f"plotcomposition_{','.join(v.lower() for v in args.plotvars)}.pdf"
     outfilename = resolve_outputfile(args.outputfile, defaultfilename)
 
-    if getattr(args, "print_data", False) or getattr(args, "write_data", False):
+    if args.print_data or args.write_data:
         dfslice = get_slice_table(images, colnames, plotaxis1, plotaxis2, args.logcolorscale, args.velocityunitplot)
         output_data(args, {"": dfslice}, outfilename)
     save_figure(fig, outfilename, args=args, format="pdf")
@@ -476,7 +469,7 @@ def get_3d_tables(
 ) -> dict[str, pl.DataFrame]:
     """Return the values of the cells that the isosurfaces come from, and the value of each isosurface.
 
-    The pyvista mesh has one point at the centre of each cell. The velocities use c or km/s, as -velocityunitplot
+    The pyvista mesh has one point at the centre of each cell. The velocities use c or km/s, as --velocityunitplot
     selects.
     The axes of `values` have the order (x, y, z).
     """
@@ -505,13 +498,15 @@ def get_levels_with_surface(surf: t.Any, scalarname: str, levels: npt.ArrayLike)
 
 
 def make_3d_plot(modelpath: Path, args: argparse.Namespace) -> None:
-    """Render an isosurface of the 3D model with pyvista, coloured by the first of args.plotvars."""
+    """Render an isosurface of the 3D model with pyvista, coloured by one of args.plotvars.
+
+    The colour comes from rho if args.plotvars holds it, or else from Ye, or else from the first plotvar.
+    """
     pv = import_optional("pyvista")
 
     # the dark theme of pyvista has a black background and white text, as --darkmode gives a matplotlib plot
     pv.set_plot_theme("dark" if args.darkmode else "document")
 
-    # choose what surface will be coloured by
     plotvar = "rho" if "rho" in args.plotvars else "Ye" if "Ye" in args.plotvars else args.plotvars[0]
     plmodel, modelmeta = scan_modeldata(modelpath, get_elemabundances=has_element([plotvar]))
     # the plot puts the cells on a cube of x, y, and z
@@ -526,7 +521,6 @@ def make_3d_plot(modelpath: Path, args: argparse.Namespace) -> None:
         msg = f"{coloursurfaceby} is zero in every cell of the model in {modelpath}, thus it gives no surface"
         raise ValueError(msg)
 
-    # generate grid from data
     grid = round(len(model["rho"]) ** (1.0 / 3.0))
     surfacearr = np.asarray(model[coloursurfaceby], dtype=float)
     vmax /= {"c": C_cm_per_s, "kmps": km_to_cm}[args.velocityunitplot]
@@ -540,22 +534,22 @@ def make_3d_plot(modelpath: Path, args: argparse.Namespace) -> None:
     x, y, z = np.meshgrid(xgrid, xgrid, xgrid, indexing="ij")
 
     mesh: t.Any = pv.StructuredGrid(x, y, z)
-    print(mesh)  # tells you the properties of the mesh
+    print(mesh)
 
-    mesh[coloursurfaceby] = surfacecolorscale.ravel(order="F")  # add data to the mesh
-    minval = np.min(mesh[coloursurfaceby][np.nonzero(mesh[coloursurfaceby])])  # minimum non zero value
-    print(f"{coloursurfaceby} minumin {minval}, maximum {max(mesh[coloursurfaceby])}")
+    mesh[coloursurfaceby] = surfacecolorscale.ravel(order="F")
+    minval = np.min(mesh[coloursurfaceby][np.nonzero(mesh[coloursurfaceby])])
+    print(f"{coloursurfaceby} minimum {minval} (without the zero values), maximum {max(mesh[coloursurfaceby])}")
 
     if not args.surfaces3d:
         surfacepositions = np.linspace(min(mesh[coloursurfaceby]), max(mesh[coloursurfaceby]), num=10)
         print(f"Using default surfaces {surfacepositions} \n define these with --surfaces3d for better results")
     else:
-        surfacepositions = args.surfaces3d  # expects an array of surface positions
+        surfacepositions = args.surfaces3d
 
-    surf = mesh.contour(surfacepositions, scalars=coloursurfaceby)  # create isosurfaces
+    surf = mesh.contour(surfacepositions, scalars=coloursurfaceby)
     # a model path can also name a file or a remote model, and the image then goes to the working folder
     outfilename = resolve_outputfile(args.outputfile or (modelpath if modelpath.is_dir() else None), "3Dplot.png")
-    if getattr(args, "print_data", False) or getattr(args, "write_data", False):
+    if args.print_data or args.write_data:
         output_data(
             args,
             get_3d_tables(
@@ -619,7 +613,7 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         ),
     )
 
-    # the default is None, thus resolve_positional_modelpath sees a -modelpath that the user gave
+    # the default is None, thus resolve_positional_modelpath sees a --modelpath that the user gave
     addarg_modelpath(parser)
 
     addarg_output(
@@ -646,7 +640,7 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "-vmax",
         type=positive_float_arg,
-        help="Set the maximum velocity for a 2D plot. Use same units as -velocityunitplot",
+        help="Set the maximum velocity for a 2D plot. Use same units as --velocityunitplot",
     )
 
     parser.add_argument(
@@ -656,8 +650,8 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         metavar=("PLOTVAR", "VELOCITY"),
         help=(
             "Mask the cells of one plotvar below this velocity, in a 2D plot. Give the plotvar and the velocity, in"
-            " the unit of -velocityunitplot, e.g. -vmin rho 9000. Repeat -vmin for more than one plotvar. A plotvar"
-            " that -vmin does not name keeps every cell"
+            " the unit of --velocityunitplot, e.g. --vmin rho 9000. Repeat --vmin for more than one plotvar. A plotvar"
+            " that --vmin does not name keeps every cell"
         ),
     )
 
@@ -678,8 +672,8 @@ def addargs(parser: argparse.ArgumentParser) -> None:
 
 
 def check_colorbar_limits(args: argparse.Namespace) -> None:
-    """Raise a ValueError if -colorbarmin or -colorbarmax does not fit the plotvars of the plot."""
-    for flag, limits in (("-colorbarmin", args.colorbarmin), ("-colorbarmax", args.colorbarmax)):
+    """Raise a ValueError if --colorbarmin or --colorbarmax does not fit the plotvars of the plot."""
+    for flag, limits in (("--colorbarmin", args.colorbarmin), ("--colorbarmax", args.colorbarmax)):
         if limits is None:
             continue
         if args.plot3d:
@@ -695,14 +689,14 @@ def check_colorbar_limits(args: argparse.Namespace) -> None:
     if args.colorbarmin is not None and args.colorbarmax is not None:
         for colorbarmin, colorbarmax in zip(args.colorbarmin, args.colorbarmax, strict=True):
             if colorbarmin >= colorbarmax:
-                msg = f"Each -colorbarmin must be less than its -colorbarmax, got {colorbarmin} and {colorbarmax}"
+                msg = f"Each --colorbarmin must be less than its --colorbarmax, got {colorbarmin} and {colorbarmax}"
                 raise ValueError(msg)
 
 
 def resolve_vmin_by_plotvar(args: argparse.Namespace) -> list[float | None]:
-    """Return the velocity that -vmin sets for each item of args.plotvars, or None for an item that -vmin omits.
+    """Return the velocity that --vmin sets for each item of args.plotvars, or None for an item that --vmin omits.
 
-    Raise a ValueError if -vmin:
+    Raise a ValueError if --vmin:
 
     - names a plotvar that is not one of args.plotvars;
     - names one plotvar more than once;
@@ -711,23 +705,23 @@ def resolve_vmin_by_plotvar(args: argparse.Namespace) -> list[float | None]:
     if not args.vmin:
         return [None] * len(args.plotvars)
     if args.plot3d:
-        msg = "-vmin applies to 2D plots only. Remove -vmin to use --plot3d"
+        msg = "--vmin applies to 2D plots only. Remove --vmin to use --plot3d"
         raise ValueError(msg)
     velocityof: dict[str, float] = {}
     for plotvar, velocitystr in args.vmin:
         if plotvar not in args.plotvars:
-            msg = f"-vmin names the plotvar {plotvar!r}, which is not one of the plotvars {args.plotvars}"
+            msg = f"--vmin names the plotvar {plotvar!r}, which is not one of the plotvars {args.plotvars}"
             raise ValueError(msg)
         if plotvar in velocityof:
-            msg = f"-vmin names the plotvar {plotvar!r} more than once"
+            msg = f"--vmin names the plotvar {plotvar!r} more than once"
             raise ValueError(msg)
         try:
             velocity = float(velocitystr)
         except ValueError as err:
-            msg = f"-vmin needs a finite velocity for {plotvar!r}, got {velocitystr!r}"
+            msg = f"--vmin needs a finite velocity for {plotvar!r}, got {velocitystr!r}"
             raise ValueError(msg) from err
         if not math.isfinite(velocity) or velocity < 0:
-            msg = f"-vmin needs a finite, non-negative velocity for {plotvar!r}, got {velocity}"
+            msg = f"--vmin needs a finite, non-negative velocity for {plotvar!r}, got {velocity}"
             raise ValueError(msg)
         velocityof[plotvar] = velocity
     return [velocityof.get(plotvar) for plotvar in args.plotvars]
@@ -745,7 +739,7 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
 
     if args.plot3d:
         if args.vmax is not None:
-            msg = "-vmax applies to 2D plots only. Remove -vmax to use --plot3d"
+            msg = "--vmax applies to 2D plots only. Remove --vmax to use --plot3d"
             raise ValueError(msg)
         make_3d_plot(Path(args.modelpath), args)
         return
@@ -753,8 +747,6 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
     plot_2d_initial_abundances(args.modelpath, args)
 
 
-# the names before the rule non-lowercase-function-name. Each alias gives a DeprecationWarning that names the new
-# function
 @warnings.deprecated("get_2D_slice_through_3d_model is deprecated. Use get_2d_slice_through_3d_model.")
 def get_2D_slice_through_3d_model(  # ruff:ignore[non-lowercase-function-name]
     dfmodel: pl.DataFrame,
