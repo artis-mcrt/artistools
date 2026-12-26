@@ -729,7 +729,7 @@ def test_interactive_direction_and_bin_controls(make_viewer: MakeViewer) -> None
         ],
     )
     values = viewer.values
-    assert (values.directionkind, values.directionbins, values.deltalogx) == ("phi", (10,), "0.002")
+    assert (values.direction.kind, values.direction.bins, values.deltalogx) == ("phi", (10,), "0.002")
     assert values.normalised
     assert not values.otheroptions
     command = shlex.split(viewer.get_command())
@@ -740,19 +740,30 @@ def test_interactive_direction_and_bin_controls(make_viewer: MakeViewer) -> None
 
     choices = viewercore.get_direction_choices(modelpath_classic_3d, "theta", usedegrees=False)
     assert [dirbin for dirbin, _ in choices] == list(range(10))
-    assert apply_values(viewer, dc.replace(values, directionkind="theta", directionbins=(3,), deltalogx="")) is None
+    assert (
+        apply_values(
+            viewer, dc.replace(values, direction=values.direction._replace(kind="theta", bins=(3,)), deltalogx="")
+        )
+        is None
+    )
     command = shlex.split(viewer.get_command())
     assert "--average-over-theta-angle" in command
     assert not {"--average-over-phi-angle", "--deltalogx"} & set(command)
 
     # the legend gives the angles of the direction, and the command keeps --usedegrees only with a direction
-    assert apply_values(viewer, dc.replace(viewer.values, usedegrees=True)) is None
+    assert (
+        apply_values(viewer, dc.replace(viewer.values, direction=viewer.values.direction._replace(usedegrees=True)))
+        is None
+    )
     assert "--usedegrees" in shlex.split(viewer.get_command())
     legend = viewer.axes[0].get_legend()
     assert legend is not None
     assert any("°" in text.get_text() for text in legend.get_texts())
 
-    assert apply_values(viewer, dc.replace(viewer.values, directionkind="", directionbins=())) is None
+    assert (
+        apply_values(viewer, dc.replace(viewer.values, direction=viewer.values.direction._replace(kind="", bins=())))
+        is None
+    )
     command = set(shlex.split(viewer.get_command()))
     assert not {"--plotviewingangle", "--average-over-theta-angle", "--usedegrees"} & command
 
@@ -1182,11 +1193,11 @@ def test_interactive_gamma_packets_drop_a_virtual_packet_observer() -> None:
     which plotspectra refuses.
     """
     viewer = interactive.SpectrumViewer([str(modelpath), "-t", "300", "--interactive"], mplfig.Figure())
-    observervalues = dc.replace(viewer.values, directionkind="vpkt", directionbins=(0,))
+    observervalues = dc.replace(viewer.values, direction=viewer.values.direction._replace(kind="vpkt", bins=(0,)))
     gammavalues = interactive.set_packet_type(observervalues, gamma=True)
-    assert (gammavalues.directionkind, gammavalues.directionbins) == ("", ())
-    binvalues = dc.replace(viewer.values, directionkind="bin", directionbins=(0,))
-    assert interactive.set_packet_type(binvalues, gamma=True).directionbins == (0,)
+    assert (gammavalues.direction.kind, gammavalues.direction.bins) == ("", ())
+    binvalues = dc.replace(viewer.values, direction=viewer.values.direction._replace(kind="bin", bins=(0,)))
+    assert interactive.set_packet_type(binvalues, gamma=True).direction.bins == (0,)
 
 
 @pytest.mark.parametrize(("firsttimestep", "lasttimestep"), [(54, 55), (40, 41), (40, 42), (40, 44)])

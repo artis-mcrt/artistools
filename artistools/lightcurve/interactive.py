@@ -52,6 +52,8 @@ from artistools.viewertools.core import get_given_dpi
 from artistools.viewertools.core import get_option_row_tokens
 from artistools.viewertools.core import get_residual_counts
 from artistools.viewertools.core import get_series_model_folders
+from artistools.viewertools.core import get_slider_position
+from artistools.viewertools.core import get_slider_value
 from artistools.viewertools.core import get_text_option_tokens
 from artistools.viewertools.core import join_command
 from artistools.viewertools.core import keep_figwidthscale
@@ -71,6 +73,8 @@ from artistools.viewertools.menus import ViewerCommand
 from artistools.viewertools.sections import add_direction_section
 from artistools.viewertools.sections import add_y_limits_row
 from artistools.viewertools.sections import DirectionChoice
+from artistools.viewertools.sections import get_direction_tokens
+from artistools.viewertools.sections import make_packet_box
 from artistools.viewertools.sections import make_select_y_handler
 from artistools.viewertools.sections import make_xscale_box
 from artistools.viewertools.sections import make_yscale_box
@@ -238,14 +242,7 @@ class ControlValues:
     thermalisation: tuple[str, ...]
     # the curves of Barnes et al. (2016) in the thermalisation panel
     showbarnes: bool
-    # the kind of viewing direction:
-    # - "" for all directions;
-    # - "bin" for -plotviewingangle;
-    # - "phi" and "theta" for the averages;
-    # - "vpkt" for -plotvspecpol.
-    directionkind: str
-    directionbins: tuple[int, ...]
-    usedegrees: bool
+    direction: DirectionChoice
     # the paths of the ARTIS models and the reference light curves, in the order of the command
     lightcurves: tuple[str, ...]
     figwidthscale: float
@@ -338,21 +335,21 @@ def get_drawn_series_counts(viewer: "LightCurveViewer", values: "ControlValues")
             return 1
         modelfolder = get_model_folder(path)
         bincount = 1
-        if values.directionbins:
-            hasdata = viewer.has_direction_data(modelfolder, values.directionkind)
+        if values.direction.bins:
+            hasdata = viewer.has_direction_data(modelfolder, values.direction.kind)
             # plotlightcurves looks for the files of exspec in the model folder alone, and has_direction_data also looks
             # in the job folders
             readsbins = (
-                values.directionkind == "vpkt"
+                values.direction.kind == "vpkt"
                 or values.frompackets
                 or values.topnucs > 0
                 or folder_holds_match(modelfolder, "*_res.out*")
             )
-            if readsbins and not hasdata and values.directionkind != "vpkt":
+            if readsbins and not hasdata and values.direction.kind != "vpkt":
                 # e.g. a model with spec_res.out and no light_curve_res.out, which plotlightcurves skips
                 return 0
             # plotlightcurves draws the angle average of a model that has no file of the direction bins
-            bincount = len(values.directionbins) if readsbins and hasdata else 1
+            bincount = len(values.direction.bins) if readsbins and hasdata else 1
         lightcurvecount = bincount * (2 if values.plotcmf else 1)
         return lightcurvecount * (1 + get_nuclide_count(path)) + get_rate_count(path)
 
@@ -542,9 +539,7 @@ class LightCurveViewer:
             analyticemission=tuple(args.analyticemission),
             thermalisation=tuple(args.thermalisation),
             showbarnes=bool(args.showbarnes),
-            directionkind=directionkind,
-            directionbins=directionbins,
-            usedegrees=bool(args.usedegrees),
+            direction=DirectionChoice(kind=directionkind, bins=directionbins, usedegrees=bool(args.usedegrees)),
             lightcurves=tuple(startpaths) or DEFAULT_SERIES_PATHS,
             figwidthscale=args.figwidthscale,
             dpi=get_given_dpi(args, parser),
@@ -595,16 +590,10 @@ class LightCurveViewer:
             (values.usepelletdecaytime, "--use-pellet-decay-time"),
             (values.plotcmf, "--plotcmf"),
             (values.plotinvalidpart, "--plotinvalidpart"),
-            (values.directionkind == "phi", "--average-over-phi-angle"),
-            (values.directionkind == "theta", "--average-over-theta-angle"),
-            # the angles of a direction go in the labels, thus the flag has no effect without a direction
-            (values.usedegrees and bool(values.directionkind), "--usedegrees"),
         ):
             if isgiven:
                 options.append(flag)
-        if values.directionkind:
-            directionflag = "--plotvspecpol" if values.directionkind == "vpkt" else "--plotviewingangle"
-            options += [directionflag, *(str(dirbin) for dirbin in values.directionbins)]
+        options += get_direction_tokens(values.direction)
         options += get_figure_option_tokens(values)
         # the curves go in the thermalisation panel, thus the flag has no effect without the panel
         if values.showbarnes and values.thermalisation:
@@ -644,13 +633,11 @@ class LightCurveViewer:
         The observers of the virtual packets need the packets files, thus the viewer gives them --frompackets. A
         different direction then reads the light curve files again, unless the user selected the packets files.
         """
-        newvalues = dc.replace(
-            values, directionkind=choice.kind, directionbins=choice.bins, usedegrees=choice.usedegrees
-        )
-        if choice.kind == "vpkt" and values.directionkind != "vpkt":
+        newvalues = dc.replace(values, direction=choice)
+        if choice.kind == "vpkt" and values.direction.kind != "vpkt":
             self.observerfrompackets = not values.frompackets
             newvalues = dc.replace(newvalues, frompackets=True)
-        elif choice.kind != "vpkt" and values.directionkind == "vpkt" and self.observerfrompackets:
+        elif choice.kind != "vpkt" and values.direction.kind == "vpkt" and self.observerfrompackets:
             newvalues = dc.replace(newvalues, frompackets=False)
         return self.drop_refused_options(newvalues)
 
@@ -749,17 +736,7 @@ def open_window(
     helptexts = viewer.helptexts
 
     _, lightcurvegrid = add_section(panellayout, "Data sources", key="Light curves")
-    # the index of an item: 0 for the UVOIR light curve of the r-packets, and 1 for the gamma packets (--gamma)
-    packetbox = QtWidgets.QComboBox()
-    for text, tooltip in (
-        ("UVOIR", "The ultraviolet, optical, and infrared (UVOIR) light curve of the radiation packets (r-packets)"),
-        ("\N{GREEK SMALL LETTER GAMMA}-rays", f"--gamma: {helptexts['gamma']}"),
-    ):
-        packetbox.addItem(text)
-        packetbox.setItemData(packetbox.count() - 1, tooltip, QtCore.Qt.ItemDataRole.ToolTipRole)
-    packetbox.setToolTip(
-        "The light curve of the r-packets (UVOIR), or of the gamma packets (\N{GREEK SMALL LETTER GAMMA}-rays, --gamma)"
-    )
+    packetbox = make_packet_box(helptexts, "light curve")
     # the index of an item: 0 reads the light curve files of ARTIS, and 1 reads the packets files (--frompackets)
     datasourcebox = QtWidgets.QComboBox()
     for text, tooltip in (
@@ -829,7 +806,7 @@ def open_window(
         panellayout,
         helptexts,
         viewer.models.modelfolders[0],
-        lambda: (get_direction_choice(viewer.values), False),
+        lambda: (viewer.values.direction, False),
         lambda choice: on_direction(choice),  # ruff:ignore[unnecessary-lambda]
         lambda message: show_error(message),  # ruff:ignore[unnecessary-lambda]
         viewer.has_direction_data,
@@ -923,14 +900,6 @@ def open_window(
         set_window_document(window, *get_document())
         shownmodels = viewer.models.lightcurves
 
-    def to_position(value: float) -> int:
-        low, high = logtrange
-        return round(SLIDER_STEPS * (min(max(math.log10(max(value, 1e-300)), low), high) - low) / max(high - low, 1e-9))
-
-    def from_position(position: int) -> float:
-        low, high = logtrange
-        return float(10.0 ** (low + (high - low) * position / SLIDER_STEPS))
-
     def show_values() -> None:
         """Show the values of the viewer on each widget, and block the signals that change the values again."""
         with blocked_signals(signalwidgets):
@@ -1001,9 +970,13 @@ def open_window(
                     " these"
                 )
             )
+            timelimits = (
+                float(limittext) if limittext else timebound
+                for limittext, timebound in zip((values.timemin, values.timemax), viewer.models.timebounds, strict=True)
+            )
+            # a time of 0 has no logarithm, and it takes the first position
             set_timerange_positions(
-                to_position(float(values.timemin) if values.timemin else viewer.models.timebounds[0]),
-                to_position(float(values.timemax) if values.timemax else viewer.models.timebounds[1]),
+                *(get_slider_position(math.log10(max(limit, 1e-300)), *logtrange) for limit in timelimits)
             )
             set_edit_text(timeminedit, values.timemin)
             set_edit_text(timemaxedit, values.timemax)
@@ -1049,8 +1022,8 @@ def open_window(
             plotinvalidpart=invalidcheck.isChecked(),
         )
         # the observers of the virtual packets need the packets files
-        if values.directionkind == "vpkt" and not readspackets:
-            values = dc.replace(values, directionkind="", directionbins=())
+        if values.direction.kind == "vpkt" and not readspackets:
+            values = dc.replace(values, direction=values.direction._replace(kind="", bins=()))
         # e.g. only the packets give the decay time of a pellet, thus plotlightcurves refuses it with the text files
         apply(viewer.drop_refused_options(values))
 
@@ -1078,7 +1051,7 @@ def open_window(
 
     def on_timerange(handle: int, position: int) -> None:
         """Set the limit of the handle that moved, and keep the other limit as its text field gives it."""
-        limit = float(f"{from_position(position):.3g}")
+        limit = float(f"{10.0 ** get_slider_value(position, *logtrange):.3g}")
         values = viewer.values
         high = float(values.timemax) if values.timemax else viewer.models.timebounds[1]
         low = float(values.timemin) if values.timemin else viewer.models.timebounds[0]
@@ -1103,9 +1076,6 @@ def open_window(
         values = dc.replace(values, lumunit=lumunit, yscale=yscale, logscalex=xscalebox.currentIndex() == 1)
         apply(viewer.drop_refused_options(values))
 
-    def get_direction_choice(values: ControlValues) -> DirectionChoice:
-        return DirectionChoice(kind=values.directionkind, bins=values.directionbins, usedegrees=values.usedegrees)
-
     def on_direction(choice: DirectionChoice) -> None:
         apply(viewer.set_direction(viewer.values, choice))
 
@@ -1116,8 +1086,8 @@ def open_window(
         values = dc.replace(oldvalues, lightcurves=tuple(lightcurves))
         # a new first model can have no data for a kind of viewing direction, e.g. the observers of the virtual packets.
         # set_direction also removes the --frompackets that the viewer gave to the observers
-        if values.directionkind not in viewer.models.directionkinds:
-            values = viewer.set_direction(values, DirectionChoice(kind="", bins=(), usedegrees=values.usedegrees))
+        if values.direction.kind not in viewer.models.directionkinds:
+            values = viewer.set_direction(values, values.direction._replace(kind="", bins=()))
         drawncounts = (
             (get_drawn_series_counts(viewer, oldvalues), get_drawn_series_counts(viewer, values))
             if names_residual_series(oldvalues.otheroptions)

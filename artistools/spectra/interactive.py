@@ -71,6 +71,8 @@ from artistools.viewertools.core import get_resized_range
 from artistools.viewertools.core import get_row_values
 from artistools.viewertools.core import get_series_model_folders
 from artistools.viewertools.core import get_short_limits
+from artistools.viewertools.core import get_slider_position
+from artistools.viewertools.core import get_slider_value
 from artistools.viewertools.core import get_stepped_range
 from artistools.viewertools.core import get_text_option_tokens
 from artistools.viewertools.core import join_command
@@ -99,7 +101,9 @@ from artistools.viewertools.sections import add_y_limits_row
 from artistools.viewertools.sections import connect_play
 from artistools.viewertools.sections import connect_time_keys
 from artistools.viewertools.sections import DirectionChoice
+from artistools.viewertools.sections import get_direction_tokens
 from artistools.viewertools.sections import get_next_play_time
+from artistools.viewertools.sections import make_packet_box
 from artistools.viewertools.sections import make_select_y_handler
 from artistools.viewertools.sections import make_xscale_box
 from artistools.viewertools.sections import make_yscale_box
@@ -269,14 +273,7 @@ class ControlValues:
     # the emission that gives the emission type of a packet: "last", "thermal" (--use_thermalemissiontype), or
     # "sampled" (--use_sampledemissiontype)
     emissionevent: EmissionEvent
-    # the kind of viewing direction:
-    # - "" for all directions;
-    # - "bin" for -plotviewingangle;
-    # - "phi" and "theta" for the averages;
-    # - "vpkt" for -plotvspecpol.
-    directionkind: str
-    directionbins: tuple[int, ...]
-    usedegrees: bool
+    direction: DirectionChoice
     fixedionlist: tuple[str, ...]
     # the paths of the ARTIS models and the reference spectra, in the order of the command
     spectra: tuple[str, ...]
@@ -350,12 +347,11 @@ def set_packet_type(values: ControlValues, *, gamma: bool) -> ControlValues:
     """
     xunit = get_default_xunit(gamma=gamma)
     xmin, xmax = get_default_xlimits(xunit, gamma=gamma)
-    dropsobserver = gamma and values.directionkind == "vpkt"
+    dropsobserver = gamma and values.direction.kind == "vpkt"
     newvalues = dc.replace(
         values,
         gamma=gamma,
-        directionkind="" if dropsobserver else values.directionkind,
-        directionbins=() if dropsobserver else values.directionbins,
+        direction=values.direction._replace(kind="", bins=()) if dropsobserver else values.direction,
         emissionevent="last" if gamma else values.emissionevent,
         xunit=xunit,
         deltax="",
@@ -832,9 +828,11 @@ class SpectrumViewer:
             hidenetspectrum=bool(args.hidenetspectrum),
             hideother=bool(args.hideother),
             emissionevent=get_emission_event(args),
-            directionkind=get_direction_kind(args),
-            directionbins=tuple(args.plotvspecpol or args.plotviewingangle or ()),
-            usedegrees=bool(args.usedegrees),
+            direction=DirectionChoice(
+                kind=get_direction_kind(args),
+                bins=tuple(args.plotvspecpol or args.plotviewingangle or ()),
+                usedegrees=bool(args.usedegrees),
+            ),
             fixedionlist=tuple(args.fixedionlist or ()),
             spectra=tuple(startpaths) or DEFAULT_SERIES_PATHS,
             timegrid="",
@@ -959,16 +957,10 @@ class SpectrumViewer:
             (values.hideother, "--hideother"),
             (values.emissionevent == "thermal", "--use-thermalemissiontype"),
             (values.emissionevent == "sampled", "--use-sampledemissiontype"),
-            (values.directionkind == "phi", "--average-over-phi-angle"),
-            (values.directionkind == "theta", "--average-over-theta-angle"),
-            # the angles of a direction go in the labels, thus the flag has no effect without a direction
-            (values.usedegrees and bool(values.directionkind), "--usedegrees"),
         ):
             if isgiven:
                 options.append(flag)
-        if values.directionkind:
-            directionflag = "--plotvspecpol" if values.directionkind == "vpkt" else "--plotviewingangle"
-            options += [directionflag, *(str(dirbin) for dirbin in values.directionbins)]
+        options += get_direction_tokens(values.direction)
         options += get_figure_option_tokens(values)
         # a list option takes each word that follows it, thus it comes after every other option
         if values.fixedionlist and (values.showemission or values.showabsorption):
@@ -1429,12 +1421,12 @@ def get_drawn_series_counts(viewer: SpectrumViewer, values: ControlValues) -> li
     def get_count(path: str) -> int:
         """Return the count that the options give for a path."""
         isonespectrum = (
-            not values.directionbins
+            not values.direction.bins
             or path_is_reference_spectrum(path)
             or path_is_codecomparison(path)
-            or not viewer.has_direction_data(get_model_folder(path), values.directionkind)
+            or not viewer.has_direction_data(get_model_folder(path), values.direction.kind)
         )
-        return 1 if isonespectrum else len(values.directionbins)
+        return 1 if isonespectrum else len(values.direction.bins)
 
     # the time only selects the models that plotspectra skips, and covers_timedays finds these
     drawncounts = get_counts_of_last_plot(
@@ -1469,8 +1461,8 @@ def set_models(
     grid = viewer.grid
     values = dc.replace(oldvalues, spectra=tuple(spectra), timegrid=timegrid)
     # a new first model can have no observers of the virtual packets, thus the kind of viewing direction can go
-    if values.directionkind not in grid.directionkinds:
-        values = dc.replace(values, directionkind="", directionbins=())
+    if values.direction.kind not in grid.directionkinds:
+        values = dc.replace(values, direction=values.direction._replace(kind="", bins=()))
     if values.notimeclamp:
         values = viewer.clamp_time(values)
     else:
@@ -1635,13 +1627,6 @@ def open_window(
         return viewerwindow
     window, canvas, plotarea, panellayout, fittimer = viewerwindow
 
-    # each continuous slider maps its position from 0 to SLIDER_STEPS onto the range of its value
-    def to_position(value: float, low: float, high: float) -> int:
-        return round(SLIDER_STEPS * (min(max(value, low), high) - low) / max(high - low, 1e-300))
-
-    def from_position(position: int, low: float, high: float) -> float:
-        return low + (high - low) * position / SLIDER_STEPS
-
     helptexts = viewer.helptexts
     logtrange, widthmax, dlogtmax, nvalid = get_time_slider_ranges(viewer.grid, viewer.values)
 
@@ -1772,18 +1757,7 @@ def open_window(
     normalisedcheck = QtWidgets.QCheckBox("--normalised")
     for widget, dest in ((yvariablebox, "yvariable"), (normalisedcheck, "normalised")):
         widget.setToolTip(helptexts[dest])
-    # the index of an item: 0 for the UVOIR spectrum of the r-packets, and 1 for the gamma packets (--gamma)
-    packetbox = QtWidgets.QComboBox()
-    gammatooltip = f"--gamma: {helptexts['gamma']}"
-    for text, tooltip in (
-        ("UVOIR", "The ultraviolet, optical, and infrared (UVOIR) spectrum of the radiation packets (r-packets)"),
-        ("\N{GREEK SMALL LETTER GAMMA}-rays", gammatooltip),
-    ):
-        packetbox.addItem(text)
-        packetbox.setItemData(packetbox.count() - 1, tooltip, QtCore.Qt.ItemDataRole.ToolTipRole)
-    packetbox.setToolTip(
-        "The spectrum of the r-packets (UVOIR), or of the gamma packets (\N{GREEK SMALL LETTER GAMMA}-rays, --gamma)"
-    )
+    packetbox = make_packet_box(helptexts, "spectrum")
     packetmodel = packetbox.model()
     assert isinstance(packetmodel, QtGui.QStandardItemModel)
     gammaitem = packetmodel.item(1)
@@ -2107,19 +2081,21 @@ def open_window(
             if gammaitem.isEnabled() != (gammaavailable := grid.hasgammaspectrum or values.gamma):
                 gammaitem.setEnabled(gammaavailable)
                 gammaitem.setToolTip(
-                    gammatooltip if gammaavailable else "A model folder has no gamma_spec.out and no packet files"
+                    f"--gamma: {helptexts['gamma']}"
+                    if gammaavailable
+                    else "A model folder has no gamma_spec.out and no packet files"
                 )
             stepbuttons[0].setEnabled(viewer.step_time(-1) is not None)
             stepbuttons[1].setEnabled(viewer.step_time(1) is not None)
             if values.notimeclamp:
-                timeslider.setValue(to_position(math.log10(max(values.centre, grid.timebounds[0])), *logtrange))
+                timeslider.setValue(get_slider_position(math.log10(max(values.centre, grid.timebounds[0])), *logtrange))
                 widthmodebox.setCurrentIndex(widthmodebox.findData(values.widthmode))
                 # the field and the slider give the quantity of the width mode: Δ ln t, or a width in days
                 if values.widthmode == "dlogt":
-                    widthslider.setValue(to_position(values.dlogt, 0.0, dlogtmax))
+                    widthslider.setValue(get_slider_position(values.dlogt, 0.0, dlogtmax))
                     set_edit_text(widthedit, f"{values.dlogt:g}")
                 else:
-                    widthslider.setValue(to_position(values.width, 0.0, widthmax))
+                    widthslider.setValue(get_slider_position(values.width, 0.0, widthmax))
                     set_edit_text(widthedit, f"{values.width:.2f}")
             else:
                 first, last = viewer.get_selection_positions()
@@ -2130,7 +2106,7 @@ def open_window(
             timestepslabel.setText(viewer.get_time_range_text())
             set_xrange_positions(
                 *(
-                    to_position(math.log10(max(float(limit), 10.0 ** logxrange[0])), *logxrange)
+                    get_slider_position(math.log10(max(float(limit), 10.0 ** logxrange[0])), *logxrange)
                     for limit in (values.xmin, values.xmax)
                 )
             )
@@ -2212,7 +2188,7 @@ def open_window(
     def on_time(position: int) -> None:
         values = viewer.values
         if values.notimeclamp:
-            centre = 10.0 ** from_position(position, *logtrange)
+            centre = 10.0 ** get_slider_value(position, *logtrange)
             apply(dc.replace(values, centre=float(f"{centre:.4g}")))
             return
         positions = get_centred_range(viewer.get_selection_positions(), position, len(viewer.grid.validtimesteps))
@@ -2237,10 +2213,10 @@ def open_window(
         values = viewer.values
         if values.notimeclamp:
             if values.widthmode == "dlogt":
-                dlogt = from_position(position, 0.0, dlogtmax)
+                dlogt = get_slider_value(position, 0.0, dlogtmax)
                 apply(dc.replace(values, dlogt=float(f"{dlogt:.4g}")))
             else:
-                width = from_position(position, 0.0, widthmax)
+                width = get_slider_value(position, 0.0, widthmax)
                 apply(dc.replace(values, width=float(f"{width:.3g}")))
             return
         firstpos, _ = viewer.get_selection_positions()
@@ -2306,7 +2282,7 @@ def open_window(
         A position of the slider is on a fixed range with a step, thus it cannot show each limit that the user types.
         """
         # a value of 3 significant digits gives a short command
-        limit = float(f"{10.0 ** from_position(position, *logxrange):.3g}")
+        limit = float(f"{10.0 ** get_slider_value(position, *logxrange):.3g}")
         values = viewer.values
         if handle == 0 and limit < float(values.xmax):
             apply(dc.replace(values, xmin=format(limit, ".10g")))
@@ -2376,7 +2352,7 @@ def open_window(
             values = remove_series_lock(values)
         # an emission plot draws one direction bin, thus it keeps the first selected bin
         if values.showemission or values.showabsorption:
-            values = dc.replace(values, directionbins=values.directionbins[:1])
+            values = dc.replace(values, direction=values.direction._replace(bins=values.direction.bins[:1]))
         apply(values)
 
     def on_count(count: int) -> None:
@@ -2414,15 +2390,10 @@ def open_window(
 
     def get_direction_choice(values: ControlValues) -> tuple[DirectionChoice, bool]:
         """Return the viewing direction of the values, and whether the plot draws one bin, e.g. an emission plot."""
-        choice = DirectionChoice(kind=values.directionkind, bins=values.directionbins, usedegrees=values.usedegrees)
-        return choice, values.showemission or values.showabsorption
+        return values.direction, values.showemission or values.showabsorption
 
     def on_direction(choice: DirectionChoice) -> None:
-        apply(
-            dc.replace(
-                viewer.values, directionkind=choice.kind, directionbins=choice.bins, usedegrees=choice.usedegrees
-            )
-        )
+        apply(dc.replace(viewer.values, direction=choice))
 
     def on_lock(checked: bool) -> None:
         if not checked:

@@ -105,14 +105,13 @@ from artistools.misc import scan_deposition
 from artistools.misc import time_days_arg
 from artistools.misc import trim_or_pad
 from artistools.packets import addarg_maxpacketfiles
-from artistools.paths import get_path
 from artistools.plottools import add_residual_series
 from artistools.plottools import AxesTree
 from artistools.plottools import draw_residual_panel
+from artistools.plottools import get_dirbin_colour
 from artistools.plottools import get_next_color
 from artistools.plottools import get_summary_table
 from artistools.plottools import get_unused_colors
-from artistools.plottools import get_viewinganglecolor_for_colorbar
 from artistools.plottools import invert_magnitude_yaxis
 from artistools.plottools import iter_axes
 from artistools.plottools import label_dirbin_series
@@ -918,7 +917,7 @@ def draw_artis_lightcurve(
                 # the colour bar names the direction bin, thus the legend needs no entry for it. The
                 # user gives -label to name the model, thus only the first bin keeps that label
                 label_with_tags = linelabel if linelabel_is_custom and dirbin == dirbins[0] else None
-                get_viewinganglecolor_for_colorbar(dirbin, scaledmap, plotkwargs, args)
+                plotkwargs["color"] = get_dirbin_colour(dirbin, scaledmap, args)
                 if args.average_over_phi_angle:
                     # a curve that averages over phi holds one whole cos(theta) bin, thus draw it above the rest
                     plotkwargs["zorder"] = 10
@@ -1390,34 +1389,16 @@ def set_lightcurveplot_legend(ax: AxesTree, args: argparse.Namespace) -> None:
         set_legend(ax, args, loc=args.legendposition, frameon=False, handlelength=0.7)
 
 
-def set_lightcurve_plot_labels(
-    fig: mplfig.Figure,
-    ax: AxesTree,
-    args: argparse.Namespace,
-    band_name: str | None = None,
-    colour_evolution: bool = False,
-) -> tuple[mplfig.Figure, AxesTree]:
-    """Set the axis labels and limits for a band magnitude or colour evolution plot.
-
-    The caller states which kind of plot this is rather than it being read back off args, which cannot tell a
-    colour plot from a band plot on its own.
-    """
-    if colour_evolution:
-        ylabel = r"$\Delta$m"
-    elif args.filter:
-        if args.subplots:
-            # the subplots layout shares one figure-level label, so it cannot name a particular band
-            ylabel = "Absolute Magnitude"
-        else:
-            assert band_name is not None, "a single-axes band plot needs its band name for the y label"
-            ylabel = f"{FILTERNAME_ALIASES.get(band_name, band_name)} Magnitude"
-    else:
-        msg = "No filter or colour evolution specified"
-        raise AssertionError(msg)
-
-    set_axis_labels(fig, ax, "Time Since Explosion [days]", ylabel, args.labelfontsize, args)
-
-    return fig, ax
+def print_band_summary(
+    name: str,
+    time_days: pl.Series,
+    magnitudes: pl.Series,
+    summaryrows: list[dict[str, t.Any]] | None,
+    gaptimes: Sequence[float] = (),
+) -> None:
+    """Print the summary of the drawn light curve of one band."""
+    fields, parts, warnings = get_peak_summary(time_days, magnitudes, "mag", isband=True, gaptimes=gaptimes)
+    print_series_summary(name, parts, warnings, fields=fields, summaryrows=summaryrows)
 
 
 def make_band_lightcurves_plot(modelpaths: Sequence[str | Path], args: argparse.Namespace) -> None:
@@ -1501,7 +1482,7 @@ def make_band_lightcurves_plot(modelpaths: Sequence[str | Path], args: argparse.
                         if linelabel_is_custom and dirbin == dirbins[0]
                         else None
                     )
-                    get_viewinganglecolor_for_colorbar(dirbin, scaledmap, plotkwargs, args)
+                    plotkwargs["color"] = get_dirbin_colour(dirbin, scaledmap, args)
 
                 summaryname = f"{band_name} {plotkwargs['label'] or modelname}"
                 # the line, the summary, and the residuals take the valid points alone, as on the plot of the luminosity
@@ -1517,15 +1498,12 @@ def make_band_lightcurves_plot(modelpaths: Sequence[str | Path], args: argparse.
                     }
                     for dfband_invalid in (dfband_before_valid, dfband_after_valid):
                         axis.plot(dfband_invalid["time_days"], dfband_invalid["magnitude"], **plotkwargs_invalidrange)
-                summaryfields, summaryparts, summarywarnings = get_peak_summary(
+                print_band_summary(
+                    summaryname,
                     dfband_valid["time_days"],
                     dfband_valid["magnitude"],
-                    "mag",
-                    isband=True,
+                    summaryrows,
                     gaptimes=get_band_gap_times(band_lightcurve_data, band_name),
-                )
-                print_series_summary(
-                    summaryname, summaryparts, summarywarnings, fields=summaryfields, summaryrows=summaryrows
                 )
                 add_residual_series(
                     residualseries,
@@ -1572,7 +1550,11 @@ def make_band_lightcurves_plot(modelpaths: Sequence[str | Path], args: argparse.
             )
 
     set_axis_properties(ax, args, xlimits=(args.timemin, args.timemax, "-timemin"))
-    fig, ax = set_lightcurve_plot_labels(fig, ax, args, band_name=bandnames[0] if bandnames else None)
+    # the subplots share one label of the figure, thus it cannot name one band
+    ylabel = (
+        "Absolute Magnitude" if args.subplots else f"{FILTERNAME_ALIASES.get(bandnames[0], bandnames[0])} Magnitude"
+    )
+    set_axis_labels(fig, ax, "Time Since Explosion [days]", ylabel, args.labelfontsize, args)
     set_lightcurveplot_legend(ax, args)
 
     if args.colorbarcostheta or args.colorbarphi:
@@ -1622,12 +1604,7 @@ def plot_hesma_lightcurve(
             (hesmaline,) = axis.plot(hesma_model[timecolumn], hesma_model[band_name], color="black", label=label)
             # the line reaches each end of the axis, and the summary and the table give only the points that it shows
             dfinrange = hesma_model.filter(is_in_range(timecolumn, args.timemin, args.timemax))
-            summaryfields, summaryparts, summarywarnings = get_peak_summary(
-                dfinrange[timecolumn], dfinrange[band_name], "mag", isband=True
-            )
-            print_series_summary(
-                f"{band_name} {label}", summaryparts, summarywarnings, fields=summaryfields, summaryrows=summaryrows
-            )
+            print_band_summary(f"{band_name} {label}", dfinrange[timecolumn], dfinrange[band_name], summaryrows)
             if plottedpoints is not None:
                 plottedpoints.append(
                     get_magnitude_table(
@@ -1739,7 +1716,7 @@ def colour_evolution_plot(modelpaths: Sequence[str | Path], args: argparse.Names
             fontsize="x-large",
         )
 
-    fig, ax = set_lightcurve_plot_labels(fig, ax, args, colour_evolution=True)
+    set_axis_labels(fig, ax, "Time Since Explosion [days]", r"$\Delta$m", args.labelfontsize, args)
     set_axis_properties(ax, args, xlimits=(args.timemin, args.timemax, "-timemin"))
     set_lightcurveplot_legend(ax, args)
 
@@ -1764,10 +1741,10 @@ def deredden_band_magnitudes(dfband: pl.DataFrame, lambda0: float, a_v: float, r
 
 
 def get_dereddened_band_data(
-    lightcurve_data: pl.DataFrame, metadata: dict[str, t.Any], filter_name_raw: str, filterdir: Path
+    lightcurve_data: pl.DataFrame, metadata: dict[str, t.Any], filter_name_raw: str
 ) -> pl.DataFrame:
     """Return the points of one band of a reference light curve, dereddened when the metadata gives the extinction."""
-    _, lambda0, *_ = get_filter_data(filterdir, filter_name_raw)
+    _, lambda0, *_ = get_filter_data(filter_name_raw)
     filter_name = FILTERNAME_ALIASES.get(filter_name_raw, filter_name_raw)
     dfband = lightcurve_data.filter(pl.col("band") == filter_name)
 
@@ -1806,14 +1783,13 @@ def plot_lightcurve_from_refdata(
     lightcurve_data, metadata = read_reflightcurve_band_data(lightcurvefilename)
     linename = metadata["label"] if label is None else label
     seriesname = linename or str(lightcurvefilename)
-    filterdir = Path(get_path("artistools_dir"), "data/filters/")
 
     axes = iter_axes(ax)
     for axnumber, filter_name_raw in enumerate(filter_names):
         axis = axes[axnumber]
         if filter_name_raw == "bol":
             continue
-        dfband = get_dereddened_band_data(lightcurve_data, metadata, filter_name_raw, filterdir).filter(
+        dfband = get_dereddened_band_data(lightcurve_data, metadata, filter_name_raw).filter(
             is_in_range("time", timemin, timemax)
         )
 
@@ -1827,16 +1803,7 @@ def plot_lightcurve_from_refdata(
             color=color,
             alpha=alpha,
         )
-        summaryfields, summaryparts, summarywarnings = get_peak_summary(
-            dfband["time"], dfband["magnitude"], "mag", isband=True
-        )
-        print_series_summary(
-            f"{filter_name_raw} {seriesname}",
-            summaryparts,
-            summarywarnings,
-            fields=summaryfields,
-            summaryrows=summaryrows,
-        )
+        print_band_summary(f"{filter_name_raw} {seriesname}", dfband["time"], dfband["magnitude"], summaryrows)
         if plottedpoints is not None:
             plottedpoints.append(
                 get_magnitude_table(
@@ -1869,11 +1836,9 @@ def plot_color_evolution_from_data(
     of get_magnitude_table. Only the points from timemin to timemax go into the figure and plottedpoints.
     """
     lightcurve_from_data, metadata = read_reflightcurve_band_data(lightcurvefilename)
-    filterdir = Path(get_path("artistools_dir"), "data/filters/")
 
     filter_data = [
-        get_dereddened_band_data(lightcurve_from_data, metadata, filter_name_raw, filterdir)
-        for filter_name_raw in filter_names
+        get_dereddened_band_data(lightcurve_from_data, metadata, filter_name_raw) for filter_name_raw in filter_names
     ]
 
     merge_dataframes = (
@@ -2290,16 +2255,8 @@ def check_colour_evolution_args(args: argparse.Namespace) -> None:
 
 def check_residual_args(args: argparse.Namespace) -> None:
     """Stop the command when --residual cannot apply to the plot that args selects."""
-    otherplotoptions = (
-        args.colour_evolution,
-        args.colouratpeak,
-        args.brightnessattime,
-        args.save_viewing_angle_peakmag_risetime_delta_m15_to_file,
-        args.save_angle_averaged_peakmag_risetime_delta_m15_to_file,
-        args.make_viewing_angle_peakmag_risetime_scatter_plot,
-        args.make_viewing_angle_peakmag_delta_m15_scatter_plot,
-    )
-    if any(otherplotoptions):
+    # get_other_plot_flag gives --filter before --colour-evolution
+    if args.colour_evolution or get_other_plot_flag(args) not in {None, "--filter"}:
         exit_with_error(
             "--residual applies only to a bolometric light curve plot and to a band light curve plot",
             "Remove --residual, or remove the option that selects a different plot",

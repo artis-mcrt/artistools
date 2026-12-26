@@ -307,8 +307,18 @@ def model_has_direction_data(
     return frompackets and has_packets_files(modelfolder)
 
 
+def get_slider_position(value: float, low: float, high: float) -> int:
+    """Return the position of a continuous slider for a value in the range from low to high."""
+    return round(SLIDER_STEPS * (min(max(value, low), high) - low) / max(high - low, 1e-300))
+
+
+def get_slider_value(position: int, low: float, high: float) -> float:
+    """Return the value of a position of a continuous slider in the range from low to high."""
+    return low + (high - low) * position / SLIDER_STEPS
+
+
 def get_direction_kind(args: argparse.Namespace) -> str:
-    """Return the kind of viewing direction of the arguments, in the form of ControlValues.directionkind."""
+    """Return the kind of viewing direction of the arguments, in the form of DirectionChoice.kind."""
     if args.plotvspecpol:
         return "vpkt"
     if not args.plotviewingangle:

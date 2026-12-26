@@ -42,7 +42,7 @@ from artistools.misc import print_warning
 from artistools.misc import read_wsv
 from artistools.misc import resolve_modelpath
 from artistools.misc import resolve_outputfile
-from artistools.plottools import get_viewinganglecolor_for_colorbar
+from artistools.plottools import get_dirbin_colour
 from artistools.plottools import invert_magnitude_yaxis
 from artistools.plottools import make_colorbar_viewingangles
 from artistools.plottools import make_colorbar_viewingangles_colormap
@@ -308,15 +308,6 @@ def calculate_peak_time_mag_deltam15(
         fitkeys = ["peak_mag_polyfit", "risetime_polyfit", "deltam15_polyfit"]
         return dict.fromkeys([*fitkeys, "deltam40_polyfit"] if args.include_delta_m40 else fitkeys, math.nan)
 
-    print_warning(
-        "Both methods that can be used to fit model light curves to get "
-        "light curve parameters (rise, decline, peak) can be impacted by how much "
-        "of the light curve is being fitted. It is safest to experiment with the  "
-        "timemin and timemax args which set the region of the light curve fitted. "
-        "The --test-viewing-angle-fit flag will allow you to check the fitting is "
-        "behaving as expected. In general fitting over a smaller region of the    "
-        "light curve tends to produce better fits."
-    )
     fxfit, xfit = lightcurve_polyfit(time, magnitude, fitwhitenoise=args.fit_white_noise)
 
     arr_xfit = np.asarray(xfit, dtype=float)
@@ -389,6 +380,10 @@ def print_lightcurve_fit_method(fitwhitenoise: bool) -> None:
     print_detail(
         "The fit of each light curve is a Gaussian process (george) with a Matern-3/2 kernel, with the maximum"
         f" likelihood. {methodtext}"
+    )
+    print_warning(
+        "The time range of the fit (--timemin and --timemax) changes the peak, the rise time, and the decline."
+        " --test-viewing-angle-fit plots each fit. A smaller range usually gives a better fit"
     )
 
 
@@ -495,10 +490,11 @@ def set_scatterplot_plotkwargs(
     modelnumber: int, dfdata: pl.DataFrame, datafilename: Path, args: argparse.Namespace
 ) -> tuple[dict[str, t.Any], dict[str, t.Any]]:
     """Return the plot kwargs for one model's per-direction-bin points and for its angle-averaged point."""
-    plotkwargsviewingangles = {"marker": "x", "zorder": 0, "alpha": 0.8}
+    plotkwargsviewingangles: dict[str, t.Any] = {"marker": "x", "zorder": 0, "alpha": 0.8}
     if args.colorbarcostheta or args.colorbarphi:
         dirbins = get_datafile_dirbins(dfdata, datafilename, args)
-        update_plotkwargs_for_viewingangle_colorbar(plotkwargsviewingangles, dirbins, args)
+        scaledmap = make_colorbar_viewingangles_colormap()
+        plotkwargsviewingangles["color"] = [get_dirbin_colour(dirbin, scaledmap, args) for dirbin in dirbins]
     else:
         plotkwargsviewingangles["color"] = args.color[modelnumber]
 
@@ -561,21 +557,6 @@ def get_datafile_dirbins(dfdata: pl.DataFrame, datafilename: Path, args: argpars
         raise ValueError(msg)
 
     return dirbins
-
-
-def update_plotkwargs_for_viewingangle_colorbar(
-    plotkwargsviewingangles: dict[str, t.Any], dirbins: Sequence[int], args: argparse.Namespace
-) -> dict[str, t.Any]:
-    """Set the colour of each direction bin in the plot kwargs, matching the colour bar of the viewing angles."""
-    scaledmap = make_colorbar_viewingangles_colormap()
-
-    colors = []
-    for dirbin in dirbins:
-        colorindex: t.Any
-        colorindex = get_viewinganglecolor_for_colorbar(dirbin, scaledmap, plotkwargsviewingangles, args)
-        colors.append(scaledmap.to_rgba(colorindex))
-    plotkwargsviewingangles["color"] = colors
-    return plotkwargsviewingangles
 
 
 def set_scatterplot_plot_params(axis: mplax.Axes, args: argparse.Namespace) -> None:
@@ -900,12 +881,8 @@ def peakmag_risetime_declinerate_init(
     # the fit of the angle-averaged light curve of each model, for each band
     angleaveragedfits_of_band: dict[str, list[dict[str, float]]] = {band_name: [] for band_name in plottinglist}
     for modelpath, dataname in zip(modelpaths, datanames, strict=True):
-        dirbins, _ = parse_directionbin_args(modelpath, args)
-        if (args.plotviewingangle or args.plotvspecpol) and wants_angle_averaged_data(args):
-            # the angle-averaged modes fit the light curve of dirbin -1 alone. Thus a list of the bins
-            # would give the scatter plot one angle-averaged point for each bin. The per-direction-bin
-            # export keeps the parsed direction bins
-            dirbins = [-1]
+        # an angle-averaged mode fits dirbin -1 alone, thus the scatter plot has one such point for each model
+        dirbins = [-1] if wants_angle_averaged_data(args) else parse_directionbin_args(modelpath, args)[0]
 
         timerange_days = get_fit_time_range_days(modelpath, args)
         dfbolo_of_dirbin: dict[int, pl.DataFrame] = {}
@@ -1020,7 +997,7 @@ def plot_viewanglebrightness_at_fixed_time(modelpath: Path, args: argparse.Names
     xlabels = phi_viewing_angle_bins if args.colorbarcostheta else costheta_viewing_angle_bins
     plottedrows: list[tuple[int, int, int, float]] = []
     for angleindex, lcdata in lcdataframes.items():
-        get_viewinganglecolor_for_colorbar(angleindex, scaledmap, plotkwargs, args)
+        plotkwargs["color"] = get_dirbin_colour(angleindex, scaledmap, args)
 
         # scan_lightcurve derives the erg/s column, so it does not have to be converted here again
         brightness = lcdata.sort((pl.col("time_days") - timetoplot).abs()).item(0, "luminosity_erg/s")

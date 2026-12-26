@@ -1988,18 +1988,13 @@ def make_colorbar_viewingangles_colormap() -> t.Any:
     return scaledmap
 
 
-def get_viewinganglecolor_for_colorbar(
-    angle: int, scaledmap: t.Any, plotkwargs: dict[str, t.Any], args: argparse.Namespace
-) -> int:
-    """Set plotkwargs["color"] from the direction bin's cos(theta) or phi, and return the colour index."""
-    nphibins = get_viewingdirection_phibincount()
-    costheta_index, phi_index = divmod(angle, nphibins)
+def get_dirbin_colour(dirbin: int, scaledmap: t.Any, args: argparse.Namespace) -> tuple[float, float, float, float]:
+    """Return the colour of a direction bin on the colour bar of cos(theta) or phi."""
+    costheta_index, phi_index = divmod(dirbin, get_viewingdirection_phibincount())
     # the colour bar ticks ascend with phi, thus the colour index must be the rank and not the bin
     colorindex = get_phibin_rank_ascending(phi_index) if args.colorbarphi else costheta_index
-
-    plotkwargs["color"] = scaledmap.to_rgba(colorindex)
-
-    return colorindex
+    colour: tuple[float, float, float, float] = scaledmap.to_rgba(colorindex)
+    return colour
 
 
 def make_colorbar_viewingangles(

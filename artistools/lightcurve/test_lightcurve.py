@@ -244,7 +244,7 @@ def test_filter_data_is_sorted_by_wavelength() -> None:
     rawpairs = {float(row.split()[0]): float(row.split()[1]) for row in rawlines if row.split()}
     assert sorted(rawpairs) != list(rawpairs), "this fixture is only meaningful while the file is unsorted"
 
-    _, _, wavefilter, transmission, wavefilter_min, wavefilter_max = at.lightcurve.get_filter_data(filterdir, "NOT/B")
+    _, _, wavefilter, transmission, wavefilter_min, wavefilter_max = at.lightcurve.get_filter_data("NOT/B")
 
     assert np.all(np.diff(wavefilter) > 0), "wavelengths must be strictly ascending after sorting"
     assert wavefilter_min == wavefilter[0]
@@ -302,9 +302,7 @@ def test_band_magnitude_of_a_filter_with_uneven_steps_takes_each_spectrum_bin(ba
 
     The K filter has steps of 10 to 160 Å. The integral on its samples gave errors of up to 0.75 mag.
     """
-    zeropointenergyflux, _, wavefilter, transmission, _, _ = at.lightcurve.get_filter_data(
-        at.get_path("artistools_dir") / "data" / "filters", bandname
-    )
+    zeropointenergyflux, _, wavefilter, transmission, _, _ = at.lightcurve.get_filter_data(bandname)
     finegrid = np.linspace(wavefilter[0], wavefilter[-1], 200_000)
     expected: list[float] = []
     for timestep in range(40, 50):
@@ -330,9 +328,7 @@ def test_band_magnitude_of_a_spectrum_that_ends_inside_the_filter_takes_no_flux_
     used the grid of the filter. The zero at the next sample of the filter then gave 1.44 times the flux of the
     spectrum with 31 points.
     """
-    zeropointenergyflux, _, wavefilter, transmission, _, _ = at.lightcurve.get_filter_data(
-        at.get_path("artistools_dir") / "data" / "filters", "520"
-    )
+    zeropointenergyflux, _, wavefilter, transmission, _, _ = at.lightcurve.get_filter_data("520")
     wavelengths = np.linspace(5050.0, 5350.0, spectrumpoints)
     dfspectrum = pl.DataFrame({"lambda_angstroms": wavelengths, "f_lambda": np.full_like(wavelengths, 1e-10)})
     finegrid = np.linspace(5050.0, 5350.0, 100_001)
@@ -1015,12 +1011,12 @@ def test_luminosity_distance_planck18_parameters() -> None:
         assert at.lightcurve.luminosity_distance(H0=67.4, Om0=0.315, z=z) == pytest.approx(dist_mpc, rel=1e-11)
 
 
-def test_read_hesma_lightcurve_file_no_header(tmp_path: Path) -> None:
+def test_read_hesma_lightcurve_no_header(tmp_path: Path) -> None:
     """A file with no comment header uses its first line as the header."""
     hesmafile = tmp_path / "hesma_model_noheader.dat"
     hesmafile.write_text("time bol\n1.0 2.0\n3.0 4.0\n", encoding="utf-8")
 
-    dfhesma = at.lightcurve.read_hesma_lightcurve_file(hesmafile)
+    dfhesma = at.lightcurve.read_hesma_lightcurve(hesmafile)
 
     assert list(dfhesma.columns) == ["time", "bol"]
     assert dfhesma["bol"].to_list() == [2.0, 4.0]
@@ -3291,7 +3287,7 @@ def test_viewer_drops_the_options_that_the_command_refuses_together(
         "lightcurve",
         [str(vpktmodelpath), "--plotvspecpol", "0", "--topnucs", "2", "--use-pellet-decay-time", "--interactive"],
     )
-    assert viewer.values.directionkind == "vpkt"
+    assert viewer.values.direction.kind == "vpkt"
     assert (viewer.values.frompackets, viewer.values.topnucs, viewer.values.usepelletdecaytime) == (True, 0, False)
     assert "--frompackets --plotvspecpol 0" in viewer.get_command()
 
@@ -3319,7 +3315,11 @@ def test_viewer_controls_read_the_refused_options_of_the_command() -> None:
         [str(vpktmodelpath), "--frompackets", "--topnucs", "2", "--interactive"], mplfig.Figure()
     )
     observervalues = dc.replace(
-        viewer.values, directionkind="vpkt", directionbins=(0,), topnucs=2, usepelletdecaytime=True, plotcmf=True
+        viewer.values,
+        direction=viewer.values.direction._replace(kind="vpkt", bins=(0,)),
+        topnucs=2,
+        usepelletdecaytime=True,
+        plotcmf=True,
     )
     assert {option.flag for option in viewer.get_refused_options(observervalues)} == {
         "--plotcmf",
@@ -3349,7 +3349,7 @@ def test_ab_filter_zero_point_is_the_flux_of_an_ab_flat_spectrum() -> None:
         filtername = filterpath.relative_to(filterdir).with_suffix("").as_posix()
         if filtername in unconfirmed or filterpath.read_text(encoding="utf-8").splitlines()[3].strip() != "ab":
             continue
-        zeropoint, _, wavelengths, transmission, _, _ = at.lightcurve.get_filter_data(filterdir, filtername)
+        zeropoint, _, wavelengths, transmission, _, _ = at.lightcurve.get_filter_data(filtername)
         f_lambda_ab = 3631e-23 * at.constants.C_cm_per_s * 1e8 / wavelengths**2
         ratios[filtername] = float(np.trapezoid(f_lambda_ab * transmission, wavelengths)) / zeropoint
 
@@ -3627,7 +3627,7 @@ def test_average_over_an_angle_needs_the_first_bin_of_each_group(
     viewer = make_viewer(
         "lightcurve", [str(modelpath_classic_3d), "-plotviewingangle", "5", "--average_over_phi_angle", "--interactive"]
     )
-    assert viewer.values.directionkind == "bin"
+    assert viewer.values.direction.kind == "bin"
 
 
 def test_brightness_at_time_takes_the_output_folder_and_one_time(
@@ -3768,9 +3768,7 @@ def test_band_light_curve_of_a_model_with_only_specpol_out() -> None:
     timecount = (specpol.shape[1] - 1) // 3
     assert np.allclose(times_days, specpol[0, 1 : timecount + 1], rtol=1e-6, atol=0.0)
 
-    zeropointenergyflux, _, wavefilter, transmission, _, _ = at.lightcurve.get_filter_data(
-        at.get_path("artistools_dir") / "data" / "filters", "B"
-    )
+    zeropointenergyflux, _, wavefilter, transmission, _, _ = at.lightcurve.get_filter_data("B")
     timeindex = 100
     nu = specpol[1:, 0]
     lambda_angstroms = at.constants.c_ang_per_s / nu

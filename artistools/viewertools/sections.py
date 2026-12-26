@@ -48,11 +48,33 @@ ALL_DIRECTIONS_BIN: t.Final = -1
 
 
 class DirectionChoice(t.NamedTuple):
-    """The viewing direction of the values of a window: the kind, the bins, and the unit of the angles."""
+    """The viewing direction of the values of a window: the kind, the bins, and the unit of the angles.
+
+    The kind of viewing direction is:
+
+    - "" for all directions;
+    - "bin" for --plotviewingangle;
+    - "phi" and "theta" for the averages;
+    - "vpkt" for --plotvspecpol.
+    """
 
     kind: str
     bins: tuple[int, ...]
     usedegrees: bool
+
+
+def get_direction_tokens(direction: DirectionChoice) -> list[str]:
+    """Return the command tokens of a viewing direction, which is the opposite of get_direction_kind."""
+    if not direction.kind:
+        return []
+    averageflag = {"phi": "--average-over-phi-angle", "theta": "--average-over-theta-angle"}.get(direction.kind)
+    return [
+        *([averageflag] if averageflag else []),
+        # the angles of a direction go in the labels
+        *(["--usedegrees"] if direction.usedegrees else []),
+        "--plotvspecpol" if direction.kind == "vpkt" else "--plotviewingangle",
+        *(str(dirbin) for dirbin in direction.bins),
+    ]
 
 
 def get_direction_bins(modelfolder: Path | str, kind: str, *, usedegrees: bool) -> list[tuple[int, str]]:
@@ -506,6 +528,27 @@ def make_figscale_box(
 
     figscalebox.valueChanged.connect(on_figscale)
     return figscalebox, show_figscale
+
+
+def make_packet_box(helptexts: "Mapping[str, str]", plotname: str) -> "QtWidgets.QComboBox":
+    """Return a box with the choices UVOIR and gamma-rays for the packets of a plot, e.g. of a "spectrum".
+
+    The index 0 gives the r-packets, and the index 1 gives the gamma packets (--gamma).
+    """
+    from PySide6 import QtCore
+    from PySide6 import QtWidgets
+
+    packetbox = QtWidgets.QComboBox()
+    for text, tooltip in (
+        ("UVOIR", f"The ultraviolet, optical, and infrared (UVOIR) {plotname} of the radiation packets (r-packets)"),
+        ("\N{GREEK SMALL LETTER GAMMA}-rays", f"--gamma: {helptexts['gamma']}"),
+    ):
+        packetbox.addItem(text)
+        packetbox.setItemData(packetbox.count() - 1, tooltip, QtCore.Qt.ItemDataRole.ToolTipRole)
+    packetbox.setToolTip(
+        f"The {plotname} of the r-packets (UVOIR), or of the gamma packets (\N{GREEK SMALL LETTER GAMMA}-rays, --gamma)"
+    )
+    return packetbox
 
 
 def make_xscale_box(helptexts: "Mapping[str, str]") -> "QtWidgets.QComboBox":
