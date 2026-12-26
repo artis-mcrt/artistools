@@ -1,15 +1,23 @@
+import argparse
 import math
 import typing as t
+import warnings
 from collections.abc import Callable
 from pathlib import Path
 from unittest import mock
 
 import matplotlib.axes as mplax
+import matplotlib.pyplot as plt
 import numpy as np
 import polars as pl
 import pytest
+from matplotlib.mathtext import MathTextParser
 
 import artistools as at
+from artistools.nltepops.core import read_nltepops_cached
+from artistools.nltepops.plotnltepops import get_radiative_decays
+from artistools.nltepops.plotnltepops import plot_reference_data
+from artistools.nltepops.plotnltepops import plot_reference_populations
 
 pytestmark = pytest.mark.usefixtures("close_figures")
 
@@ -429,8 +437,6 @@ def test_read_nltepops_of_a_numpy_cell_keeps_the_frame_of_the_plot() -> None:
 
     The key of the cache took a numpy integer as a list of cells, thus the read stopped with a TypeError.
     """
-    from artistools.nltepops.core import read_nltepops_cached
-
     read_nltepops_cached.cache_clear()
     plotframe = at.nltepops.read_nltepops(modelpath, timestep=np.int64(50), modelgridindex=np.int64(0))
     assert not plotframe.is_empty()
@@ -444,13 +450,7 @@ def test_departure_coefficients_of_a_reference_with_a_different_count_of_levels(
     The division took the two arrays by position, thus a reference file with a different count of levels stopped the
     plot with a broadcast error.
     """
-    import argparse
-
-    import matplotlib.pyplot as plt
-
-    from artistools.nltepops.plotnltepops import plot_reference_populations
-
-    fig, ax = plt.subplots()
+    _, ax = plt.subplots()
     # the superlevel takes the position two places above the highest resolved level
     dfpopthision = pl.DataFrame({
         "level": [0, 1, 2, 4],
@@ -464,7 +464,6 @@ def test_departure_coefficients_of_a_reference_with_a_different_count_of_levels(
     (referenceline,) = (line for line in ax.get_lines() if line.get_label() == "Flörs NLTE")
     assert list(np.asarray(referenceline.get_xdata())) == [0, 1, 2]
     assert np.allclose(np.asarray(referenceline.get_ydata(), dtype=float), [2.0, 1.0, 0.5])
-    plt.close(fig)
 
 
 @pytest.mark.parametrize("ion_stages", ["2", 2, [2]], ids=["str", "int", "list"])
@@ -572,8 +571,6 @@ def test_config_labels_mark_a_repeated_configuration(configlist: list[str], expe
     The labels split each name at the underscore, thus two such names in sequence gave an IndexError. The part after
     the underscore can also hold the last orbital. Its label then had a double superscript, and the save stopped.
     """
-    from matplotlib.mathtext import MathTextParser
-
     labels = at.nltepops.plotnltepops.get_config_labels(configlist)
     assert [label.startswith('" ') for label in labels] == expected_marked
     for label in labels:
@@ -608,8 +605,6 @@ def test_config_labels_mark_a_repeated_configuration(configlist: list[str], expe
 )
 def test_texifyconfiguration_gives_text_that_matplotlib_can_draw(levelname: str, expected: str) -> None:
     """A name with two numbers in front of the term gave a double superscript, thus the command saved no figure."""
-    from matplotlib.mathtext import MathTextParser
-
     label = at.nltepops.texifyconfiguration(levelname)
     assert label == expected
     if "$" in label.replace(r"\$", ""):
@@ -637,8 +632,6 @@ def test_radiative_decays_take_no_population_from_the_superlevel() -> None:
 
     A join on the level number gave the population of the whole superlevel to the level of its position.
     """
-    from artistools.nltepops.plotnltepops import get_radiative_decays
-
     dftransitions = pl.LazyFrame(
         {"lower": [0, 0], "upper": [1, 3], "A": [1.0, 1.0], "epsilon_trans_ev": [1.0, 1.0]},
         schema={"lower": pl.Int32, "upper": pl.Int32, "A": pl.Float32, "epsilon_trans_ev": pl.Float64},
@@ -649,15 +642,15 @@ def test_radiative_decays_take_no_population_from_the_superlevel() -> None:
     assert dfdecays["emissionstrength"].to_list() == pytest.approx([2.0, 0.0])
 
 
-def test_nltepops_without_axis_labels_gives_no_warning(tmp_path: Path) -> None:
+@mock.patch.object(mplax.Axes, "tick_params", side_effect=mplax.Axes.tick_params, autospec=True)
+def test_nltepops_without_axis_labels_gives_no_warning(mocktickparams: mock.MagicMock, tmp_path: Path) -> None:
     """-x none hid the tick labels with set_xticklabels, which warns for ticks that are not fixed."""
-    import warnings
-
     with warnings.catch_warnings(record=True) as caughtwarnings:
         warnings.simplefilter("always")
         at.nltepops.plot(argsraw=[], modelpath=modelpath, outputfile=tmp_path, timestep=40, x="none")
 
     assert not [warning for warning in caughtwarnings if "set_ticklabels" in str(warning.message)]
+    assert any(callargs.kwargs.get("labelbottom") is False for callargs in mocktickparams.call_args_list)
 
 
 def make_model_with_floers_data(modeldir: Path) -> None:
@@ -863,10 +856,6 @@ def test_chianti_data_takes_the_quantity_of_the_axis(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, departuremode: bool, W: str, expectedlabel: str
 ) -> None:
     """The CHIANTI coefficients become populations on the axis of the populations, and W sets the label."""
-    import matplotlib.pyplot as plt
-
-    from artistools.nltepops.plotnltepops import plot_reference_data
-
     monkeypatch.chdir(tmp_path)
     (tmp_path / "data").mkdir()
     # the level map counts from 1, and the last level has the position of the superlevel
@@ -881,11 +870,10 @@ def test_chianti_data_takes_the_quantity_of_the_axis(
         "n_NLTE": [150.0, 30.0, 5.0, 1.0],
     })
 
-    fig, ax = plt.subplots()
+    _, ax = plt.subplots()
     ((columnname, levels, values),) = plot_reference_data(
         ax, 28, 2, {"nne": 1e5, "Te": 6000.0, "TR": 5000.0, "W": 0.0}, dfpopthision, departuremode=departuremode
     )
-    plt.close(fig)
 
     assert ax.get_lines()[0].get_label() == expectedlabel
     assert list(levels) == [0, 1]
@@ -928,7 +916,7 @@ def test_nltepops_timestep_range_with_a_timestep_of_no_rows(tmp_path: Path, caps
     """A range of timesteps plots each timestep with data, and names a timestep with no NLTE rows.
 
     The filter of the timestep kept only the header line for timestep 41, and that table had a String column for each
-    value. The comparison of Z with a number then stopped the command, also on main.
+    value. The comparison of Z with a number then stopped the command.
     """
     dfempty = at.nltepops.read_nltepops(modelpath, timestep=41, modelgridindex=[0])
     assert dfempty.is_empty()
