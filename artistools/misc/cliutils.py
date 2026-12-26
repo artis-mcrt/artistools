@@ -51,7 +51,7 @@ from artistools.misc.units import WAVELENGTH_UNIT_HELP
 if t.TYPE_CHECKING:
     from collections.abc import Collection
 
-# a path argument arrives as a scalar, as a sequence, or as a nested sequence from repeated -modelpath
+# a path argument arrives as a scalar or as a sequence
 type PathArg = Path | str | Sequence[PathArg] | None
 
 
@@ -76,9 +76,8 @@ class CommaJoinAction(argparse.Action):
     ) -> None:
         """Put the joined text of every occurrence of this flag in the namespace."""
         previous = getattr(namespace, self.dest, None)
-        text = ",".join(str(value) for value in values) if isinstance(values, list) else str(values)
         isfirstoccurrence = previous is self.default or previous is None
-        setattr(namespace, self.dest, text if isfirstoccurrence else f"{previous},{text}")
+        setattr(namespace, self.dest, str(values) if isfirstoccurrence else f"{previous},{values}")
 
 
 class CellListAction(argparse.Action):
@@ -380,14 +379,13 @@ def resolve_output_argument(args: argparse.Namespace) -> None:
         return
 
     makefolder = not getattr(args, "explain", False)
-    outputfile = getattr(args, "outputfile", None)
     if kind == "folder":
-        # a command that takes no -o names its own folder, thus there is nothing to make
-        if outputfile and makefolder:
-            make_output_folder(outputfile, "writes")
-    elif (defaultname := getattr(args, "outputdefaultname", None)) is not None:
+        # with no -o, the command names its own folder
+        if args.outputfile and makefolder:
+            make_output_folder(args.outputfile, "writes")
+    elif args.outputdefaultname is not None:
         # resolve_outputfile gives the name of the command when -o names a folder or nothing
-        args.outputfile = resolve_outputfile(outputfile, defaultname, makefolder=makefolder)
+        args.outputfile = resolve_outputfile(args.outputfile, args.outputdefaultname, makefolder=makefolder)
 
 
 def addarg_modelgridindex(
@@ -552,9 +550,7 @@ def addarg_timedays(
 ) -> None:
     """Add the --timedays/--time/-t argument, either as a range string like 50-100 or a single value.
 
-    -t means --timedays on every command, thus a user needs no knowledge of which other arguments a
-    command takes. A command that takes no -timestep calls addarg_unsupported for that name, because
-    argparse joins a value to a single-dash flag and would read "-timestep 30" as "-t imestep".
+    -t means --timedays on every command. A command that takes no -timestep calls addarg_unsupported for that name.
     """
     group = arggroup(parser, "Time selection")
     flags = ("-timedays", "-time", "-t")
@@ -618,10 +614,7 @@ def addarg_axislimits(
 
 
 def positive_int_arg(text: str) -> int:
-    """Return the integer of the text, and reject a value below 1 when argparse reads the command line.
-
-    A count of 0 or below passed argparse, and the command then failed after it read all the data.
-    """
+    """Return the integer of the text, and reject a value below 1 when argparse reads the command line."""
     try:
         value = int(text)
     except ValueError as exc:
@@ -634,11 +627,7 @@ def positive_int_arg(text: str) -> int:
 
 
 def positive_float_arg(text: str) -> float:
-    """Return the number of the text, and reject a value that is not finite and above 0 when argparse reads it.
-
-    A factor such as --linewidthscale -1 passed argparse, and matplotlib then failed after the command read all the
-    data.
-    """
+    """Return the number of the text, and reject a value that is not finite and above 0 when argparse reads it."""
     try:
         value = float(text)
     except ValueError as exc:
@@ -902,9 +891,8 @@ def addarg_labelfontsize(parser: argparse.ArgumentParser) -> None:
 def addarg_yscale(parser: argparse.ArgumentParser, *, default: str = "auto") -> None:
     """Add the --yscale argument that selects the scale of the vertical axis.
 
-    "auto" reads the drawn values and takes a log scale when they cover more than one order of
-    magnitude. It keeps --logscaley working, which asks for a log scale whatever the values are.
-    "lin" means "linear".
+    "auto" lets set_auto_yscale choose the scale from the drawn values, see wants_log_scale. It keeps --logscaley
+    working, which asks for a log scale whatever the values are. "lin" means "linear".
 
     The argument has no default, thus resolve_yscale can find an explicit --yscale that gives a different
     scale from --logscaley. args.defaultyscale holds the default of the command.
@@ -933,13 +921,13 @@ def resolve_yscale(args: argparse.Namespace) -> None:
     if not hasattr(args, "yscale"):
         return
 
-    logscaley = getattr(args, "logscaley", False)
+    logscaley = args.logscaley
     yscale = args.yscale
     if logscaley and yscale in {"linear", "lin"}:
         exit_with_error(f"Specify only one of --logscaley and --yscale {yscale}")
     # "auto" chooses a scale, thus --logscaley gives that choice
     if yscale is None or (logscaley and yscale == "auto"):
-        yscale = "log" if logscaley else getattr(args, "defaultyscale", "auto")
+        yscale = "log" if logscaley else args.defaultyscale
 
     args.yscale = "linear" if yscale == "lin" else yscale
     if args.yscale != "auto":
@@ -1041,7 +1029,7 @@ def check_time_selection(
     given = [name for name in ("timestep", "timedays", "timedayslist", "timemin", "timemax") if wasgiven(name)]
     # -timemin and -timemax bound one range, thus the pair counts as one way to give it. get_time_range
     # reads the range of -timedays alone, thus a bound beside it has no effect and must not pass.
-    # -timedayslist gives the time of each panel, thus a different time beside it had no effect
+    # -timedayslist gives the time of each panel, thus it takes no other time beside it
     ways = [f"--{name}" for name in ("timestep", "timedays", "timedayslist") if name in given]
     if bounds := [f"--{name}" for name in ("timemin", "timemax") if name in given]:
         ways.append(" and ".join(bounds))
@@ -1053,9 +1041,8 @@ def check_time_selection(
 def check_range_order(args: argparse.Namespace) -> None:
     """Stop when a range of the selection has a lower end above its upper end.
 
-    Such a range selects no data, thus the command gave an empty plot or an error after a long read. Two equal ends
-    select one time, e.g. for decayproducts. The limits of a plot axis can have the opposite order, e.g. for a
-    magnitude, thus this function checks only a range of the selection.
+    Such a range selects no data. Two equal ends select one time, e.g. for decayproducts. The limits of a plot axis can
+    have the opposite order, e.g. for a magnitude, thus this function checks only a range of the selection.
     """
     bounds = [("timemin", "timemax", "--timemin", "--timemax")]
     if getattr(args, "xrangeisselection", False):
@@ -1320,8 +1307,8 @@ def takes_a_list(action: argparse.Action) -> bool:
 def convert_keyword_items(arg: argparse.Action, items: "Sequence[t.Any]") -> list[t.Any]:
     """Return the items of a list keyword after the type of the argument, as the command line converts them.
 
-    argparse converts a default of one text alone, thus label=["default", "B"] kept the text "default". An item that
-    is not a text comes from Python code, thus it stays as it is.
+    argparse converts a default of one text alone, thus this function converts each item of a list. An item that is not
+    a text comes from Python code, thus it stays as it is.
     """
     converter = arg.type
     flag = get_shown_flags(arg)[0] if arg.option_strings else arg.dest
@@ -1379,13 +1366,12 @@ def set_args_from_dict(parser: argparse.ArgumentParser, kwargs: dict[str, t.Any]
 
     # set_defaults gives each argument of this dest the new default, thus the colours of -color are read first
     parser.set_defaults(**kwargs)
-    # every argument takes required=False. A keyword argument can give the value instead, thus a
-    # required argument would give an error for a value that the caller did supply
+    # a keyword argument gives the value of a required argument, thus the command line needs no value for it
     for arg in realactions:
         if arg.default is not None:
             arg.required = False
 
-    if unknown := {k: v for k, v in kwargs.items() if k not in (arg.dest for arg in realactions)}:
+    if unknown := {k: v for k, v in kwargs.items() if k not in destinations}:
         msg = f"Unknown argument names: {unknown}"
         raise ValueError(msg)
 

@@ -4,6 +4,7 @@ import argparse
 import contextlib
 import dataclasses as dc
 import os
+import re
 import shlex
 import sys
 import typing as t
@@ -91,7 +92,7 @@ def print_product(args: argparse.Namespace, *values: object) -> None:
 def get_json_rows(dfdata: "pl.DataFrame") -> list[dict[str, t.Any]]:
     """Return the rows of a table for JSON, with null for a missing value and for an infinite value.
 
-    JSON has no NaN and no infinity. json.dumps wrote Infinity, which a strict parser of JSON refuses.
+    JSON has no NaN and no infinity, and a strict parser refuses the Infinity that json.dumps writes.
     """
     import polars as pl
 
@@ -319,13 +320,6 @@ def resolve_outputfile(
     return outputfile
 
 
-def get_template_fields(template: Path | str) -> list[str]:
-    """Return the names of the fields that a template of an output name holds."""
-    import re
-
-    return re.findall(r"\{(\w+)", str(template))
-
-
 # the older name of each output template field, which a script can still hold. The help names one
 # spelling for each field, thus the message that lists them leaves these out
 OLDTEMPLATEFIELDS: t.Final[Mapping[str, str]] = MappingProxyType({"modelgridindex": "cell", "time_days": "timedays"})
@@ -413,7 +407,7 @@ def resolve_frameset_paths(
 
     frametemplate = resolve_outputfile(outputfile, framename)
     if framecount > 1 and "{" not in frametemplate.name:
-        fields = get_template_fields(framename)
+        fields = re.findall(r"\{(\w+)", framename)
         example = f"-o 'frame_{{{fields[0]}}}{Path(framename).suffix}'" if fields else "-o myfolder"
         msg = (
             f"'{frametemplate.name}' names one file, and this command writes {framecount} frames. Give "
@@ -472,7 +466,7 @@ def get_open_command() -> str:
 
 
 def print_saved(filepath: Path | str) -> None:
-    """Report a saved output file as an 'open <relativepath>' command that can be run on macOS to view the file."""
+    """Print a saved output file as a command that opens the file on this platform, e.g. open myplot.pdf."""
     from rich.console import Console
     from rich.text import Text
 

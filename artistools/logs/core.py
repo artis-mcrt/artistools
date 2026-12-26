@@ -125,8 +125,7 @@ def parse_log_messages(lines: Iterable[str], rank: int | None) -> pl.DataFrame:
             continue
         messagestart, level = startandlevel
         message = line[messagestart:].strip()
-        # the progress text before the tag can name the cell, e.g. "Finding T_e in cell 4...[warning] ...". Thus
-        # the search reads the message first and then the whole line
+        # the progress text before the tag can name the cell, thus the search reads the message first and then the line
         cellmatch = RE_CELL.search(message) or RE_CELL.search(line)
         rows.append((
             level,
@@ -312,9 +311,8 @@ def list_archived_logs(
 def check_end_of_archive(archive: tarfile.TarFile) -> None:
     """Raise tarfile.ReadError if the members of a tar archive did not end at the end marker of the archive.
 
-    tarfile ends the list of the members with no error at a damaged header and at the end of a cut archive. The list
-    of the logs then left out each later log with no warning. The end marker is a block of zeros, and only zeros
-    follow it.
+    tarfile ends the list of the members with no error at a damaged header and at the end of a cut archive. The end
+    marker is a block of zeros, and only zeros follow it.
     """
     assert archive.fileobj is not None, "an open archive has a stream"
     hasendmarker = archive.fileobj.tell() - archive.offset == tarfile.BLOCKSIZE
@@ -464,7 +462,6 @@ def get_ranks_of_cells_in_run(modelpath: Path, folder: Path, cells: Sequence[int
             )
             return []
     if dfrankassignments is None:
-        # an ARTIS before 2022-03 writes no modelgridrankassignments.out, and a copy of a model can leave out the file
         print_warning(
             f"No modelgridrankassignments.out gives the cells of each rank of the run of {folder}. Thus the ranks come"
             f" from equal blocks of the cells for {nprocs} ranks, which are correct only for an ARTIS before 2022-03"

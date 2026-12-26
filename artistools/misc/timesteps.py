@@ -54,8 +54,6 @@ def scan_deposition(modelpath: Path) -> pl.LazyFrame:
         depfilepath = Path(modelpath)
         modelpath = Path(modelpath).parent
     else:
-        # read through firstexisting/zopen so that a compressed deposition.out is found like every other
-        # ARTIS output file, instead of being reported as missing
         depfilepath = firstexisting("deposition.out", folder=modelpath, tryzipped=True, search_subfolders=False)
 
     ts_mids = get_timestep_times(modelpath, loc="mid")
@@ -424,7 +422,6 @@ def get_time_range(
     - a range that starts after its end;
     - a range that has no width.
     """
-    # assertions make sure time is specified either by timesteps or times in days, but not both!
     tstarts = get_timestep_times(modelpath, loc="start")
     tmids = get_timestep_times(modelpath, loc="mid")
     tends = get_timestep_times(modelpath, loc="end")
@@ -453,9 +450,7 @@ def get_time_range(
         # a keyword argument of the API gives an int, e.g. plot(timestep=11), and a command line gives
         # the string "11" or a range such as "10-20"
         timestep_range_str = str(timestep_range_str)
-        # a silent precedence hid the argument that the user gave and did not get, thus this refuses the
-        # combination. Only -timedays takes part. A caller assigns the timemin and timemax that this
-        # function returns back onto its own arguments, thus a second call would see its own output.
+        # a caller can assign the returned timemin and timemax to its own arguments, thus only -timedays takes part
         if timedays_range_str is not None:
             msg = "Specify only one of --timestep and --timedays"
             raise ValueError(msg)
@@ -468,8 +463,7 @@ def get_time_range(
         timestepmin = selectedtimesteps[0]
         timestepmax = selectedtimesteps[-1]
 
-        # a plot reads one range of timesteps. A list such as 4,9 gave the range 4 to 9, thus the
-        # plot held the timesteps between them as well
+        # a plot reads one range of timesteps, thus a list with a gap such as 4,9 is an error
         if selectedtimesteps != list(range(timestepmin, timestepmax + 1)):
             msg = (
                 f"The timestep selection {timestep_range_str} names no single range of timesteps. "
@@ -510,6 +504,7 @@ def get_time_range(
                 timemax = tends[timestepmax]
 
         assert timemin is not None
+        assert timemax is not None
 
         for timestep, tmid in enumerate(tmids):
             if tmid >= float(timemin):
@@ -523,9 +518,6 @@ def get_time_range(
         if timestepmin is None:
             msg = f"Time min {timemin} is greater than all timesteps ({tstarts[0]} to {tends[-1]})"
             raise ValueError(msg)
-
-        if timemax is None:
-            timemax = tends[-1]
 
         for timestep, tmid in enumerate(tmids):
             if tmid <= float(timemax):
@@ -595,7 +587,7 @@ def get_escaped_arrivalrange(modelpath: Path) -> tuple[int, float | int | None, 
     _, modelmeta = scan_modeldata(modelpath, printwarningsonly=True)
 
     # Both ends of the valid range take the corners of the escape surface, which is the outer edge of the propagation
-    # grid. The range starts when light from the origin at the first time reaches that surface
+    # grid. The range starts when the light that leaves the far side of that surface at the first time arrives
     escapevmax = get_escape_surface_radial_velocity_cmps(modelpath, modelmeta)
     validrange_start_days = get_timestep_times(modelpath, loc="start")[0] * (1 + escapevmax / C_cm_per_s)
 
@@ -625,8 +617,6 @@ def get_escaped_arrivalrange(modelpath: Path) -> tuple[int, float | int | None, 
     return nts_last, validrange_start_days, validrange_end_days
 
 
-# the names before the readers took the prefix scan_ or read_. Each alias keeps the old signature, thus a script
-# of a user still runs, and it gives a DeprecationWarning that names the new function
 @warnings.deprecated("get_deposition is deprecated. Use scan_deposition.")
 def get_deposition(modelpath: Path | str = ".") -> pl.LazyFrame:
     """Return the result of scan_deposition, the new name of this function."""

@@ -79,9 +79,6 @@ def average_direction_bins(
     """
     dirbincount = get_viewingdirectionbincount()
 
-    if overangle not in {"phi", "theta"}:
-        msg = "overangle must be 'phi' or 'theta'"
-        raise ValueError(msg)
     start_bin_range = get_dirbins(average_over_phi=overangle == "phi", average_over_theta=overangle == "theta")
 
     if missingbins := sorted(set(range(dirbincount)) - set(dirbindataframes)):
@@ -100,8 +97,6 @@ def average_direction_bins(
         )
         raise ValueError(msg)
 
-    # we will make a copy to ensure that we don't cause side effects from altering the original DataFrames
-    # that might be returned again later by an lru_cached function
     dirbindataframesout: dict[int, pl.LazyFrame] = {}
     commonfirstcolumn = get_common_first_column(
         dirbindataframes, dirbindataframes[0].lazy().collect_schema().names()[0]
@@ -318,8 +313,7 @@ def get_costheta_bins(usedegrees: bool) -> tuple[tuple[float, ...], tuple[float,
     # the costheta bins are ordered by ascending cos θ from -1. to 1.,
     # which means that they are in descending order of theta from π to 0
     # i.e. costhetabins[0] is the θ=π or -Z axis direction
-    # np.arange gives -1.1e-16 in place of 0 at the middle edge, and the label then read "-0.0 ≤ cos θ". The rounded
-    # edge is -0.0, and the addition of 0.0 gives 0.0
+    # np.arange gives -1.1e-16 at the middle edge. The rounding gives -0.0, and the addition of 0.0 removes the sign
     costhetabins_lower = np.round(np.arange(-1.0, 1.0, 2.0 / ncosthetabins), 12) + 0.0
     costhetabins_upper = costhetabins_lower + 2.0 / ncosthetabins
     if usedegrees:
@@ -674,7 +668,7 @@ def warn_direction_bin_noise(source: str, *, average_over_phi: bool, average_ove
     A file of the direction bins, e.g. spec_res.out, gives no packet count. If the packets escape in all directions
     alike, a bin of the n bins holds 1/n of the packets, and its relative noise is sqrt(n) times that of the average.
     """
-    bincount = get_viewingdirection_costhetabincount() * get_viewingdirection_phibincount()
+    bincount = get_viewingdirectionbincount()
     if average_over_phi:
         bincount = get_viewingdirection_costhetabincount()
     elif average_over_theta:

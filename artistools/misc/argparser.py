@@ -147,7 +147,6 @@ class CustomArgHelpFormatter(argparse.ArgumentDefaultsHelpFormatter):
         """Give the default of an argument, unless that default says nothing.
 
         A default of None or False means that the argument is off, which the help text already says.
-        Naming it filled 45 of the 80 defaults of plotspectra with "(default: None)".
         """
         if action.default is None or action.default is False or action.default == []:
             return action.help
@@ -164,8 +163,7 @@ class CustomArgHelpFormatter(argparse.ArgumentDefaultsHelpFormatter):
     ) -> str:
         """Name the options of a long command as "[options]" in place of every flag.
 
-        The usage of plotspectra listed 77 flags over 61 lines, which no reader takes in. The help text
-        below it names each one.
+        The help text below the usage names each option.
         """
         if prefix is None:
             prefix = "Usage: "
@@ -311,13 +309,6 @@ class SuggestingArgumentParser(argparse.ArgumentParser):
         """Return the full help, with each sentence of the help of each option, and the examples."""
         return self.make_help(short=False)
 
-    def make_formatter(self, *, short: bool) -> argparse.HelpFormatter:
-        """Return the formatter of the help, which gives the short help of -h with short."""
-        formatter = self._get_formatter()
-        if short and isinstance(formatter, CustomArgHelpFormatter):
-            formatter.make_short()
-        return formatter
-
     def print_short_help(self, file: t.TextIO | None = None) -> None:
         """Print the short help of -h, with the first sentence of the help of each option.
 
@@ -338,7 +329,9 @@ class SuggestingArgumentParser(argparse.ArgumentParser):
             # 1.5 puts a group that only one command has between "options" and the shared groups
             return ARGUMENTGROUPORDER.index(title) if title in ARGUMENTGROUPORDER else 1.5
 
-        formatter = self.make_formatter(short=short)
+        formatter = self._get_formatter()
+        if short and isinstance(formatter, CustomArgHelpFormatter):
+            formatter.make_short()
         formatter.add_usage(self.usage, self._actions, self._mutually_exclusive_groups)
         formatter.add_text(self.description)
         for group in sorted(self._action_groups, key=get_rank):
@@ -367,8 +360,7 @@ class SuggestingArgumentParser(argparse.ArgumentParser):
             parsermap = action._name_parser_map  # ruff:ignore[private-member-access]
             listedparsers = {id(parsermap[command]) for command in listed}
             choices = [command for command, subparser in parsermap.items() if id(subparser) in listedparsers]
-            # a close match answers the question. The list of the 44 commands filled the help line, and --help
-            # gives each command with its description, thus the help line names --help. An alias and its command
+            # a list of all the commands is too long for the help line, thus it names --help. An alias and its command
             # share one parser, thus the suggestion names that command one time
             helptext = (
                 get_nested_command_suggestion(
@@ -608,14 +600,12 @@ class SuggestingArgumentParser(argparse.ArgumentParser):
             # separate_trailing_folders puts "--" in front of the folders at the end, thus the user did not write it
             words = [word for word in leftover if word != "--"]
             flag = next((word.partition("=")[0] for word in words if word.startswith("-")), None)
-            subparser = getattr(parsednamespace, "argparser", None) or self
-            helptext = ""
-            if isinstance(subparser, SuggestingArgumentParser):
-                helptext = (
-                    suggest_flags(flag, subparser.get_visible_flags())
-                    if flag is not None
-                    else subparser.get_folder_help(words)
-                )
+            subparser: SuggestingArgumentParser = getattr(parsednamespace, "argparser", None) or self
+            helptext = (
+                suggest_flags(flag, subparser.get_visible_flags())
+                if flag is not None
+                else subparser.get_folder_help(words)
+            )
             # the usage of the command that the user ran, thus it holds the arguments of that command
             subparser.exit_with_help(f"Unrecognised arguments: {' '.join(words)}", helptext)
 
@@ -689,8 +679,7 @@ class KeepGivenPaths(argparse.Action):
 class ReplaceGivenPaths(argparse.Action):
     """Store the paths of the option form, and give a warning when they replace paths that the user wrote.
 
-    argparse applies an option after a positional that the user wrote in front of it. The option then
-    replaced the paths of the positional, and the user got no message.
+    argparse applies an option after a positional that the user wrote in front of it.
     """
 
     @t.override
@@ -774,10 +763,8 @@ def take_back_swallowed_folder(
 ) -> None:
     """Give the ARTIS folders back to the positional path argument when an option took them.
 
-    argparse gives every word that follows to an option that reads a list. Thus
-    "plotspectra --label mylabel mymodel" left the model path empty and made "mymodel" a second
-    label. The command then plotted the working folder, and it gave no message. The folders come
-    back to the positional argument here, and the option keeps its other values.
+    argparse gives every word that follows to an option that reads a list, e.g. mymodel in "plotspectra --label mylabel
+    mymodel". The folders at the end go back to the positional argument, and the option keeps its other values.
 
     Only the last values of an option can be folders, because the user writes the paths last. Two
     options that each end with the name of a folder are ambiguous. The command then reads them as
@@ -851,7 +838,7 @@ def arggroup(parser: argparse.ArgumentParser, title: str) -> "argparse._Argument
     The flagship commands hold more than 70 options, thus a flat listing is hard to read. Each shared
     helper puts its arguments into a titled group, and the help of every command gains the same shape.
     """
-    for group in parser._action_groups:  # ruff:ignore[private-member-access]  # pyright: ignore[reportPrivateUsage]
+    for group in parser._action_groups:  # ruff:ignore[private-member-access]
         if group.title == title:
             return group
 

@@ -2492,7 +2492,6 @@ def test_shorten_middle_keeps_both_ends() -> None:
 
     # a name that fits stays whole, and no maximum length leaves it alone
     assert at.misc.modelinfo.shorten_middle("testmodel", 50) == "testmodel"
-    assert at.misc.modelinfo.shorten_middle(name, None) == name
 
 
 def test_check_time_selection_refuses_two_ways_to_name_one_range() -> None:

@@ -122,15 +122,8 @@ def read_grid_out(modelpath: Path) -> pl.DataFrame:
 def read_grid_mapping(modelpath: Path) -> tuple[dict[int, list[int]], dict[int, int], bool]:
     """Return the result of get_grid_mapping for a model path. The read runs on the host of a remote model."""
     dfgrid = read_grid_out(modelpath)
-    assoc_cells: dict[int, list[int]] = dict(
-        dfgrid
-        .group_by("modelgridindex")
-        .agg(pl.col("cellindex"))
-        .select([pl.col("modelgridindex"), pl.col("cellindex")])
-        .iter_rows()
-    )
-
-    mgi_of_propcells: dict[int, int] = dict(dfgrid.select([pl.col("cellindex"), pl.col("modelgridindex")]).iter_rows())
+    assoc_cells: dict[int, list[int]] = dict(dfgrid.group_by("modelgridindex").agg(pl.col("cellindex")).iter_rows())
+    mgi_of_propcells: dict[int, int] = dict(dfgrid.iter_rows())
     direct_model_propgrid_map = all(
         len(propcells) == 1 and mgi == propcells[0] for mgi, propcells in assoc_cells.items()
     )
@@ -164,17 +157,14 @@ def get_nu_grid(modelpath: Path) -> npt.NDArray[np.floating]:
     return specdata["nu"].to_numpy()
 
 
-def shorten_middle(text: str, maxlen: int | None) -> str:
+def shorten_middle(text: str, maxlen: int) -> str:
     """Return text of no more than maxlen characters, with the middle replaced by an ellipsis.
 
     The name of a model folder often carries the name of the model at the start, and the date, the packet count, and the
     machine at the end. Thus a cut of either end alone loses what the reader needs most.
     """
-    if maxlen is None or len(text) <= maxlen:
+    if len(text) <= maxlen:
         return text
-
-    if maxlen <= 3:
-        return text[:maxlen]
 
     keep = maxlen - 3
     head = (keep + 1) // 2
@@ -556,10 +546,8 @@ def propagation_grid_is_model_grid(modelpath: Path, modelmeta: "Mapping[str, t.A
 def get_escape_surface_radial_velocity_cmps(modelpath: Path, modelmeta: "Mapping[str, t.Any]") -> float:
     """Return the largest radial velocity of the escape surface of a run [cm/s], which sets the valid range.
 
-    modelpath is a local model folder. The packets escape at the outer edge of the propagation grid. sn3d propagates
-    the packets on the grid of the model cells or on a Cartesian grid (GRID_TYPE_OVERRIDE), and
-    propagation_grid_is_model_grid gives which. A spherical grid ends at vmax, a corner of a cylindrical grid is at
-    sqrt(2) vmax, and a corner of a Cartesian grid is at sqrt(3) vmax.
+    modelpath is a local model folder. The packets escape at the outer edge of the propagation grid, see
+    propagation_grid_is_model_grid and get_grid_max_radial_velocity_cmps.
 
     With FORCE_SPHERICAL_ESCAPE_SURFACE, sn3d removes the matter of each cell whose centre is outside vmax. A packet
     then escapes when it enters a cell whose nearest point to the centre is outside vmax. The cell that it leaves has
@@ -590,8 +578,8 @@ def get_propagation_cell_diagonal_cmps(
     """Return the diagonal of a cell of a Cartesian or a cylindrical propagation grid [cm/s], or None.
 
     The model grid gives the counts of its cells. For a model on a different grid, a Cartesian propagation grid takes
-    them from CUBOID_NCOORDGRID_X, _Y, and _Z of artisoptions.h. A spherical grid, an absent count, and a
-    count that is not a positive integer give None.
+    them from CUBOID_NCOORDGRID_X, _Y, and _Z of artisoptions.h. An absent count and a count that
+    is not a positive integer give None.
     """
     gridcoordinates = get_model_coordinates(modelmeta) if hasmodelgrid else "cartesian3d"
     # the width of the propagation grid on each axis in units of vmax, and the count of its cells on that axis
@@ -600,12 +588,10 @@ def get_propagation_cell_diagonal_cmps(
         # the z axis of a mirrored model is the half from 0 to vmax
         zwidth = 1.0 if has_mirror_plane(modelmeta) else 2.0
         cellcounts = [(1.0, modelmeta.get("ncoordgridrcyl")), (zwidth, modelmeta.get("ncoordgridz"))]
-    elif gridcoordinates == "cartesian3d" and hasmodelgrid:
+    elif hasmodelgrid:
         cellcounts = [(2.0, modelmeta.get(f"ncoordgrid{axisname}")) for axisname in "xyz"]
-    elif gridcoordinates == "cartesian3d":
-        cellcounts = [(2.0, get_artis_option(modelpath, f"CUBOID_NCOORDGRID_{axisname}")) for axisname in "XYZ"]
     else:
-        return None
+        cellcounts = [(2.0, get_artis_option(modelpath, f"CUBOID_NCOORDGRID_{axisname}")) for axisname in "XYZ"]
     if any(count is None for _, count in cellcounts):
         return None
     try:
@@ -935,10 +921,8 @@ def get_inputparams(modelpath: Path) -> dict[str, t.Any]:
 
         params["pre_zseed"] = int(read_values(1)[0])
 
-        # number of timesteps
         params["ntstep"] = int(read_values(1)[0])
 
-        # the first timestep and the last timestep
         params["itstep"], params["ftstep"] = (int(x) for x in read_values(2))
 
         params["tmin"], params["tmax"] = (float(x) for x in read_values(2))
@@ -1362,6 +1346,19 @@ def rank_text_is_older_than_cache(pqmetadata: "Mapping[str, str] | None", textfi
     return get_rank_text_state(textfiles)[0] < float(stampedmtime) - tolerance_s
 
 
+def get_ranks_with_matter(modelpath: Path | str, modelgridindex: Sequence[int] | int | None = None) -> list[int]:
+    """Return each rank whose cells hold matter, or each of those that writes the given cells.
+
+    A cell that is not in the model gives a ValueError.
+    """
+    nonemptycounts = get_nonempty_cellcounts(modelpath)
+    return [
+        rank
+        for rank in get_mpiranklist(modelpath, modelgridindex=modelgridindex, only_ranks_withgridcells=True)
+        if nonemptycounts is None or nonemptycounts.get(rank) != 0
+    ]
+
+
 def get_rank_text_cache_only_copy_state(
     modelpath: Path, folderpath: Path, filenameformat: str, cachefilename: str
 ) -> tuple[list[int], bool]:
@@ -1372,12 +1369,7 @@ def get_rank_text_cache_only_copy_state(
     the files takes their names, thus a link to an absent file needs a separate test. The reader keeps a cache when
     the text is older than the text of the cache, because older text cannot hold newer data.
     """
-    nonemptycounts = get_nonempty_cellcounts(modelpath)
-    ranks_with_matter = [
-        rank
-        for rank in get_mpiranklist(modelpath, only_ranks_withgridcells=True)
-        if nonemptycounts is None or nonemptycounts.get(rank) != 0
-    ]
+    ranks_with_matter = get_ranks_with_matter(modelpath)
     textfiles, missingranks = get_folder_text_files(folderpath, filenameformat, ranks_with_matter, selectscells=False)
     if not missingranks and len(textfiles) == len(ranks_with_matter):
         missingranks = [
@@ -1509,11 +1501,8 @@ def read_rank_outputfiles(
     timesteps: list[int] = [timestep] if isinstance(timestep, int) else list(timestep or [])
     # a negative timestep selects all timesteps
     selectedtimesteps: list[int] = timesteps if all(ts >= 0 for ts in timesteps) else []
-    # get_mpiranklist also stops with an error for a cell that is not in the model
-    mpiranks = get_mpiranklist(modelpath, modelgridindex=modelgridindex, only_ranks_withgridcells=True)
     # a rank whose cells all hold no matter writes no file, and a file of all ranks has no row for its cells
-    nonemptycounts = get_nonempty_cellcounts(modelpath)
-    ranks_with_matter = [rank for rank in mpiranks if nonemptycounts is None or nonemptycounts.get(rank) != 0]
+    ranks_with_matter = get_ranks_with_matter(modelpath, modelgridindex)
     if selectedcells and not ranks_with_matter:
         cellstext = f"Cell {selectedcells[0]} holds" if len(selectedcells) == 1 else f"The cells {selectedcells} hold"
         msg = f"{cellstext} no matter. ARTIS writes no {filefamily} data for a cell with no matter"
@@ -1616,11 +1605,7 @@ def read_rank_outputfiles(
     if cachefilename is not None and holdspacketevents:
         allranks_with_matter = ranks_with_text
     elif cachefilename is not None:
-        allranks_with_matter = [
-            rank
-            for rank in get_mpiranklist(modelpath, only_ranks_withgridcells=True)
-            if nonemptycounts is None or nonemptycounts.get(rank) != 0
-        ]
+        allranks_with_matter = get_ranks_with_matter(modelpath)
     cacheconditions: list[pl.Expr] = [
         *([pl.col("timestep").is_in(selectedtimesteps)] if selectedtimesteps else []),
         *([pl.col("modelgridindex").is_in(readscells)] if readscells else []),
@@ -1879,24 +1864,9 @@ def scan_rankassignments(modelpath: Path) -> pl.LazyFrame | None:
     return None
 
 
-def get_rankassignments(modelpath: Path | str) -> pl.DataFrame | None:
-    """Return the cell-to-MPI-rank assignments, or None when the file is absent.
-
-    The clone is cheap, because polars shares the data of a frame, and it keeps a caller that changes
-    the columns in place from changing what the next caller reads.
-    """
-    dfrankassignments = get_rankassignments_cached(resolve_modelpath(modelpath))
-
-    return dfrankassignments.clone() if dfrankassignments is not None else None
-
-
-@lru_cache(maxsize=16)
-def get_rankassignments_cached(modelpath: Path) -> pl.DataFrame | None:
-    """Return the rank assignments of the model, and keep the frame for the next caller.
-
-    get_mpirankofcell asks for one cell at a time, thus a scan that each call collects reads the file
-    again for each cell. Do not change the frame that this function returns.
-    """
+@modelpath_cache(maxsize=16)
+def get_rankassignments(modelpath: Path) -> pl.DataFrame | None:
+    """Return the collected scan_rankassignments, or None when the file is absent. Do not change the frame."""
     lzrankassignments = scan_rankassignments(modelpath)
 
     return lzrankassignments.collect() if lzrankassignments is not None else None
@@ -2085,8 +2055,6 @@ def parse_vpkt_input(contents: str) -> VpktConfig:
     return config
 
 
-# the names before the readers took the prefix scan_ or read_. Each alias keeps the old signature, thus a script
-# of a user still runs, and it gives a DeprecationWarning that names the new function
 @warnings.deprecated("get_dfrankassignments is deprecated. Use scan_rankassignments.")
 def get_dfrankassignments(modelpath: Path) -> pl.LazyFrame | None:
     """Return the result of scan_rankassignments, the new name of this function."""

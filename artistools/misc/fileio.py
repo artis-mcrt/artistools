@@ -193,7 +193,7 @@ def zopen(
     return filepath.open(mode=mode, encoding=encoding, errors=errors)
 
 
-def polars_source(filename: Path | str, mode: str = "r") -> t.IO[bytes] | Path:
+def polars_source(filename: Path | str) -> t.IO[bytes] | Path:
     """Return the path of a file that polars reads itself, or a file object that decompresses it.
 
     polars reads a plain file, a zstd file, and a gzip file from the path. It cannot read an xz file.
@@ -204,19 +204,18 @@ def polars_source(filename: Path | str, mode: str = "r") -> t.IO[bytes] | Path:
     if filepath.suffix not in COMPRESSED_EXTENSIONS or filepath.suffix in POLARS_READABLE_EXTENSIONS:
         return filepath
 
-    # the default mode "r" opens a binary stream in all three backends, which is what polars reads
-    return get_decompress_open(filepath.suffix)(filepath, mode=mode)
+    return get_decompress_open(filepath.suffix)(filepath, mode="rb")
 
 
 @contextlib.contextmanager
-def polars_source_open(filename: Path | str, mode: str = "r") -> Generator[t.IO[bytes] | Path]:
+def polars_source_open(filename: Path | str) -> Generator[t.IO[bytes] | Path]:
     """Yield a polars source and close it after the caller has read it.
 
     polars reads a file object when it builds the query plan, thus the object can close as soon as
     the scan_csv or read_csv call returns. A caller that drops the object instead leaks one file
     descriptor for each xz file that it reads.
     """
-    source = polars_source(filename, mode=mode)
+    source = polars_source(filename)
     if isinstance(source, Path):
         yield source
     else:
@@ -288,7 +287,7 @@ def scan_lines(filepath: Path, skip_rows: int = 0, encoding: t.Literal["utf8", "
     The function drops the first skip_rows lines. polars_source selects the compression format. The caller
     gives a path that it has resolved, thus this function must not search for a compressed sibling.
     """
-    with polars_source_open(filepath, mode="rb") as source:
+    with polars_source_open(filepath) as source:
         return pl.scan_csv(
             source,
             glob=False,
@@ -415,10 +414,8 @@ def raise_if_no_final_line_end(filepath: Path) -> None:
 def bytes_outside_comments_are_utf8(filepath: Path, skip_rows: int = 0, comment_prefix: str | None = None) -> bool:
     """Return True if each byte that no comment holds is valid UTF-8.
 
-    The function reads the bytes of the file and answers at the byte level, as the reader of an earlier
-    version did. A decoder cannot answer it, because a decoder replaces every bad byte, and a file can
-    also hold the replacement character as data. This costs a read of the whole file, thus call it only
-    after a strict read has failed.
+    A decoder that replaces each bad byte cannot answer this, because a file can also hold the replacement character as
+    data. The function reads the whole file, thus call it only after a strict read has failed.
     """
     data = read_decompressed_bytes(filepath)
 
@@ -666,15 +663,13 @@ def firstexisting(
 SN3D_INPUT_FOLDERS = (".", "data", "artis/data")
 
 
-def find_sn3d_input_file(
-    filename: str, modelfolder: Path, datafolders: Sequence[str] = SN3D_INPUT_FOLDERS
-) -> Path | None:
+def find_sn3d_input_file(filename: str, modelfolder: Path) -> Path | None:
     """Return the input file of this name that sn3d reads, or None.
 
-    sn3d tests the plain file and a copy that zstd compressed, in each folder of datafolders below the model folder
-    (inputfile_exists of inputfilestream.h). It does not read a copy that gzip or xz compressed.
+    sn3d tests the plain file and a copy that zstd compressed, in each folder of SN3D_INPUT_FOLDERS below the
+    model folder (inputfile_exists of inputfilestream.h). It does not read a copy that gzip or xz compressed.
     """
-    for datafolder in datafolders:
+    for datafolder in SN3D_INPUT_FOLDERS:
         for path in (Path(modelfolder, datafolder, filename), Path(modelfolder, datafolder, f"{filename}.zst")):
             if path.is_file():
                 return path
@@ -787,7 +782,6 @@ def get_file_metadata_cached(metafile: Path, metatext: str | None) -> dict[str, 
     def add_derived_metadata(metadata: dict[str, t.Any]) -> dict[str, t.Any]:
         # R_V = A_V / E(B-V). A divisor of zero gives no value, and a caller that reads only the label must not fail
         if metadata.get("r_v") == 0:
-            # the extinction law divides by R_V, thus this value gave a flux of infinity or NaN
             print_warning(
                 f"{metafile} gives r_v 0, and the extinction law divides by R_V. Thus artistools ignores this value."
                 " The correction for the extinction needs a_v and e_bminusv, or one of them and a different r_v"

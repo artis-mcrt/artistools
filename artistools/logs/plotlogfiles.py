@@ -87,11 +87,7 @@ def select_job_of_each_timestep(
 
 
 def read_model_time_taken(modelfolder: Path) -> dict[str, dict[int, dict[int, float]]]:
-    """Return the times of the stages of each rank, as read_time_taken does, from the logs and the log archive.
-
-    After the last timestep, tar_rm_logs.sh of ARTIS puts the logs into logfiles.tar.zst and keeps only the log of
-    rank 0 in each job folder.
-    """
+    """Return the times of the stages of each rank, as read_time_taken does, from the logs and the log archive."""
     logfiles, archivedlogs = get_logs_with_archive(modelfolder, None)
     logsoffolder: dict[Path, list[Path | tuple[str, bytes]]] = {}
     for logfile in logfiles:
@@ -107,20 +103,20 @@ def read_model_time_taken(modelfolder: Path) -> dict[str, dict[int, dict[int, fl
 def make_plot(
     logfiledict: dict[str, dict[int, dict[int, float]]],
     outputfile: Path | str,
-    modelname: str = "",
-    modellogname: str = "",
+    modelname: str,
+    modellogname: str,
     *,
     args: argparse.Namespace,
 ) -> None:
     """Write one page per timestep of stage duration versus mpi rank to a multi-page PDF."""
-    makestable = getattr(args, "print_data", False) or getattr(args, "write_data", False)
+    makestable = args.print_data or args.write_data
     dfdrawnlines: list[pl.DataFrame] = []
 
     # plot every timestep that has data for at least one stage, so a log format
     # missing one stage entirely still yields plots of the others
     timesteps = sorted(set().union(*(set(bytimestep) for bytimestep in logfiledict.values())))
     if not timesteps:
-        print(f"No timing data found in the log files of {modellogname or modelname}")
+        print(f"No timing data found in the log files of {modellogname}")
         # the empty table replaces the file of an earlier run, thus that file cannot seem to hold the data of this run
         output_data(args, {"": get_time_taken_table([])}, outputfile)
         return
@@ -153,14 +149,14 @@ def make_plot(
             set_legend(axis, args)
             # save_figure holds these rules for a figure of its own, and this pdf writes its own pages
             # without --darkmode, the transparency of the matplotlib configuration applies
-            darkkwargs = {"transparent": apply_darkmode(fig, "pdf")} if getattr(args, "darkmode", False) else {}
-            if getattr(args, "show", False):
+            darkkwargs = {"transparent": apply_darkmode(fig, "pdf")} if args.darkmode else {}
+            if args.show:
                 plt.show()
             pdf.savefig(fig, bbox_inches="tight", pad_inches=0.02, **darkkwargs)
             plt.close(fig)
 
     print_saved(outputfile)
-    if getattr(args, "open", False):
+    if args.open:
         open_file(outputfile)
     output_data(args, {"": get_time_taken_table(dfdrawnlines)}, outputfile)
 

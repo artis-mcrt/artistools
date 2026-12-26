@@ -182,20 +182,19 @@ def path_is_codecomparison(filepath: Path | str) -> bool:
 
 @lru_cache(maxsize=64)
 def resolve_path_cached(pathstr: str, workingfolder: str) -> Path:
-    """Return the absolute path of pathstr, which a relative path reads below workingfolder.
+    """Return the absolute path of pathstr below workingfolder, which is empty for an absolute path.
 
     A call of resolve reads the disk for each part of the path. Every cached reader of a model calls
     resolve_modelpath first, thus this cache keeps that call cheap.
     """
-    return Path(workingfolder, pathstr).resolve() if workingfolder else Path(pathstr).resolve()
+    return Path(workingfolder, pathstr).resolve()
 
 
 def resolve_modelpath(modelpath: Path | str) -> Path:
     """Return the absolute path of a model.
 
-    A virtual codecomparison path and a remote path stay as they are. A cached function takes the absolute path. The
-    default model path is the relative Path("."), thus the working folder belongs to the key of the
-    cache. The answer would otherwise stay after the user changes that folder.
+    A virtual codecomparison path and a remote path stay as they are. The working folder is in the key of the cache,
+    because it can change.
     """
     path = Path(modelpath)
     if path_is_codecomparison(path) or is_remote_path(path):

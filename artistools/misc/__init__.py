@@ -70,7 +70,6 @@ from artistools.misc.commandoutput import FrameSet as FrameSet
 from artistools.misc.commandoutput import get_data_file_suffix as get_data_file_suffix
 from artistools.misc.commandoutput import get_provenance_lines as get_provenance_lines
 from artistools.misc.commandoutput import make_output_folder as make_output_folder
-from artistools.misc.commandoutput import merge_pdf_files as merge_pdf_files
 from artistools.misc.commandoutput import open_file as open_file
 from artistools.misc.commandoutput import output_data as output_data
 from artistools.misc.commandoutput import print_collected_data as print_collected_data
@@ -155,7 +154,6 @@ from artistools.misc.fileio import zopenpl as zopenpl
 from artistools.misc.general import call_in_child_process as call_in_child_process
 from artistools.misc.general import contiguous_runs as contiguous_runs
 from artistools.misc.general import df_filter_minmax_bracketed as df_filter_minmax_bracketed
-from artistools.misc.general import flatten_list as flatten_list
 from artistools.misc.general import format_range_list as format_range_list
 from artistools.misc.general import gaussian_filter_wrap as gaussian_filter_wrap
 from artistools.misc.general import get_bin_index_expr as get_bin_index_expr
@@ -170,7 +168,6 @@ from artistools.misc.general import parallel_map as parallel_map
 from artistools.misc.general import parse_float_range as parse_float_range
 from artistools.misc.general import parse_range as parse_range
 from artistools.misc.general import parse_range_list as parse_range_list
-from artistools.misc.general import savgol_filter as savgol_filter
 from artistools.misc.general import trim_or_pad as trim_or_pad
 from artistools.misc.modelinfo import ALL_MODEL_EDGE_KEYS as ALL_MODEL_EDGE_KEYS
 from artistools.misc.modelinfo import get_artis_option as get_artis_option

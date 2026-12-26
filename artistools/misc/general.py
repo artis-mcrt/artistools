@@ -117,9 +117,6 @@ def savgol_filter(ylist: npt.ArrayLike, window_length: int, polyorder: int) -> n
     phase-shifts the output, and every caller here smooths a single series.
     """
     y = np.asarray(ylist, dtype=np.float64)
-    if y.ndim != 1:
-        msg = f"savgol_filter needs a 1D array, got {y.ndim} dimensions"
-        raise ValueError(msg)
     if window_length % 2 == 0 or window_length < 3:
         msg = f"window_length {window_length} must be an odd number of at least 3"
         raise ValueError(msg)
@@ -152,34 +149,22 @@ def gaussian_filter_wrap(data: npt.NDArray[np.floating], sigma: float) -> npt.ND
     has no neighbour with data stays NaN.
     """
     out = np.asarray(data, dtype=np.float64)
-    if out.ndim != 2:
-        msg = f"gaussian_filter_wrap needs a 2D array, got {out.ndim} dimensions"
-        raise ValueError(msg)
-    if sigma <= 0.0:
-        msg = f"sigma {sigma} must be greater than zero"
-        raise ValueError(msg)
-
     radius = int(4.0 * sigma + 0.5)
     xkernel = np.arange(-radius, radius + 1, dtype=np.float64)
     kernel = np.exp(-0.5 * (xkernel / sigma) ** 2)
     kernel /= kernel.sum()
 
-    def convolve_valid(arr: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
-        return np.asarray(np.convolve(arr, kernel, mode="valid"), dtype=np.float64)
-
     def smooth(arr: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
         for axis in (0, 1):
             padwidth = [(0, 0), (0, 0)]
             padwidth[axis] = (radius, radius)
-            arr = np.apply_along_axis(convolve_valid, axis, np.pad(arr, padwidth, mode="wrap"))
+            arr = np.apply_along_axis(np.convolve, axis, np.pad(arr, padwidth, mode="wrap"), kernel, mode="valid")
         return arr
 
     hasdata = np.isfinite(out)
     if hasdata.all():
         return smooth(out)
 
-    # normalise by the weight of the elements that hold data. An element with no data then takes the
-    # mean of the neighbours that have data, and one such element does not empty its neighbourhood
     weight = smooth(hasdata.astype(np.float64))
     smoothed = smooth(np.where(hasdata, out, 0.0))
     return np.where(weight > 0.0, smoothed / np.where(weight > 0.0, weight, 1.0), np.nan)
