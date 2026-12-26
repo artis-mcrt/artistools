@@ -50,6 +50,7 @@ from artistools.misc import positive_int_arg
 from artistools.misc import print_detail
 from artistools.misc import print_warning
 from artistools.misc import resolve_outputfile
+from artistools.misc import time_days_arg
 from artistools.packets.core import addarg_maxpacketfiles
 from artistools.packets.core import addarg_velocitykind
 from artistools.packets.core import filter_packets_dirbin
@@ -881,7 +882,7 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         kind="float",
         helptext="Time in days. The plot takes the packets that arrive in the timestep of this time",
     )
-    parser.add_argument("-tdays", dest="timedays", type=float, help=argparse.SUPPRESS)
+    parser.add_argument("-tdays", dest="timedays", type=time_days_arg, help=argparse.SUPPRESS)
     addarg_timestep(parser, helptext="Timestep of the arrival time of the packets, e.g. 40, or last")
 
     addarg_wavelengthrange(

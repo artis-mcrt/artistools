@@ -1047,6 +1047,8 @@ def test_every_time_and_wavelength_option_takes_a_unit() -> None:
         for action in subparser._actions:  # ruff:ignore[private-member-access]
             if type(action).__name__ == "UnsupportedArgument" or subcommand in {"plotspectra", "spec"}:
                 continue
+            if action.dest in {"timemin", "timemax", "timedays"}:
+                assert action.type is not float, f"{subcommand} {action.option_strings} reads no unit"
             for flag in set(unittypes).intersection(action.option_strings):
                 assert action.type in unittypes[flag], f"{subcommand} {flag} reads no unit"
                 checked += 1

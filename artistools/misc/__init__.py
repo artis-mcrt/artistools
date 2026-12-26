@@ -50,6 +50,7 @@ from artistools.misc.cliutils import get_single_modelgridindex as get_single_mod
 from artistools.misc.cliutils import item_names_a_folder as item_names_a_folder
 from artistools.misc.cliutils import MODELPATH_DESTS as MODELPATH_DESTS
 from artistools.misc.cliutils import normalize_path_list as normalize_path_list
+from artistools.misc.cliutils import output_path_from_text as output_path_from_text
 from artistools.misc.cliutils import parse_cli_args as parse_cli_args
 from artistools.misc.cliutils import positive_float_arg as positive_float_arg
 from artistools.misc.cliutils import positive_int_arg as positive_int_arg

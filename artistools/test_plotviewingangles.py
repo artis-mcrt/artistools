@@ -54,3 +54,24 @@ def test_plotviewingangles_write_data_holds_the_volume_and_the_lines(
         assert np.allclose(
             dflines[f"{axis}_cm"].to_numpy(), dfdrawnlines[f"{axis}_coord"].to_numpy(), rtol=1e-12, atol=0
         )
+
+
+@pytest.mark.parametrize("flag", ["--outfile", "--outputfile"])
+def test_plotviewingangles_output_flags_expand_the_home_folder(flag: str) -> None:
+    from artistools.misc import parse_cli_args
+
+    args = parse_cli_args(at.plotviewingangles.addargs, "", None, [str(modelpath_3d), f"{flag}=~/x.html"], {})
+    assert args.outputfile == Path.home() / "x.html"
+
+
+def test_plotviewingangles_refuses_an_empty_density_range(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """A model with one density in each cell gives an equal minimum and maximum of the colour scale."""
+    pytest.importorskip("plotly")
+    dfmodel = pl.LazyFrame({f"pos_{ax}_mid": [-1.0, 1.0] for ax in "xyz"} | {"rho": [1e-13, 1e-13]})
+    with (
+        mock.patch.object(at.plotviewingangles, "scan_modeldata", return_value=(dfmodel, {"dimensions": 3})),
+        mock.patch.object(at.plotviewingangles, "add_derived_cols_to_modeldata", return_value=dfmodel),
+        pytest.raises(SystemExit),
+    ):
+        at.plotviewingangles.main(argsraw=[str(modelpath_3d), "-o", str(tmp_path / "viewingangles.html")])
+    assert "Give --isomin and --isomax" in capsys.readouterr().err

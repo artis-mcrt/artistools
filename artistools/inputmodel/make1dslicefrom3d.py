@@ -29,6 +29,7 @@ from artistools.misc import confirm_overwrite
 from artistools.misc import get_model_coordinates
 from artistools.misc import model_path_from_text
 from artistools.misc import output_data
+from artistools.misc import output_path_from_text
 from artistools.misc import parse_cli_args
 from artistools.plottools import make_frame_figure
 from artistools.plottools import save_figure
@@ -51,7 +52,7 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         parser, kind="folder", default=Path("1dslice"), helptext="The folder for the 1D model.txt and abundances.txt"
     )
     # the earlier name of -o
-    parser.add_argument("-outputfolder", dest="outputfile", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("-outputfolder", dest="outputfile", type=output_path_from_text, help=argparse.SUPPRESS)
 
     parser.add_argument("-opdf", action="store", dest="pdfoutputfile", help="Path/filename for PDF plot")
     addarg_force(parser)

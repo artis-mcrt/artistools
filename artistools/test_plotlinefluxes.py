@@ -320,6 +320,13 @@ def test_linefluxes_refuse_overlapping_time_bins() -> None:
     at.plotlinefluxes.get_timebin_expr(pl.col("t_arrive_d"), [200.0, 100.0], [300.0, 200.0])
 
 
+def test_linefluxes_refuse_a_time_bin_that_ends_before_it_starts() -> None:
+    with pytest.raises(ValueError, match="from 6 to 4 days"):
+        at.plotlinefluxes.main(
+            argsraw=[], modelpath=[modelpath_classic_3d], timebins_tstart=[3.0, 6.0], timebins_tend=[4.0, 4.0]
+        )
+
+
 def test_linefluxes_timebins_in_reverse_order_take_the_order_in_time() -> None:
     """The bins in reverse order must give each time the same bin as the bins in the order of time.
 
@@ -347,7 +354,7 @@ def test_linefluxes_timebins_in_reverse_order_take_the_order_in_time() -> None:
 
 
 def test_linefluxes_emitting_regions_give_one_file_for_each_time_bin(
-    tmp_path: Path, read_data_file: Callable[[Path], pl.DataFrame]
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], read_data_file: Callable[[Path], pl.DataFrame]
 ) -> None:
     """Each time bin of the emitting regions has its own figure, thus two bins can overlap.
 
@@ -363,9 +370,14 @@ def test_linefluxes_emitting_regions_give_one_file_for_each_time_bin(
             use_lastemissiontype=True,
             timebins_tstart=[4.0, 5.0],
             timebins_tend=[6.0, 7.0],
+            xmin=3.0,
+            floersmodelratiofile="ratios.csv",
             outputfile=tmp_path / "emreg.pdf",
             write_data=True,
         )
+    warnings = capsys.readouterr().err
+    assert "--xmin and --xmax have no effect" in warnings
+    assert "--floersmodelratiofile has no effect" in warnings
 
     assert sorted(path.name for path in tmp_path.glob("*.pdf")) == ["emreg_5.0d.pdf", "emreg_6.0d.pdf"]
     # the model has no packets in the features, and the table left out the reference curve, thus it gave no file

@@ -23,6 +23,7 @@ from artistools.misc import get_viewingdirectionbincount
 from artistools.misc import import_optional
 from artistools.misc import open_file
 from artistools.misc import output_data
+from artistools.misc import output_path_from_text
 from artistools.misc import parse_cli_args
 from artistools.misc import print_saved
 from artistools.misc import require_cartesian3d_model
@@ -96,7 +97,11 @@ def viewing_angles_visualisation(args: argparse.Namespace) -> None:
 
     isomin = rho.min() if args.isomin is None else args.isomin
     isomax = rho.max() if args.isomax is None else args.isomax
-    assert isomin < isomax, "isomin must be smaller than isomax"
+    if isomin >= isomax:
+        exit_with_error(
+            f"The colour scale has a smallest density of {isomin:g} g/cm³ and a largest density of {isomax:g} g/cm³",
+            "Give --isomin and --isomax. The defaults are the smallest and the largest density of the model",
+        )
 
     # the vectors reach the edge of the box at a line length of one
     length = x.max() * args.linelength
@@ -177,7 +182,7 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     addarg_data_output(parser)
 
     # the older spellings with two dashes. The parser gives --isomin and the others to the flags above
-    parser.add_argument("--outfile", dest="outputfile", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--outfile", dest="outputfile", type=output_path_from_text, help=argparse.SUPPRESS)
     parser.add_argument("--surface_count", dest="surface_count", type=int, help=argparse.SUPPRESS)
 
 

@@ -45,6 +45,7 @@ from artistools.misc import print_theta_phi_definitions
 from artistools.misc import print_warning
 from artistools.misc import raise_if_frame_paths_repeat
 from artistools.misc import resolve_frameset_paths
+from artistools.misc import time_days_arg
 from artistools.packets.core import add_derived_columns_lazy
 from artistools.packets.core import addarg_maxpacketfiles
 from artistools.packets.core import bin_packet_directions_polars
@@ -507,8 +508,8 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     parser.set_defaults(clamptimerange=False)
     # the old spellings stay as aliases, because a script and a note hold them. SUPPRESS keeps the
     # help text to one spelling
-    parser.add_argument("-tmin", dest="timemin", type=float, help=argparse.SUPPRESS)
-    parser.add_argument("-tmax", dest="timemax", type=float, help=argparse.SUPPRESS)
+    parser.add_argument("-tmin", dest="timemin", type=time_days_arg, help=argparse.SUPPRESS)
+    parser.add_argument("-tmax", dest="timemax", type=time_days_arg, help=argparse.SUPPRESS)
     parser.add_argument("-nphibins", type=positive_int_arg, default=64, help="The number of azimuthal bins")
     parser.add_argument("-ncosthetabins", type=positive_int_arg, default=32, help="The number of polar angle bins")
     addarg_maxpacketfiles(parser)

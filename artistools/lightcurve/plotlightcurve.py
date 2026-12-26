@@ -102,6 +102,7 @@ from artistools.misc import print_theta_phi_definitions
 from artistools.misc import print_warning
 from artistools.misc import resolve_outputfile
 from artistools.misc import scan_deposition
+from artistools.misc import time_days_arg
 from artistools.misc import trim_or_pad
 from artistools.packets import addarg_maxpacketfiles
 from artistools.paths import get_path
@@ -2086,10 +2087,10 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         helptext_max="End of the plotted time range. See --timemin",
     )
     # deprecated spellings kept as hidden aliases
-    parser.add_argument("-xmin", dest="timemin", type=float, help=argparse.SUPPRESS)
-    parser.add_argument("-xmax", dest="timemax", type=float, help=argparse.SUPPRESS)
-    parser.add_argument("-timedaysmin", dest="timemin", type=float, help=argparse.SUPPRESS)
-    parser.add_argument("-timedaysmax", dest="timemax", type=float, help=argparse.SUPPRESS)
+    parser.add_argument("-xmin", dest="timemin", type=time_days_arg, help=argparse.SUPPRESS)
+    parser.add_argument("-xmax", dest="timemax", type=time_days_arg, help=argparse.SUPPRESS)
+    parser.add_argument("-timedaysmin", dest="timemin", type=time_days_arg, help=argparse.SUPPRESS)
+    parser.add_argument("-timedaysmax", dest="timemax", type=time_days_arg, help=argparse.SUPPRESS)
 
     arggroup(parser, "Appearance").add_argument(
         "--logscalex", action="store_true", help="Use log scale for horizontal axis"
