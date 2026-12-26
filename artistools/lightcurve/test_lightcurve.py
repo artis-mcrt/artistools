@@ -1039,7 +1039,7 @@ def test_hesma_lightcurve_on_a_grid_with_more_panels_than_bands(tmp_path: Path) 
 
     hesmafile = tmp_path / "hesma_model.dat"
     hesmafile.write_text("# t U B V R\n1.0 1.0 2.0 3.0 4.0\n5.0 5.0 6.0 7.0 8.0\n", encoding="utf-8")
-    _fig, axesgrid = plt.subplots(2, 3)
+    axesgrid = plt.subplots(2, 3)[1]
     axes = list(axesgrid.flatten())
     plot_hesma_lightcurve(
         axes,
@@ -2363,7 +2363,7 @@ def test_bolometric_residual_keeps_the_points_and_error_bars(
 def test_band_residual_keeps_the_observed_marker() -> None:
     """Observed band points keep their selected marker and size with no line between the points."""
     refdata = pl.DataFrame({"band": ["B"] * 3, "time": [1.0, 2.0, 3.0], "magnitude": [-13.0, -12.5, -12.0]})
-    _fig, (mainaxis, residualaxis) = plt.subplots(2)
+    mainaxis, residualaxis = plt.subplots(2)[1]
     series: list[at.plottools.ResidualSeries] = []
     with mock.patch.object(
         at.lightcurve.plotlightcurve, "read_reflightcurve_band_data", return_value=(refdata, {"label": "observed"})
