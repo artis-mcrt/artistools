@@ -290,7 +290,7 @@ class SeriesPlan(t.NamedTuple):
     plotkwargs: dict[str, t.Any]
     # the name of the series in its plot item, e.g. "Fe II" or "Te". A series style uses this name to find the series
     seriesname: str
-    # the weight of celltsweight in words for the log, e.g. "cell mass times time step duration"
+    # the weight of celltsweight in words for the log, e.g. "cell mass times timestep duration"
     weightname: str
     # the estimator column of a series of one variable, e.g. "Te", or None for a different type of series.
     # In a plot of initabundances, "Te" is tellurium, which has no unit and no limit of a temperature
@@ -550,7 +550,7 @@ def get_series_summary_query(
 ) -> pl.LazyFrame:
     """Return a query of one row with the statistics of the points of a series, for the summary in the log.
 
-    The mean takes the weight of the drawn line, e.g. the mass of each cell times the duration of its time step.
+    The mean takes the weight of the drawn line, e.g. the mass of each cell times the duration of its timestep.
     weightname gives this weight in words, and the column meanweight gives the weight that the mean used. Weights with
     a sum of 0 give a mean with equal weights. A temperature at MINTEMP or MAXTEMP is a limit of ARTIS and not a
     physical value, thus the query counts these points.
@@ -783,7 +783,7 @@ def get_init_abundance_plans(
                 weightname=(
                     "equal weights for each x point"
                     if seriestype == "initmasses"
-                    else "cell mass times time step duration"
+                    else "cell mass times timestep duration"
                 ),
             )
         )
@@ -844,7 +844,7 @@ def get_average_ionisation_plans(
                 dfseries=dfplotdata,
                 plotkwargs={"color": color} | plotkwargs,
                 seriesname=paramvalue,
-                weightname=f"number of {elsymb} nuclei in the cell times time step duration",
+                weightname=f"number of {elsymb} nuclei in the cell times timestep duration",
             )
         )
 
@@ -926,9 +926,9 @@ def get_average_excitation_plans(
         nnioncol = f"nnion_{get_ionstring(atomic_number, ion_stage, sep='_', style='spectral')}"
         weightcol = pl.col(nnioncol) if nnioncol in estimatorcolumns else pl.lit(1.0)
         weightname = (
-            f"number of {get_ionstring(atomic_number, ion_stage)} ions in the cell times time step duration"
+            f"number of {get_ionstring(atomic_number, ion_stage)} ions in the cell times timestep duration"
             if nnioncol in estimatorcolumns
-            else "cell volume times time step duration"
+            else "cell volume times timestep duration"
         )
 
         dfplotdata = (
@@ -1144,7 +1144,7 @@ def get_levelpop_plans(
                 dfseries=dfseries,
                 plotkwargs=plotkwargs.copy(),
                 seriesname=paramvalue,
-                weightname=f"{cellweightname}, and the time step duration for the mean of a cell",
+                weightname=f"{cellweightname}, and the timestep duration for the mean of a cell",
             )
         )
 
@@ -1349,22 +1349,22 @@ def get_ion_series_weight(
     if seriestype == "populations" and poptype in {"elpop", "totalpop"}:
         nuclei = f"{elsymbol} nuclei" if poptype == "elpop" else "nuclei"
         normfactor = get_population_normfactor(seriestype, poptype, atomic_number)
-        return normfactor, f"number of {nuclei} in the cell times time step duration"
+        return normfactor, f"number of {nuclei} in the cell times timestep duration"
     column = get_column_name(seriestype, atomic_number, ion_stage)[0]
     if is_quantity_per_unit_mass(column):
-        return pl.col("rho"), "cell mass times time step duration"
+        return pl.col("rho"), "cell mass times timestep duration"
     if seriestype == "populations" or get_units(column, latex=False) in {"cm^-3", "erg/s/cm^3"}:
-        return pl.lit(1.0), "cell volume times time step duration"
+        return pl.lit(1.0), "cell volume times timestep duration"
 
     popcolumn = get_column_name("populations", atomic_number, ion_stage)[0]
     if popcolumn in estimatorcolumns:
         return pl.col(
             popcolumn
-        ), f"number of {get_ionstring(atomic_number, ion_stage)} ions in the cell times time step duration"
+        ), f"number of {get_ionstring(atomic_number, ion_stage)} ions in the cell times timestep duration"
     elementcolumn = f"nnelement_{elsymbol}"
     if elementcolumn in estimatorcolumns:
-        return pl.col(elementcolumn), f"number of {elsymbol} nuclei in the cell times time step duration"
-    return pl.lit(1.0), "cell volume times time step duration"
+        return pl.col(elementcolumn), f"number of {elsymbol} nuclei in the cell times timestep duration"
+    return pl.lit(1.0), "cell volume times timestep duration"
 
 
 def get_cylindrical_velocity_expr(estimatorcolumns: Collection[str]) -> pl.Expr:
@@ -1605,7 +1605,7 @@ def get_series_plans(
             plotkwargs=plotkwargs,
             seriesname=seriesname,
             weightname=(
-                "cell mass times time step duration" if ismassquantity else "cell volume times time step duration"
+                "cell mass times timestep duration" if ismassquantity else "cell volume times timestep duration"
             ),
             variablename=variablename,
         )
@@ -2178,7 +2178,7 @@ def print_line_figure_summary(figuredata: "LineFigureData", args: argparse.Names
     """Print one line with the statistics of the points of each drawn series, and a warning for each problem.
 
     The line takes the fields of get_line_figure_summary_rows, thus it agrees with the table _summary. The mean takes
-    the weight of the drawn line, which the line names. A point is a cell at a time step.
+    the weight of the drawn line, which the line names. A point is a cell at a timestep.
     """
     xcolumn = get_table_xcolumn(args.x)
     xunits = get_units(args.x, latex=False)

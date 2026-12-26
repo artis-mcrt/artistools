@@ -6541,7 +6541,7 @@ def test_dirbin_selects_the_cells_and_a_mass_fraction_takes_the_mass_weight(
     rowfe = dfsummary.filter(pl.col("series") == "init_X_Fe").row(0, named=True)
     rowte = dfsummary.filter(pl.col("series") == "Te").row(0, named=True)
     assert rowfe["value_count"] == rowte["value_count"] == dfcells.height
-    assert rowfe["method"] == "cell mass times time step duration"
+    assert rowfe["method"] == "cell mass times timestep duration"
     massmean, volumemean, temean = dfcells.select(
         massmean=pl.col("init_X_Fe").dot("mass") / pl.col("mass").sum(),
         volumemean=pl.col("init_X_Fe").dot("volume") / pl.col("volume").sum(),
