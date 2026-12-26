@@ -6,17 +6,17 @@ all the data, and the examples.
 
 A rank file is one file for each MPI rank, e.g. `radfield_0012.out`, or one `<name>_allranks.out` for each job folder.
 `at.misc.read_rank_outputfiles(modelpath, "<name>_{mpirank:04d}.out", timestep=..., modelgridindex=...)` reads a rank
-file into a DataFrame, if the file is a table and each row starts with the time step and the cell. It finds the job
-folders, and it drops the time step that a restarted run writes again. It cannot read the estimators or the packets,
+file into a DataFrame, if the file is a table and each row starts with the timestep and the cell. It finds the job
+folders, and it drops the timestep that a restarted run writes again. It cannot read the estimators or the packets,
 which have a different format. Use `at.scan_estimators` and `at.packets.scan_packets` for these files.
 
-The estimators, the NLTE populations, and the radiation field of row n are the state that ARTIS uses in time step n.
-ARTIS calculates this state at the start of time step n from the Monte Carlo estimators of time step n - 1.
+The estimators, the NLTE populations, and the radiation field of row n are the state that ARTIS uses in timestep n.
+ARTIS calculates this state at the start of timestep n from the Monte Carlo estimators of timestep n - 1.
 
 ## Thermodynamics, ionisation, heating, and cooling: `estimators_*.out`
 
 `at.scan_estimators(modelpath, timestep=..., modelgridindex=..., join_modeldata=True)` gives a LazyFrame with one row
-for each time step and cell. SKILL.md gives the main columns. The other column families are:
+for each timestep and cell. SKILL.md gives the main columns. The other column families are:
 
 - `heating_<process>` of each cell (erg/s/cm^3): `ff` (free-free), `bf` (bound-free), `coll` (collisional), and `dep`
   (deposition);
@@ -24,7 +24,7 @@ for each time step and cell. SKILL.md gives the main columns. The other column f
 - `heating_<process>_<ion>` and `cooling_<process>_<ion>` (erg/s/cm^3): the part of each ion. ARTIS writes them only
   with the option `WRITE_ION_HEATING_COOLING_RATES`. A bound-free or free-bound column has no value for the top ion;
 - `emission_ana_<particle>` and `deposition_<particle>` (erg/s/cm^3): the analytic energy release and the deposition of
-  each type of particle. See SKILL.md for the time step of a Monte Carlo deposition;
+  each type of particle. See SKILL.md for the timestep of a Monte Carlo deposition;
 - `gamma_R_<ion>`, `gamma_NT_<ion>`, and `gamma_R_integral_<ion>` (s^-1): the ionisation rates of each ion. ARTIS
   writes `gamma_R_integral_` only if `DETAILED_BF_ESTIMATORS_FIRST_TIMESTEP` has a value. For an ARTIS before
   2026-10-18, the option is `DETAILED_BF_ESTIMATORS_ON`;
@@ -41,7 +41,7 @@ for each time step and cell. SKILL.md gives the main columns. The other column f
 with its units and a description.
 
 To find the process that heats or cools the ejecta most, multiply each rate by `volume`, then add the values of all the
-cells. Do this for each process at the same time step.
+cells. Do this for each process at the same timestep.
 
 ## Radiation field: `radfield_*.out` (rank files)
 
@@ -50,6 +50,7 @@ cells. Do this for each process at the same time step.
 - `timestep`, `modelgridindex`, and `bin_num`;
 - `nu_lower` and `nu_upper` (Hz), the limits of the frequency bin;
 - `J` (erg/s/cm^2/sr), `J_nu_avg` (erg/s/cm^2/sr/Hz), and `nuJ`;
+- `ncontrib`, the number of contributions to the estimators of the bin;
 - `T_R` (K) and `W`, the temperature and the dilution factor of the fit of the bin.
 
 A row with `bin_num` = -1 holds the fit of the full spectrum. A row with `bin_num` below -1 holds a line estimator.
@@ -136,7 +137,7 @@ main columns of an escaped packet are:
 
 SKILL.md gives the light curves and `deposition.out`. Other readers:
 
-- `at.misc.scan_timesteps(modelpath)` gives the start, the mid time, the end, and the width of each time step.
+- `at.misc.scan_timesteps(modelpath)` gives the start, the mid time, the end, and the width of each timestep.
 - `at.lightcurve.scan_lightcurve_from_packets(modelpath, pellet_nucname=...)` gives the light curve of the energy of one nuclide.
 
 ## Model input
@@ -163,11 +164,11 @@ These options and commands describe a run:
   `MULTIBIN_RADFIELD_FIRST_TIMESTEP` was `FIRST_BINNED_RADFIELD_TIMESTEP` and, before that,
   `FIRST_NLTE_RADFIELD_TIMESTEP`. For an older model, also try each older name.
 - `at.logs.read_time_taken(at.logs.get_logfiles(Path(modelpath), None))` gives the time of each part of
-  each time step, from the logs `output_*.txt`.
+  each timestep, from the logs `output_*.txt`.
 - `artistools logsummary <modelpath>` counts the warnings and the errors in the logs of all the ranks, by kind of
-  message. For each kind, it gives the time steps, the number of ranks, and the number of cells. It also reads the logs
+  message. For each kind, it gives the timesteps, the number of ranks, and the number of cells. It also reads the logs
   in `logfiles.tar.zst`. Each rank logs the cells that it updates, thus `--modelgridindex <cell>` reads only the logs of
   the ranks of that cell. Use it to explain an odd value, e.g. a cell at `MAXTEMP`.
 - `artistools corehours <modelpath> --output-format json` gives the core hours of each run and their sum, from the rank-0 logs. A run
   that stopped early gets an estimate from the timestamps of its log.
-- The log `output_0-0.txt` holds the messages of ARTIS for each time step. Search it for a message, e.g. a warning.
+- The log `output_0-0.txt` holds the messages of ARTIS for each timestep. Search it for a message, e.g. a warning.

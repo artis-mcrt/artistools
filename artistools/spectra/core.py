@@ -2692,6 +2692,21 @@ def get_flux_contributions_from_packets(
 
     if getemission:
         cols |= {emtypecolumn, dirbin_nu_column}
+        if emtypecolumn == "pellet_nucindex" and emtypecolumn not in lzdfpackets.collect_schema().names():
+            msg = (
+                f"The packets of {modelpath} hold no column pellet_nucindex, thus --groupby {groupby} cannot find the"
+                " nuclide of a packet"
+            )
+            if directionbins_are_vpkt_observers:
+                helptext = (
+                    "ARTIS writes no nuclide for a virtual packet. Give --groupby element, ion, or line. For the"
+                    " nuclides of the real packets, give --plotviewingangle in place of --plotvspecpol"
+                )
+            elif gamma:
+                helptext = "An older ARTIS wrote no such column. Remove --showemission to plot the gamma-ray spectrum"
+            else:
+                helptext = "An older ARTIS wrote no such column. Give --groupby element, ion, or line"
+            raise add_help_note(ValueError(msg), helptext)
 
     if getabsorption:
         cols |= {"absorption_type", "absorption_freq"}

@@ -1,25 +1,25 @@
 # Recipes for questions about why a model behaves as it does
 
 Each recipe answers one type of question with a tested example. SKILL.md gives the rules for all the data, and
-`physics.md` explains the physics. Give the time step, its mid time, and the number of cells with each answer.
+`physics.md` explains the physics. Give the timestep, its mid time, and the number of cells with each answer.
 
 ## The energy budget at a time
 
 Question: where does the deposited energy go, and does the luminosity agree with the deposition?
 
 - ARTIS finds the Te at which the heating equals the cooling. A cell in LTE (see `physics.md`) and a cell at `MINTEMP`
-  or `MAXTEMP` have no such balance. ARTIS writes no rates in the first time step of a resumed job. The first table
+  or `MAXTEMP` have no such balance. ARTIS writes no rates in the first timestep of a restarted run. The first table
   counts these cells, and the second table does not include them.
 - In each other cell, the heating and the cooling can differ by more than 1 % for these reasons:
   - One step of the solver changes Te by a factor of 2 or less. A cell at this limit has no balance, and its Te
     often has few significant digits, e.g. 7000 K. The logs `output_*.txt` name such a cell with `T_e damping`.
-  - From the time step `NLTE_TIME_DEPENDENT_FIRST_TIMESTEP`, the balance includes the change of the thermal energy. The
+  - From the timestep `NLTE_TIME_DEPENDENT_FIRST_TIMESTEP`, the balance includes the change of the thermal energy. The
     estimators do not give this term. The logs give it as `heat-capacity term of the thermal balance`.
   - The solver finds Te with an accuracy of 0.1 %, which can change the cooling by a few per cent.
 - With `WRITE_ION_HEATING_COOLING_RATES`, ARTIS also writes the part of each ion, e.g. `heating_coll_Fe_II`. The
   total, e.g. `heating_coll`, already includes these parts, thus the recipe adds only the totals.
 - `heating_dep` is the part of the deposition that heats the electrons. The other part ionises and excites the ions.
-- A cell in LTE gives no heating and cooling rates. In an early time step, these cells can hold most of the deposition.
+- A cell in LTE gives no heating and cooling rates. In an early timestep, these cells can hold most of the deposition.
   Thus the sum of `heating_dep` can be much less than the deposition in `deposition.out`.
 - `deposition.out` gives the deposition of all the ejecta. The comoving-frame luminosity of the light curve gives the
   energy that escapes. Before the peak of the light curve, the ejecta keep a part of the deposited energy as
@@ -60,7 +60,7 @@ cellstate = (
 )
 lfcells = lfcells.with_columns(cellstate=cellstate)
 pl.Config.set_tbl_rows(-1)
-print(f"time step {timestep}, mid time {tmid_days:.2f} days")
+print(f"timestep {timestep}, mid time {tmid_days:.2f} days")
 print(
     lfcells
     .group_by("cellstate")
@@ -103,7 +103,7 @@ Question: which process cools each region of the ejecta, and why is Te high or l
   gives its position.
 - The rates of a cell with no thermal balance do not explain its Te. Thus the recipe does not include a cell in LTE, a
   cell at a temperature limit, or a cell with no rates. In steady state, it also removes each cell with heating and
-  cooling that differ by more than 1 %. In a time-dependent time step, it keeps these cells, because their Te can be
+  cooling that differ by more than 1 %. In a time-dependent timestep, it keeps these cells, because their Te can be
   correct. Some of them can be at the limit of a factor of 2, and their Te is not correct. See "The energy budget at a
   time".
 - A region can have a high Te because its cooling is weak, e.g. because of a low density or few ions with strong

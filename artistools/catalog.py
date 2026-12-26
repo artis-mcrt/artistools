@@ -15,7 +15,7 @@ from pathlib import Path
 import polars as pl
 
 from artistools.describemodel import get_run_versions
-from artistools.describemodel import returns_only
+from artistools.describemodel import has_nlte_level
 from artistools.inputmodel import add_derived_cols_to_modeldata
 from artistools.inputmodel import scan_modeldata
 from artistools.lightcurve import find_lightcurve_file
@@ -63,7 +63,7 @@ METHODLINES: t.Final = (
     ),
     (
         "  nlte: false if ION_NLEVELS_EXCITED_NLTE (LEVEL_IS_NLTE before June 2025) of artisoptions.h always returns 0"
-        " or false, else true"
+        " or false, else true. An ARTIS of 2023 also gives false if NLTE_POPS_ON is false"
     ),
     "  nonthermal: false if NT_SCHEME of artisoptions.h is NT_OFF (NT_ON is false before August 2026), else true",
     (
@@ -76,7 +76,10 @@ METHODLINES: t.Final = (
         "  peak_lum_erg_per_s, peak_time_days: the largest point of light_curve.out, the average over all directions,"
         " in the frame of the observer. There is no interpolation between the time steps"
     ),
-    "  nan: the file is missing, or a warning gives the reason",
+    (
+        "  nan: the file is missing, a warning gives the reason, or artistools cannot read the option, e.g. a #define"
+        " of an ARTIS before June 2023"
+    ),
 )
 
 
@@ -129,8 +132,6 @@ def get_option_columns(modelfolder: Path) -> dict[str, t.Any]:
     ARTIS renamed some options, thus each column also reads the older name.
     """
     options = get_artis_options(modelfolder)
-    nlteoption = options.get("ION_NLEVELS_EXCITED_NLTE", options.get("LEVEL_IS_NLTE"))
-    nlte = None if nlteoption is None else not (returns_only(nlteoption, "false") or returns_only(nlteoption, "0"))
 
     nonthermal: bool | None = None
     if "NT_SCHEME" in options:
@@ -151,7 +152,12 @@ def get_option_columns(modelfolder: Path) -> dict[str, t.Any]:
         # MPKTS is the number of packets of each rank
         numpackets = parse_packet_count(options["MPKTS"]) * get_nprocs(modelfolder)
 
-    return {"nlte": nlte, "nonthermal": nonthermal, "thermalisation": thermalisation, "num_packets": numpackets}
+    return {
+        "nlte": has_nlte_level(options),
+        "nonthermal": nonthermal,
+        "thermalisation": thermalisation,
+        "num_packets": numpackets,
+    }
 
 
 def parse_packet_count(valuetext: str) -> int:

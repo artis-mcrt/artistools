@@ -43,8 +43,7 @@ const ROMAN: [&str; 120] = [
     "CXVI", "CXVII", "CXVIII", "CXIX",
 ];
 
-/// Split the tokens of a line into (name, value) pairs. A name at the end of the line with no value is an error,
-/// because the column of that name would get a zero that the line does not give
+/// Split a line into pairs of names and values. Reject a name without a value.
 fn token_pairs<'a>(
     mut tokens: impl Iterator<Item = &'a str>,
 ) -> impl Iterator<Item = PolarsResult<(&'a str, &'a str)>> {
@@ -79,18 +78,51 @@ fn ionstage_roman(ionstage: &str) -> PolarsResult<&'static str> {
         .ok_or_else(|| malformed(format!("no roman numeral for ion stage {ionstage}")))
 }
 
-/// Column-oriented store of the values parsed out of one estimator file.
-///
-/// Every column is kept at the same length, so a column that first appears part-way through the
-/// file is back-filled with zeros, and columns that a cell does not mention are padded with a zero
-/// once that cell ends. This is necessary because the estimator files may define different
-/// quantities for different cells (e.g. because zero-abundance ions were skipped).
+/// Match the species columns of `SPECIES_COLUMN_PATTERN` in artistools/estimators/core.py.
+fn is_species_column(name: &str) -> bool {
+    if name.starts_with("nnelement_") || name.starts_with("nniso_") {
+        return true;
+    }
+    let mut parts = name.rsplitn(3, '_');
+    matches!((parts.next(), parts.next(), parts.next()), (Some(stage), Some(element), Some(_))
+        if !stage.is_empty() && ELSYMBOLS.contains(&element) && ROMAN.contains(&stage))
+}
+
+/// ARTIS omits species with zero abundance. Other quantities that a cell omits have no known value.
+struct EstimatorColumn {
+    name: String,
+    values: Vec<f32>,
+    species: bool,
+    validity: Vec<bool>,
+}
+
+impl EstimatorColumn {
+    fn pad_to(&mut self, len: usize) {
+        if self.values.len() < len {
+            if !self.species {
+                self.validity.resize(self.values.len(), true);
+                self.validity.resize(len, false);
+            }
+            self.values.resize(len, 0.0);
+        }
+    }
+
+    fn into_column(mut self, len: usize) -> Column {
+        self.pad_to(len);
+        self.values.shrink_to_fit();
+        let validity = (!self.validity.is_empty()).then(|| {
+            self.validity.resize(len, true);
+            self.validity.into_iter().collect()
+        });
+        Float32Chunked::from_vec_validity(self.name.into(), self.values, validity).into_column()
+    }
+}
+
+/// Store the columns of one estimator file.
 #[derive(Default)]
 struct EstimatorColumns {
-    /// the position of each measured column in `colnames` and `coldata`
     colindex: PlHashMap<String, usize>,
-    colnames: Vec<String>,
-    coldata: Vec<Vec<f32>>,
+    coldata: Vec<EstimatorColumn>,
     /// index columns, kept as integers because f32 cannot hold every cell number of a large 3D grid exactly
     intcoldata: HashMap<String, Vec<i32>>,
     /// the name of the next column value. A name that the store already holds needs no new String
@@ -106,6 +138,7 @@ struct EstimatorColumns {
     expectedposition: usize,
     /// number of cells seen so far, including the one currently being filled
     rownum: usize,
+    emptycell: bool,
     /// the count of the values above the range of f32, which the columns hold as infinity
     overflowcount: usize,
 }
@@ -115,38 +148,21 @@ struct EstimatorColumns {
 /// some ARTIS version writes as a float would turn a readable file into a hard error.
 const INDEX_COLUMNS: [&str; 2] = ["timestep", "modelgridindex"];
 
-/// Set the value of a column for the current cell, after the zeros of the cells before it
-fn push_value<T: Copy + Default>(
-    values: &mut Vec<T>,
-    rownum: usize,
-    colvalue: T,
-) -> PolarsResult<()> {
-    if rownum == 0 {
-        return Err(malformed(
-            "the line gives a value, but no cell header with values comes before it".into(),
-        ));
-    }
+/// Set the value of a column for the current cell.
+fn push_value<T>(values: &mut Vec<T>, rownum: usize, colvalue: T) -> PolarsResult<()> {
     if values.len() >= rownum {
         return Err(malformed(
             "a column was given two values for one cell".into(),
         ));
     }
-    // back-fill with zeros if the column first appeared part-way through the file
-    values.resize(rownum - 1, T::default());
     values.push(colvalue);
 
     Ok(())
 }
 
 impl EstimatorColumns {
-    /// Finish the current cell by padding every column that it did not define with a zero
+    /// Keep the order of the columns for the next cell.
     fn end_cell(&mut self) {
-        for values in &mut self.coldata {
-            values.resize(self.rownum, 0.0);
-        }
-        for values in self.intcoldata.values_mut() {
-            values.resize(self.rownum, 0);
-        }
         if !self.cellcolumns.is_empty() {
             std::mem::swap(&mut self.prevcellcolumns, &mut self.cellcolumns);
             self.cellcolumns.clear();
@@ -176,7 +192,7 @@ impl EstimatorColumns {
         if let Some(&colindex) = self
             .prevcellcolumns
             .get(self.expectedposition)
-            .filter(|&&colindex| self.colnames[colindex] == self.namebuf)
+            .filter(|&&colindex| self.coldata[colindex].name == self.namebuf)
         {
             self.expectedposition += 1;
             return colindex;
@@ -186,8 +202,12 @@ impl EstimatorColumns {
         } else {
             let colindex = self.coldata.len();
             self.colindex.insert(self.namebuf.clone(), colindex);
-            self.colnames.push(self.namebuf.clone());
-            self.coldata.push(Vec::new());
+            self.coldata.push(EstimatorColumn {
+                name: self.namebuf.clone(),
+                values: Vec::new(),
+                species: is_species_column(&self.namebuf),
+                validity: Vec::new(),
+            });
             colindex
         };
         // the cell skipped some columns of the cell before or gave a new column. The expected order continues after
@@ -204,7 +224,9 @@ impl EstimatorColumns {
     fn push(&mut self, namewords: &[&str], colvalue: f32) -> PolarsResult<()> {
         let colindex = self.find_or_add_column(namewords);
         self.cellcolumns.push(colindex);
-        push_value(&mut self.coldata[colindex], self.rownum, colvalue)
+        let column = &mut self.coldata[colindex];
+        column.pad_to(self.rownum - 1);
+        push_value(&mut column.values, self.rownum, colvalue)
     }
 
     /// Set an index column value for the current cell
@@ -242,6 +264,14 @@ impl EstimatorColumns {
 
         if firsttoken == "timestep" {
             self.parse_cell_header(line)?;
+        } else if self.emptycell {
+            return Err(malformed(
+                "the line gives a value after an EMPTYCELL header".into(),
+            ));
+        } else if self.rownum == 0 {
+            return Err(malformed(
+                "the line gives a value, but no cell header with values comes before it".into(),
+            ));
         } else if tokens
             .clone()
             .next()
@@ -273,7 +303,8 @@ impl EstimatorColumns {
     fn parse_cell_header(&mut self, line: &str) -> PolarsResult<()> {
         self.end_cell();
 
-        if line.split_ascii_whitespace().nth(4) == Some("EMPTYCELL") {
+        self.emptycell = line.split_ascii_whitespace().nth(4) == Some("EMPTYCELL");
+        if self.emptycell {
             return Ok(());
         }
 
@@ -287,7 +318,6 @@ impl EstimatorColumns {
                 self.push(&[colname], value)?;
             }
         }
-        // the row of a cell with no index value would get a zero, which names a different cell
         for colname in INDEX_COLUMNS {
             if self
                 .intcoldata
@@ -331,7 +361,7 @@ impl EstimatorColumns {
             .map(|varname_nonne| {
                 self.colindex
                     .get("nne")
-                    .map(|&colindex| &self.coldata[colindex])
+                    .map(|&colindex| &self.coldata[colindex].values)
                     .filter(|values| values.len() == self.rownum)
                     .and_then(|values| values.last())
                     .map(|&nne| (varname_nonne, nne))
@@ -379,7 +409,6 @@ impl EstimatorColumns {
     /// The frame always holds the index columns. Thus a text whose cells are all empty gives the index columns and no
     /// row. Only a text with no complete cell gives a frame with no column.
     fn into_dataframe(mut self) -> PolarsResult<DataFrame> {
-        self.end_cell();
         for colname in INDEX_COLUMNS {
             self.intcoldata.entry(colname.to_owned()).or_default();
         }
@@ -393,13 +422,9 @@ impl EstimatorColumns {
                 Column::new(colname.into(), values)
             })
             .chain(
-                self.colnames
+                self.coldata
                     .into_iter()
-                    .zip(self.coldata)
-                    .map(|(colname, mut values)| {
-                        values.shrink_to_fit();
-                        Column::new(colname.into(), values)
-                    }),
+                    .map(|column| column.into_column(self.rownum)),
             )
             .collect();
 
@@ -536,16 +561,23 @@ fn find_estimator_file(folderpath: &Path, rank: i32) -> PolarsResult<PathBuf> {
 
 /// Join the `DataFrame`s of the files of the ranks, or of the parts of one file, into one `DataFrame`
 ///
-/// Within one file, `EstimatorColumns` gives a zero to a cell that does not write a quantity, e.g. the ion of an
-/// element that the cell does not hold. A diagonal join gives a null to the rows of a file or a part that does not
-/// write the quantity at all. The boundaries of the ranks and of the parts are arbitrary, thus a zero replaces each
-/// such null, and both forms of the text give the same values. No frame gives a frame with no column.
+/// Use zero for each absent species so that the result is independent of the rank and file boundaries.
 fn concat_estimator_frames(vecdfs: &[DataFrame]) -> PolarsResult<DataFrame> {
     match vecdfs {
         // concat_df_diagonal panics on no frame. A text with no complete cell gives no part
         [] => Ok(DataFrame::empty()),
         [dfsingle] => Ok(dfsingle.clone()),
-        _ => polars::functions::concat_df_diagonal(vecdfs)?.fill_null(FillNullStrategy::Zero),
+        _ => {
+            let df = polars::functions::concat_df_diagonal(vecdfs)?;
+            let columns = df.try_apply_columns(|column| {
+                if column.null_count() > 0 && is_species_column(column.name()) {
+                    column.fill_null(FillNullStrategy::Zero)
+                } else {
+                    Ok(column.clone())
+                }
+            })?;
+            DataFrame::new(df.height(), columns)
+        }
     }
 }
 

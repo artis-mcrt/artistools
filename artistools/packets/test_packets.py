@@ -1574,6 +1574,21 @@ def test_lastpacketinteraction_dirbin_takes_one_direction_bin_as_in_plotspectra(
         assert int(dfsummary["packetcount"].sum()) == expectedcount > 0
 
 
+@pytest.mark.parametrize("groupbyargs", [[], ["--groupby", "element"]], ids=["image", "groups"])
+def test_lastpacketinteraction_phi_average_keeps_the_files_of_one_direction_bin(
+    tmp_path: Path, groupbyargs: list[str]
+) -> None:
+    """The average over phi and the one direction bin select different packets, thus each one gets its own file."""
+    from artistools.packets import plotlastpacketinteraction
+
+    modelpath = at.get_path("testdata") / "test-classicmode_3d"
+    commonargs = [str(modelpath), "-t", "6.5", "--dirbin", "50", *groupbyargs, "-o", str(tmp_path)]
+    plotlastpacketinteraction.main(argsraw=commonargs)
+    plotlastpacketinteraction.main(argsraw=[*commonargs, "--average-over-phi-angle"])
+    assert len(list(tmp_path.glob("*_into_dirbin50.pdf"))) == 1
+    assert len(list(tmp_path.glob("*_into_dirbin50_phiaverage.pdf"))) == 1
+
+
 def make_filterpackets_model(tmp_path: Path) -> Path:
     """Copy the packets files of the 3D test model, with the file of rank 1 as an uncompressed file."""
     sourcemodel = at.get_path("testdata") / "test-classicmode_3d"

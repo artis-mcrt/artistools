@@ -203,9 +203,18 @@ def get_viewing_angle_data_names(modelpaths: Sequence[Path | str]) -> list[str]:
     return datanames
 
 
-def get_viewing_angle_data_filename(band_name: str, modelname: str) -> str:
-    """Return the name of the file that holds the peak magnitudes of each direction bin of one band and one model."""
-    return f"{get_filename_part(band_name)}band_{get_filename_part(modelname)}_viewing_angle_data.txt"
+def get_viewing_angle_data_filename(band_name: str, modelname: str, args: argparse.Namespace | None = None) -> str:
+    """Return the name of the file that holds the peak magnitudes of each direction bin of one band and one model.
+
+    The fits of an average over an angle get their own file. Thus they do not replace the fits of the direction bins,
+    which take a long time.
+    """
+    average = ""
+    if args is not None and args.average_over_phi_angle:
+        average = "_phiaverage"
+    elif args is not None and args.average_over_theta_angle:
+        average = "_thetaaverage"
+    return f"{get_filename_part(band_name)}band_{get_filename_part(modelname)}{average}_viewing_angle_data.txt"
 
 
 def write_fit_table(args: argparse.Namespace, dftable: pl.DataFrame, datafile: Path, outputformat: str | None) -> None:
@@ -229,7 +238,7 @@ def save_viewing_angle_data_for_plotting(
     columns: dict[str, Sequence[float]] = {"dirbin": list(dirbins)} | {
         key: [fit[key] for fit in fits] for key in fits[0]
     }
-    datafile = get_viewing_angle_data_folder(args) / get_viewing_angle_data_filename(band_name, modelname)
+    datafile = get_viewing_angle_data_folder(args) / get_viewing_angle_data_filename(band_name, modelname, args)
     # the scatter plots and hesma_scripts read this file as text, thus it stays text for each --output-format
     write_fit_table(args, pl.DataFrame(columns), datafile, outputformat=None)
 
@@ -611,12 +620,14 @@ def make_viewing_angle_risetime_peakmag_delta_m15_scatter_plot(
     key: str,
     angleaveragedfits: Sequence[Mapping[str, float]],
     args: argparse.Namespace,
+    *,
+    xquantity: t.Literal["risetime", "deltam15"],
 ) -> None:
     """Scatter plot peak magnitude against rise time or decline rate, one point per direction bin per model.
 
     angleaveragedfits gives the fit of the angle-averaged light curve of each model.
     """
-    if args.make_viewing_angle_peakmag_risetime_scatter_plot:
+    if xquantity == "risetime":
         fitkey, xcolumn, xlabel, filesuffix = "risetime_polyfit", "risetime_days", "Rise Time [days]", "risetime"
     else:
         fitkey, xcolumn, xlabel, filesuffix = "deltam15_polyfit", "deltam15", rf"$\Delta$m$_{{15}}$({key})", "dm15"
@@ -624,17 +635,13 @@ def make_viewing_angle_risetime_peakmag_delta_m15_scatter_plot(
     ax = axesgrid[0][0]
 
     datafolder = get_viewing_angle_data_folder(args)
-    print_detail(
-        "The points of the direction bins come from the data files of an earlier fit. That fit can have a different"
-        " method. The method above gives the angle-averaged point"
-    )
     dfplotted: list[pl.DataFrame] = []
     # each model gives a tuple of its direction bin points and its angle-averaged point for the legend
     legendhandles: list[tuple[t.Any, t.Any]] = []
     modelnames = [get_model_name(modelpath) for modelpath in modelpaths]
     datanames = get_viewing_angle_data_names(modelpaths)
     for ii, modelname in enumerate(modelnames):
-        datafilename = datafolder / get_viewing_angle_data_filename(key, datanames[ii])
+        datafilename = datafolder / get_viewing_angle_data_filename(key, datanames[ii], args)
         viewing_angle_plot_data = read_wsv(datafilename, comment_prefix="#")
 
         band_peak_mag_viewing_angles = viewing_angle_plot_data["peak_mag_polyfit"].cast(pl.Float64).to_numpy()
@@ -899,13 +906,26 @@ def peakmag_risetime_declinerate_init(
     datanames = get_viewing_angle_data_names(modelpaths)
 
     # a band light curve comes from the spectra, and the bolometric light curve from light_curve.out
-    plottinglist: list[str] = list(args.filter) if args.filter else ["lightcurve"]
+    # a band that the user gives two times gets one fit, one file, and one plot
+    plottinglist: list[str] = list(dict.fromkeys(args.filter)) if args.filter else ["lightcurve"]
+    if args.make_viewing_angle_peakmag_risetime_scatter_plot or args.make_viewing_angle_peakmag_delta_m15_scatter_plot:
+        # the fits below take a long time, thus a missing data file of a scatter plot stops the command before them
+        datafolder = get_viewing_angle_data_folder(args)
+        for band_name, dataname in itertools.product(plottinglist, datanames):
+            datafile = datafolder / get_viewing_angle_data_filename(band_name, dataname, args)
+            if not datafile.is_file():
+                exit_with_error(
+                    f"The scatter plot needs the fits of the direction bins in {datafile}, and no such file exists",
+                    "First run the command with --save-viewing-angle-peakmag-risetime-delta-m15-to-file and the same"
+                    " models, bands, and average options",
+                )
     if args.filter:
         print_band_integration_method(args.filter)
     print_lightcurve_fit_method(args.fit_white_noise)
 
     # the fit of the angle-averaged light curve of each model
-    angleaveragedfits: list[dict[str, float]] = []
+    # the fit of the angle-averaged light curve of each model, for each band
+    angleaveragedfits_of_band: dict[str, list[dict[str, float]]] = {band_name: [] for band_name in plottinglist}
     for modelpath, dataname in zip(modelpaths, datanames, strict=True):
         # check if doing viewing angle stuff, and if so define which data to use
         dirbins, _ = parse_directionbin_args(modelpath, args)
@@ -979,15 +999,29 @@ def peakmag_risetime_declinerate_init(
             if args.save_viewing_angle_peakmag_risetime_delta_m15_to_file:
                 # a later plot then reads the file in place of the slow fit
                 save_viewing_angle_data_for_plotting(band_name, dataname, dirbins, fits, args)
-            elif band_name == plottinglist[0]:
-                # the angle-averaged modes fit dirbin -1 alone, and the first band alone gives one entry for each model
-                angleaveragedfits.append(fits[0])
+            else:
+                # the angle-averaged modes fit dirbin -1 alone
+                angleaveragedfits_of_band[band_name].append(fits[0])
 
     # the fits of all the viewing angles take a long time, thus a file keeps them for a later plot
-    write_viewing_angle_data(plottinglist[0], datanames, angleaveragedfits, args)
+    for band_name, angleaveragedfits in angleaveragedfits_of_band.items():
+        write_viewing_angle_data(band_name, datanames, angleaveragedfits, args)
 
-    if args.make_viewing_angle_peakmag_delta_m15_scatter_plot or args.make_viewing_angle_peakmag_risetime_scatter_plot:
-        make_viewing_angle_risetime_peakmag_delta_m15_scatter_plot(modelpaths, plottinglist[0], angleaveragedfits, args)
+    scatterplots: dict[t.Literal["risetime", "deltam15"], bool] = {
+        "risetime": args.make_viewing_angle_peakmag_risetime_scatter_plot,
+        "deltam15": args.make_viewing_angle_peakmag_delta_m15_scatter_plot,
+    }
+    if any(scatterplots.values()):
+        print_detail(
+            "The points of the direction bins come from the data files of an earlier fit. That fit can have a different"
+            " method. The method above gives the angle-averaged point"
+        )
+    for xquantity, isrequested in scatterplots.items():
+        if isrequested:
+            for band_name, angleaveragedfits in angleaveragedfits_of_band.items():
+                make_viewing_angle_risetime_peakmag_delta_m15_scatter_plot(
+                    modelpaths, band_name, angleaveragedfits, args, xquantity=xquantity
+                )
 
 
 def plot_viewanglebrightness_at_fixed_time(modelpath: Path, args: argparse.Namespace) -> None:

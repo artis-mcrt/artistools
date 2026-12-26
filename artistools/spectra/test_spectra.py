@@ -404,6 +404,15 @@ def test_spectra_flux_contribution_labels_from_packets(
     )
 
 
+@pytest.mark.parametrize("groupby", ["nuc", "nucmass"])
+def test_nuclide_groups_stop_for_packets_with_no_nuclide_column(groupby: str) -> None:
+    """The packets of an older ARTIS hold no pellet_nucindex, which gave a raw ColumnNotFoundError of polars."""
+    with pytest.raises(ValueError, match="hold no column pellet_nucindex"):
+        at.spectra.get_flux_contributions_from_packets(
+            modelpath, 290.0, 320.0, np.linspace(3000.0, 9000.0, 11), getabsorption=False, groupby=groupby
+        )
+
+
 # The "ion" group makes an ion label for the absorption. The "nucmass" group makes a line label.
 # These two groups thus test the two conditions. The "line" group gives the same result as the "nucmass" group.
 @pytest.mark.parametrize("groupby", ["ion", "nucmass"])
@@ -4378,6 +4387,37 @@ def test_emission_plot_file_name_holds_the_vspecpol_observer(tmp_path: Path) -> 
     assert savedfiles == [
         "plotspectra_emission_130.00d-135.00d_vspecpol00.pdf",
         "plotspectra_emission_130.00d-135.00d_vspecpol01.pdf",
+    ]
+
+
+def test_plotspectra_file_name_of_an_emission_plot_shows_an_angle_average(tmp_path: Path) -> None:
+    """An average over an angle selects other packets than one direction bin, thus it gets its own file name.
+
+    The plot of the average replaced the plot of the direction bin, because both had the same default name.
+    """
+    from artistools.spectra.plotspectra import get_plot_outputfile
+
+    selection: dict[str, t.Any] = {
+        "outputfile": tmp_path,
+        "showemission": True,
+        "showabsorption": False,
+        "plotviewingangle": [50],
+        "plotvspecpol": None,
+        "timemin": 6.0,
+        "timemax": 6.5,
+    }
+    names = [
+        Path(get_plot_outputfile(argparse.Namespace(**selection, **average))).name
+        for average in (
+            {"average_over_phi_angle": False, "average_over_theta_angle": False},
+            {"average_over_phi_angle": True, "average_over_theta_angle": False},
+            {"average_over_phi_angle": False, "average_over_theta_angle": True},
+        )
+    ]
+    assert names == [
+        "plotspectra_emission_6.00d-6.50d_direction50.pdf",
+        "plotspectra_emission_6.00d-6.50d_direction50_phiaverage.pdf",
+        "plotspectra_emission_6.00d-6.50d_direction50_thetaaverage.pdf",
     ]
 
 
