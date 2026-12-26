@@ -15,6 +15,7 @@ from matplotlib.collections import QuadMesh
 
 from artistools.atomic import get_atomic_number
 from artistools.atomic import get_elsymbol
+from artistools.atomic import get_elsymbolslist
 from artistools.atomic import get_lineindices
 from artistools.constants import C_cm_per_s
 from artistools.constants import day_to_s
@@ -39,6 +40,7 @@ from artistools.misc import get_timestep_times
 from artistools.misc import output_data
 from artistools.misc import parse_cli_args
 from artistools.misc import parse_range_list
+from artistools.misc import positive_int_arg
 from artistools.misc import print_theta_phi_definitions
 from artistools.misc import print_warning
 from artistools.misc import raise_if_frame_paths_repeat
@@ -163,8 +165,9 @@ def bin_packets_by_direction(
         meansquare = (pl.col(var).pow(2) * pl.col("e_rf")).sum() / weight.sum()
         squaremean = energyweightedmean(var).pow(2)
 
-        # a rounding error can make the difference of two almost equal numbers negative
-        return pl.max_horizontal(meansquare - squaremean, pl.lit(0.0)).sqrt()
+        # a rounding error can make the difference of two almost equal numbers negative. pl.max_horizontal gives 0 for a
+        # NaN, but clip keeps it, thus a bin with no value stays blank
+        return (meansquare - squaremean).clip(lower_bound=0.0).sqrt()
 
     aggs = []
     if nnelement_vars := [var for var in plotvars if var.startswith("nnelement_")]:
@@ -207,9 +210,9 @@ def bin_packets_by_direction(
         aggs.append(energyweightedstd("TR").alias("temperature_sigma"))
 
     if atomic_number is not None or ion_stage is not None:
-        elem_cond = f"Z={atomic_number} {get_elsymbol(atomic_number)}" if atomic_number is not None else ""
-        ion_stage_cond = f"ion stage {ion_stage}" if ion_stage is not None else ""
-        condition = f"last emitted/absorbed by {elem_cond} {ion_stage_cond}"
+        elem_cond = [f"Z={atomic_number} {get_elsymbol(atomic_number)}"] if atomic_number is not None else []
+        ion_stage_cond = [f"ion stage {ion_stage}"] if ion_stage is not None else []
+        condition = " ".join(["last emitted/absorbed by", *elem_cond, *ion_stage_cond])
         print(f"Including only packets {condition}")
         selected_emtypes = get_lineindices(
             modelpath,
@@ -506,8 +509,8 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     # help text to one spelling
     parser.add_argument("-tmin", dest="timemin", type=float, help=argparse.SUPPRESS)
     parser.add_argument("-tmax", dest="timemax", type=float, help=argparse.SUPPRESS)
-    parser.add_argument("-nphibins", action="store", type=int, default=64, help="The number of azimuthal bins")
-    parser.add_argument("-ncosthetabins", action="store", type=int, default=32, help="The number of polar angle bins")
+    parser.add_argument("-nphibins", type=positive_int_arg, default=64, help="The number of azimuthal bins")
+    parser.add_argument("-ncosthetabins", type=positive_int_arg, default=32, help="The number of polar angle bins")
     addarg_maxpacketfiles(parser)
     parser.add_argument(
         "-gaussian_sigma",
@@ -667,6 +670,11 @@ def main(args: argparse.Namespace | None = None, argsraw: list[str] | None = Non
         args.atomic_number = get_atomic_number(args.elem)
         if args.atomic_number < 1:
             exit_with_error(f"--elem {args.elem} is not an element symbol", "Give a symbol, e.g. --elem Fe")
+    maxatomicnumber = len(get_elsymbolslist()) - 1
+    if args.atomic_number is not None and not 1 <= args.atomic_number <= maxatomicnumber:
+        exit_with_error(
+            f"No element has the atomic number {args.atomic_number}", f"Give a number from 1 to {maxatomicnumber}"
+        )
 
     set_mpl_style()
 

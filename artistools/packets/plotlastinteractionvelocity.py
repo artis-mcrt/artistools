@@ -343,7 +343,7 @@ def plot_velocity_against_time(
 def addargs(parser: argparse.ArgumentParser) -> None:
     """Add arguments to an argparse parser object."""
     addarg_modelpath(parser, positional=True, multiplepaths=True, default=[], helptext="Paths of the ARTIS models")
-    addarg_wavelengthrange(parser, "the packets at the escape, in the rest frame,")
+    addarg_wavelengthrange(parser, "the packets at the escape, in the rest frame")
     parser.add_argument(
         "-dirbin",
         type=int,

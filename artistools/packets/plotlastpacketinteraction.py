@@ -120,8 +120,9 @@ def get_required_packets(
             None,
             linefilter=pl.any_horizontal(
                 pl.all_horizontal(
-                    pl.lit(Z is None) | (pl.col("atomic_number") == Z),
-                    pl.lit(ion_stage is None) | (pl.col("ion_stage") == ion_stage),
+                    pl.col(column) == value
+                    for column, value in (("atomic_number", Z), ("ion_stage", ion_stage))
+                    if value is not None
                 )
                 for Z, ion_stage in ions
             ),
@@ -288,6 +289,11 @@ def packets_2d_hist_bin_and_ejecta_vel(
         )
         .collect()
     )
+    if dfpackets.is_empty():
+        exit_with_error(
+            f"No escaped r-packet of the selection arrives from {t_min:.2f} to {t_max:.2f} d",
+            "Give a different time, different ions, a wider wavelength range, or --dirbin -1",
+        )
 
     if velocitymax_kmps is None:
         fastest_kmps = dfpackets.select(pl.max_horizontal("v_cyl_kmps", pl.col("v_z_kmps").abs()).fill_nan(None).max())
@@ -462,9 +468,6 @@ def print_heatmap_method(
         f" the emissivity of the ejecta. The packets give an observed luminosity of {totalluminosity:.3e} erg/s (4 pi"
         f" times the luminosity per unit solid angle), and {imageluminosity / totalluminosity:.1%} of it is inside"
         " the image. A packet outside the image has a velocity above the axes or no record of the position"
-        if totalluminosity > 0.0
-        else f"Thus the colour is the observed luminosity per unit volume at the place of the {event}. No packet is"
-        " in the image"
     )
 
 
@@ -882,7 +885,7 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     addarg_timestep(parser, helptext="Timestep of the arrival time of the packets, e.g. 40, or last")
 
     addarg_wavelengthrange(
-        parser, "the packets in the rest frame, at the escape or with --absorption at the last absorption,"
+        parser, "the packets in the rest frame, at the escape or with --absorption at the last absorption"
     )
     # the earlier form of the wavelength range: a centre and a width
     parser.add_argument("-wavelen", type=float, help=argparse.SUPPRESS)
@@ -1034,6 +1037,8 @@ def get_selected_ions(args: argparse.Namespace) -> list[tuple[int | None, int | 
 
     A None in an item selects each element or each ion stage.
     """
+    if args.srIItriplet and (args.ions or args.element or args.ionstage):
+        exit_with_error("--srIItriplet selects lines of Sr II alone", "Remove --srIItriplet, or remove --ions")
     if args.element is None and args.ionstage is None:
         if not args.ions:
             return None
