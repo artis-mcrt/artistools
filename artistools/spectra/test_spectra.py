@@ -1194,6 +1194,23 @@ def test_spectraemissionplot_velocity_shells_keep_the_series_limit(
             ["one direction bin"],
             id="two_direction_bins",
         ),
+        pytest.param(
+            {"specpath": modelpath, "timemin": 100, "timemax": 105, "showemission": True},
+            ["outside the timesteps of"],
+            id="time_outside_the_model",
+        ),
+        *(
+            pytest.param(
+                {"specpath": modelpath, "timedays": 300, "showemission": True, **shellargs},
+                [message],
+                id=f"shells_{'_'.join(shellargs)}",
+            )
+            for shellargs, message in (
+                ({"velocityshells": [0, 5000]}, "--velocityshells gives the shells of --groupby radialvelocity or"),
+                ({"velocityshells": [0, 5000], "groupby": "ye"}, "Give --groupby radialvelocity or"),
+                ({"yeshells": [0.0, 0.5], "groupby": "radialvelocity"}, "--yeshells gives the shells of --groupby ye"),
+            )
+        ),
         # --vpkt_match_emission_exclusion_to_opac names the options that it needs, and does not fail an assert
         pytest.param(
             {"specpath": modelpath, "timemin": 290, "timemax": 320, "vpkt_match_emission_exclusion_to_opac": True},
@@ -1246,8 +1263,8 @@ def test_spectraemissionplot_velocity_shells_keep_the_series_limit(
                 id=f"{packetid}_{optionid}",
             )
             for packetid, packetargs, message in (
-                ("gamma_thermal", {"gamma": True, "use_thermalemissiontype": True}, "has no thermal emission"),
-                ("vpkt", {"plotvspecpol": [0]}, "does not accept"),
+                ("gamma_thermal", {"gamma": True, "use_thermalemissiontype": True}, "has no thermal emission, thus --"),
+                ("vpkt", {"plotvspecpol": [0]}, "does not accept --"),
             )
             for optionid, optionargs in (
                 ("groupby_radialvelocity", {"groupby": "radialvelocity"}),
@@ -1466,6 +1483,8 @@ def test_emission_files_of_an_earlier_run_need_flux_of_spec_out_in_the_selected_
     spec.out after the last flux of the files gave the error, although the series miss no flux in it. A range that
     starts after the flux of spec.out at timestep 22 also gave the error.
     """
+    from artistools.viewertools.window import clear_output_caches_of_model
+
     for filename in ("input.txt", "timesteps.out", "compositiondata.txt"):
         (tmp_path / filename).symlink_to(modelpath_classic_3d / filename)
     for filename in ("emission.out", "absorption.out"):
@@ -1479,11 +1498,23 @@ def test_emission_files_of_an_earlier_run_need_flux_of_spec_out_in_the_selected_
     dfspec.write_csv(tmp_path / "spec.out", separator=" ", include_header=False)
 
     at.spectra.get_flux_contributions(tmp_path, 23, 26)
-    assert "earlier run" in capsys.readouterr().err
+    warning = capsys.readouterr().err
+    assert "earlier run" in warning
+    assert "escapes after timestep 21" in warning
     with pytest.raises(ValueError, match="end at timestep 22"):
         at.spectra.get_flux_contributions(tmp_path, 20, 22)
     with pytest.raises(ValueError, match="end at timestep 27"):
         at.spectra.get_flux_contributions(tmp_path, 20, 27)
+
+    # files with no flux have no last timestep, and the warning must not name the timestep -1
+    for filename in ("emission.out", "absorption.out"):
+        zeros = pl.read_csv(tmp_path / filename, separator=" ", has_header=False).with_columns(pl.all() * 0.0)
+        zeros.write_csv(tmp_path / filename, separator=" ", include_header=False)
+    clear_output_caches_of_model(tmp_path, estimatorsonly=False)
+    at.spectra.get_flux_contributions(tmp_path, 23, 26)
+    warning = capsys.readouterr().err
+    assert "have no flux, and" in warning
+    assert "timestep -1" not in warning
 
 
 def test_stale_spec_res_gives_no_series_not_set_of_a_direction_bin(
@@ -2439,6 +2470,16 @@ def test_scan_spectra_gamma_does_not_mix_in_uvoir_dirbins() -> None:
     nu_gamma = dirbin_spectra_gamma[-1].select(pl.col("nu").max()).collect().item()
     nu_uvoir = dirbin_spectra_uvoir[-1].select(pl.col("nu").max()).collect().item()
     assert nu_gamma > nu_uvoir
+
+
+def test_scan_spectra_reads_a_gamma_direction_bin_with_no_gamma_spec_out(tmp_path: Path) -> None:
+    """A folder with gamma_spec_res.out alone gives its direction bins, as a folder with spec_res.out alone does."""
+    for filename in ("input.txt", "timesteps.out"):
+        (tmp_path / filename).symlink_to(modelpath_classic_3d / filename)
+    with pytest.raises(FileNotFoundError, match=r"gamma_spec\.out, gamma_spec_res\.out"):
+        atspectra.scan_spectra(tmp_path, 10, directionbins=[0], gamma=True)
+    (tmp_path / "gamma_spec_res.out.zst").symlink_to(modelpath_classic_3d / "spec_res.out.zst")
+    assert set(atspectra.scan_spectra(tmp_path, 10, directionbins=[0], gamma=True)) == {0}
 
 
 def test_reference_spectrum_named_out_is_not_read_as_artis(tmp_path: Path) -> None:
@@ -3494,6 +3535,8 @@ def test_scan_spec_of_a_cut_or_empty_file(tmp_path: Path, capsys: pytest.Capture
         (["-stokesparam", "Q/I", "--average-over-phi-angle"], "does not accept --average-over-phi-angle"),
         (["-stokesparam", "U/I", "--average-over-theta-angle"], "does not accept --average-over-theta-angle"),
         (["-stokesparam", "Q/I", "-timedayslist", "290", "320"], "does not accept --timedayslist"),
+        (["-plotvspecpol", "0", "-plotviewingangle", "0"], "Remove one of the two options"),
+        (["--gamma", "--output-spectra"], "it does not read --gamma"),
     ],
 )
 def test_plotspectra_refuses_a_quantity_that_the_series_lacks(
@@ -4115,6 +4158,31 @@ def test_codecomparison_spectrum_refuses_the_options_that_it_cannot_draw(capsys:
 
     args.multispecplot = False
     plotspectra.check_codecomparison_args(args)
+
+
+def test_codecomparison_spectrum_far_from_the_time_stops_with_the_nearest_time(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A code comparison model with no spectrum near the time stopped with an AssertionError."""
+    dfspectra = pl.DataFrame({"lambda": [3000.0], "50.0": [1e40], "75.0": [1e40]})
+    with (
+        mock.patch.object(plotspectra, "read_reference_spectra", return_value=(dfspectra, np.array([50.0, 75.0]))),
+        pytest.raises(SystemExit),
+    ):
+        plotspectra.plot_spectrum("codecomparison/DDC10/testcode", 60.0, mock.Mock())
+    assert "The nearest spectrum is at 50.0 days" in capsys.readouterr().err
+
+
+def test_filter_functions_warn_once_for_all_the_panels(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Each panel of --timedayslist gave the same warning."""
+    at.spectra.plot(
+        argsraw=[],
+        specpath=[modelpath],
+        timedayslist=["290", "310"],
+        showfilterfunctions=True,
+        outputfile=tmp_path / "filters.pdf",
+    )
+    assert capsys.readouterr().err.count("The filter functions plot normalised values") == 1
 
 
 def test_fixedionlist_warning_names_only_the_items_that_the_plot_shows(capsys: pytest.CaptureFixture[str]) -> None:

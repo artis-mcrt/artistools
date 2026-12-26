@@ -28,7 +28,7 @@ def test_timesteps_command_lists_the_days_of_each_timestep(capsys: pytest.Captur
 
     # the hint names the ways to select a time, and the keyword that names the final timestep
     assert "-timestep" in lines[-1]
-    assert "-timedays" in lines[-1]
+    assert "`--timedays 296.302`" in lines[-1]
     assert "`last` names timestep 99" in lines[-1]
 
 
@@ -37,7 +37,8 @@ def test_timesteps_command_answers_a_reverse_lookup(capsys: pytest.CaptureFixtur
     at.listtimesteps.main(argsraw=["-modelpath", str(modelpath), "-t", "300"])
     assert capsys.readouterr().out.strip() == "300 days falls in timestep 54, which covers 299.812 to 300.823 days"
 
-    at.listtimesteps.main(argsraw=["-modelpath", str(modelpath), "-ts", "last"])
+    # a model path can also name a file in the model folder
+    at.listtimesteps.main(argsraw=["-modelpath", str(modelpath / "input.txt"), "-ts", "last"])
     assert capsys.readouterr().out.strip() == "Timestep 99 covers 348.824 to 350.000 days"
 
 

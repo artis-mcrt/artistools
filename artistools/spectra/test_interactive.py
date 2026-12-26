@@ -1,7 +1,11 @@
 import dataclasses as dc
+import json
 import math
+import os
 import shlex
+import subprocess
 import sys
+import typing as t
 from collections.abc import Callable
 from pathlib import Path
 from unittest import mock
@@ -1357,3 +1361,92 @@ def test_interactive_time_field_takes_finite_numbers() -> None:
     for text in ("nan", "inf", "-inf", "abc"):
         with pytest.raises(ValueError, match=r"finite|could not convert"):
             interactive.read_finite_number(text)
+
+
+def test_interactive_readout_takes_the_unit_of_the_drawn_plot() -> None:
+    """The readout of the old plot gave 5000 Å as 5000 eV until the plot in the new unit was complete."""
+    viewer = interactive.SpectrumViewer([str(modelpath_classic_3d), "-t", "5", "--interactive"], mplfig.Figure())
+    FigureCanvasAgg(viewer.fig)
+    assert draw_values(viewer) is None
+    readout = viewer.get_readout(5000.0)
+    viewer.values = interactive.convert_xunit(viewer.values, "ev", gamma=False)
+    assert viewer.get_readout(5000.0) == readout
+
+
+# the code that types in the fields of a spectrum window on the offscreen platform of Qt, and prints the results as JSON
+FIELD_CHECK_CODE: t.Final = """
+import dataclasses as dc
+import gc
+import json
+import sys
+import time
+
+from PySide6 import QtCore, QtTest, QtWidgets
+QtCore.QSettings.setDefaultFormat(QtCore.QSettings.Format.IniFormat)
+QtCore.QSettings.setPath(QtCore.QSettings.Format.IniFormat, QtCore.QSettings.Scope.UserScope, sys.argv[2])
+from artistools.spectra import interactive
+from artistools.viewertools.application import start_application
+from artistools.viewertools.window import DrawQueue
+
+app = start_application(interactive.APPLICATION_NAME, interactive.get_icon_curve())
+windows = []
+tokens = [sys.argv[1], "-t", "5", "--showemission", "--frompackets", "-deltax", "12.34567"]
+assert interactive.open_window(tokens, windows) is None
+window = windows[-1]
+queue = next(item for item in gc.get_objects() if type(item) is DrawQueue)
+window.activateWindow()
+
+def finish_plot():
+    end = time.monotonic() + 60.0
+    app.processEvents()
+    while queue.is_busy() and time.monotonic() < end:
+        app.processEvents()
+        time.sleep(0.01)
+
+finish_plot()
+results = {}
+boxes = {
+    "count": next(box for box in window.findChildren(QtWidgets.QSpinBox) if box.value() == 14),
+    "binwidth": next(box for box in window.findChildren(QtWidgets.QDoubleSpinBox) if abs(box.value() - 12.346) < 1e-6),
+}
+for name, box in boxes.items():
+    queue.apply(dc.replace(queue.viewer.values, hideother=not queue.viewer.values.hideother))
+    box.setFocus()
+    box.selectAll()
+    QtTest.QTest.keyClicks(box, "7")
+    finish_plot()
+    results[name] = box.text()
+    box.setValue(box.value())
+
+xmaxedit = next(edit for edit in window.findChildren(QtWidgets.QLineEdit) if edit.text() == "19000")
+xmaxedit.setFocus()
+xmaxedit.selectAll()
+QtTest.QTest.keyClicks(xmaxedit, "inf")
+QtTest.QTest.keyClick(xmaxedit, QtCore.Qt.Key.Key_Return)
+results["xmax"] = queue.viewer.values.xmax
+finish_plot()
+
+# the command rejects these values, and the rows of the series must not raise before that
+for row in (("--linewidth", ("abc",)), ("--color", ("notacolour",))):
+    queue.apply(dc.replace(queue.viewer.values, otheroptions=(row,)))
+    finish_plot()
+results["otheroptions"] = queue.viewer.values.otheroptions
+print(json.dumps(results))
+window.close()
+"""
+
+
+def test_interactive_window_keeps_typed_numbers_and_refuses_wrong_values(tmp_path: Path) -> None:
+    """The end of a plot keeps the number that the user types, and a wrong limit or style gives no traceback."""
+    pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
+    result = subprocess.run(  # ruff:ignore[subprocess-without-shell-equals-true]
+        [sys.executable, "-c", FIELD_CHECK_CODE, str(modelpath_classic_3d), str(tmp_path)],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=os.environ | {"QT_QPA_PLATFORM": "offscreen", viewercore.MACOS_BUNDLE_VARIABLE: "1"},
+        timeout=300,
+    )
+    assert result.returncode == 0, result.stderr[-3000:]
+    results = json.loads(next(line for line in result.stdout.splitlines() if line.startswith('{"count"')))
+    assert results == {"count": "7", "binwidth": "7", "xmax": "19000", "otheroptions": []}

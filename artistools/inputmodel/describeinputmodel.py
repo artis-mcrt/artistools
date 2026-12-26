@@ -127,6 +127,9 @@ def describe_model(modelpath: Path | str, args: argparse.Namespace) -> None:
             print_product(args, f"  2D corner vmax: {vmax_corner_2d:.2e} cm/s ({vmax_corner_2d / C_cm_per_s:.2f} * c)")
 
     minrho, maxrho = dfmodel.select(minrho=pl.col("rho").min(), maxrho=pl.col("rho").max()).collect().row(0)
+    if minrho is None:
+        print_product(args, "  The model has no cell with density")
+        return
     for minmaxlabel, rho in (("min", minrho), ("max", maxrho)):
         cellcount = dfmodel.filter(pl.col("rho") == rho).select(pl.len()).collect().item()
         print_product(args, f"  {minmaxlabel} density: {rho:.2e} g/cm³. Cells with this density: {cellcount}")
@@ -409,7 +412,7 @@ def print_species_masses(dfmodel: pl.LazyFrame, args: argparse.Namespace, mass_m
                 # iso sum is zero or matches the element mass, so don't show it
                 continue
             percentofelement = mass_g / elem_mass * 100 if elem_mass > 0 else math.nan
-            strcomment += f"({percentofelement:6.2f}% of {elsymb} element mass from abundances.txt)"
+            strcomment += f"({percentofelement:6.2f}% of {elsymb} element mass)"
 
             if mass_g > elem_mass * (1.0 + 1e-5):
                 strcomment += " ERROR! isotope sum is greater than element abundance"

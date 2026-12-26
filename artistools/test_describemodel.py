@@ -52,7 +52,7 @@ def test_describe_gives_the_effect_of_the_physics_options() -> None:
         "ARTIS gives no non-thermal ionisation and no non-thermal excitation"
     ]
     thermalisation = get_option_effects("thermalisation", kilonova)
-    assert "belong to the time step before their row" in thermalisation[0]
+    assert "belong to the timestep before their row" in thermalisation[0]
     assert "Barnes et al. (2016)" in thermalisation[1]
 
     # a condition in the function of an option gives no claim about its effect

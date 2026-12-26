@@ -16,10 +16,10 @@ from artistools.inputmodel.core import remap_gridcontributions
 from artistools.inputmodel.core import renormalise_composition
 from artistools.inputmodel.core import require_no_ye_file_of_earlier_model
 from artistools.inputmodel.core import save_modeldata
-from artistools.inputmodel.core import scan_initelemabundances
 from artistools.inputmodel.core import scan_modeldata
 from artistools.inputmodel.core import with_ye_of_column_or_yefile
 from artistools.inputmodel.downscale3dgrid import get_downscale_parent_folder
+from artistools.inputmodel.downscale3dgrid import get_elemabundances_in_cell_order
 from artistools.inputmodel.downscale3dgrid import require_contribution_cells_in_model
 from artistools.inputmodel.rprocess_from_trajectory import delete_gridparticlecontributions
 from artistools.inputmodel.rprocess_from_trajectory import get_gridparticlecontributions_or_none
@@ -93,10 +93,7 @@ def make_downscaled_2d_grid(
         .select("inputcellid", "rho", "mass_g", *weightedcols, *sumcols)
         .collect()
     )
-    dfelem = scan_initelemabundances(modelpath=modelpath).sort("inputcellid").collect()
-    if not dfelem["inputcellid"].equals(dfmodel["inputcellid"]):
-        msg = f"The element abundances of {modelpath} must give one row for each cell of the model"
-        raise ValueError(msg)
+    dfelem = get_elemabundances_in_cell_order(modelpath, dfmodel)
     dfcontributions = get_gridparticlecontributions_or_none(get_gridcontributions_folder(modelpath))
     if dfcontributions is not None:
         require_contribution_cells_in_model(dfcontributions, dfmodel, modelpath)
