@@ -479,7 +479,7 @@ def get_grid(
     gridrcyl_flat, gridz_flat = np.ravel(gridrcyl), np.ravel(gridz)
     bsinterpol, hint, rho2d, qinterpol, yeinterpol = (np.empty(ncells) for _ in range(5))
     xint = np.empty((ncomp, ncells))
-    # the flat index of the cell, the index of the tracer, and wloc of each pair with wloc > 1e-20
+    # the flat index of the cell, the index of the tracer, and the fraction of each pair above 1e-20
     contribcells: list[npt.NDArray[np.intp]] = []
     contribtrajs: list[npt.NDArray[np.intp]] = []
     contribfracs: list[npt.NDArray[np.float64]] = []
@@ -505,21 +505,21 @@ def get_grid(
         qinterpol[cells] = np.sum(weinor * qtraj, axis=1)
         yeinterpol[cells] = np.sum(weinor * yetraj, axis=1)
 
-        # wloc is the weight of each particle in each cell, normalised over the particles of the cell. The mass of the
-        # particle is a factor of the cell density, thus wloc must also hold it
-        wloc = wall * mtraj * rho2dtraj / rho2dhat
-        rho2d[cells] = np.sum(wloc, axis=1)
-        cell_density = rho2d[cells, np.newaxis]
-        np.divide(wloc, cell_density, out=wloc, where=cell_density > 0.0)
-        blockcells, blocktrajs = np.nonzero(wloc > 1.0e-20)
+        wallmass = wall * mtraj
+        # the factor rho2dtraj / rho2dhat corrects the kernel near the symmetry axis
+        densityweights = wallmass * rho2dtraj / rho2dhat
+        rho2d[cells] = np.sum(densityweights, axis=1)
+
+        # the fractions take the weights of the composition, thus the particles of a cell give its composition. The 3D
+        # map normalises the partial density of each isotope below, thus its composition has no axis correction
+        cellmassfrac = densityweights if model_dim == 2 else wallmass.copy()
+        sumweights = np.sum(cellmassfrac, axis=1, keepdims=True)
+        np.divide(cellmassfrac, sumweights, out=cellmassfrac, where=sumweights > 0.0)
+        xint[:, cells] = np.tensordot(xtraj.T, cellmassfrac if model_dim == 2 else wallmass, axes=(1, 1))
+        blockcells, blocktrajs = np.nonzero(cellmassfrac > 1.0e-20)
         contribcells.append(blockcells + firstcell)
         contribtrajs.append(blocktrajs)
-        contribfracs.append(wloc[blockcells, blocktrajs])
-
-        # The 2D abundances need the same axis correction as the particle fractions.
-        # The 3D map normalises the partial density of each isotope below.
-        abundance_weights = wloc if model_dim == 2 else wall * mtraj
-        xint[:, cells] = np.tensordot(xtraj.T, abundance_weights, axes=(1, 1))
+        contribfracs.append(cellmassfrac[blockcells, blocktrajs])
 
     bsinterpol, hint, rho2d, qinterpol, yeinterpol = (
         values.reshape(gridshape) for values in (bsinterpol, hint, rho2d, qinterpol, yeinterpol)
@@ -1838,8 +1838,6 @@ def stop_at_unusable_options(args: argparse.Namespace) -> None:
     ):
         if isgiven and not hasaneffect:
             exit_with_error(f"{flag} has an effect only with {requirement}", f"Remove {flag}, or change the options")
-    if args.mergecells is not None:
-        get_merge_width(args.mergecells, *args.ncoordgrid)
     # the map of the tracers takes a long time, thus the checks come before it. Only a cartesian3d grid gets the
     # perturbation, and the pattern needs a cubic grid. -dimensions turns off the check of the counts above
     if args.perturb3Dmodel and args.coordinates == "cartesian3d":
@@ -1849,6 +1847,14 @@ def stop_at_unusable_options(args: argparse.Namespace) -> None:
                 "--perturb3Dmodel needs the same number of cells on each axis, but --ncoordgrid gives"
                 f" {' '.join(str(count) for count in args.ncoordgrid)}",
                 "Give one value to --ncoordgrid, or remove --perturb3Dmodel",
+            )
+    if args.mergecells is not None:
+        mergefactor = math.isqrt(max(args.mergecells, 0))
+        if mergefactor**2 != args.mergecells or not mergefactor or any(n % mergefactor for n in args.ncoordgrid):
+            exit_with_error(
+                f"--mergecells {args.mergecells} does not fit --ncoordgrid"
+                f" {' '.join(str(count) for count in args.ncoordgrid)}",
+                "Give a square number, e.g. 4, with a square root that divides each cell count",
             )
     # an argparse type does not examine the number of a Python keyword, and a mass of 0 removes the dynamical ejecta
     if args.interpolrescale is not None and not 0.0 < args.interpolrescale < math.inf:
