@@ -3906,6 +3906,7 @@ def test_eflux_with_a_wavelength_unit_is_lambda_f_lambda() -> None:
         xunit="nm", hidexticklabels=False, hideyticklabels=False, normalised=False, yvariable="eflux", distmpc=1.0
     )
     args.logscaley = False
+    args.stokesparam = "I"
     _, ylabel = plotspectra.get_axis_labels(args)
     assert ylabel is not None
     assert "lambda" in ylabel
@@ -4169,7 +4170,7 @@ def test_codecomparison_spectrum_far_from_the_time_stops_with_the_nearest_time(
         mock.patch.object(plotspectra, "read_reference_spectra", return_value=(dfspectra, np.array([50.0, 75.0]))),
         pytest.raises(SystemExit),
     ):
-        plotspectra.plot_spectrum("codecomparison/DDC10/testcode", 60.0, mock.Mock())
+        plotspectra.plot_codecomparison_spectrum("codecomparison/DDC10/testcode", 60.0, mock.Mock())
     assert "The nearest spectrum is at 50.0 days" in capsys.readouterr().err
 
 

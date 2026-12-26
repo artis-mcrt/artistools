@@ -284,7 +284,7 @@ def get_exspec_lambda_bin_edges(modelpath: Path, gamma: bool = False) -> npt.NDA
         # this is not the exact dlognu, because it assumes that the spacing of the bin centres
         # matches the spacing of the bin edges. The difference is small, and the exact solution
         # needs much more algebra
-        dlognu = math.log(dfspec.item(1, 0) / dfspec.item(0, 0))  # second nu value divided by the first nu value
+        dlognu = math.log(dfspec.item(1, 0) / dfspec.item(0, 0))
         nu_min_r = nu_centre_min / (1 + 0.5 * dlognu)
         nu_max_r = nu_centre_max * (1 + 0.5 * dlognu)
 
@@ -765,8 +765,6 @@ def read_complete_spectrum_table(specfilename: Path, has_header: bool = True) ->
 def scan_spec(modelpath: Path, gamma: bool = False) -> pl.LazyFrame:
     """Return the angle-averaged spectra from spec.out or specpol.out, or from gamma_spec.out when gamma is set.
 
-    The cache takes the absolute path, thus a change of the working folder gives the new model.
-
     Callers must not mutate the returned frame, which is shared between calls.
     """
     specfilename = firstexisting(
@@ -793,8 +791,7 @@ def scan_spec(modelpath: Path, gamma: bool = False) -> pl.LazyFrame:
 def scan_spec_res(modelpath: Path, gamma: bool = False) -> dict[int, pl.LazyFrame]:
     """Return a dict of LazyFrames of time-series spectra keyed to the viewing direction bin.
 
-    specpol_res.out also holds the Stokes Q and U spectra, and the frames hold only the Stokes I spectra. The cache
-    takes the absolute path, thus a change of the working folder gives the new model.
+    specpol_res.out also holds the Stokes Q and U spectra, and the frames hold only the Stokes I spectra.
 
     Callers must not mutate the returned dict, which is shared between calls.
     """
@@ -892,8 +889,7 @@ def scan_spectra(
     if timestepmax is None or timestepmax < 0:
         timestepmax = timestepmin
 
-    # the timestep -1 selected the nu column and divided by the empty sum of the widths, thus the flux was infinite.
-    # A timestep below -1 selected the column of a late timestep, thus the flux was finite and wrong
+    # a negative timestep would select the nu column or the column of a late timestep
     if timestepmin < 0:
         msg = (
             f"Timestep {timestepmin} is not in this model. The timesteps start at 0, and the timestep -1 of"
@@ -919,7 +915,6 @@ def scan_spectra(
                 res_specdata = average_direction_bins(res_specdata, overangle="phi")
             specdata_alltimesteps |= res_specdata
 
-    # spherically averaged spectra
     try:
         specdata_alltimesteps[-1] = scan_spec(modelpath=modelpath, gamma=gamma)
 
@@ -981,8 +976,7 @@ def make_virtual_spectra_summed_file(modelpath: Path | str) -> None:
     for mpirank, vspecpolpath in enumerate(get_vspecpol_rank_files(modelpath)):
         print(f"Reading rank {mpirank} filename {vspecpolpath}")
 
-        # a column of the first rank with integers only, e.g. "2" and "0", got an integer type. The sum then stopped,
-        # or it cut the flux of the other ranks to an integer
+        # infer no schema, because a column can hold only integers in the first rows and fluxes below them
         vspecpol_data_alldirs = drop_trailing_null_column(
             pl.read_csv(polars_source(vspecpolpath), separator=" ", has_header=False, infer_schema=False, glob=False)
         ).cast(pl.Float64)
@@ -1281,16 +1275,13 @@ def scan_dirbin_time_tables(specfilename: Path) -> dict[int, pl.LazyFrame]:
     return dirbintables
 
 
-# maxsize is small because each entry holds a whole specpol_res.out file. A caller reads one direction
-# bin at a time, thus a cache miss on each call would parse the file again for every bin.
 @clear_at_reload("output")
 @modelpath_cache(maxsize=2)
 def scan_specpol_res(modelpath: Path) -> dict[int, pl.LazyFrame]:
     """Return the table of each direction bin of specpol_res.out, with the times as the column names.
 
-    The cache takes the absolute path, thus a change of the working folder gives the new model. A caller collects the
-    I, the Q, and the U frame of each direction bin. Do not change a frame of the returned dict. Every caller shares
-    the same object.
+    A caller collects the I, the Q, and the U frame of each direction bin. Do not change a frame of the returned
+    dict. Every caller shares the same object.
     """
     specfilename = firstexisting("specpol_res.out", folder=modelpath, tryzipped=True)
     print(f"Reading {specfilename}")
@@ -1319,8 +1310,6 @@ def scan_specpol_data(modelpath: Path, dirbin: int = -1) -> dict[str, pl.LazyFra
     return split_dataframe_stokesparams(tables[dirbin])
 
 
-# maxsize is small because this reads eagerly and every cached entry retains a whole vspecpol_total file.
-# Callers collect the frames once per timestep, so a cache miss on each call would parse the file again.
 @clear_at_reload("output")
 @modelpath_cache(maxsize=2)
 @on_model_host
@@ -1419,8 +1408,7 @@ def check_time_range_overlaps_time_bins(
     """Stop if no time bin of a spectrum file overlaps the time range. Warn if the time range goes past the bins.
 
     The file gives the middle time of each bin, and get_vspecpol_time_bin_edges gives the edges. A caller takes the
-    bin that holds a time, or the first or the last bin for a time outside every bin. Thus such a time gave the
-    spectrum of that bin, and the label gave the requested time.
+    bin that holds a time, or the first or the last bin for a time outside every bin.
     """
     edges = get_vspecpol_time_bin_edges(timemids)
     if edges is None:
@@ -1779,7 +1767,7 @@ def get_flux_contributions_cached(
     """
     arr_tmid = get_timestep_times(modelpath, loc="mid")
     if not 0 <= timestepmin <= timestepmax < len(arr_tmid):
-        # polars takes a negative row index from the end, thus a bad timestep gave the rows of other bins
+        # polars takes a negative row index from the end
         msg = f"timesteps {timestepmin} to {timestepmax} are outside the {len(arr_tmid)} timesteps of {modelpath}"
         raise ValueError(msg)
     arr_tdelta = get_timestep_times(modelpath, loc="delta")
@@ -1983,8 +1971,8 @@ def get_flux_contribution_tuples(
 ) -> tuple[list[FluxContributionTuple], npt.NDArray[np.floating]]:
     """Apply the filter to each series, convert it to f_lambda, and return the contributions and the total emission.
 
-    The filter takes each bin of the series. Then the function keeps the bins of nu_select, and None keeps every bin. A
-    filter of the bins of the x range alone gave other values at the ends of the range than the filter of scan_spectra.
+    The filter takes each bin of the series. Then the function keeps the bins of nu_select, and None keeps every bin.
+    The filter needs the bins beyond the x range, as in scan_spectra.
 
     The function removes the series NOT SET if its filtered flux in the x range is only the rounding of the files. It
     also removes a negative flux, which comes from files of different runs.
@@ -2724,9 +2712,7 @@ def get_flux_contributions_from_packets(
 
     dfpackets = lzdfpackets.select(cs.by_name(cols, require_all=False)).collect()
 
-    # The code reads these columns one time. The emission labels and the absorption labels both use them.
-    # The memory becomes free when this function returns. Each absorption label is a line label.
-    # Thus only an emission-only plot with a nuclide group can omit the linelist.
+    # a shell label and a nuclide label need no linelist, but each other absorption label is a line label
     needs_linelist = groupby not in SHELLCOLUMNS and (
         getabsorption or (getemission and emtypecolumn in {"emissiontype", "trueemissiontype"})
     )
@@ -2827,12 +2813,7 @@ def get_flux_contributions_from_packets(
         return spectra
 
     # the exclusion removes whole packets, thus the absorption of an excluded packet also leaves the plot
-    if (
-        getemission
-        and groupby not in SHELLCOLUMNS
-        and vpkt_match_emission_exclusion_to_opac
-        and directionbins_are_vpkt_observers
-    ):
+    if getemission and vpkt_match_emission_exclusion_to_opac and directionbins_are_vpkt_observers:
         assert vpkt_config is not None
         assert opacchoiceindex is not None
         z_exclude = int(vpkt_config["z_excludelist"][opacchoiceindex])
@@ -2850,7 +2831,7 @@ def get_flux_contributions_from_packets(
             label = pl.col("emissiontype_str")
             keptlabel = ((label == elsymb) | label.str.starts_with(f"{elsymb} ")).not_()
         if keptlabel is not None:
-            # the filter drops a code with no label, as the filter of the labelled packets did
+            # the filter also drops a code with no label
             keptcodes = get_emission_type_labels(
                 modelpath, dfpackets[emtypecolumn], dflines, groupby, emtypecolumn
             ).filter(keptlabel)[emtypecolumn]
@@ -2966,13 +2947,8 @@ def rank_flux_series_names(
     order of the flux. Each name after maxseriescount joins "Other", and a name that is already "Other"
     joins it as well. A name that the list repeats keeps its first place, because the plot draws each series once.
     """
-
-    def flux_of_name(name: str) -> float:
-        return fluxofname[name]
-
-    namesbyflux = sorted(fluxofname, key=flux_of_name, reverse=True)
+    namesbyflux = sorted(fluxofname, key=fluxofname.__getitem__, reverse=True)
     if fixedionlist:
-        # the plot drew the series of a repeated name two times, thus the stacked total was above the spectrum
         orderednames = list(dict.fromkeys(name for name in fixedionlist if name in fluxofname))
     else:
         orderednames = [name for name in namesbyflux if name != "Other"]
@@ -3020,7 +2996,7 @@ def print_contribution_table(
 
     drawn = [row.linelabel for row in kept if emission[row.linelabel] > 0.0 or absorption[row.linelabel] > 0.0]
     othernames = [row.linelabel for row in other if row.linelabel != "Other"]
-    labelwidth = max((len(label) for label in [*drawn, "Other"]), default=5)
+    labelwidth = max(len(label) for label in [*drawn, "Other"])
     if arraydeltalambda is None:
         methodtext = (
             f"∫ f_λ dλ from {arraylambda_angstroms.min():.5g} to {arraylambda_angstroms.max():.5g} Å (trapezoidal rule)"
@@ -3120,10 +3096,7 @@ def get_reference_spectrum(filepath: Path | str, metadata: dict[str, t.Any]) -> 
                 specdata["f_lambda"].to_numpy(),
             )
         )
-        print(
-            f"Correcting for reddening using CCM89 law with A_V = {metadata['a_v']}"
-            f" and R_V = {metadata.get('r_v', 3.1)}"
-        )
+        print(f"Correcting for reddening using CCM89 law with A_V = {metadata['a_v']} and R_V = {metadata['r_v']}")
 
     if metadata.get("mask_telluric"):
         # the telluric bands are at fixed wavelengths in the observed frame, thus the mask comes before the de-redshift

@@ -160,14 +160,13 @@ from artistools.spectra.core import timeshift_fluxscale_co56law
 from artistools.spectra.writespectra import write_flambda_spectra_of_models
 
 if t.TYPE_CHECKING:
-    import matplotlib.lines as mpllines
     import matplotlib.typing as mplt
 
 
 # the part of the height of the data that the axes of a spectrum add above the tallest peak, thus the peak does not
 # touch the frame. set_legend gives the legend its own room
 YMARGIN: t.Final = 0.05
-POLARISATION_BINFLUX_NBINS: t.Final = 5
+BINFLUX_NBINS: t.Final = 5
 
 
 def find_reference_spectrum_file_or_none(filename: Path | str) -> Path | None:
@@ -206,7 +205,7 @@ def get_axis_labels(args: argparse.Namespace) -> tuple[str | None, str | None]:
     xlabel = None if args.hidexticklabels else get_x_quantity_label(xunit)
     # a frequency axis draws f_nu, and an energy axis draws the flux per energy interval. A virtual packet spectrum
     # can draw the Stokes flux Q or U in place of the flux I
-    fluxname = args.stokesparam if getattr(args, "stokesparam", "I") in {"Q", "U"} else "F"
+    fluxname = args.stokesparam if args.stokesparam in {"Q", "U"} else "F"
     fluxsymbol = {
         "wavelength": rf"{fluxname}$_\lambda$",
         "frequency": rf"{fluxname}$_\nu$",
@@ -256,7 +255,6 @@ def get_axis_labels(args: argparse.Namespace) -> tuple[str | None, str | None]:
                     msg = f"Unknown y-variable {args.yvariable}"
                     raise AssertionError(msg)
 
-        assert ylabel is not None
         if fluxname != "F" and fluxsymbol not in ylabel:
             ylabel = f"Stokes {fluxname}: {ylabel}"
         if args.logscaley:
@@ -301,10 +299,10 @@ def get_polarisation_spectrum(
     )
     if args.binflux:
         print(
-            f"  --binflux: calculate the mean of each of {fluxnames} for each group of {POLARISATION_BINFLUX_NBINS}"
+            f"  --binflux: calculate the mean of each of {fluxnames} for each group of {BINFLUX_NBINS}"
             " adjacent frequency bins. Each frequency bin has the same weight"
         )
-        dfspectrum = bin_spectrum(dfspectrum, POLARISATION_BINFLUX_NBINS, "x", ["numerator", "intensity"])
+        dfspectrum = bin_spectrum(dfspectrum, BINFLUX_NBINS, "x", ["numerator", "intensity"])
     print(f"  Divide the Stokes flux {numerator} by the Stokes flux I")
     if zerointensitycount := dfspectrum.filter(pl.col("intensity") == 0.0).height:
         print(
@@ -352,16 +350,11 @@ def get_polarisation_time_bins(
     are the logarithmic time bins that overlap the range. The width of such a bin is proportional to its middle time
     (ARTIS vpkt.cc), thus the middle times are the weights.
     """
-    # locals, not a write-back onto args: this function runs once for each model, and a range that
-    # one model resolved would then reach the next one. get_time_range refuses a timemin that sits
-    # after the last timestep, thus it dropped a shorter model and printed one line
     (timestepmin, timestepmax, timemin, timemax) = get_time_range(
         modelpath, args.timestep, args.timemin, args.timemax, args.timedays
     )
     if timestepmin == timestepmax == -1:
         exit_with_error(f"The time range selects no timestep of {modelpath}")
-    assert timemin is not None
-    assert timemax is not None
 
     if args.plotvspecpol:
         filedescription = f"vspecpol_total-{args.plotvspecpol[0]}.out of {modelpath}"
@@ -479,10 +472,7 @@ def plot_polarisation(args: argparse.Namespace) -> None:
         directiontext = f"_direction{angle:02d}"
     else:
         directiontext = ""
-    figname = (
-        f"plotpol_{filetimetext}_days{directiontext}_{args.stokesparam.split('/')[0]}_"
-        f"{args.stokesparam.split('/')[1]}.pdf"
-    )
+    figname = f"plotpol_{filetimetext}_days{directiontext}_{args.stokesparam.replace('/', '_')}.pdf"
     outpath = resolve_outputfile(args.outputfile, figname)
     dfvisible = dfdrawn.filter(is_in_range("x", args.xmin, args.xmax))
     output_data(
@@ -804,11 +794,8 @@ def plot_filter_functions(
     The transmission goes from 0 to 1, thus the curves agree with a spectrum of --normalised.
     """
     filterlines: list[Line2D] = []
-    filter_names = ["U", "B", "V", "I"]
-    colours = ["r", "b", "g", "c", "m"]
-
     filterdir = Path(get_path("artistools_dir"), "data/filters/")
-    for index, filter_name in enumerate(filter_names):
+    for filter_name, colour in (("U", "r"), ("B", "b"), ("V", "g"), ("I", "c")):
         filter_data = read_wsv(
             filterdir / f"{filter_name}.txt",
             has_header=False,
@@ -818,7 +805,7 @@ def plot_filter_functions(
         # the files give the wavelength in angstroms, thus the curves take the unit of the x axis
         xvalues = convert_angstroms_to_unit(filter_data["lambda_angstroms"].to_numpy(), xunit)
         yvalues = filter_data["flux_normalised"].to_numpy()
-        (filterline,) = axis.plot(xvalues, yvalues, label=filter_name, color=colours[index], alpha=0.3)
+        (filterline,) = axis.plot(xvalues, yvalues, label=filter_name, color=colour, alpha=0.3)
         filterlines.append(filterline)
         add_residual_series(residualseries, filter_name, filterline, xvalues, yvalues)
     return filterlines
@@ -1042,9 +1029,7 @@ def plot_artis_spectrum(
         # label_dirbin_series clears the colour of each direction bin after the first one, thus each panel takes a
         # copy. The later panels then keep the -color of the first bin
         panelplotkwargs = dict(plotkwargs)
-        # locals, not a write-back onto args: this function runs once for each model and once for
-        # each axis. A range that one of them resolved would reach the next one, and get_time_range
-        # then drops a model whose last timestep ends before that range
+        # do not write the resolved range onto args, because the next model and the next panel read args
         if args.multispecplot:
             if not model_covers_timedays(modelpath, args.timedayslist[axindex], clamp_to_timesteps=clamp_to_timesteps):
                 continue
@@ -1066,8 +1051,6 @@ def plot_artis_spectrum(
         if timestepmin == timestepmax == -1:
             return None
 
-        assert timemin is not None
-        assert timemax is not None
         # the spectrum of the vspecpol files is a mean over its own time bins, and not over the timesteps. With
         # --frompackets, the virtual packets of timemin to timemax give the spectrum
         readsvspecpolfiles = bool(args.plotvspecpol) and not args.frompackets
@@ -1187,8 +1170,8 @@ def draw_dirbin_spectra(
     epochsuffix names the epoch of a panel of --multispecplot. Only the panel with showslegend gives a legend entry.
     printedmethodlines holds the method lines that an earlier call printed, thus each line prints one time only.
 
-    A direction bin with no colour takes the next colour of the cycle of coloraxis, and dirbincolors keeps it for the
-    later panels. A model can skip a panel, thus the cycle of each panel gave a series a different colour.
+    A direction bin with no colour takes the next colour of the cycle of coloraxis. dirbincolors keeps it, because a
+    model can skip a panel.
     """
 
     def print_method_line(line: str) -> None:
@@ -1220,10 +1203,9 @@ def draw_dirbin_spectra(
                 exit_with_error(
                     f"--binflux averages over wavelength, and --xunit gives {args.xunit}", "Give --xunit angstrom"
                 )
-            # bin f_lambda as well, because the data output gives that column. The earlier
-            # code gave it the value of y, which holds the selected y variable
+            # the data output gives f_lambda, thus the bins average that column too
             dfspectrum = (
-                bin_spectrum(dfspectrum, 5, "lambda_angstroms", ["y", "f_lambda"])
+                bin_spectrum(dfspectrum, BINFLUX_NBINS, "lambda_angstroms", ["y", "f_lambda"])
                 .rename({"lambda_angstroms": "x"})
                 .with_columns(lambda_angstroms=pl.col("x"))
             )
@@ -1413,16 +1395,17 @@ def make_spectrum_plot(
         elif path_is_codecomparison(specpath):
             check_codecomparison_args(args)
             plotkwargs = get_series_plotkwargs(args, seriesindex)
-            # plot_spectrum names the series after the model and the time
+            # plot_codecomparison_spectrum names the series after the model and the time
             plotkwargs.pop("label", None)
             # resolve_plot_args gives both bounds. -timedays can hold a range such as 290-320, which is no number
             timeavg = (args.timemin + args.timemax) / 2.0
             otherlines = [
-                plot_spectrum(specpath, timedays=timeavg, axis=axes[0], residualseries=residualseries, **plotkwargs)
+                plot_codecomparison_spectrum(
+                    specpath, timedays=timeavg, axis=axes[0], residualseries=residualseries, **plotkwargs
+                )
             ]
             nseriesplotted += 1
         else:
-            # ARTIS model spectrum
             plotkwargs = get_series_plotkwargs(args, seriesindex, defaultlinewidth=1.3)
             linelabel = plotkwargs.pop("label", None)
             try:
@@ -1446,7 +1429,7 @@ def make_spectrum_plot(
             if seriesdata is not None:
                 seriesname = get_model_name(specpath)
                 if seriesname in tableseriesnames:
-                    # two models can have the same name, and the columns of the second replaced those of the first
+                    # two models can have the same name, and each column needs its own name
                     seriesname = f"{seriesname}_{seriesindex}"
                     print_warning(f"The data table gives the columns of {specpath} the model name {seriesname}")
                 tableseriesnames.add(seriesname)
@@ -1881,7 +1864,7 @@ def make_emissionabsorption_plot(
     print_heading(get_model_logname(modelpath, modelname))
     clamp_to_timesteps = not args.notimeclamp
 
-    # locals, not a write-back onto args, for the reason given in plot_artis_spectrum
+    # do not write the resolved range onto args, for the reason given in plot_artis_spectrum
     (timestepmin, timestepmax, timemin, timemax) = get_time_range(
         modelpath, args.timestep, args.timemin, args.timemax, args.timedays, clamp_to_timesteps=clamp_to_timesteps
     )
@@ -1894,9 +1877,6 @@ def make_emissionabsorption_plot(
         )
 
     check_time_range_is_valid(modelpath, timemin, timemax, args.plotinvalidpart)
-
-    assert timemin is not None
-    assert timemax is not None
 
     print(
         f"'{modelname}': {get_time_range_text(timestepmin, timestepmax, timemin, timemax, clamped=clamp_to_timesteps)}"
@@ -1992,8 +1972,7 @@ def make_emissionabsorption_plot(
 
     # a narrow x range can hold no centre of a bin, and the drawn line then runs between the bins beyond its edges
     max_f_emission_total = df_filter_minmax_bracketed(dfspectotal, "x", xmin, xmax).collect()["y"].max()
-    assert isinstance(max_f_emission_total, (float, np.floating))
-    max_f_emission_total = float(max_f_emission_total)
+    assert isinstance(max_f_emission_total, float)
 
     if scale_to_peak and max_f_emission_total <= 0.0:
         # the scale to the peak divides by this maximum
@@ -2146,9 +2125,8 @@ def make_plot_figure(
     else:
         fig, axesgrid = make_frame_figure(args, rows=nrows, aspect=aspect, sharex=True, sharey=False, fig=fig)
 
-    # the residual panel is not one of these axes, thus the code below treats the main frame as before
+    # the residual panel is not one of these axes
     axes = axesgrid[:, 0]
-    assert isinstance(axes, np.ndarray)
 
     return fig, axes, residualaxis
 
@@ -2210,7 +2188,6 @@ def draw_plot(
     summaryrows: list[dict[str, t.Any]] = []
     vspecpoltimeranges: list[tuple[float, float]] = []
     if args.showemission or args.showabsorption:
-        legendncol = 2
         plotobjects, plotobjectlabels, dfemission, dfothers = make_emissionabsorption_plot(
             modelpath=Path(args.modelspecpaths[0]),
             axis=axes[-1],
@@ -2221,8 +2198,6 @@ def draw_plot(
         )
         gridtables = [dfemission]
     else:
-        legendncol = 1
-
         # the spectra go on each panel of --multispecplot, and on axes[-1] otherwise
         specaxes = list(axes) if args.multispecplot else [axes[-1]]
         gridtables, dfothers = make_spectrum_plot(
@@ -2297,8 +2272,6 @@ def draw_plot(
         if not args.logscaley:
             set_exponent_label(axis)
 
-        axis.set_xlabel("")  # remove xlabel (last axis xlabel optionally added later)
-
     if not args.hidexticklabels:
         axes[-1].set_xlabel(xlabel)
 
@@ -2314,9 +2287,8 @@ def draw_plot(
         loc="upper right",
         frameon=False,
         handlelength=1 if args.showemission or args.showabsorption else 2,
-        # one column was the default, and a long legend of a plain spectrum then took more height than the frame.
-        # An ncol of None makes set_legend fit the columns
-        ncol=legendncol if legendncol > 1 else None,
+        # an ncol of None makes set_legend fit the columns
+        ncol=2 if args.showemission or args.showabsorption else None,
         numpoints=1,
         columnspacing=1.0,
     )
@@ -2469,11 +2441,11 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     xbinsizegroup = arggroup(parser, "Packets").add_mutually_exclusive_group()
 
     xbinsizegroup.add_argument(
-        "-deltalambda", type=float, default=None, help="Lambda bin size in Angstroms (applies to from_packets only)"
+        "-deltalambda", type=float, default=None, help="Lambda bin size in Angstroms. Implies --frompackets"
     )
 
     xbinsizegroup.add_argument(
-        "-deltax", "-dx", type=float, default=None, help="Horizontal bin size in x-unit (applies to from_packets only)"
+        "-deltax", "-dx", type=float, default=None, help="Horizontal bin size in x-unit. Implies --frompackets"
     )
 
     xbinsizegroup.add_argument(
@@ -2482,7 +2454,7 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         type=parse_deltalogx_argument,
         default=None,
         help=(
-            "Horizontal bin size factor x[1] = x[0] * (1 + dlogx) (applies to from_packets only). The keyword"
+            "Horizontal bin size factor x[1] = x[0] * (1 + dlogx). Implies --frompackets. The keyword"
             " smallestscale sets dlogx to Δv/c, where Δv is the smallest cell width or shell width of all the models."
             " The keyword largestscale sets dlogx to Δv/c, where Δv is the largest cell diagonal or shell width of all"
             " the models"
@@ -2682,7 +2654,6 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         "--output_spectra", "--write_spectra", action="store_true", help="Write out all timestep spectra to text files"
     )
 
-    # Combines all vspecpol files into one file which can then be read by artistools
     arggroup(parser, "Viewing direction").add_argument(
         "--makevspecpol", action="store_true", help="Make file summing the virtual packet spectra from all ranks"
     )
@@ -2981,7 +2952,7 @@ def check_emission_plot_args(args: argparse.Namespace) -> None:
 
     if args.timedayslist and len(args.timedayslist) > 1:
         exit_with_error(
-            "An emission plot draws one time, and --timedayslist gives several. The plot drew only the first one",
+            "An emission plot draws one time, and --timedayslist gives several",
             "Give one time with --timedays. Run the command again for each other time",
         )
 
@@ -3041,7 +3012,7 @@ def check_emission_plot_args(args: argparse.Namespace) -> None:
             "Remove --yvariable packetcount, or remove --showemission and --showabsorption",
         )
 
-    # make_emissionabsorption_plot reads neither option, thus the plot ignored them with no message
+    # make_emissionabsorption_plot reads neither option
     for option, given in (("--binflux", args.binflux), ("--showfilterfunctions", args.showfilterfunctions)):
         if given:
             exit_with_error(
@@ -3054,7 +3025,7 @@ def check_yvariable_args(args: argparse.Namespace) -> None:
     """Stop the command when a series cannot give the quantity that --stokesparam or --yvariable names.
 
     Only the virtual packet spectra hold the Stokes parameters Q and U, and a reference spectrum holds
-    no count of packets. Such a plot drew Stokes I, or it stopped with a missing column.
+    no count of packets.
     """
     # a ratio such as Q/I selects the polarisation plot, which reads specpol_res.out. The packets give Stokes I
     # alone, and resolve_frompackets can select them, e.g. for --showemission
@@ -3065,8 +3036,7 @@ def check_yvariable_args(args: argparse.Namespace) -> None:
             "Give --plotvspecpol, e.g. --plotvspecpol 0, and remove the options that need the packets",
         )
 
-    # the plot of a ratio reads one direction bin over one time range. It did not read these options, thus it drew the
-    # bin of --plotviewingangle alone, or the first time of --timedayslist alone
+    # the plot of a ratio reads one direction bin over one time range
     if "/" in args.stokesparam:
         directionhelp = "Give one direction bin with --plotviewingangle"
         for option, given, helptext in (
@@ -3227,8 +3197,7 @@ def resolve_plot_args(args: argparse.Namespace) -> None:
     args.xunit = convert_xunit_aliases_to_canonical(args.xunit)
 
     defaultxmin, defaultxmax = get_default_xlimits(args.xunit, gamma=args.gamma)
-    # a sort of a given limit and a default limit put the given limit on the other side, thus the plot showed a
-    # different range. A pair that the user gave keeps the sort
+    # the sort below would swap a given limit with a default limit. Only a pair that the user gave can take the sort
     if args.xmin is not None and args.xmax is None and args.xmin >= defaultxmax:
         exit_with_error(
             f"--xmin {args.xmin:g} is not below the default upper limit {defaultxmax:g} {args.xunit}",
@@ -3267,8 +3236,7 @@ def resolve_plot_args(args: argparse.Namespace) -> None:
             "Remove --plotvspecpol or --gamma. For a direction bin of the gamma packets, give --plotviewingangle",
         )
 
-    # -obsspec named a reference spectrum before a positional path could name one. Nothing read that
-    # list, thus the command drew the model alone and said nothing. The paths join the positional ones
+    # the paths of the older option -obsspec join the positional paths
     args.specpath = normalize_path_list([*makelist(args.specpath), *(args.refspecfiles or [])])
 
     if args.timedayslist:
@@ -3284,7 +3252,7 @@ def resolve_plot_args(args: argparse.Namespace) -> None:
     artispaths = get_artis_model_folders(modelspecpaths)
     codecomparisonpaths = [path for path in modelspecpaths if path_is_codecomparison(path)]
     if args.timestep is not None and args.timedays is None and not artispaths and not codecomparisonpaths:
-        # a reference spectrum has no timesteps. The command plotted it before the range resolution moved to main
+        # a reference spectrum has no timesteps
         print_warning(
             "--timestep names a timestep of a model, and no path is an ARTIS model or a code comparison model,"
             " thus it has no effect"
@@ -3294,17 +3262,14 @@ def resolve_plot_args(args: argparse.Namespace) -> None:
         apply_time_range_args(args, modelspecpaths, clamp_to_timesteps=clamp_to_timesteps)
 
     gave_a_time = any(value is not None for value in (args.timestep, args.timedays, args.timemin, args.timemax))
-    # a code comparison path carries timesteps of its own, thus it resolves the range when no ARTIS
-    # model does. The plot code no longer writes the range back, thus nothing else would resolve it
+    # a code comparison path has its own timesteps, thus it gives the range if no ARTIS model does
     timesteppaths = artispaths or codecomparisonpaths
     if gave_a_time and timesteppaths and (args.timemin is None or args.timemax is None):
-        # the output file name and the time annotation need both bounds. A single -timedays names one
-        # time, and a -timemin or a -timemax on its own leaves the other side open.
-        # -timedayslist names one epoch for each subplot, thus the range spans the whole list. The
-        # first epoch alone would give one name to two lists that share it
-        # read the range of every model, because a model can end before a -timemin that a later model reaches
+        # the file name and the time text need both bounds. The range covers each epoch of --timedayslist, thus two
+        # lists with the same first epoch get different file names. The range covers each model, because a model can
+        # end before a --timemin that a later model reaches
         timedaysvalues = args.timedayslist or [args.timedays]
-        # the plot skips a model that does not hold a time, as it skips a model outside a -timemin -timemax range
+        # the plot skips a model that does not hold a time
         resolvedranges = [
             get_time_range(
                 timesteppath,
@@ -3336,16 +3301,14 @@ def resolve_plot_args(args: argparse.Namespace) -> None:
         check_residual_args(args)
 
     if args.multispecplot and not args.timedayslist:
-        # every later step reads one epoch of the list for each subplot, thus an absent list gave a
-        # TypeError on len(None). -timedayslist sets --multispecplot, thus the flag alone reaches here
+        # --timedayslist sets multispecplot, thus only the flag alone reaches here
         exit_with_error(
             "--multispecplot draws one subplot for each epoch of --timedayslist, and no such list was given",
             "Give the epochs with --timedayslist, e.g. --timedayslist 260 280 300",
         )
 
     if args.showtime and not args.multispecplot and (args.timemin is None or args.timemax is None):
-        # the annotation writes the middle of the range, thus a missing bound gave a TypeError here.
-        # A reference spectrum has no timesteps, thus no path can resolve a range for it
+        # a reference spectrum has no timesteps, thus it gives no time range
         exit_with_error(
             "--showtime writes the middle of the plotted time range, and no time range was given",
             "Give --timedays (e.g. -t 300 or -t 290-320), --timestep (e.g. --ts 40), or --timemin and --timemax",
@@ -3373,7 +3336,6 @@ def resolve_plot_args(args: argparse.Namespace) -> None:
                 break
         if args.distmpc is None:
             args.distmpc = 1.0  # no reference spectra with distances, so default to 1 Mpc
-    assert args.distmpc is not None
     if args.distmpc <= 0.0:
         msg = f"--distmpc gives the distance of the observer in Mpc, thus it must be above zero, not {args.distmpc}"
         raise ValueError(msg)
@@ -3472,24 +3434,24 @@ def sort_and_reduce_flux_contribution_list(
     return contribution_list_out
 
 
-def plot_spectrum(
+def plot_codecomparison_spectrum(
     modelpath: str | Path,
-    timedays: str | float,
-    axis: "mplax.Axes",
+    timedays: float,
+    axis: mplax.Axes,
     *,
     residualseries: list[ResidualSeries] | None = None,
     **plotkwargs: t.Any,
-) -> "mpllines.Line2D":
+) -> Line2D:
     """Plot the spectrum of a code comparison model at the time closest to timedays, and return its line."""
     dfspectra, arr_timedays = read_reference_spectra(modelpath)
-    timeindex = int((np.abs(arr_timedays - float(timedays))).argmin())
+    timeindex = int((np.abs(arr_timedays - timedays)).argmin())
     timedays_found = dfspectra.columns[timeindex + 1]
 
     print(f"{modelpath}: requested spectrum at {timedays} days. Closest matching spectrum is at {timedays_found} days")
-    assert np.isclose(arr_timedays[timeindex], float(timedays_found), rtol=0.01)  # check columns match
-    if not np.isclose(float(timedays), float(timedays_found), rtol=0.1):
+    assert np.isclose(arr_timedays[timeindex], float(timedays_found), rtol=0.01)
+    if not np.isclose(timedays, float(timedays_found), rtol=0.1):
         exit_with_error(
-            f"{modelpath} has no spectrum within 10% of {float(timedays):g} days. The nearest spectrum is at"
+            f"{modelpath} has no spectrum within 10% of {timedays:g} days. The nearest spectrum is at"
             f" {timedays_found} days",
             "Give a time near a spectrum of the code comparison model",
         )

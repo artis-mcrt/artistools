@@ -104,8 +104,7 @@ def write_flambda_spectra_of_models(modelpaths: Sequence[Path], outdirectory: Pa
     subfoldernames: list[str] = []
     for modelindex, modelpath in enumerate(modelpaths):
         modelname = get_model_name(modelpath)
-        # the second model would replace the files of the first, and the check of the overwrite saw no file. A name
-        # with the index can also be the name of a model, e.g. mymodel_2, thus the index grows until the name is new
+        # a name with the index can also be a model name, e.g. mymodel_2, thus the index grows until the name is new
         suffixindex = modelindex
         while modelname in subfoldernames:
             modelname = f"{get_model_name(modelpath)}_{suffixindex}"
