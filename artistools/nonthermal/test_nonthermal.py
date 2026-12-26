@@ -117,6 +117,25 @@ def test_spencerfano_excitation(tmp_path: Path) -> None:
     assert dfstats["frac_sum"].item() == pytest.approx(1.0, abs=0.1)
 
 
+def test_spencerfano_uses_lte_only_for_the_element_with_a_negative_population() -> None:
+    """Check that a marker in Fe III gives Fe II LTE populations and keeps the superlevel of Co II intact."""
+    from artistools.nonthermal import spencerfano
+
+    populations = pl.DataFrame({
+        "timestep": [54] * 5,
+        "modelgridindex": [0] * 5,
+        "Z": [26, 26, 26, 27, 27],
+        "ion_stage": [2, 2, 3, 2, 2],
+        "level": [0, 1, 1, 0, -1],
+        "n_NLTE": [1.0, 2.0, -1.0, 5.0, 3.0],
+    })
+    with mock.patch.object(spencerfano, "read_nltepops", return_value=populations):
+        cell = spencerfano.get_artis_cell_data(modelpath, 54, 0, {"Te": 5000.0}, {(26, 2): 3.0, (27, 2): 8.0})
+    levels = pl.DataFrame({"energy_ev": [0.0, 1.0], "g": [1.0, 1.0]})
+    assert spencerfano.get_artis_lower_level_pops(cell, levels, 26, 2) is None
+    assert spencerfano.get_artis_lower_level_pops(cell, levels, 27, 2) == pytest.approx({0: 5.0, 1: 3.0})
+
+
 def test_spencerfano_level_pops_sample_excitation_at_midpoints() -> None:
     """Sample the cross section above the threshold in the first eligible bin."""
     pynonthermal = pytest.importorskip("pynonthermal")

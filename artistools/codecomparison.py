@@ -187,7 +187,6 @@ def read_reference_estimators(modelpath: str | Path) -> dict[tuple[int, int], t.
                             f" NSTAGES gives {nstages} ion stages and the velocity"
                         )
                         raise ValueError(msg)
-                    assert len(iontuples) == nstages
                     rowholdsfraction = False
                     for (atomic_number, ion_stage), strionfrac in zip(iontuples, strionfracs, strict=True):
                         elsym = get_elsymbol(atomic_number)
@@ -250,7 +249,6 @@ def read_reference_spectra(modelpath: str | Path) -> tuple[pl.DataFrame, npt.NDA
     specfilepath = Path(inputmodelfolder, f"spectra_{inputmodel}_{codename}.txt")
     with specfilepath.open(encoding="utf-8") as fspec:
         ntimes = read_header_int(fspec, "NTIMES")
-        # the times line of this file has a leading label, thus read_header_times does not apply
         _ = read_header_int(fspec, "NWAVE")
         arr_timedays = np.array([float(x) for x in fspec.readline().split()[1:]])
         assert len(arr_timedays) == ntimes

@@ -66,6 +66,7 @@ from artistools.misc import resolve_positional_modelpath
 from artistools.misc import time_days_range_arg
 from artistools.misc import TIME_UNIT_HELP
 from artistools.nltepops.core import add_lte_pops
+from artistools.nltepops.core import exclude_nlte_markers
 from artistools.nltepops.core import read_nltepops
 from artistools.nltepops.core import split_configuration_and_term
 from artistools.nltepops.core import texifyconfiguration
@@ -118,13 +119,13 @@ def plot_reference_data(
     dfpopthision: pl.DataFrame,
     annotatelines: bool,
 ) -> list[LevelSeries]:
-    """Overplot the CHIANTI level populations for the same conditions, and return the series that the axes draw.
+    """Plot the CHIANTI departure coefficients relative to the first matching level. Return the series.
 
+    The electron densities must agree within 1 per cent and the temperatures within 10 K.
     The function draws a series only when a level map file is available.
     """
     drawnseries: list[LevelSeries] = []
     nne, Te, TR, W = (estimators_celltimestep[s] for s in ("nne", "Te", "TR", "W"))
-    # comparison to Chianti file
     elsym = get_elsymbol(atomic_number)
     elsymlower = elsym.lower()
     if Path("data", f"{elsymlower}_{ion_stage}-levelmap.txt").exists():
@@ -137,10 +138,9 @@ def plot_reference_data(
         for depfilepath in sorted(Path("data").rglob(f"chianti_{elsym}_{ion_stage}_*.txt")):
             with depfilepath.open("r", encoding="utf-8") as depfile:
                 firstline = depfile.readline()
-                file_nne = float(firstline[firstline.find("ne = ") + 5 :].split(",")[0])
-                file_Te = float(firstline[firstline.find("Te = ") + 5 :].split(",")[0])
-                file_TR = float(firstline[firstline.find("TR = ") + 5 :].split(",")[0])
-                file_W = float(firstline[firstline.find("W = ") + 5 :].split(",")[0])
+                file_nne, file_Te, file_TR, file_W = (
+                    float(firstline.partition(f"{key} = ")[2].partition(",")[0]) for key in ("ne", "Te", "TR", "W")
+                )
                 if math.isclose(file_nne, nne, rel_tol=0.01) and math.isclose(file_Te, Te, abs_tol=10):
                     if file_W > 0:
                         bbstr = " with dilute blackbody"
@@ -514,7 +514,6 @@ def make_ionsubplot(
     # the atomic data, thus its tick must not take the name of a resolved level
     blankpositions = maxlevel_ion - maxresolvedlevel_shown - 1
     if blankpositions >= 0:
-        configlist = [*configlist, *[""] * blankpositions, "superlevel"]
         configtexlist = [*configtexlist, *[""] * blankpositions, "superlevel"]
 
     levels: list[int] = dfpopthision["level"].to_list()
@@ -697,9 +696,8 @@ def make_plot_populations_with_time_or_velocity(
     if args.subplots:
         for plotnumber, axis in enumerate(ax):
             axis.set_yscale("log")
-            if args.timedayslist:
-                # a text inside the frame lies on the data or below the legend
-                axis.set_title(f"{args.timedayslist[plotnumber]} days", loc="left")
+            # a text inside the frame lies on the data or below the legend
+            axis.set_title(f"{args.timedayslist[plotnumber]} days", loc="left")
         plottools.set_legend(ax[0], args, loc="best", frameon=True, fontsize="x-small")
     else:
         assert isinstance(ax, mplax.Axes)
@@ -779,7 +777,7 @@ def plot_populations_with_time_or_velocity(
     markers = ["o", "x", "^", "s", "8"]
     for modelnumber, modelpath in enumerate(modelpaths):
         # the loop changes only the cell or only the timestep, thus one read with that filter supplies the whole loop
-        dfpop_all = (
+        dfpop_all = exclude_nlte_markers(
             read_nltepops(modelpath, modelgridindex=modelgridindex_list[0])
             if args.x == "time"
             else read_nltepops(modelpath, timestep=timesteps[0])
@@ -947,7 +945,7 @@ def make_singletimestep_plot(
 
     # every cell gets the same rows of subplots, thus the ion stages come from the cells together. The
     # first cell alone can hold no population, e.g. a cell of low density
-    dfpop_element = dfpop_allcells.filter(pl.col("Z") == atomic_number)
+    dfpop_element = exclude_nlte_markers(dfpop_allcells.filter(pl.col("Z") == atomic_number))
     if dfpop_element.is_empty():
         print(f"No NLTE population data for Z={atomic_number} at timestep {timestep}")
         # an empty table replaces the table of an earlier command
@@ -1006,7 +1004,7 @@ def make_singletimestep_plot(
 
     elsymbol = get_elsymbol(atomic_number)
     # the lowest panel that the loop draws shows the configuration names, and a cell without data draws no panel
-    mgis_withdata = set(dfpop_allcells["modelgridindex"].to_list())
+    mgis_withdata = set(dfpop_element["modelgridindex"].to_list())
     lastmgi_withdata = next(mgi for mgi in reversed(mgilist) if mgi in mgis_withdata)
 
     subplottables: list[pl.DataFrame] = []
@@ -1034,14 +1032,12 @@ def make_singletimestep_plot(
             W = math.nan
             nne = math.nan
 
-        dfpop = dfpop_allcells.filter(pl.col("modelgridindex") == modelgridindex)
+        dfpop = dfpop_element.filter(pl.col("modelgridindex") == modelgridindex)
 
         if dfpop.is_empty():
             print(f"No NLTE population data for modelgrid cell {modelgridindex} timestep {timestep}")
             # skip this cell alone. A return would discard the panels that the earlier cells filled
             continue
-
-        dfpop = dfpop.filter(pl.col("Z") == atomic_number)
 
         subplot_title = modelname
         if len(subplot_title) > 10:
@@ -1193,7 +1189,9 @@ def addargs(parser: argparse.ArgumentParser) -> None:
 
     parser.add_argument("--gettransitions", action="store_true", help="Show the most significant transitions")
 
-    parser.add_argument("--plotrefdata", action="store_true", help="Show reference data")
+    parser.add_argument(
+        "--plotrefdata", action="store_true", help="Show CHIANTI departure coefficients with --departuremode"
+    )
 
     parser.add_argument("--hide-lte-tr", action="store_true", help="Hide LTE populations at T=T_R")
 
@@ -1229,6 +1227,10 @@ def resolve_plot_args(args: argparse.Namespace) -> list[int]:
     # the ARTIS folder is the last positional argument, thus "plotnltepops Fe mymodel" reads mymodel
     # the names become atomic numbers here, thus a name of no element gives one warning
     args.elements = get_atomic_numbers(resolve_positional_modelpath(args, "elements") or ["Fe"])
+
+    if args.plotrefdata and not args.departuremode:
+        print_warning("CHIANTI gives ratios. Use --plotrefdata with --departuremode to show them")
+        args.plotrefdata = False
 
     modelpath = args.modelpath
     if args.x == "time" and args.timedayslist:

@@ -323,6 +323,24 @@ def has_nlte_populations(modelpath: Path | str) -> bool:
     )
 
 
+@t.overload
+def exclude_nlte_markers(dfnltepops: pl.DataFrame) -> pl.DataFrame: ...
+
+
+@t.overload
+def exclude_nlte_markers(dfnltepops: pl.LazyFrame) -> pl.LazyFrame: ...
+
+
+def exclude_nlte_markers(dfnltepops: pl.DataFrame | pl.LazyFrame) -> pl.DataFrame | pl.LazyFrame:
+    """Exclude all ions of an element if ARTIS gave a negative population in that cell and timestep.
+
+    Older versions of ARTIS used negative populations to mark the absence of an NLTE solution.
+    A negative level index identifies a superlevel. Apply this filter before you select ions or levels.
+    """
+    marker = pl.col("n_NLTE") < 0
+    return dfnltepops.filter(~marker.any().over("timestep", "modelgridindex", "Z"))
+
+
 def read_nlte_solution_states(modelpath: Path) -> pl.DataFrame:
     """Return the timestep, the cell, and the element of each set of excited NLTE levels, and if it is a solution.
 

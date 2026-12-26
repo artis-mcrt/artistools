@@ -220,18 +220,23 @@ def test_plotopacity_custom_width_keeps_the_bin_at_the_end_of_the_grid(tmp_path:
     assert edges == pytest.approx([3900.0, 4200.0])
 
 
-def test_plotopacity_takes_the_end_of_the_last_artis_bin(tmp_path: Path) -> None:
-    """With the ARTIS width, the last bin of plotopacity is the last ARTIS bin, which ends before expopac_lambdamax.
-
-    A range after the end of the last ARTIS bin gives an error. The error names that end, thus it agrees with the range.
-    """
+def write_expopac_grid(tmp_path: Path, filename: str) -> None:
+    """Write the wavelength grid to the specified ARTIS source file."""
     (tmp_path / "artis").mkdir()
-    (tmp_path / "artis" / "rpkt.cc").write_text(
+    (tmp_path / "artis" / filename).write_text(
         "constexpr float expopac_lambdamin = 534.5;\n"
         "constexpr float expopac_lambdamax = 35000.;\n"
         "constexpr float expopac_deltalambda = 35.5;\n",
         encoding="utf-8",
     )
+
+
+def test_plotopacity_takes_the_end_of_the_last_artis_bin(tmp_path: Path) -> None:
+    """With the ARTIS width, the last bin of plotopacity is the last ARTIS bin, which ends before expopac_lambdamax.
+
+    A range after the end of the last ARTIS bin gives an error. The error names that end, thus it agrees with the range.
+    """
+    write_expopac_grid(tmp_path, "rpkt.cc")
     edges, deltalambda = at.lines.plotopacity.get_computed_bin_edges(tmp_path, 34000.0, 35000.0, None, 0.0)
     assert deltalambda == pytest.approx(35.5)
     assert edges[-1] == pytest.approx(34969.5)
@@ -245,13 +250,7 @@ def test_expopac_grid_of_a_remote_model_comes_from_its_host(tmp_path: Path) -> N
     A read on the client finds no file at the remote path. The substitute of the transport runs the reader of the
     server in this process.
     """
-    (tmp_path / "artis").mkdir()
-    (tmp_path / "artis" / "rpkt.cc").write_text(
-        "constexpr float expopac_lambdamin = 534.5;\n"
-        "constexpr float expopac_lambdamax = 35000.;\n"
-        "constexpr float expopac_deltalambda = 35.5;\n",
-        encoding="utf-8",
-    )
+    write_expopac_grid(tmp_path, "rpkt.cc")
     hosts: list[str] = []
 
     def call_in_this_process(
@@ -273,14 +272,8 @@ def test_expopac_grid_comes_from_rpkt_cc_with_the_bins_of_artis(tmp_path: Path) 
     ARTIS truncates the number of bins of 35.5 Angstroms from 534.5 to 35000 Angstroms to 970. Thus the last bin ends
     at 34969.5 Angstroms. An argument with the ARTIS value gives the same bins, and other bins stay on the ARTIS edges.
     """
-    (tmp_path / "artis").mkdir()
+    write_expopac_grid(tmp_path, "rpkt.cc")
     (tmp_path / "artis" / "rpkt.h").write_text("#pragma once\n", encoding="utf-8")
-    (tmp_path / "artis" / "rpkt.cc").write_text(
-        "constexpr float expopac_lambdamin = 534.5;\n"
-        "constexpr float expopac_lambdamax = 35000.;\n"
-        "constexpr float expopac_deltalambda = 35.5;\n",
-        encoding="utf-8",
-    )
     assert at.lines.core.get_expopac_grid(tmp_path) == pytest.approx((534.5, 34969.5, 35.5))
     get_bin_edges = at.lines.ejectaopacity.get_bin_edges
     edges = get_bin_edges(tmp_path, None, None, None)
@@ -300,13 +293,7 @@ def test_bin_edges_start_at_zero_or_above(tmp_path: Path) -> None:
     The middle of that bin is below zero, thus its Planck weight was much larger than the weights of all the other bins.
     The Planck mean then took the opacity of that bin, which is zero.
     """
-    (tmp_path / "artis").mkdir()
-    (tmp_path / "artis" / "rpkt.h").write_text(
-        "constexpr float expopac_lambdamin = 534.5;\n"
-        "constexpr float expopac_lambdamax = 35000.;\n"
-        "constexpr float expopac_deltalambda = 35.5;\n",
-        encoding="utf-8",
-    )
+    write_expopac_grid(tmp_path, "rpkt.h")
     edges = at.lines.ejectaopacity.get_bin_edges(tmp_path, 0.0, 1000.0, None)
     assert edges == pytest.approx([2.0 + 35.5 * i for i in range(30)])
 
@@ -414,6 +401,23 @@ def test_planck_fraction_in_range_is_the_integral_over_the_bins() -> None:
     assert fraction == pytest.approx(0.7378, abs=1e-4)
 
 
+def test_planck_mean_keeps_the_opacity_in_the_wien_tail() -> None:
+    bins = pl.DataFrame({
+        "modelgridindex": [0, 0, 1, 1],
+        "mass_g": 1.0,
+        "T_exc": [1000.0, 1000.0, 10000.0, 10000.0],
+        "lambda_angstroms_bin_mid": [100.0, 100.05] * 2,
+        "exopac": [1.0, 3.0] * 2,
+    })
+    result = at.lines.core.get_planck_mean_opacities(bins, 0.05)
+    # In the Wien tail the ratio of the weights stays finite even if both weights underflow.
+    hcoverk = (
+        at.constants.h_erg_s * at.constants.C_cm_per_s * at.constants.angstroms_per_cm / at.constants.K_B_erg_per_K
+    )
+    ratio = (100.05 / 100.0) ** 5 * np.exp(hcoverk * (1.0 / 100.05 - 1.0 / 100.0) / np.array([1000.0, 10000.0]))
+    assert np.allclose(result["planckmean_opacity"], (ratio + 3.0) / (ratio + 1.0), rtol=1e-10, atol=0.0)
+
+
 def test_planck_mean_takes_no_cell_with_a_nan_temperature() -> None:
     """A cell with a NaN T_exc has no Planck function, thus it has no row and gives no NaN to the mean of the cells."""
     dfbinned = pl.DataFrame({
@@ -518,10 +522,8 @@ def test_line_populations_take_the_boltzmann_factor_of_the_ground_level_with_no_
     assert dfpops.filter(pl.col("level") == 1).sort("modelgridindex")["population"].to_list() == [3.0, 4.0]
 
 
-def test_line_summary_gives_the_velocity_of_the_largest_tau_with_a_cell_that_has_no_superlevel_row() -> None:
-    """A cell with no superlevel row gave a NaN population, and the summary took the velocity of that NaN tau."""
-    from artistools.lines.linecontributions import get_line_summary
-
+def test_line_populations_use_the_superlevel_only_in_cells_that_have_one() -> None:
+    """Check that a cell without a superlevel uses the ground level as its reference."""
     dfcells = pl.DataFrame({"modelgridindex": [0, 1], "T_exc": [5000.0, 5000.0]})
     levels = pl.DataFrame({"level": [0, 1, 2], "g": [2.0, 4.0, 6.0], "energy_ev": [0.0, 1.0, 2.0]})
     dfnltepops = pl.DataFrame({
@@ -532,7 +534,14 @@ def test_line_summary_gives_the_velocity_of_the_largest_tau_with_a_cell_that_has
     dfpops = at.lines.linecontributions.get_ion_populations(
         dfcells, levels, levels.filter(pl.col("level").is_in([2])), dfnltepops, "nnion_X_II"
     )
-    assert dfpops.filter(pl.col("modelgridindex") == 1)["population"].to_list() == [None]
+    assert dfpops["population_source"].to_list() == ["superlevel", "Boltzmann from the ground level"]
+    assert np.isclose(dfpops["population"][0], 1.0)
+    assert np.isclose(dfpops["population"][1], 60.0 * np.exp(-2.0 / at.constants.K_B_ev_per_K / 5000.0))
+
+
+def test_line_summary_takes_the_velocity_of_the_largest_tau() -> None:
+    """Check that the summary excludes the velocity of a cell with an unknown optical depth."""
+    from artistools.lines.linecontributions import get_line_summary
 
     dfsummary = get_line_summary(
         pl.DataFrame({
@@ -553,6 +562,24 @@ def test_line_summary_gives_the_velocity_of_the_largest_tau_with_a_cell_that_has
     assert dfsummary["tau_sobolev_max"].item() == 5
     assert dfsummary["velocity_kmps_at_tau_sobolev_max"].item() == 1000
     assert dfsummary["cellcount_tau_sobolev_above_1"].item() == 1
+
+
+def test_line_populations_use_lte_for_an_element_with_a_negative_population() -> None:
+    """Check that a negative population of Fe III excludes the NLTE populations of Fe II in the same cell."""
+    dfnltepops = pl.DataFrame({
+        "timestep": [10, 10, 10],
+        "modelgridindex": [0, 0, 0],
+        "Z": [26, 26, 26],
+        "ion_stage": [2, 2, 3],
+        "level": [0, 1, 1],
+        "n_NLTE": [10.0, 1.0, -1.0],
+    })
+    with mock.patch.object(at.lines.linecontributions, "read_nltepops", return_value=dfnltepops):
+        dfcells = at.lines.linecontributions.get_line_contributions(
+            modelpath, 10, 7100.0, 7200.0, [(26, 2)], percell=True
+        )
+    assert dfcells["n_upper_source"].unique().to_list() == ["LTE"]
+    assert dfcells["n_lower_source"].unique().to_list() == ["LTE"]
 
 
 def test_line_populations_of_a_cell_with_no_nlte_row_take_the_lte_populations() -> None:
@@ -600,7 +627,6 @@ def test_line_summary_joins_the_cells_of_a_line_with_different_population_method
             ])
         )
     )
-    assert dfsummary.height == 1
     assert dfsummary["n_lower_source"].item() == "LTE/NLTE"
     assert dfsummary["emission_erg_per_s"].item() == 4
     assert np.isclose(dfsummary["velocity_kmps_emission_mean"].item(), 1750.0, rtol=1e-12)
@@ -609,8 +635,7 @@ def test_line_summary_joins_the_cells_of_a_line_with_different_population_method
 def test_running_merge_of_line_summaries_agrees_with_one_merge_of_all_the_batches() -> None:
     """A merge of one batch at a time gives the same row as one merge of all the batches.
 
-    A sort takes NaN as the largest value, but max() skips it. Thus the velocity at the largest tau_sobolev must see the
-    NaN of an earlier batch. A tie must keep the velocity of the first batch.
+    The maximum and its velocity exclude NaN. A tie keeps the velocity of the first batch.
     """
     from artistools.lines.linecontributions import get_line_summary
     from artistools.lines.linecontributions import merge_line_summaries
@@ -648,6 +673,11 @@ def test_running_merge_of_line_summaries_agrees_with_one_merge_of_all_the_batche
         dfrunning = merge_line_summaries(pl.concat([dfrunning, dfbatch]))
 
     pltest.assert_frame_equal(dfrunning, merge_line_summaries(pl.concat(batches)))
+    for dfmissing in [batches[1], batches[4], merge_line_summaries(pl.concat([batches[1], batches[4]]))]:
+        assert dfmissing["tau_sobolev_max"].item() is None
+        assert dfmissing["velocity_kmps_at_tau_sobolev_max"].item() is None
+        assert dfmissing["cellcount_tau_sobolev_above_1"].item() == 0
+    assert np.isclose(merge_line_summaries(pl.concat(batches[2:4]))["velocity_kmps_at_tau_sobolev_max"].item(), 3000.0)
 
     # one batch can hold a NaN and a finite value, and a later batch can hold a larger finite value
     cellsoffirstbatch = pl.concat([get_cell_row(2000.0, math.nan, "LTE"), get_cell_row(1000.0, 2.0, "LTE")])
@@ -655,10 +685,12 @@ def test_running_merge_of_line_summaries_agrees_with_one_merge_of_all_the_batche
     dftwobatches = merge_line_summaries(
         pl.concat([get_line_summary(cellsoffirstbatch), get_line_summary(cellofsecondbatch)])
     )
-    assert math.isclose(dftwobatches["velocity_kmps_at_tau_sobolev_max"].item(), 2000.0)
+    assert math.isclose(dftwobatches["velocity_kmps_at_tau_sobolev_max"].item(), 3000.0)
+    assert dftwobatches["cellcount_tau_sobolev_above_1"].item() == 2
     pltest.assert_frame_equal(dftwobatches, get_line_summary(pl.concat([cellsoffirstbatch, cellofsecondbatch])))
     assert np.isclose(dfrunning["tau_sobolev_max"].item(), 5.0, rtol=1e-12)
-    assert np.isclose(dfrunning["velocity_kmps_at_tau_sobolev_max"].item(), 2000.0, rtol=1e-12)
+    assert np.isclose(dfrunning["velocity_kmps_at_tau_sobolev_max"].item(), 3000.0, rtol=1e-12)
+    assert dfrunning["cellcount_tau_sobolev_above_1"].item() == 3
     assert dfrunning["n_lower_source"].item().to_list() == [None, "LTE", "NLTE", "superlevel"]
 
 
@@ -795,51 +827,12 @@ def test_sobolev_trough_of_a_shell_agrees_with_the_analytic_depth() -> None:
     only one wavelength, because the blend went to zero at the centre of the outer bins. The wavelength grid of the
     blend went to the fastest part of a cell, although the bins above the shell had no depth.
     """
-    from artistools.lines.linecontributions import CellLineInputs
-    from artistools.lines.linecontributions import get_sobolev_trough
-    from artistools.lines.linecontributions import LineVelocityProfiles
-
-    vmax_kmps, vph_kmps, tau, time_days = 1.0e4, 4000.0, 0.5, 1.0
-    line = {"ion": "X I", "lambda_angstroms": 5000.0, "lower": 0, "upper": 1, "A_per_s": 1.0}
+    vmax_kmps, vph_kmps, tau = 1.0e4, 4000.0, 0.5
     absorbed = -math.expm1(-tau)
 
-    def get_shell_trough(
-        ncells: int, edges: list[float], dirbin: int, *, relativisticdoppler: bool
-    ) -> tuple[pl.DataFrame, pl.DataFrame]:
-        cellwidth_kmps = 2 * vmax_kmps / ncells
-        centres = -vmax_kmps + cellwidth_kmps * (np.arange(ncells) + 0.5)
-        vx, vy, vz = (axis.ravel() for axis in np.meshgrid(centres, centres, centres, indexing="ij"))
+    def get_shell_tau(vx: np.ndarray, vy: np.ndarray, vz: np.ndarray) -> np.ndarray:
         speed = np.sqrt(vx**2 + vy**2 + vz**2)
-        cellvolume = (cellwidth_kmps * at.constants.km_to_cm * time_days * at.constants.day_to_s) ** 3
-        modelgridindex = np.arange(ncells**3)
-        dfrankedcells = pl.DataFrame({
-            **{key: [value] * ncells**3 for key, value in line.items()},
-            "modelgridindex": modelgridindex,
-            "volume": np.full(ncells**3, cellvolume),
-            # the shell starts inside the photosphere, thus each part of a cell outside the photosphere has tau
-            "tau_sobolev": np.where((speed > 0.9 * vph_kmps) & (speed < 0.9 * vmax_kmps), tau, 0.0),
-        })
-        dfcells = pl.DataFrame({
-            "modelgridindex": modelgridindex,
-            **{
-                f"vel_{axis}_mid": values * at.constants.km_to_cm
-                for axis, values in zip("xyz", (vx, vy, vz), strict=True)
-            },
-        })
-        profiles = LineVelocityProfiles(
-            pl.DataFrame(), pl.DataFrame([line]), pl.DataFrame(), pl.DataFrame(), dfrankedcells
-        )
-        inputs = CellLineInputs(dfcells, pl.DataFrame(), {}, pl.DataFrame(), time_days)
-        return get_sobolev_trough(
-            profiles,
-            inputs,
-            dirbin,
-            vph_kmps,
-            edges,
-            (cellwidth_kmps, cellwidth_kmps, cellwidth_kmps),
-            relativisticdoppler=relativisticdoppler,
-            averageoverphi=True,
-        )
+        return np.where((speed > 0.9 * vph_kmps) & (speed < 0.9 * vmax_kmps), tau, 0.0)
 
     edges = [1000.0 * index for index in range(9)]
     expected = [
@@ -847,7 +840,9 @@ def test_sobolev_trough_of_a_shell_agrees_with_the_analytic_depth() -> None:
         for lower, upper in itertools.pairwise(edges)
     ]
     for dirbin, relativisticdoppler in ((90, True), (50, False)):
-        dfdepths, dfblend = get_shell_trough(64, edges, dirbin, relativisticdoppler=relativisticdoppler)
+        dfdepths, dfblend = get_trough_of_box_grid(
+            (64, 64, 64), get_shell_tau, edges, dirbin=dirbin, relativisticdoppler=relativisticdoppler
+        )
         assert np.allclose(dfdepths["trough_depth"].to_numpy()[: len(expected)], expected, rtol=0.0, atol=0.01), dirbin
         deepest = dfblend.top_k(1, by="trough_depth").row(0, named=True)
         assert np.isclose(deepest["trough_depth"], absorbed, rtol=0.01, atol=0.0)
@@ -856,12 +851,12 @@ def test_sobolev_trough_of_a_shell_agrees_with_the_analytic_depth() -> None:
 
     # a cell of the 10^3 grid is 2000 km/s wide, and each bin is 400 km/s wide. Near the z axis the shell of these
     # cells ends at the cell face at z = 8000 km/s, thus the test takes the bins from 4400 to 7200 km/s
-    dfdepths, _ = get_shell_trough(10, [400.0 * index for index in range(21)], 90, relativisticdoppler=False)
+    dfdepths, _ = get_trough_of_box_grid((10, 10, 10), get_shell_tau, [400.0 * index for index in range(21)])
     dfplateau = dfdepths.filter(pl.col("x_lower_kmps").is_between(4400.0, 6800.0))
     assert np.allclose(dfplateau["trough_depth"].to_numpy(), absorbed, rtol=0.0, atol=0.02)
 
     # the bins continue past the last edge with the same width, thus the plateau above the photosphere stays
-    dfshort, dfshortblend = get_shell_trough(64, edges[:4], 90, relativisticdoppler=False)
+    dfshort, dfshortblend = get_trough_of_box_grid((64, 64, 64), get_shell_tau, edges[:4])
     assert np.allclose(dfshort["trough_depth"].to_numpy()[: len(expected)], expected, rtol=0.0, atol=0.01)
     assert np.isclose(dfshortblend["trough_depth"].to_numpy().max(), absorbed, rtol=0.01, atol=0.0)
     # the shell ends at 9000 km/s, and the blend ends one bin after the last depth. The grid went to the fastest part
@@ -871,7 +866,7 @@ def test_sobolev_trough_of_a_shell_agrees_with_the_analytic_depth() -> None:
     assert 5000.0 * (1 - 11000.0 / c_kmps) < shortestlambda_angstroms < 5000.0 * (1 - 9000.0 / c_kmps)
 
     # the blend samples the rays at each wavelength, thus one wide bin still gives the plateau of the shell
-    dfonebin, dfonebinblend = get_shell_trough(10, [0.0, 2.0 * vmax_kmps], 90, relativisticdoppler=False)
+    dfonebin, dfonebinblend = get_trough_of_box_grid((10, 10, 10), get_shell_tau, [0.0, 2.0 * vmax_kmps])
     assert dfonebin.height == 1
     assert np.isclose(dfonebinblend["trough_depth"].to_numpy().max(), absorbed, rtol=0.0, atol=0.07)
 
@@ -879,7 +874,11 @@ def test_sobolev_trough_of_a_shell_agrees_with_the_analytic_depth() -> None:
 def get_trough_of_box_grid(
     gridshape: tuple[int, int, int],
     tauofcell: "Callable[[np.ndarray, np.ndarray, np.ndarray], np.ndarray]",
-    nlines: int,
+    edges: list[float],
+    *,
+    nlines: int = 1,
+    dirbin: int = 90,
+    relativisticdoppler: bool = False,
 ) -> tuple[pl.DataFrame, pl.DataFrame]:
     """Return the trough of nlines lines at 5000 Å with the same tau_sobolev, on a grid from -10000 to 10000 km/s.
 
@@ -913,9 +912,8 @@ def get_trough_of_box_grid(
     })
     profiles = LineVelocityProfiles(pl.DataFrame(), pl.DataFrame(lines), pl.DataFrame(), pl.DataFrame(), dfrankedcells)
     inputs = CellLineInputs(dfcells, pl.DataFrame(), {}, pl.DataFrame(), 1.0)
-    edges = [1000.0 * index for index in range(9)]
     return get_sobolev_trough(
-        profiles, inputs, 90, 4000.0, edges, widths, relativisticdoppler=False, averageoverphi=True
+        profiles, inputs, dirbin, 4000.0, edges, widths, relativisticdoppler=relativisticdoppler, averageoverphi=True
     )
 
 
@@ -931,7 +929,8 @@ def test_sobolev_trough_blends_lines_on_each_ray_and_takes_each_cell_width() -> 
         speed = np.sqrt(vx**2 + vy**2 + vz**2)
         return np.where((speed > 3600.0) & (speed < 9000.0) & (vx > 0.0), tau, 0.0)
 
-    dfdepths, dfblend = get_trough_of_box_grid((48, 48, 48), get_halfshell_tau, nlines=2)
+    edges = [1000.0 * index for index in range(9)]
+    dfdepths, dfblend = get_trough_of_box_grid((48, 48, 48), get_halfshell_tau, edges, nlines=2)
     dfplateau = dfdepths.filter(pl.col("x_lower_kmps").is_between(4000.0, 6000.0))
     assert np.allclose(dfplateau["trough_depth"].to_numpy(), 0.5, rtol=0.0, atol=0.03)
     assert np.isclose(float(dfblend["trough_depth"].to_numpy().max()), 0.5, rtol=0.0, atol=0.03)
@@ -941,7 +940,7 @@ def test_sobolev_trough_blends_lines_on_each_ray_and_takes_each_cell_width() -> 
         return np.where((speed > 3600.0) & (speed < 9000.0), 2.0, 0.0)
 
     # the cells are twice as wide along z as along x and y
-    dfdepths, _ = get_trough_of_box_grid((64, 64, 32), get_shell_tau, nlines=1)
+    dfdepths, _ = get_trough_of_box_grid((64, 64, 32), get_shell_tau, edges)
     dfplateau = dfdepths.filter(pl.col("x_lower_kmps").is_between(4000.0, 6000.0))
     assert np.allclose(dfplateau["trough_depth"].to_numpy(), -math.expm1(-2.0), rtol=0.0, atol=0.02)
 
@@ -983,14 +982,7 @@ def test_taumin_keeps_a_line_whose_lower_level_is_above_the_nlte_levels() -> Non
         "T_exc": [1e4],
         "nnion_Fe_II": [1.0],
     })
-    levelsofion = {
-        (26, 2): pl.DataFrame({
-            "level": [0, 1, 2],
-            "g": [1.0, 9.0, 5.0],
-            "energy_ev": [0.0, 0.01, 2.0],
-            "levelname": ["a", "b", "c"],
-        })
-    }
+    levelsofion = {(26, 2): pl.DataFrame({"level": [0, 1, 2], "g": [1.0, 9.0, 5.0], "energy_ev": [0.0, 0.01, 2.0]})}
     dflines = pl.DataFrame({
         "Z": [26],
         "ion_stage": [2],
@@ -1021,6 +1013,24 @@ def test_taumin_keeps_a_line_whose_lower_level_is_above_the_nlte_levels() -> Non
     ])
     assert get_lines_that_can_reach_tau(dflines, dfwithnan, levelsofion, {(26, 2)}, tau, time_days=1.0).height == 1
 
+    # The ground level still fixes the population if the ion has no density estimate in this cell.
+    for density in (math.nan, None):
+        dfunknown = dfcells.with_columns(nnion_Fe_II=pl.lit(density, dtype=pl.Float64))
+        assert get_lines_that_can_reach_tau(dflines, dfunknown, levelsofion, {(26, 2)}, tau, time_days=1.0).height == 1
+
+
+def get_two_fe_ii_cells(population: float) -> pl.DataFrame:
+    """Return two cells with the same Fe II number density."""
+    return pl.DataFrame({
+        "modelgridindex": [0, 1],
+        "velocity_kmps": [5000.0, 6000.0],
+        "volume": [1e45, 1e45],
+        "Te": [1e4, 1e4],
+        "nne": [1e8, 1e8],
+        "T_exc": [1e4, 1e4],
+        "nnion_Fe_II": [population, population],
+    })
+
 
 def test_linecontributions_takes_the_nlte_levels_of_each_cell() -> None:
     """A level that only a different cell resolves takes the superlevel population of this cell.
@@ -1032,22 +1042,9 @@ def test_linecontributions_takes_the_nlte_levels_of_each_cell() -> None:
     from artistools.lines.linecontributions import get_ion_population_inputs
     from artistools.lines.linecontributions import NLTEPOPS_SCHEMA
 
-    dfcells = pl.DataFrame({
-        "modelgridindex": [0, 1],
-        "velocity_kmps": [5000.0, 6000.0],
-        "volume": [1e45, 1e45],
-        "Te": [1e4, 1e4],
-        "nne": [1e8, 1e8],
-        "T_exc": [1e4, 1e4],
-        "nnion_Fe_II": [1.0, 1.0],
-    })
+    dfcells = get_two_fe_ii_cells(1.0)
     levelsofion = {
-        (26, 2): pl.DataFrame({
-            "level": [0, 1, 2, 3],
-            "g": [1.0, 3.0, 5.0, 7.0],
-            "energy_ev": [0.0, 0.5, 1.0, 3.0],
-            "levelname": ["a", "b", "c", "d"],
-        })
+        (26, 2): pl.DataFrame({"level": [0, 1, 2, 3], "g": [1.0, 3.0, 5.0, 7.0], "energy_ev": [0.0, 0.5, 1.0, 3.0]})
     }
     dflines = pl.DataFrame({
         "Z": [26],
@@ -1088,15 +1085,7 @@ def test_linecontributions_inverted_line_has_escape_probability_one() -> None:
     from artistools.lines.linecontributions import get_ion_population_inputs
     from artistools.lines.linecontributions import NLTEPOPS_SCHEMA
 
-    dfcells = pl.DataFrame({
-        "modelgridindex": [0, 1],
-        "velocity_kmps": [5000.0, 6000.0],
-        "volume": [1e45, 1e45],
-        "Te": [1e4, 1e4],
-        "nne": [1e8, 1e8],
-        "T_exc": [1e4, 1e4],
-        "nnion_Fe_II": [1e7, 1e7],
-    })
+    dfcells = get_two_fe_ii_cells(1e7)
     levelsofion = {
         (26, 2): pl.DataFrame({"level": [0, 1], "g": [9.0, 5.0], "energy_ev": [0.0, 2.0], "levelname": ["a", "b"]})
     }
@@ -1169,6 +1158,18 @@ def test_linecontributions_writes_a_file_only_with_the_output_option(
     assert "# column tau_sobolev_max: the maximum Sobolev optical depth of the line in the cells" in filetext
 
 
+def get_opacity_inputs(deltalambda: float) -> tuple[at.lines.core.OpacityLines, pl.DataFrame, list[float], float]:
+    """Return the inputs for the expansion opacities at timestep 40."""
+    timestep = 40
+    time_days = at.get_timestep_times(modelpath)[timestep]
+    dfcell = at.lines.core.get_cell_estimators(modelpath, timestep, None, "Te")
+    edges = at.lines.core.get_lambda_bin_edges(3000.0, 4000.0, deltalambda)
+    lines = at.lines.core.get_opacity_lines(
+        at.lines.core.get_opacity_atomic_data(modelpath), dfcell.columns, edges, time_days
+    )
+    return lines, dfcell, edges, time_days
+
+
 @mock.patch.object(mplax.Axes, "axhline", side_effect=mplax.Axes.axhline, autospec=True)
 @mock.patch.object(mplax.Axes, "plot", side_effect=mplax.Axes.plot, autospec=True)
 def test_plotopacity_draws_ratios_and_the_planck_mean(
@@ -1199,13 +1200,7 @@ def test_plotopacity_draws_ratios_and_the_planck_mean(
     assert len(mainplots) == 6, "each opacity needs its bins and its moving average"
     assert [call.kwargs["linestyle"] for call in mainplots if call.kwargs.get("label")] == ["-", "--", "-"]
 
-    timestep = 40
-    time_days = at.get_timestep_times(modelpath)[timestep]
-    dfcell = at.lines.core.get_cell_estimators(modelpath, timestep, None, "Te")
-    edges = at.lines.core.get_lambda_bin_edges(3000.0, 4000.0, 20.0)
-    lines = at.lines.core.get_opacity_lines(
-        at.lines.core.get_opacity_atomic_data(modelpath), dfcell.columns, edges, time_days
-    )
+    lines, dfcell, edges, time_days = get_opacity_inputs(20.0)
     dfbins = at.lines.core.get_expansion_opacities(lines, dfcell, edges, time_days)
     lambda_cm = dfbins["lambda_angstroms_bin_mid"].to_numpy() * 1e-8
     temperature = dfcell["T_exc"].item()
@@ -1257,13 +1252,7 @@ def test_plotopacity_draws_each_cap_and_the_line_count(mockplot: mock.MagicMock,
     assert len(ratioplots) == 5, "each line-binned opacity needs a ratio"
 
     (linecountplot,) = [call for call in mockplot.call_args_list if call.args[0] is axes[2]]
-    timestep = 40
-    time_days = at.get_timestep_times(modelpath)[timestep]
-    dfcell = at.lines.core.get_cell_estimators(modelpath, timestep, None, "Te")
-    edges = at.lines.core.get_lambda_bin_edges(3000.0, 4000.0, 20.0)
-    lines = at.lines.core.get_opacity_lines(
-        at.lines.core.get_opacity_atomic_data(modelpath), dfcell.columns, edges, time_days
-    )
+    lines, _, _, _ = get_opacity_inputs(20.0)
     # each bin draws its count at its lower edge and at its upper edge
     assert np.nansum(linecountplot.args[2]) == 2 * lines.dflines.height
 
@@ -1336,13 +1325,7 @@ def test_expansion_opacities_give_each_cap_its_own_column() -> None:
     the additions is different, thus the values agree within the rounding error. A larger cap gives a larger sum, and
     a cap above each tau_sobolev gives the sum with no cap.
     """
-    timestep = 40
-    time_days = at.get_timestep_times(modelpath)[timestep]
-    dfcell = at.lines.core.get_cell_estimators(modelpath, timestep, None, "Te")
-    lambda_bin_edges = at.lines.core.get_lambda_bin_edges(3000.0, 4000.0, 10.0)
-    opacitylines = at.lines.core.get_opacity_lines(
-        at.lines.core.get_opacity_atomic_data(modelpath), dfcell.columns, lambda_bin_edges, time_days
-    )
+    opacitylines, dfcell, lambda_bin_edges, time_days = get_opacity_inputs(10.0)
 
     taucaps = (10.0, 1e300, 0.1, 1.0)
     dfopacities = at.lines.core.get_expansion_opacities(opacitylines, dfcell, lambda_bin_edges, time_days, taucaps)
@@ -1363,13 +1346,7 @@ def test_expansion_opacities_of_a_null_population_are_zero() -> None:
 
     The kernel reads contiguous columns with no nulls, thus get_expansion_opacities() must replace each null.
     """
-    timestep = 40
-    time_days = at.get_timestep_times(modelpath)[timestep]
-    dfcell = at.lines.core.get_cell_estimators(modelpath, timestep, None, "Te")
-    lambda_bin_edges = at.lines.core.get_lambda_bin_edges(3000.0, 4000.0, 10.0)
-    opacitylines = at.lines.core.get_opacity_lines(
-        at.lines.core.get_opacity_atomic_data(modelpath), dfcell.columns, lambda_bin_edges, time_days
-    )
+    opacitylines, dfcell, lambda_bin_edges, time_days = get_opacity_inputs(10.0)
     ionstr = opacitylines.ionstrs[0]
 
     def get_opacities(dfcells: pl.DataFrame) -> pl.DataFrame:
@@ -1392,15 +1369,8 @@ def test_expansion_opacities_keep_a_nan_in_each_sum() -> None:
     f64::min(NaN, 1) is 1, and NaN.abs() >= 1e-18 is false, thus the kernel gave a finite capped opacity
     and a finite exopac for such a cell.
     """
-    timestep = 40
-    time_days = at.get_timestep_times(modelpath)[timestep]
-    dfcell = at.lines.core.get_cell_estimators(modelpath, timestep, None, "Te").with_columns(
-        pl.lit(float("nan"), dtype=pl.Float32).alias("T_exc")
-    )
-    lambda_bin_edges = at.lines.core.get_lambda_bin_edges(3000.0, 4000.0, 10.0)
-    opacitylines = at.lines.core.get_opacity_lines(
-        at.lines.core.get_opacity_atomic_data(modelpath), dfcell.columns, lambda_bin_edges, time_days
-    )
+    opacitylines, dfcell, lambda_bin_edges, time_days = get_opacity_inputs(10.0)
+    dfcell = dfcell.with_columns(pl.lit(math.nan, dtype=pl.Float32).alias("T_exc"))
 
     taucaps = (0.1, 1.0)
     dfopacities = at.lines.core.get_expansion_opacities(opacitylines, dfcell, lambda_bin_edges, time_days, taucaps)
@@ -1770,11 +1740,10 @@ def test_opacity_levels_are_the_levels_that_artis_keeps() -> None:
     model. The sum of all the levels is 1.97 times the sum of the kept levels at 20000 K. The classic test model
     sets single_level_top_ion, thus the log of ARTIS gives one level of Fe V and of each other top ion.
     """
-    classicmodelpath = at.get_path("testdata") / "test-classicmode_3d"
-    adata = at.lines.core.get_opacity_atomic_data(classicmodelpath)
-    keptlevelcount_of_element = at.atomic.get_kept_level_counts(classicmodelpath)
-    topionstage_of_element = at.atomic.get_single_level_top_ion_stages(classicmodelpath)
-    alllevels = at.atomic.get_levels(classicmodelpath)
+    adata = at.lines.core.get_opacity_atomic_data(modelpath_classic_3d)
+    keptlevelcount_of_element = at.atomic.get_kept_level_counts(modelpath_classic_3d)
+    topionstage_of_element = at.atomic.get_single_level_top_ion_stages(modelpath_classic_3d)
+    alllevels = at.atomic.get_levels(modelpath_classic_3d)
     for Z, ion_stage, dflevels in adata.select("Z", "ion_stage", "levels").iter_rows():
         levelcount = alllevels.filter(pl.col("Z") == Z, pl.col("ion_stage") == ion_stage)["levels"].item().height
         keptlevelcount = 1 if ion_stage == topionstage_of_element[Z] else keptlevelcount_of_element[Z]

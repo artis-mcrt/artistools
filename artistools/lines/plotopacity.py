@@ -641,7 +641,6 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         parser.add_argument(
             f"-{name}",
             type=partial(parse_velocity_argument, requireunit=True),
-            default=None,
             metavar="VELOCITY",
             help=(
                 f"{limit} mid-point velocity of a cell for the mass-weighted mean. Give a number that ends in c or"
@@ -663,7 +662,6 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "-deltalambda",
         type=float,
-        default=None,
         help=(
             "Wavelength bin width in Angstroms. The default is expopac_deltalambda of artis/rpkt.h or"
             f" artis/rpkt.cc in the model folder, or {DEFAULT_DELTALAMBDA:g} if the model has no such value"

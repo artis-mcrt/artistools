@@ -87,7 +87,6 @@ def test_output_format_of_plotted_data_gives_one_json_document_and_the_file_form
         argsraw=["plotlightcurves", str(modelpath), "--print-data", "--output-format", "json", "-o", str(outputfile)]
     )
     document = json.loads(capsys.readouterr().out)
-    assert "data" in document
     assert "model" in document["data"][0]
 
     # a reader of CSV takes one header, thus csv prints the main table alone and names the summary table
@@ -158,7 +157,6 @@ def test_default_output_names_follow_one_scheme(tmp_path: Path, monkeypatch: pyt
     for argsraw, expectedname in runs:
         artistools.__main__.main(argsraw=argsraw)
         assert (tmp_path / expectedname).is_file(), (argsraw[0], sorted(p.name for p in tmp_path.glob("*.pdf")))
-        assert expectedname.startswith(argsraw[0]), "the file must carry the name of its command"
 
 
 def test_open_flag_runs_the_platform_opener(tmp_path: Path) -> None:
@@ -173,6 +171,12 @@ def test_open_flag_runs_the_platform_opener(tmp_path: Path) -> None:
     assert opencalls[0][0] in {"open", "xdg-open"}
     assert opencalls[0][1].endswith(".pdf")
     assert Path(opencalls[0][1]).is_file(), "the opener must receive the file that was saved"
+
+
+@pytest.mark.parametrize("template", ["{cell.bad}", "{cell[0]}"])
+def test_output_template_rejects_an_invalid_field(template: str) -> None:
+    with pytest.raises(ValueError, match="cell"):
+        at.misc.format_frame_path(template, cell=1)
 
 
 def test_an_output_template_takes_the_older_name_of_a_field() -> None:

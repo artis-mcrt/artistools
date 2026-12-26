@@ -29,27 +29,24 @@ from artistools.misc import addarg_modelpath
 from artistools.misc import addarg_output
 from artistools.misc import addarg_timedays
 from artistools.misc import addarg_timestep
+from artistools.misc import addarg_wavelengthrange
 from artistools.misc import confirm_overwrite
 from artistools.misc import exit_with_error
 from artistools.misc import format_range_list
-from artistools.misc import get_bad_timestep_message
 from artistools.misc import get_column_description_lines
 from artistools.misc import get_model_logname
 from artistools.misc import get_progress_class
 from artistools.misc import get_provenance_lines
 from artistools.misc import get_timestep_of_timedays
 from artistools.misc import get_timestep_time
-from artistools.misc import get_timestep_times
 from artistools.misc import parse_cli_args
-from artistools.misc import parse_range_list
+from artistools.misc import parse_timestep_list
 from artistools.misc import print_detail
 from artistools.misc import print_modelpath
 from artistools.misc import print_or_write_table
 from artistools.misc import print_product
 from artistools.misc import print_saved
 from artistools.misc import print_warning
-from artistools.misc import wavelength_angstroms_arg
-from artistools.misc import WAVELENGTH_UNIT_HELP
 from artistools.misc import write_text_file_atomic
 
 # the bins of a model with no ARTIS grid in rpkt.h or rpkt.cc
@@ -87,33 +84,14 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         parser, helptext="Cells to select, e.g. 12, a range 3-7, or a list 2,10,20. The default is all the cells"
     )
 
-    # every command that reads a range of wavelengths takes both spellings, thus -xmin reaches this
-    # command as well. This one bins the opacities over that range, and it draws no plot
-    parser.add_argument(
-        "-xmin",
-        "-lambdamin",
-        type=wavelength_angstroms_arg,
-        default=None,
-        help=(
-            "Minimum wavelength of the binned opacities. The default is the ARTIS grid of the model, or"
-            f" {DEFAULT_LAMBDAMIN_ANGSTROMS:g} Angstroms. {WAVELENGTH_UNIT_HELP}"
-        ),
+    addarg_wavelengthrange(
+        parser,
+        "the opacity bins. The default range is the ARTIS grid of the model. Without this grid, the range is"
+        f" {DEFAULT_LAMBDAMIN_ANGSTROMS:g} to {DEFAULT_LAMBDAMAX_ANGSTROMS:g} Angstroms",
     )
-    parser.add_argument(
-        "-xmax",
-        "-lambdamax",
-        type=wavelength_angstroms_arg,
-        default=None,
-        help=(
-            "Maximum wavelength of the binned opacities. The default is the ARTIS grid of the model, or"
-            f" {DEFAULT_LAMBDAMAX_ANGSTROMS:g} Angstroms. {WAVELENGTH_UNIT_HELP}"
-        ),
-    )
-    parser.set_defaults(xrangeisselection=True)
     parser.add_argument(
         "-deltalambda",
         type=float,
-        default=None,
         help=(
             "Wavelength bin width in Angstroms for binned opacities. The default is the ARTIS grid of the model, or"
             f" {DEFAULT_DELTALAMBDA_ANGSTROMS:g}"
@@ -145,12 +123,7 @@ def get_selected_timesteps(
     if timestep is None:
         exit_with_error("The command has no time", "Give a time or a timestep, e.g. --timedays 5 or --timestep 30")
 
-    lasttimestep = len(get_timestep_times(modelpath, loc="mid")) - 1
-    timesteps = parse_range_list(str(timestep), dictvars={"last": lasttimestep})
-    if outsidetimesteps := [ts for ts in timesteps if not 0 <= ts <= lasttimestep]:
-        msg = get_bad_timestep_message(modelpath, outsidetimesteps[0])
-        raise ValueError(msg)
-    return timesteps
+    return parse_timestep_list(modelpath, timestep)
 
 
 def get_bin_edges(
@@ -358,8 +331,6 @@ def calculate_planck_means(
     """
     adata = get_opacity_atomic_data(args.modelpath)
     binnedfolder: Path | None = args.outputfile if args.show_binned_opacities else None
-    pl.Config.set_tbl_cols(20)
-    pl.Config.set_tbl_rows(5000)
     massweightedframes: list[pl.DataFrame] = []
 
     def calculate_timesteps(cellsstream: t.TextIO | None) -> None:

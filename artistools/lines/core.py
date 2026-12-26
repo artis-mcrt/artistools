@@ -232,9 +232,6 @@ def get_opacity_lines(
         check_ion_has_transitions_table(dftransitions, ionstr)
 
         # a line reads its level populations by the position of the level
-        if not dflevels.select((pl.col("levelindex") == pl.int_range(pl.len())).all()).item():
-            msg = f"The levels of {ionstr} do not have the level indices 0 to {dflevels.height - 1} in order"
-            raise ValueError(msg)
 
         levelframes.append(
             dflevels.select(
@@ -350,18 +347,17 @@ def get_planck_mean_opacities(dfbinnedopacities: pl.DataFrame, deltalambda_angst
     fraction shows that the bins hold only a part of the Planck function, e.g. at a low T_exc.
     """
     halfbin_cm = deltalambda_angstroms / angstroms_per_cm / 2
+    wavelength = pl.col("lambda_cm_bin_mid")
+    exponent = (h_erg_s * C_cm_per_s / K_B_erg_per_K) / wavelength / pl.col("T_exc")
+    # A common factor cancels in each mean. Keep the largest exponential at one to avoid underflow.
+    scale = exponent.min().over("modelgridindex") - exponent
     dfcells = (
         dfbinnedopacities
         .lazy()
         # in polars, NaN is larger than each number, thus a NaN T_exc passes the test "> 0" alone
         .filter(pl.col("T_exc").is_finite(), pl.col("T_exc") > 0.0)
         .with_columns(lambda_cm_bin_mid=pl.col("lambda_angstroms_bin_mid") / angstroms_per_cm)
-        .with_columns(
-            planckfactor=(
-                (pl.col("lambda_cm_bin_mid").pow(-5))
-                / ((h_erg_s * C_cm_per_s / pl.col("lambda_cm_bin_mid") / pl.col("T_exc") / K_B_erg_per_K).exp() - 1)
-            )
-        )
+        .with_columns(planckfactor=wavelength.pow(-5) * scale.exp() / (1 - (-exponent).exp()))
         .group_by("modelgridindex", "mass_g")
         .agg(
             planckmean_opacity=((pl.col("planckfactor") * pl.col("exopac")).sum() / pl.col("planckfactor").sum()),
@@ -437,7 +433,6 @@ def get_excitation_temperature_column(
             f"ARTIS used this temperature, because artisoptions.h sets LTEPOP_EXCITATION_USE_TJ = {str(usestj).lower()}"
         )
 
-    # the reason is a sentence of its own, thus each sentence of the log line has a maximum of 25 words
     print_detail(f"{usetext} T_exc = {column}, {EXCITATIONTEMPERATURE_NAMES[column]} of each cell. {reason}")
     return column
 

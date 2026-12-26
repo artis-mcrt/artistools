@@ -54,6 +54,7 @@ from artistools.estimators.core import parse_slice_argument
 from artistools.estimators.core import PREFIX_GROUPS
 from artistools.estimators.core import scan_estimators
 from artistools.estimators.core import search_variables
+from artistools.estimators.core import split_species_suffix
 from artistools.estimators.core import summarise_columns
 from artistools.estimators.core import VARIABLES
 from artistools.estimators.estimators_classic import has_classic_estimator_format
@@ -140,6 +141,7 @@ from artistools.misc import scan_timesteps
 from artistools.misc import SERIES_STYLE_KEYS
 from artistools.misc import SPHERICAL_EDGE_COORDINATES
 from artistools.misc import suggest_names
+from artistools.nltepops import exclude_nlte_markers
 from artistools.nltepops import has_nlte_populations
 from artistools.nltepops import read_nltepops
 from artistools.nltepops import texifyconfiguration
@@ -911,7 +913,7 @@ def get_average_excitation_plans(
     dftexc = estimators.select("timestep", "modelgridindex", T_exc=pl.col(temperaturecolumn))
 
     # one read serves every series of the subplot
-    dfnltepops_allions = read_nltepops(modelpath, timestep=timestepslist, modelgridindex=mgilist)
+    dfnltepops_allions = exclude_nlte_markers(read_nltepops(modelpath, timestep=timestepslist, modelgridindex=mgilist))
 
     plans = []
     for paramvalue, (atomic_number, ion_stage) in zip(params, iontuples, strict=True):
@@ -1063,7 +1065,7 @@ def get_levelpop_plans(
         cellweightname = "equal weights for each cell"
 
     # one read serves every series of the subplot
-    dfnltepops_allions = read_nltepops(modelpath, timestep=timestepslist, modelgridindex=mgilist)
+    dfnltepops_allions = exclude_nlte_markers(read_nltepops(modelpath, timestep=timestepslist, modelgridindex=mgilist))
 
     plans = []
     for paramvalue in params:
@@ -1121,7 +1123,6 @@ def get_levelpop_plans(
             dflevelpops
             .lazy()
             .select(pl.col("modelgridindex").cast(pl.Int64), pl.col("timestep").cast(pl.Int64), "n_NLTE")
-            # the first row of a repeated cell and timestep stays
             .unique(subset=["modelgridindex", "timestep"], keep="first", maintain_order=True)
             .join(dftimesteps.lazy(), on="timestep", how="inner")
             .group_by("modelgridindex")
@@ -1366,6 +1367,18 @@ def get_ion_series_weight(
     return pl.lit(1.0), "cell volume times time step duration"
 
 
+def get_series_weight(column: str, estimatorcolumns: Collection[str]) -> tuple[pl.Expr, str]:
+    """Return the same weight for a column such as gamma_NT_Fe_II and the ion series gamma_NT for Fe II."""
+    if split := split_species_suffix(column):
+        family, species = split
+        atomic_number, ion_stage = get_iontuple(species)
+        if isinstance(ion_stage, int):
+            return get_ion_series_weight(family, "absolute", atomic_number, ion_stage, estimatorcolumns)
+    if is_quantity_per_unit_mass(column):
+        return pl.col("rho"), "cell mass times time step duration"
+    return pl.lit(1.0), "cell volume times time step duration"
+
+
 def get_cylindrical_velocity_expr(estimatorcolumns: Collection[str]) -> pl.Expr:
     """Return the velocity of each cell from the rotation axis in cm/s. A 1D model has no such axis, thus it stops."""
     if "vel_rcyl_mid" in estimatorcolumns:
@@ -1376,6 +1389,20 @@ def get_cylindrical_velocity_expr(estimatorcolumns: Collection[str]) -> pl.Expr:
             "Give --ionpoptype radialdensity for the radial density of a 1D model",
         )
     return (pl.col("vel_x_mid") ** 2 + pl.col("vel_y_mid") ** 2).sqrt()
+
+
+def require_codecomparison_ion_fraction(poptype: str) -> None:
+    """Use only the ion fraction of the element in a code comparison plot."""
+    if poptype != "elpop":
+        exit_with_error(
+            "A code comparison file gives the ion fractions n_ion / n_element and no element density."
+            f" Thus it has no ion population of type '{poptype}'",
+            "Give --ionpoptype elpop for the fraction of each ion in its element",
+        )
+    print_detail(
+        "A code comparison file gives no element density. The weight of each ion fraction is the total atom"
+        " density times the cell volume times the timestep duration"
+    )
 
 
 def get_multi_ion_series_plans(
@@ -1439,16 +1466,7 @@ def get_multi_ion_series_plans(
     ionentries = [entry for entry in ionentries if entry[0] not in nocolumnions]
 
     if seriestype == "populations" and ionentries and path_is_codecomparison(modelpath):
-        if poptype != "elpop":
-            exit_with_error(
-                f"A code comparison file gives the ion fractions n_ion / n_element and no element density, thus it has"
-                f" no ion population of type '{poptype}'",
-                "Give --ionpoptype elpop for the fraction of each ion in its element",
-            )
-        print_detail(
-            "A code comparison file gives no element density. Thus a mean of the ion fractions over the cells takes"
-            " the total atom density as the weight"
-        )
+        require_codecomparison_ion_fraction(poptype)
     if seriestype == "populations" and poptype == "cumulative":
         print_detail(f"The cumulative count of each timestep sums the cells in the order of {args.x}")
 
@@ -1584,11 +1602,8 @@ def get_series_plans(
         settings["ylabel"] = serieslabel + units_string
         linelabel = None
 
-    ismassquantity = is_quantity_per_unit_mass(weightvariable)
-    series = estimators.with_columns(
-        celltsweight=pl.col("rho") * pl.col("deltavol_deltat") if ismassquantity else pl.col("deltavol_deltat"),
-        yvalue=colexpr,
-    )
+    weight, weightname = get_series_weight(weightvariable, estimatorschema)
+    series = estimators.with_columns(celltsweight=weight * pl.col("deltavol_deltat"), yvalue=colexpr)
 
     if variablename in (dictcolors := {"Te": "red", "heating_gamma": "blue", "cooling_adiabatic": "blue"}):
         plotkwargs.setdefault("color", dictcolors[variablename])
@@ -1603,9 +1618,7 @@ def get_series_plans(
             dfseries=series,
             plotkwargs=plotkwargs,
             seriesname=seriesname,
-            weightname=(
-                "cell mass times time step duration" if ismassquantity else "cell volume times time step duration"
-            ),
+            weightname=weightname,
             variablename=variablename,
         )
     ]
@@ -1706,44 +1719,43 @@ def get_xlist(
     }
 
     stats = estimators.select(**statexprs, **uniqueexprs).collect().row(0, named=True)
-    xstats = {name: stats[name] for name in statexprs}
 
     # a selection with no rows has no minimum and no maximum, and the bins below need both
-    if xstats["rowcount"] == 0:
+    if stats["rowcount"] == 0:
         raise NoEstimatorRowsError(get_no_rows_message(timestepslist, args))
-    if xstats["noxvaluecount"] == xstats["rowcount"]:
+    if stats["noxvaluecount"] == stats["rowcount"]:
         msg = f"-x {xvariable} has no value in the timesteps and the cells of the plot"
         raise ValueError(msg)
-    if xstats["noxvaluecount"] > 0:
+    if stats["noxvaluecount"] > 0:
         print_warning(
-            f"{xstats['noxvaluecount']} of the {xstats['rowcount']} pairs of a cell and a timestep have no finite"
+            f"{stats['noxvaluecount']} of the {stats['rowcount']} pairs of a cell and a timestep have no finite"
             f" value of {xvariable}, thus the plot leaves them out"
         )
-    if xstats["offaxiscount"] > 0:
-        if xstats["offaxiscount"] == xstats["rowcount"] - xstats["noxvaluecount"]:
+    if stats["offaxiscount"] > 0:
+        if stats["offaxiscount"] == stats["rowcount"] - stats["noxvaluecount"]:
             exit_with_error(
                 f"-x {xvariable} has no value above zero in the timesteps and the cells of the plot,"
                 " thus a log axis cannot show it",
                 "Remove --logscalex, or choose a different -x",
             )
         print_warning(
-            f"{xstats['offaxiscount']} of the {xstats['rowcount']} pairs of a cell and a timestep have a value of"
+            f"{stats['offaxiscount']} of the {stats['rowcount']} pairs of a cell and a timestep have a value of"
             f" {xvariable} at or below zero. A log axis cannot show such a value, thus the plot leaves them out"
         )
 
-    xmin = xstats["xmin"] if args.xmin is None else args.xmin
-    xmax = xstats["xmax"] if args.xmax is None else args.xmax
+    xmin = stats["xmin"] if args.xmin is None else args.xmin
+    xmax = stats["xmax"] if args.xmax is None else args.xmax
 
     # -xbins 0 draws the points alone. The points reach the plot only with --markers, thus this turns it on
     if args.xbins == 0:
         args.markers = True
 
-    if xstats.get("multiple_points_per_xvalue"):
+    if stats.get("multiple_points_per_xvalue"):
         print("There are multiple plot points per x value. Using automatic bins (use --xbins N to change this)")
         args.xbins = -1
 
     if args.xbins is not None and args.xbins < 0:
-        xdeltamax = xstats["xdeltamax"]
+        xdeltamax = stats["xdeltamax"]
         if not xdeltamax:
             # a single row gives None, and a column that holds one x value gives 0.0
             print(f"The x values give no interval to bin by ({xdeltamax}). Setting xbins to 25")
@@ -1780,11 +1792,8 @@ def get_xlist(
         xmids = np.sqrt(xlower) * np.sqrt(xupper) if logscalex else (xlower + xupper) / 2
         # the function gets only the interior edges. Thus a value at an outer edge goes into the first or the last bin
         xbinindex = get_bin_index_expr(pl.col("xvalue"), xbinedges[1:-1], right_closed=True) + 1
-        estimators = (
-            estimators
-            .with_columns(xbinindex=xbinindex)
-            .filter(pl.col("xbinindex").is_between(0, len(xmids) - 1, closed="both"))
-            .with_columns(xvalue_binned=pl.lit(pl.Series(xmids)).gather(pl.col("xbinindex")))
+        estimators = estimators.with_columns(xbinindex=xbinindex).with_columns(
+            xvalue_binned=pl.lit(pl.Series(xmids)).gather(pl.col("xbinindex"))
         )
         if args.histogram and xmax > xmin:
             print_detail(f"--histogram draws each of the {args.xbins} bins from its lower edge to its upper edge")
@@ -1807,13 +1816,13 @@ def get_xlist(
         xlower, xupper, extentsource = cellextent
         print_detail(f"--histogram draws {extentsource}, thus each step gives the value across the full extent")
         estimators = estimators.with_columns(xbin_lower=xlower, xbin_upper=xupper)
-        extentmin = xstats["xextentmin"]
+        extentmin = stats["xextentmin"]
         # a log axis does not show a lower edge at zero, thus the midpoint of that cell keeps the cell on the axis
         if logscalex:
             extentmin = xmin if extentmin is None else min(extentmin, xmin)
         xlimits = (
             extentmin if args.xmin is None else args.xmin,
-            xstats["xextentmax"] if args.xmax is None else args.xmax,
+            stats["xextentmax"] if args.xmax is None else args.xmax,
         )
 
     estimators = estimators.filter(inxrange).sort("xvalue")
@@ -1958,7 +1967,6 @@ def get_subplot_plans(
         else:
             remaining_plotitems.append(plotitem)
 
-    # draw_subplot keeps the order of the items and of their series
     plans: list[SeriesPlan] = []
     for plotitem in remaining_plotitems:
         if isinstance(plotitem, str | pl.Expr):
@@ -2007,17 +2015,16 @@ def get_subplot_plans(
                 )
 
             else:
-                seriestype, ionlist = plotitem
                 # an ion population plot reads best on a log scale, thus that is the default here. A
                 # yscale directive of the plot item wins over it
                 yscale = settings.setdefault("yscale", "log")
-                if seriestype == "populations" and len(ionlist) > 2 and yscale == "log":
+                if seriestype == "populations" and len(params) > 2 and yscale == "log":
                     settings["legendncols"] = 2
 
                 plans += get_multi_ion_series_plans(
                     settings=settings,
                     seriestype=seriestype,
-                    ionlist=ionlist,
+                    ionlist=params,
                     estimators=estimators,
                     fullrangeestimators=fullrangeestimators,
                     modelpath=modelpath,
@@ -2317,8 +2324,6 @@ def draw_line_figure(
     for emptyaxis in axesgrid.ravel()[len(figuredata.subplots) :]:
         emptyaxis.set_visible(False)
 
-    assert isinstance(axes, np.ndarray)
-
     # the lowest subplot of each column carries the x labels, also above an empty place of the last row
     for index, ax in enumerate(axes):
         if index + ncols >= len(axes):
@@ -2539,7 +2544,9 @@ def is_quantity_per_unit_mass(variablename: str) -> bool:
     return variablename.startswith("init_X_") or variablename in {"Ye", "init_Ye", "init_q"}
 
 
-def get_image_panels(plotlist: list[list[t.Any]], estimatorcolumns: Collection[str], poptype: str) -> list[ImagePanel]:
+def get_image_panels(
+    plotlist: list[list[t.Any]], estimatorcolumns: Collection[str], poptype: str, *, codecomparison: bool = False
+) -> list[ImagePanel]:
     """Return one panel for each variable and each ion of the plot list.
 
     The directives yscale=, ymin=, and ymax= of a subplot apply to the colour scale of its panels, and
@@ -2553,7 +2560,6 @@ def get_image_panels(plotlist: list[list[t.Any]], estimatorcolumns: Collection[s
             for plotitem in plotitems
             if not isinstance(plotitem, str | pl.Expr) and (directive := get_directive_name(plotitem[0])) is not None
         }
-        # the expression, the label, and the weight of each panel, see ImagePanel
         columns: list[tuple[pl.Expr, str, pl.Expr | None]] = []
         for plotitem in plotitems:
             if isinstance(plotitem, str | pl.Expr):
@@ -2566,12 +2572,16 @@ def get_image_panels(plotlist: list[list[t.Any]], estimatorcolumns: Collection[s
                 colexpr = pl.col(plotitem) if isinstance(plotitem, str) else plotitem
                 seriesname, variablename, weightvariable = get_series_variables(colexpr, estimatorcolumns)
                 label = f"{get_series_label(seriesname)}{get_units_string(variablename)}"
-                columns.append((colexpr, label, pl.col("rho") if is_quantity_per_unit_mass(weightvariable) else None))
+                weight, _ = get_series_weight(weightvariable, estimatorcolumns)
+                columns.append((colexpr, label, weight))
             elif get_directive_name(plotitem[0]) is not None:
                 continue
             elif is_ionseriestype(plotitem[0], estimatorcolumns, plotitem[1]):
                 subplotpoptype = str(directives.get("ionpoptype", poptype))
-                columns += get_ion_panel_columns(plotitem[0], plotitem[1], subplotpoptype, estimatorcolumns)
+                ioncolumns = get_ion_panel_columns(plotitem[0], plotitem[1], subplotpoptype, estimatorcolumns)
+                if codecomparison and plotitem[0] == "populations" and ioncolumns:
+                    require_codecomparison_ion_fraction(subplotpoptype)
+                columns += ioncolumns
             elif plotitem[0] == "averageionisation":
                 for element in plotitem[1]:
                     chargeexpr, _ = get_average_charge_expr(element, estimatorcolumns)
@@ -2657,7 +2667,6 @@ def get_shell_values_on_rz_grid(
     dfshells = shellquery.collect()
     pointradius = get_shell_image_point_radii_cmps(modelmeta)
     if dfshells.is_empty():
-        # a timestep of a set of frames can have no estimators, and its frame stays empty
         return [np.full(pointradius.shape, np.nan) for _ in panels]
 
     shellindex = np.searchsorted(dfshells["vel_r_max"].to_numpy(), pointradius, side="right")
@@ -2933,9 +2942,14 @@ def get_image_figure_data(
         vel_rcyl_mid = (pl.col("vel_x_mid") ** 2 + pl.col("vel_y_mid") ** 2).sqrt()
         estimators = estimators.filter(vel_rcyl_mid < float(modelmeta["vmax_cmps"]))
     if "npts_model" not in modelmeta:
-        # a code comparison path has no model.txt, thus the shells of its estimators give the count of the points of
-        # its image, see get_shell_image_point_radii_cmps
-        modelmeta = {**modelmeta, "npts_model": estimators.select(pl.col("modelgridindex").n_unique()).collect().item()}
+        # A code comparison file starts the shell indices at zero at each epoch. The edges can change.
+        shells = estimators.group_by("modelgridindex", "vel_r_min", "vel_r_max").len().collect()
+        if (shells["len"] != len(timestepslist)).any():
+            exit_with_error(
+                "The selected timesteps have different shell edges. The image cannot take a mean over these shells",
+                "Give one timestep with --timestep or use --multiplot for a separate image of each timestep",
+            )
+        modelmeta = {**modelmeta, "npts_model": shells.height}
     if (xrangeselection := get_image_xrange_selection(args, modelmeta)) is not None:
         estimators = estimators.filter(xrangeselection)
     estimators = estimators.with_columns(
@@ -3693,7 +3707,17 @@ def resolve_plotlist(args: argparse.Namespace, estimatorcolumns: Collection[str]
             msg = "No default plots apply to this model. Choose what to plot with --plot (e.g. --plot Te TR)"
             raise ValueError(msg)
 
-    return [normalise_plotitems(plotitems, estimatorcolumns) for plotitems in plotlist]
+    subplots = [normalise_plotitems(plotitems, estimatorcolumns) for plotitems in plotlist]
+    if path_is_codecomparison(modelpath):
+        for items in subplots:
+            for item in items:
+                variable = get_series_variables(item, estimatorcolumns)[1] if isinstance(item, pl.Expr) else item
+                if isinstance(variable, str) and variable.startswith(("nnion_", "nnelement_")):
+                    exit_with_error(
+                        f"A code comparison file gives no number density for {variable}",
+                        'Give an ion and --ionpoptype elpop for its fraction, e.g. --plot "Ni II" --ionpoptype elpop',
+                    )
+    return subplots
 
 
 def prepare_snapshot(
@@ -3712,17 +3736,18 @@ def prepare_snapshot(
         if args.xmax is not None:
             args.xmax *= km_to_cm / C_cm_per_s
 
-    if args.readonlymgi or args.slice is not None:
-        estimators = estimators.filter(pl.col("modelgridindex").is_in(args.modelgridindex or []))
-
     panels: list[ImagePanel] = []
     if args.projection is not None:
         require_cartesian3d_model(
             modelmeta, "--projection needs", "Give --dimensionreduce 2 for the average around the z axis"
         )
     if args.dimensionreduce == 2:
-        panels = get_image_panels(plotlist, estimators.collect_schema().names(), args.poptype)
-        # an image reads a small number of the columns, and a set of frames writes a copy of the estimators
+        panels = get_image_panels(
+            plotlist,
+            estimators.collect_schema().names(),
+            args.poptype,
+            codecomparison=path_is_codecomparison(args.modelpath),
+        )
         # a selector names no root column, e.g. pl.col("^heating_.*$"), thus the columns of the model resolve it
         estimatorschema = estimators.collect_schema()
         panelcolumns = {
@@ -3817,11 +3842,6 @@ def get_missing_folder_hint(lastitem: str) -> str:
     heating_dep/total_dep. Thus the hint needs evidence of a folder. The evidence is a path such as ./mymodle, or a
     folder with a close name, e.g. mymodel for mymodle.
     """
-    # each of these is a plot item, even when a folder has a close name:
-    # - a known variable, or an alias such as T_e;
-    # - an ion;
-    # - a directive;
-    # - a polars expression.
     name = get_series_name(resolve_item_alias(lastitem))
     if (
         name in VARIABLES

@@ -122,6 +122,29 @@ def test_linefluxes_from_pops_names_a_level_or_a_time_with_no_populations() -> N
         get_closelines(modelpath_classic_3d, 26, 2, 7155, 7155.0, 7155.01)
 
 
+def test_linefluxes_from_pops_excludes_the_element_with_a_negative_population() -> None:
+    """Check that a marker in Fe III excludes Fe II in the same cell and timestep."""
+    dfnltepops = pl.DataFrame({
+        "timestep": [10, 10, 12],
+        "modelgridindex": [0, 0, 0],
+        "Z": [26, 26, 26],
+        "ion_stage": [2, 3, 2],
+        "level": [1, 1, 1],
+        "n_NLTE": [1.0, -1.0, 1.0],
+    })
+    feature = at.plotlinefluxes.FeatureTuple("Fe II 1-0", "Fe II", 0.0, [0], 0.0, 0.0, 26, 2, [1], [0])
+    with (
+        mock.patch.object(at.plotlinefluxes, "read_nltepops", return_value=dfnltepops),
+        pytest.raises(ValueError, match="hold no value of the upper level 1 at timestep 10"),
+    ):
+        at.plotlinefluxes.get_line_luminosities_from_pops(
+            [feature],
+            modelpath,
+            arr_tstart=at.get_timestep_times(modelpath, loc="start")[10:13:2],
+            arr_tend=at.get_timestep_times(modelpath, loc="end")[10:13:2],
+        )
+
+
 def test_linefluxes_feature_includes_a_line_at_a_wavelength_bound() -> None:
     """A line at lower_wavelength or upper_wavelength of a feature is part of the feature."""
     from artistools.plotlinefluxes import get_closelines
@@ -145,6 +168,19 @@ def test_linefluxes_shell_with_no_matter_has_no_volume() -> None:
     modeldata = pl.DataFrame({"volume": [8e45, 1e43, 2e43], "rho": [0.0, 1e-14, 2e-14]})
     volumes = get_shell_volumes_at_1s(modeldata, t_model_s=100.0)
     assert np.allclose(volumes, [0.0, 1e37, 2e37], rtol=1e-12, atol=0.0)
+
+
+@pytest.mark.parametrize(("fillshellgaps", "volume"), [(True, 3.0), (False, 2.0)])
+def test_linefluxes_luminosity_omits_a_negative_population(fillshellgaps: bool, volume: float) -> None:
+    """Check the volume of the outer cell when the inner cell has a negative population."""
+    luminosity = at.plotlinefluxes.sum_line_luminosities(
+        pl.DataFrame({"timestep": [1, 1], "level": [1, 1], "modelgridindex": [0, 1], "n_NLTE": [-1.0, 5.0]}),
+        pl.DataFrame({"lineindex": [0], "level": [1], "A": [5.0], "delta_ergs": [3.2e-12]}),
+        pl.DataFrame({"timeindex": [0], "timestep": [1], "t_sec_cubed": [1.0]}),
+        np.array([1.0, 2.0]),
+        fillshellgaps=fillshellgaps,
+    )
+    assert np.isclose(luminosity[0], 5.0 * 5.0 * 3.2e-12 * volume, atol=0.0)
 
 
 def test_linefluxes_pops_luminosity_matches_a_loop_over_the_cells() -> None:
@@ -293,6 +329,21 @@ def test_linefluxes_refuse_two_features_that_share_a_line(tmp_path: Path, capsys
     assert not (tmp_path / "linefluxes.pdf").exists()
 
 
+def test_linefluxes_refuse_disjoint_features_with_the_same_label(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Reject two wavelength ranges with the same feature label."""
+    with pytest.raises(SystemExit):
+        at.plotlinefluxes.main(
+            argsraw=[],
+            modelpath=[modelpath_classic_3d],
+            emfeaturesearch=[(26, 2, 7155, 7100, 7200), (26, 2, 7155, 12400, 12700)],
+            frompops=True,
+            outputfile=tmp_path / "linefluxes.pdf",
+        )
+    assert "same label" in capsys.readouterr().err
+
+
 def test_linefluxes_floers_ratio_file_with_no_w7_model(tmp_path: Path) -> None:
     """A file with no W7 model gave a frame with no columns, and the concatenation of the comparisons then failed."""
     ratiofile = tmp_path / "floersratios.csv"
@@ -315,10 +366,6 @@ def test_linefluxes_refuse_overlapping_time_bins() -> None:
     with pytest.raises(ValueError, match="time bins overlap"):
         at.plotlinefluxes.get_timebin_expr(pl.col("t_arrive_d"), [100.0, 150.0], [200.0, 250.0])
 
-    # bins that meet at an edge are no overlap, in either order
-    at.plotlinefluxes.get_timebin_expr(pl.col("t_arrive_d"), [100.0, 200.0], [200.0, 300.0])
-    at.plotlinefluxes.get_timebin_expr(pl.col("t_arrive_d"), [200.0, 100.0], [300.0, 200.0])
-
 
 def test_linefluxes_timebins_in_reverse_order_take_the_order_in_time() -> None:
     """The bins in reverse order must give each time the same bin as the bins in the order of time.
@@ -328,6 +375,8 @@ def test_linefluxes_timebins_in_reverse_order_take_the_order_in_time() -> None:
     from artistools.plotlinefluxes import get_timebin_expr
 
     dftimes = pl.DataFrame({"t": [100.0, 150.0, 200.0, 250.0, 300.0]})
+    forward = get_timebin_expr(pl.col("t"), [100.0, 200.0], [200.0, 300.0])
+    assert dftimes.select(forward).to_series().to_list() == [0, 0, 1, 1, 1]
     assert dftimes.select(get_timebin_expr(pl.col("t"), [200.0, 100.0], [300.0, 200.0])).to_series().to_list() == [
         1,
         1,
@@ -373,6 +422,60 @@ def test_linefluxes_emitting_regions_give_one_file_for_each_time_bin(
     assert dfpoints.select("modelpath", "label", "feature", "log10nne", "Te").rows() == [
         (None, "Flörs+2020 +5d", "reference", 5.0, 5000.0)
     ]
+
+
+def test_emitting_regions_check_the_output_template_before_the_first_figure(tmp_path: Path) -> None:
+    """Reject a template that gives the same file name for 5.1 and 5.2 days."""
+    with (
+        mock.patch.object(at.plotlinefluxes, "save_figure") as save,
+        pytest.raises(ValueError, match="Two figures of this command get the path"),
+    ):
+        at.plotlinefluxes.main(
+            argsraw=[],
+            modelpath=[modelpath_classic_3d],
+            plotemittingregions=True,
+            norefdata=True,
+            timebins_tstart=[4.0, 5.0],
+            timebins_tend=[6.2, 5.4],
+            outputfile=tmp_path / "emreg_{timeavg:.0f}.pdf",
+            write_data=True,
+        )
+    save.assert_not_called()
+    assert not list(tmp_path.iterdir())
+
+
+def test_emitting_regions_keep_bins_with_the_same_mid_time(
+    tmp_path: Path, read_data_file: Callable[[Path], pl.DataFrame]
+) -> None:
+    """Check that two bins with the same time label keep separate packet data and files."""
+    feature = at.plotlinefluxes.FeatureTuple("Fe II 1-0", "Fe II", 0.0, [0], 0.0, 0.0, 26, 2, [1], [0])
+    packets = pl.LazyFrame({
+        "t_arrive_d": [4.5, 5.1],
+        "emissiontype": [0, 0],
+        "em_timestep": [0, 0],
+        "em_modelgridindex": [0, 1],
+    })
+    estimators = pl.LazyFrame({"timestep": [0, 0], "modelgridindex": [0, 1], "Te": [4e3, 5e3], "nne": [1e5, 1e6]})
+    with (
+        mock.patch.object(at.plotlinefluxes, "get_labelandlineindices", return_value=[feature]),
+        mock.patch.object(at.plotlinefluxes, "scan_packets", return_value=(1, packets)),
+        mock.patch.object(at.plotlinefluxes, "add_derived_columns_lazy", return_value=packets),
+        mock.patch.object(at.plotlinefluxes, "scan_estimators", return_value=estimators),
+    ):
+        at.plotlinefluxes.main(
+            argsraw=[],
+            modelpath=[modelpath_classic_3d],
+            plotemittingregions=True,
+            use_lastemissiontype=True,
+            norefdata=True,
+            timebins_tstart=[4.0, 5.0],
+            timebins_tend=[8.0, 7.0],
+            outputfile=tmp_path / "emreg.pdf",
+            write_data=True,
+        )
+    for binindex, temperatures in enumerate(([4e3, 5e3], [5e3]), start=1):
+        assert (tmp_path / f"emreg_6.0d_bin{binindex}.pdf").is_file()
+        assert np.allclose(read_data_file(tmp_path / f"emreg_6.0d_bin{binindex}.txt")["Te"], temperatures)
 
 
 def test_linefluxes_emitting_regions_write_the_drawn_points(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
