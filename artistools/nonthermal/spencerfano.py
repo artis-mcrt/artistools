@@ -242,6 +242,8 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         action="store",
         default="artis",
         choices=["artis", *get_elsymbolslist()[1:]],
+        # the help listed each choice, which made one line of 367 characters
+        metavar="COMPOSITION",
         help="The composition: artis for the ARTIS cell, or the symbol of one element, e.g. Fe",
     )
 

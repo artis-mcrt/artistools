@@ -1213,8 +1213,10 @@ def test_conversion_keeps_missing_temperatures_and_ratios_null(tmp_path: Path) -
     assert result["nnion_Fe_II"][1] == pytest.approx(0.0)
 
 
+@pytest.mark.parametrize("cacheversion", [1, 2])
 def test_an_older_text_does_not_replace_a_newer_cache(
     tmp_path: Path,
+    cacheversion: int,
     get_cell_texts: Callable[[str], list[str]],
     write_zstd_frames: Callable[[Path, Sequence[str]], None],
     copy_model_inputs: Callable[[Path, Path, Sequence[str]], None],
@@ -1222,6 +1224,7 @@ def test_an_older_text_does_not_replace_a_newer_cache(
     """The script of ARTIS combined the files of the ranks while the job still ran, and the user later removed them.
 
     The file of all ranks is then older than the text of the cache, and it holds fewer timesteps. The cache stays.
+    For a short time, the code on main wrote the same format with the version 2.
     """
     from artistools.misc import get_runfolder_timesteps
 
@@ -1229,6 +1232,12 @@ def test_an_older_text_does_not_replace_a_newer_cache(
     rankfile = tmp_path / "estimators_0000.out"
     os.utime(rankfile, (2000.0, 2000.0))
     ntimesteps = at.estimators.scan_estimators(tmp_path).collect()["timestep"].n_unique()
+    cachefile = tmp_path / "estimators_allranks.out.parquet"
+    metadata = pl.read_parquet_metadata(cachefile) | {"cacheversion": str(cacheversion)}
+    # write_parquet_atomic keeps a file that exists
+    dfcache = pl.read_parquet(cachefile)
+    cachefile.unlink()
+    at.misc.write_parquet_atomic(dfcache, cachefile, metadata=metadata)
 
     allranksfile = tmp_path / "estimators_allranks.out.zst"
     write_zstd_frames(allranksfile, get_cell_texts(rankfile.read_text(encoding="utf-8"))[:40])
@@ -1237,50 +1246,8 @@ def test_an_older_text_does_not_replace_a_newer_cache(
     get_runfolder_timesteps.cache_clear()
 
     assert at.estimators.scan_estimators(tmp_path).collect()["timestep"].n_unique() == ntimesteps
-    assert pl.read_parquet_metadata(tmp_path / "estimators_allranks.out.parquet")["textsource"] == "rank files"
+    assert pl.read_parquet_metadata(tmp_path / "estimators_allranks.out.parquet") == metadata
     assert len(get_runfolder_timesteps(tmp_path)) == ntimesteps
-
-
-@pytest.mark.parametrize("batch", [False, True])
-@pytest.mark.parametrize("textstate", ["current", "older", "absent"])
-def test_version_one_keeps_the_only_copy_of_an_estimator(
-    tmp_path: Path, batch: bool, textstate: str, copy_model_inputs: Callable[[Path, Path, Sequence[str]], None]
-) -> None:
-    """Convert version 1 only if the text still holds all the timesteps."""
-    from artistools.cache import main as cachemain
-    from artistools.estimators.core import CACHEVERSION
-    from artistools.misc import get_runfolder_timesteps
-
-    copy_model_inputs(modelpath, tmp_path, [])
-    textfile = tmp_path / "estimators_0000.out"
-    first = "timestep 0 modelgridindex 0 TR 2000 Te 3000\n\n"
-    textfile.write_text(first + "timestep 1 modelgridindex 0 TR 2100\n\n", encoding="utf-8")
-    olddata = at.rustext.estimparse(tmp_path, 0, 0).with_columns(pl.col("Te").fill_null(0))
-    cache = tmp_path / ("estimbatch00_0000_0000.out.parquet.tmp" if batch else "estimators_allranks.out.parquet")
-    metadata = {"cacheversion": "1", "textsource_mtime": "1005.0", "textsource": "rank files"}
-    if not batch:
-        metadata.update(rank_min="0", rank_max="0")
-    at.misc.write_parquet_atomic(olddata, cache, metadata=metadata)
-    before = cache.read_bytes()
-    if textstate == "absent":
-        textfile.unlink()
-    elif textstate == "older":
-        textfile.write_text(first, encoding="utf-8")
-        os.utime(textfile, (1000.0, 1000.0))
-    else:
-        os.utime(textfile, (1005.0, 1005.0))
-
-    assert get_runfolder_timesteps(tmp_path) == (0, 1)
-    result = at.estimators.scan_estimators(tmp_path).collect().sort("timestep")
-    assert result["timestep"].to_list() == [0, 1]
-    if textstate == "current":
-        assert result["Te"][1] is None
-        assert pl.read_parquet_metadata(tmp_path / "estimators_allranks.out.parquet")["cacheversion"] == str(
-            CACHEVERSION
-        )
-    else:
-        cachemain(argsraw=["delete", "-f", str(tmp_path)])
-        assert cache.read_bytes() == before
 
 
 def test_an_older_text_replaces_a_cache_of_a_different_version(
@@ -1423,12 +1390,10 @@ def test_current_batch_caches_stay_and_a_stale_one_makes_the_cache_of_all_ranks(
     pltest.assert_frame_equal(dfconverted, dfexpected, check_column_order=False, abs_tol=0.0)
 
 
-@pytest.mark.parametrize("cacheversion", [1, 2])
 @pytest.mark.parametrize("batchmtime", ["1005.0", "5000.0"])
 def test_an_older_file_of_all_ranks_keeps_the_newer_batch_caches(
     tmp_path: Path,
     batchmtime: str,
-    cacheversion: int,
     get_cell_texts: Callable[[str], list[str]],
     write_zstd_frames: Callable[[Path, Sequence[str]], None],
     copy_model_inputs: Callable[[Path, Path, Sequence[str]], None],
@@ -1440,6 +1405,7 @@ def test_an_older_file_of_all_ranks_keeps_the_newer_batch_caches(
     cells has no rows, and an earlier artistools version wrote it with no columns.
     """
     import artistools.estimators.core
+    from artistools.estimators.core import CACHEVERSION
     from artistools.misc import get_runfolder_timesteps
     from artistools.misc import write_parquet_atomic
 
@@ -1450,7 +1416,7 @@ def test_an_older_file_of_all_ranks_keeps_the_newer_batch_caches(
     for rank, dfcache in enumerate((pl.DataFrame(), dfbatch.clear(), dfbatch)):
         batchcaches.append(tmp_path / f"estimbatch{rank:02d}_{rank:04d}_{rank:04d}.out.parquet.tmp")
         write_parquet_atomic(
-            dfcache, batchcaches[-1], metadata={"cacheversion": str(cacheversion), "textsource_mtime": batchmtime}
+            dfcache, batchcaches[-1], metadata={"cacheversion": str(CACHEVERSION), "textsource_mtime": batchmtime}
         )
     allranksfile = tmp_path / "estimators_allranks.out.zst"
     write_zstd_frames(allranksfile, get_cell_texts(rankfile.read_text(encoding="utf-8"))[:40])
@@ -1470,7 +1436,7 @@ def test_an_older_file_of_all_ranks_keeps_the_newer_batch_caches(
 
         # the cache of all ranks can also come from the removed files of the ranks
         metadata = {
-            "cacheversion": str(cacheversion),
+            "cacheversion": str(CACHEVERSION),
             "textsource_mtime": batchmtime,
             "textsource": "rank files",
             "rank_min": "0",
@@ -2147,6 +2113,7 @@ def test_a_restart_with_fewer_ranks_keeps_the_earlier_estimators(
 ) -> None:
     """A restart with one rank must keep the estimators of both ranks of the earlier job."""
     from artistools.cache import main as cachemain
+    from artistools.estimators.core import CACHEVERSION
     from artistools.estimators.core import convert_selected_estimator_batches
 
     write_model_of_two_cells(tmp_path, nprocs=1)
@@ -2158,7 +2125,7 @@ def test_a_restart_with_fewer_ranks_keeps_the_earlier_estimators(
         rankfile.write_text(relabel_cell(celltexts[0], rank), encoding="utf-8")
         os.utime(rankfile, (1000.0, 1000.0))
     expected = at.rustext.estimparse(job, 0, 1)
-    metadata = {"cacheversion": "1", "textsource_mtime": "1000.0", "textsource": "rank files"}
+    metadata = {"cacheversion": str(CACHEVERSION), "textsource_mtime": "1000.0", "textsource": "rank files"}
     if cachetype == "allranks":
         cache = job / "estimators_allranks.out.parquet"
         metadata.update(
@@ -2190,6 +2157,7 @@ def test_a_restart_with_fewer_ranks_keeps_the_earlier_estimators(
 
 def test_a_cell_selection_reads_its_batch_before_a_restart(tmp_path: Path, celltexts: list[str]) -> None:
     """Check that the reader finds the cell of rank 1 after a restart with only rank 0."""
+    from artistools.estimators.core import CACHEVERSION
     from artistools.estimators.core import convert_selected_estimator_batches
 
     write_model_of_two_cells(tmp_path, nprocs=1)
@@ -2202,7 +2170,7 @@ def test_a_cell_selection_reads_its_batch_before_a_restart(tmp_path: Path, cellt
         at.misc.write_parquet_atomic(
             at.rustext.estimparse(job, rank, rank),
             job / f"estimbatch{rank:02d}_{rank:04d}_{rank:04d}.out.parquet",
-            metadata={"cacheversion": "1", "textsource_mtime": "1000.0"},
+            metadata={"cacheversion": str(CACHEVERSION), "textsource_mtime": "1000.0"},
         )
         textfile.unlink()
 
@@ -2232,6 +2200,24 @@ def test_estimator_conversion_uses_the_ranks_of_each_job(tmp_path: Path, celltex
 
     assert at.estimators.scan_estimators(tmp_path, modelgridindex=1).collect()["modelgridindex"].to_list() == [1]
     assert at.estimators.scan_estimators(tmp_path).collect()["modelgridindex"].to_list() == [0, 1]
+
+
+@pytest.mark.parametrize("source", ["log", "assignments"])
+def test_a_copied_job_folder_needs_no_model_to_give_its_timesteps(
+    tmp_path: Path, celltexts: list[str], source: str
+) -> None:
+    """Check that the log or the assignments give the rank count of a copied job folder with no model.txt."""
+    from artistools.misc import get_runfolder_timesteps
+
+    for filename, mtime in (("estimators_allranks.out", 1000.0), ("estimators_0000.out", 2000.0)):
+        (tmp_path / filename).write_text("".join(celltexts), encoding="utf-8")
+        os.utime(tmp_path / filename, (mtime, mtime))
+    if source == "log":
+        (tmp_path / "output_0-0.txt").write_text("rank 0 of [0..0] in MPI_COMM_WORLD\n", encoding="utf-8")
+    else:
+        (tmp_path / "modelgridrankassignments.out").write_text("#rank nstart ndo ndo_nonempty\n0 0 1 1\n")
+
+    assert len(get_runfolder_timesteps(tmp_path)) == len(celltexts)
 
 
 def test_conversion_drops_an_incomplete_timestep_of_a_job_with_fewer_ranks(
@@ -4271,7 +4257,8 @@ def test_layer_index_of_a_plane_between_two_layers() -> None:
     assert get_layer_index(0.0, 6724085530.798534, 50) == 25
     vmax = 6724085530.798534
     assert get_layer_index(-vmax + 2 * vmax / 50, vmax, 50) == 1
-    assert get_layer_index(-1.0, 1.0e9, 50) == 24
+    # a user gives z = 0.147c for vmax = 0.15c, and the quotient is 98.99999999999997
+    assert get_layer_index(0.147 * at.constants.C_cm_per_s, 0.15 * at.constants.C_cm_per_s, 100) == 99
     assert get_layer_index(0.0, 2892020000.0, 10) == 5
     # 10 km/s below the plane, which is far more than the rounding step
     assert get_layer_index(-1.0e6, 2892020000.0, 10) == 4
@@ -4938,8 +4925,8 @@ def test_total_deposition_uses_the_channels_of_each_row() -> None:
         "deposition_elec": [None, None, 3.0, None],
     })
     totals = at.estimators.add_derived_estimator_columns(estimators).collect()["total_dep"]
-    assert np.allclose(totals[:3], [8.0, 0.0, 5.0])
-    assert totals[3] is None
+    # the last row has no channel and no usable heat fraction, thus its deposition is zero
+    assert np.allclose(totals, [8.0, 0.0, 5.0, 0.0])
 
 
 def test_estimator_dict_keeps_a_column_that_a_late_row_adds() -> None:
