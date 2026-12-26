@@ -13,8 +13,11 @@ from artistools.atomic import get_elsymbol
 from artistools.constants import day_to_s
 from artistools.constants import km_to_cm
 from artistools.constants import Msun_to_g
+from artistools.inputmodel.core import MODEL_FILE_NAMES
+from artistools.inputmodel.core import require_no_ye_file_of_earlier_model
 from artistools.inputmodel.core import save_initelemabundances
 from artistools.inputmodel.core import save_modeldata
+from artistools.inputmodel.rprocess_from_trajectory import delete_gridparticlecontributions
 from artistools.misc import addarg_force
 from artistools.misc import addarg_output
 from artistools.misc import confirm_overwrite
@@ -47,7 +50,9 @@ def get_nuclide_atomic_number(species: str) -> int:
 def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None = None, **kwargs: t.Any) -> None:
     """Convert Shen et al. 2018 models to ARTIS format."""
     args = parse_cli_args(addargs, __doc__, args, argsraw, kwargs)
-    confirm_overwrite([args.outputfile], ("model.txt", "abundances.txt"), force=args.force)
+    # the converter deletes the gridcontributions.txt of an earlier model, thus the prompt also names that file
+    confirm_overwrite([args.outputfile], MODEL_FILE_NAMES, force=args.force)
+    require_no_ye_file_of_earlier_model(Path(args.outputfile), args.inputpath)
 
     datain = read_wsv(args.inputpath).drop_nulls()
 
@@ -115,3 +120,4 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
 
     save_modeldata(dfmodel=dfmodel, t_model_init_days=t_model_init_days, outpath=args.outputfile)
     save_initelemabundances(dfelabundances=dfelabundances, outpath=args.outputfile)
+    delete_gridparticlecontributions(Path(args.outputfile))

@@ -524,19 +524,21 @@ def get_packets_text_columns(packetsfile: Path | str, modelpath: Path | str = ".
 
         if firstline.lstrip().startswith("#"):
             column_names = firstline.lstrip("#").split()
-
-            dataline = fpackets.readline()
-            inputcolumncount = len(dataline.split())
-            assert inputcolumncount == len(column_names)
+            inputcolumncount = len(fpackets.readline().split())
         else:
             inputcolumncount = len(firstline.split())
             column_names_artis = get_column_names_artiscode(modelpath)
             if column_names_artis is not None:  # found them in the artis code files
                 column_names = column_names_artis
-                assert len(column_names) == inputcolumncount
             else:  # infer from column positions
-                assert len(columns_full) >= inputcolumncount
                 column_names = list(columns_full[:inputcolumncount])
+
+    if len(column_names) != inputcolumncount:
+        msg = (
+            f"The first packet of {packetsfile} has {inputcolumncount} values, but the packets have"
+            f" {len(column_names)} columns. Possibly a part of the file is missing"
+        )
+        raise ValueError(msg)
 
     return column_names
 
@@ -1735,8 +1737,8 @@ def check_packets_batch_parquet_paths(
 
 def print_parquet_size(parquetfiles: Sequence[Path]) -> None:
     """Print the total size and the count of the packet batch caches that a scan reads."""
-    packetsdatasize_gb = sum(f.stat().st_size for f in parquetfiles) / 1024 / 1024 / 1024
-    print(f"  Total parquet size is {packetsdatasize_gb:.1f} GB (from {len(parquetfiles)} batches)")
+    packetsdatasize_gib = sum(f.stat().st_size for f in parquetfiles) / 1024 / 1024 / 1024
+    print(f"  Total parquet size is {packetsdatasize_gib:.1f} GiB (from {len(parquetfiles)} batches)")
 
 
 def scan_virtual_packets(modelpath: str | Path, maxpacketfiles: int | None = None) -> tuple[int, pl.LazyFrame]:

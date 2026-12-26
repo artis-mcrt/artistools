@@ -42,10 +42,9 @@ def test_cache_delete_refuses_a_remote_file(tmp_path: Path, monkeypatch: pytest.
         mock.patch.object(modelpaths, "get_remote_path_kind", return_value=(False, True, False)),
         mock.patch.object(cache, "delete_caches") as delete,
     ):
-        with pytest.raises(SystemExit) as error:
+        with pytest.raises(ValueError, match="the file is on a different host"):
             cache.main(argsraw=["delete", "-f", "host:light_curve.out"])
         assert at.misc.get_model_folder("host:light_curve.out") == Path("host:~")
-    assert error.value.code
     delete.assert_not_called()
 
 
@@ -145,8 +144,6 @@ def test_cache_delete_keeps_the_only_copy_of_the_packets(tmp_path: Path, capsys:
     The reader takes such a cache, e.g. in an archived model folder. The command deleted such a cache with the other
     caches. The command then said that the next read converts the text files again.
     """
-    from unittest import mock
-
     from artistools.cache import main as cachemain
 
     sourcemodel = at.get_path("testdata") / "test-classicmode_3d"
@@ -331,7 +328,6 @@ def test_cache_delete_keeps_a_cache_after_an_error_that_is_not_damage(
     with too few lines stopped the command with a traceback. So did a subfolder that the user cannot read.
     """
     import errno
-    from unittest import mock
 
     from artistools.cache import main as cachemain
 
@@ -451,8 +447,6 @@ def test_cache_make_reads_the_input_files_that_the_readers_take(tmp_path: Path) 
 
     The cache command searched the model folder alone, thus it made no cache for such a model.
     """
-    from unittest import mock
-
     from artistools.cache import make_inputmodel_caches
 
     (tmp_path / "input.txt").write_text("", encoding="utf-8")
@@ -529,3 +523,13 @@ def test_cache_make_gives_an_error_for_incomplete_or_remote_packet_files(tmp_pat
 
     with pytest.raises(ValueError, match="on a different host"):
         make_packet_caches(Path("modelhost:/models/kilonova"), virtual=True)
+
+
+@pytest.mark.parametrize("action", ["list", "delete"])
+def test_cache_names_the_host_of_a_remote_model(action: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The command said that the folder of a remote model does not exist."""
+    from artistools.cache import main as cachemain
+
+    monkeypatch.setattr(at.misc.modelpaths, "get_remote_path_kind", mock.Mock(return_value=(True, False, True)))
+    with pytest.raises(ValueError, match="the file is on a different host"):
+        cachemain(argsraw=[action, "host:/path/model"])

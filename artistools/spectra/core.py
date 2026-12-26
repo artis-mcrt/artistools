@@ -924,17 +924,13 @@ def scan_spectra(
         specdata_alltimesteps[-1] = scan_spec(modelpath=modelpath, gamma=gamma)
 
     except FileNotFoundError as e:
-        if gamma:
-            msg = "ERROR: No spherically averaged gamma spectrum found."
-            raise FileNotFoundError(msg) from e
         if not specdata_alltimesteps:
             # the direction bins of spec_res.out can still give a plot. Thus only a model folder with no spectrum file
             # fails here
-            msg = (
-                f"{modelpath} holds no spec.out, no specpol.out, and no spec_res.out"
-                if readsresbins
-                else f"{modelpath} holds no spec.out and no specpol.out"
-            )
+            absentfiles = get_spectrum_filenames(gamma, directionresolved=False)
+            if readsresbins:
+                absentfiles += get_spectrum_filenames(gamma, directionresolved=True)
+            msg = f"{modelpath} holds none of these files: {', '.join(absentfiles)}"
             raise FileNotFoundError(msg) from e
 
     arr_tdelta = get_timestep_times(modelpath, loc="delta")
@@ -1738,10 +1734,15 @@ def check_emission_files_have_the_flux_of_the_spectrum(
         )
         raise add_help_note(ValueError(errormsg), helptext)
 
+    latepackets = (
+        ""
+        if lasttimestep_files < 0
+        else f" A packet that escapes after timestep {lasttimestep_files} can arrive in an earlier timestep."
+    )
     return (
-        f"{msg}. A packet that escapes after timestep {lasttimestep_files} can arrive in an earlier timestep. Thus the"
-        " series and their total can have less flux than the spectrum. The plot has no series NOT SET, because the"
-        " spectrum minus the sum of the series also holds the flux that these files do not have"
+        f"{msg}.{latepackets} Thus the series and their total can have less flux than the spectrum. The plot has no"
+        " series NOT SET, because the spectrum minus the sum of the series also holds the flux that these files do not"
+        " have"
     )
 
 

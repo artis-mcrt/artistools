@@ -42,7 +42,6 @@ from artistools.misc import get_file_copies
 from artistools.misc import get_model_folder
 from artistools.misc import get_run_subfolders
 from artistools.misc import get_runfolders
-from artistools.misc import is_remote_path
 from artistools.misc import MTIME_TOLERANCE_S
 from artistools.misc import parse_cli_args
 from artistools.misc import path_is_dir
@@ -103,6 +102,8 @@ def find_cache_files(modelfolder: Path) -> tuple[list[Path], list[Path], list[Pa
     caches: list[Path] = []
     leftovers: list[Path] = []
     inprogress: list[Path] = []
+    # this search runs on this host, thus a remote model gives an error and not "No such file or directory"
+    check_local_path(modelfolder)
     for folder in get_cache_folders(modelfolder):
         try:
             paths = sorted(folder.iterdir())
@@ -428,8 +429,7 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
     """Make, list, or delete the parquet caches that artistools reads in place of the text output of a model."""
     args = parse_cli_args(addargs, __doc__, args, argsraw, kwargs)
     require_action(args)
-    if is_remote_path(args.modelpath):
-        exit_with_error("The cache command needs a local model folder", "Run the command on the model host")
+    check_local_path(args.modelpath)
     modelfolder = get_model_folder(args.modelpath)
     if not path_is_dir(modelfolder):
         exit_with_error(f"The model folder {modelfolder} does not exist", "Give a model folder")
