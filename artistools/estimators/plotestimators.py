@@ -2030,9 +2030,9 @@ def finish_subplot(ax: mplax.Axes, args: argparse.Namespace, settings: SubplotSe
     """Apply the limits of the vertical axis and add the legend, after the draw of the data."""
     ymin = settings.get("ymin")
     ymax = settings.get("ymax")
-    # Apply the requested limits now that the data has set the range of the axis. A fixed limit of the
-    # plot list, e.g. the rho floor of the default list, suits one range of models. A limit outside the
-    # data of this model would give an empty panel, thus test each one against the data range first.
+    # Apply the requested limits now that the data has set the range of the axis. A fixed limit of a plot list
+    # suits one range of models. A limit outside the data of this model would give an empty panel, thus test
+    # each one against the data range first.
     # set_ylim also accepts a bottom above the top, which turns the axis upside down and stays that way
     # through a later autoscale, thus the test has to come before the call and not after it.
     if ymin is not None or ymax is not None:
