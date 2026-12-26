@@ -16,6 +16,7 @@ from unittest import mock
 import pytest
 
 import artistools as at
+import artistools.__main__
 from artistools.misc import model_path_from_text
 from artistools.viewertools import core as viewercore
 
@@ -68,8 +69,6 @@ def test_console_script_runs_its_own_subcommand(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """A per-command console script must run its own subcommand and name itself in the usage text."""
-    import artistools.__main__
-
     monkeypatch.setattr(sys, "argv", ["plotartisestimators", "--help"])
     with pytest.raises(SystemExit):
         artistools.__main__.main()
@@ -126,8 +125,6 @@ def test_residual_option_takes_an_optional_index(
 )
 def test_residual_option_keeps_the_next_positional_path(command: str, flag: str, indexed: bool) -> None:
     """A bare residual flag keeps the next path positional, and an integer selects the baseline."""
-    import artistools.__main__
-
     parser = artistools.__main__.build_parser()
     args = parser.parse_args([command, flag, *(["1"] if indexed else []), "model1", "model2", "--quiet"])
     assert args.residualbaselineseries == (1 if indexed else 0)
@@ -139,8 +136,6 @@ def test_residual_option_keeps_the_next_positional_path(command: str, flag: str,
 @pytest.mark.parametrize("indices", [[], [1], [2, 0]])
 def test_residual_selection_keeps_the_next_positional_paths(command: str, indices: list[int]) -> None:
     """The residual option takes only indices and keeps the paths in their original order."""
-    import artistools.__main__
-
     parser = artistools.__main__.build_parser()
     args = parser.parse_args([command, "model0", "-residual", *map(str, indices), "model1", "model2", "--quiet"])
     assert args.residuals == indices
@@ -157,20 +152,12 @@ def test_residual_selection_keeps_the_next_positional_paths(command: str, indice
 
 @pytest.mark.parametrize("command", ["plotspectra", "plotlightcurves"])
 @pytest.mark.parametrize("selection", [["-residual"], ["-residual", "1"], ["-residual=1"]])
-@pytest.mark.parametrize("earlieroptions", [[], ["-t", "300"]])
-@pytest.mark.parametrize("optionsafterselection", [False, True])
+@pytest.mark.parametrize(("before", "after"), [([], []), (["-t", "300"], []), ([], ["-t", "300"])])
 @pytest.mark.parametrize("pathkind", ["folder", "file"])
 def test_residual_selection_joins_paths_before_options(
-    command: str,
-    selection: list[str],
-    earlieroptions: list[str],
-    optionsafterselection: bool,
-    pathkind: str,
-    tmp_path: Path,
+    command: str, selection: list[str], before: list[str], after: list[str], pathkind: str, tmp_path: Path
 ) -> None:
     """Residual paths keep their order across options, separators, and joined selections."""
-    import artistools.__main__
-
     paths = [tmp_path / "model0", tmp_path / "model1"]
     for path in paths:
         if pathkind == "folder":
@@ -179,8 +166,7 @@ def test_residual_selection_joins_paths_before_options(
             (path / "model.txt").touch()
         else:
             path.touch()
-    options = [*selection, *earlieroptions] if optionsafterselection else [*earlieroptions, *selection]
-    tokens = [command, str(paths[0]), *options, str(paths[1])]
+    tokens = [command, str(paths[0]), *before, *selection, *after, str(paths[1])]
     tokens = at.misc.separate_trailing_folders(tokens)
     if pathkind == "folder" and selection == ["-residual", "1"]:
         assert "--" in tokens
@@ -207,8 +193,6 @@ def test_old_residual_flag_keeps_a_numeric_model_path(
     command: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The old flag takes no value, so a numeric model path stays positional."""
-    import artistools.__main__
-
     (tmp_path / "1").mkdir()
     monkeypatch.chdir(tmp_path)
     args = artistools.__main__.build_parser().parse_args([command, "--residuals", "1"])
@@ -235,8 +219,6 @@ def test_subcommandtree() -> None:
 
 def test_shared_cli_args_consistent() -> None:
     """Arguments shared between commands must present the same flags and types everywhere."""
-    import artistools.__main__
-
     parser = artistools.__main__.build_parser()
     actionsbycommand: dict[str, dict[str, argparse.Action]] = {}
     # a dest can have more than one action, e.g. a deprecated hidden alias, so the flags of every action
@@ -334,8 +316,6 @@ def test_retired_duplicate_commands_stay_gone() -> None:
     commands. No script holds these names, thus the top level keeps none of them. The top-level
     describeinputmodel is different, and test_describeinputmodel_names covers it.
     """
-    import artistools.__main__
-
     parser = artistools.__main__.build_parser()
     helptext = parser.format_help()
     for retiredname, modulename in RETIRED_COMMANDS:
@@ -353,8 +333,6 @@ def test_describeinputmodel_names() -> None:
     describeinputmodel", and "artistools inputmodel describe". A script that holds an older
     spelling still runs.
     """
-    import artistools.__main__
-
     parser = artistools.__main__.build_parser()
     for words in (["describeinputmodel"], ["inputmodel", "describe"], ["inputmodel", "describeinputmodel"]):
         args = parser.parse_args([*words, "somemodelpath"])
@@ -367,8 +345,6 @@ def test_describeinputmodel_names() -> None:
 def test_cli_version(capsys: pytest.CaptureFixture[str]) -> None:
     from importlib.metadata import version
 
-    import artistools.__main__
-
     artistools.__main__.main(argsraw=["version"])
     assert f"artistools {version('artistools')}" in capsys.readouterr().out
 
@@ -379,8 +355,6 @@ def test_cli_version(capsys: pytest.CaptureFixture[str]) -> None:
 
 
 def test_cli_no_command_prints_help(capsys: pytest.CaptureFixture[str]) -> None:
-    import artistools.__main__
-
     artistools.__main__.main(argsraw=[])
     output = capsys.readouterr().out
     assert "plotspectra" in output
@@ -391,17 +365,16 @@ def test_cli_no_command_prints_help(capsys: pytest.CaptureFixture[str]) -> None:
 
 def test_command_groups_name_every_visible_command() -> None:
     """Every command that at --help lists must belong to exactly one group of COMMANDGROUPS."""
-    import artistools.__main__
-
     grouped = list(itertools.chain.from_iterable(at.commands.COMMANDGROUPS.values()))
     assert len(grouped) == len(set(grouped)), "a command appears in more than one group"
 
-    # every listed command must reach a heading, thus a new command cannot fall out of the listing
+    # the help puts a command of no group under the last heading, thus the help cannot show this fault
+    visible = {name for name, node in at.commands.subcommandtree.items() if isinstance(node, dict) or not node.hidden}
+    assert set(grouped) == visible
+
     helptext = artistools.__main__.build_parser().format_help()
     for heading in at.commands.COMMANDGROUPS:
         assert f"\n{heading}:\n" in helptext
-    for name in grouped:
-        assert name in helptext
 
 
 def test_cli_bad_argument_gives_short_error(capsys: pytest.CaptureFixture[str]) -> None:
@@ -409,8 +382,6 @@ def test_cli_bad_argument_gives_short_error(capsys: pytest.CaptureFixture[str]) 
 
     The type of -timedays reads the time, thus argparse refuses the value with its exit status 2 before any read.
     """
-    import artistools.__main__
-
     with pytest.raises(SystemExit) as excinfo:
         artistools.__main__.main(argsraw=["plotspectra", str(modelpath), "-timedays", "banana"])
     assert excinfo.value.code == 2
@@ -421,8 +392,6 @@ def test_cli_bad_argument_gives_short_error(capsys: pytest.CaptureFixture[str]) 
 
 def test_cli_missing_model_gives_short_error(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     """A missing input file from the at command must exit with a one-line error instead of a traceback."""
-    import artistools.__main__
-
     with pytest.raises(SystemExit) as excinfo:
         artistools.__main__.main(argsraw=["plotestimators", "-modelpath", str(tmp_path / "nomodel")])
     assert excinfo.value.code == 1
@@ -461,7 +430,6 @@ def test_every_command_that_saves_a_plot_has_darkmode_show_and_open(package_modu
     the plot in a module that it imports, e.g. makeartismodel with --downscaleplot, thus the check follows the imports.
     """
     import inspect
-    import re
 
     # matplotlib, plotly, and pyvista each have a function that writes a plot file
     savesplot = re.compile(r"save_figure\(|savefig\(|write_image\(|write_html\(|screenshot=")
@@ -501,8 +469,6 @@ def test_cli_suggests_a_close_subcommand(capsys: pytest.CaptureFixture[str]) -> 
     SuggestingArgumentParser composes this message itself, thus Python 3.13 and 3.14 give the
     same text.
     """
-    import artistools.__main__
-
     with pytest.raises(SystemExit):
         artistools.__main__.main(argsraw=["plotspetcra"])
 
@@ -534,8 +500,6 @@ def test_cli_suggests_a_close_subcommand(capsys: pytest.CaptureFixture[str]) -> 
 
 def test_help_command_gives_the_help_of_one_command(capsys: pytest.CaptureFixture[str]) -> None:
     """The help command gives the text of --help of a command, as `uv help run` gives `uv run --help`."""
-    import artistools.__main__
-
     with pytest.raises(SystemExit):
         artistools.__main__.main(argsraw=["inputmodel", "describe", "--help"])
     flaghelp = capsys.readouterr().out
@@ -566,29 +530,26 @@ def test_unsupported_argument_names_the_replacement(capsys: pytest.CaptureFixtur
     assert "-timestep" not in parser.format_help()
 
 
-def get_example_specs() -> tuple[tuple[str, str, at.commands.CommandSpec], ...]:
-    """Return every example of the tree as (command line, description, spec of the command).
+def get_example_specs() -> tuple[tuple[str, at.commands.CommandSpec], ...]:
+    """Return every example of the tree as (command line, spec of the command).
 
     The help lists no hidden command, thus its examples stay out. A hidden name such as describeinputmodel then does
     not repeat the examples of its visible name.
     """
 
-    def walk(tree: at.commands.CommandTree, path: str) -> Generator[tuple[str, str, at.commands.CommandSpec]]:
+    def walk(tree: at.commands.CommandTree, path: str) -> Generator[tuple[str, at.commands.CommandSpec]]:
         for name, spec in tree.items():
             if isinstance(spec, dict):
                 yield from walk(spec, f"{path}{name} ")
             elif not spec.hidden:
-                yield from (
-                    (f"{path}{name} {arguments}".rstrip(), description, spec)
-                    for arguments, description in spec.examples
-                )
+                yield from ((f"{path}{name} {arguments}".rstrip(), spec) for arguments, _ in spec.examples)
 
     return tuple(walk(at.commands.subcommandtree, ""))
 
 
 @pytest.mark.parametrize(
     ("example", "testfolder", "needs"),
-    [(commandline, spec.exampletestfolder, spec.exampleneeds) for commandline, _, spec in get_example_specs()],
+    [(commandline, spec.exampletestfolder, spec.exampleneeds) for commandline, spec in get_example_specs()],
 )
 def test_help_examples_run(
     example: str, testfolder: str | None, needs: tuple[str, ...], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -599,8 +560,6 @@ def test_help_examples_run(
     that needs data that the test data does not have must still parse. A command can write into the working
     folder, thus the test runs in tmp_path.
     """
-    import artistools.__main__
-
     folder = at.get_path("testdata") / (testfolder or "testmodel")
     argv = [str(folder) if word == "." else word for word in example.split()]
     args = artistools.__main__.build_parser().parse_args(at.misc.separate_trailing_folders(argv))
@@ -617,8 +576,6 @@ def test_help_examples_run(
 
 def test_help_shows_the_examples() -> None:
     """The help text must carry the examples and the way to read the help of one command."""
-    import artistools.__main__
-
     parser = artistools.__main__.build_parser()
     helptext = parser.format_help()
 
@@ -639,19 +596,18 @@ def test_help_wraps_a_description_and_keeps_the_epilog_lines() -> None:
 
     RawDescriptionHelpFormatter would keep both, thus a long description ran past the width.
     """
-    import artistools.__main__
-
     parser = argparse.ArgumentParser(
         prog="demo",
         formatter_class=at.misc.argparser.CustomArgHelpFormatter,
         description=" ".join(["averylongword"] * 12),
         epilog="first line\n  second line kept as it is",
     )
-    helptext = parser.format_help()
+    with mock.patch.dict(os.environ, {"COLUMNS": "80"}):
+        helptext = parser.format_help()
 
     assert "first line\n  second line kept as it is" in helptext
     # the description holds no line break of its own, thus the formatter breaks it
-    assert max(len(line) for line in helptext.splitlines()) < 200
+    assert max(len(line) for line in helptext.splitlines()) <= 80
     assert helptext.count("averylongword") == 12
 
     # ArgumentDefaultsHelpFormatter still applies: a real command gives the default of each argument.
@@ -662,8 +618,6 @@ def test_help_wraps_a_description_and_keeps_the_epilog_lines() -> None:
 
 def test_command_group_help_points_at_one_command() -> None:
     """A group lists its commands, thus it must also say how to read the help of one of them."""
-    import artistools.__main__
-
     parser = artistools.__main__.build_parser()
     subactions = [a for a in parser._actions if isinstance(a, argparse._SubParsersAction)]  # ruff:ignore[private-member-access]  # pyright: ignore[reportPrivateUsage]
     groupparser = subactions[0].choices["inputmodel"]
@@ -675,15 +629,13 @@ def test_command_group_help_points_at_one_command() -> None:
 
 def test_command_note_reaches_the_help_and_not_the_listing() -> None:
     """A note gives the help of one command what the listing of one line has no room for."""
-    import artistools.__main__
-
     spec = at.commands.subcommandtree["plotnltepops"]
     assert not isinstance(spec, dict)
     assert spec.note
 
     toplevel = artistools.__main__.build_parser().format_help()
     assert spec.helptext in toplevel
-    # the listing shows one line for each of 36 commands, thus the note stays out of it
+    # the listing shows one line for each command, thus the note stays out of it
     assert spec.note not in toplevel
 
 
@@ -699,25 +651,29 @@ def test_deprecated_spellings_parse_and_stay_out_of_the_help() -> None:
     cases = {
         artistools.spectra.plotspectra.addargs: (
             ["-yvar", "packetcount", "-xunits", "nm", "-dist", "1"],
-            ("yvariable", "xunit", "distmpc"),
+            {"yvariable": "packetcount", "xunit": "nm", "distmpc": 1.0},
             ("-yvar", "-xunits", "-x", "-dist_mpc", "-dist", "-fluxdistmpc"),
         ),
         artistools.lightcurve.plotlightcurve.addargs: (
             ["--plot_cmf", "-timedaysmin", "260", "--title", "x"],
-            ("plotcmf", "timemin", "title"),
+            {"plotcmf": True, "timemin": 260.0, "title": "x"},
             ("--plot_cmf", "--showcmf", "-timedaysmin", "-timedaysmax", "-title", "-xmin", "-xmax"),
         ),
-        artistools.gsinetwork.decayproducts.addargs: (["-trajectoryroot", ".", "-timemin", "5"], ("timemin",), ()),
+        artistools.gsinetwork.decayproducts.addargs: (
+            ["-trajectoryroot", ".", "-timemin", "5"],
+            {"trajectoryroot": Path(), "timemin": 5.0},
+            (),
+        ),
     }
     from artistools.misc import SuggestingArgumentParser
 
-    for addargs, (argsraw, dests, hidden) in cases.items():
+    for addargs, (argsraw, expectedvalues, hidden) in cases.items():
         parser = SuggestingArgumentParser()
         addargs(parser)
         parser.add_standard_flags()
         namespace = parser.parse_args(argsraw)
-        for dest in dests:
-            assert getattr(namespace, dest) not in {None, False}, (addargs.__module__, dest)
+        for dest, value in expectedvalues.items():
+            assert getattr(namespace, dest) == value, (addargs.__module__, dest)
 
         helptext = parser.format_help()
         for spelling in hidden:
@@ -730,8 +686,6 @@ def test_short_help_gives_the_first_sentence_of_each_option(capsys: pytest.Captu
 
     The help of plotspectra had 464 lines, which no reader takes in to find one option.
     """
-    import artistools.__main__
-
     helptexts = {}
     # the column depends on the width of the terminal, thus a COLUMNS of 120 in the environment failed the ratio below
     with mock.patch.dict(os.environ, {"COLUMNS": "80"}):
@@ -755,7 +709,6 @@ def test_help_column_follows_the_width_of_the_terminal() -> None:
     argparse takes 24 as the default of max_help_position, and a min() after its init kept the column at 24 for each
     width.
     """
-    import artistools.__main__
 
     def get_help_column(columns: int) -> int:
         with mock.patch.dict(os.environ, {"COLUMNS": str(columns)}):
@@ -776,14 +729,13 @@ def test_each_short_flag_has_one_meaning_in_the_help() -> None:
     -v also named --velocity and --rhoscale, and -f also named --format, thus a short flag did a different thing in a
     different command.
     """
-    import artistools.__main__
     from artistools.misc import get_shown_flags
 
     parser = artistools.__main__.build_parser()
     subactions = [a for a in parser._actions if isinstance(a, argparse._SubParsersAction)]  # ruff:ignore[private-member-access]  # pyright: ignore[reportPrivateUsage]
     commands = subactions[0].choices
     for command in ("plotnltepops", "plotestimators", "plotspherical", "cache", "deposition"):
-        for action in commands[command]._actions:  # ruff:ignore[private-member-access]  # pyright: ignore[reportPrivateUsage]
+        for action in commands[command]._actions:  # ruff:ignore[private-member-access]
             if action.help == argparse.SUPPRESS:
                 continue
             shown = get_shown_flags(action)
@@ -801,7 +753,6 @@ def test_viewer_and_completion_know_the_standard_flag_spellings() -> None:
     The parser of a viewer had no standard spelling, thus "--timedays 300" became two paths of the series. argcomplete
     offered --print_data beside --print-data.
     """
-    import artistools.__main__
     from artistools.commands import get_older_flag_spellings
     from artistools.spectra import plotspectra
     from artistools.viewertools.core import parse_viewer_tokens
@@ -818,8 +769,6 @@ def test_viewer_and_completion_know_the_standard_flag_spellings() -> None:
 
 def test_validation_errors_give_the_standard_flag_spelling(capsys: pytest.CaptureFixture[str]) -> None:
     """A check of artistools names the flags as the help gives them, also for a flag that the user gave as -timestep."""
-    import artistools.__main__
-
     with pytest.raises(SystemExit):
         artistools.__main__.main(argsraw=["plotspectra", str(modelpath), "-timestep", "3", "-timedays", "300"])
     assert "error: --timestep, --timedays name the time range in more than one way" in capsys.readouterr().err
@@ -839,8 +788,6 @@ def test_help_gives_the_standard_flag_spellings(capsys: pytest.CaptureFixture[st
 
     The parser keeps -timedays and --print_data as hidden aliases, thus a script that holds them still runs.
     """
-    import artistools.__main__
-
     parser = artistools.__main__.build_parser()
     subactions = [a for a in parser._actions if isinstance(a, argparse._SubParsersAction)]  # ruff:ignore[private-member-access]  # pyright: ignore[reportPrivateUsage]
     helptext = subactions[0].choices["plotspectra"].format_help()
@@ -861,15 +808,10 @@ def test_help_gives_the_standard_flag_spellings(capsys: pytest.CaptureFixture[st
 
 
 def test_help_strings_follow_one_style() -> None:
-    """Every help string starts with a capital letter, ends without a period, and writes e.g. in full.
-
-    31 of 336 strings ended with a period, 3 started with a lowercase letter, and "eg." stood beside
-    "e.g.". This holds every future string to the one style.
-    """
-    import artistools.__main__
+    """Every help string starts with a capital letter, ends without a period, and writes e.g. in full."""
 
     def walk(parser: argparse.ArgumentParser) -> "t.Generator[tuple[str, argparse.Action]]":
-        for action in parser._actions:  # ruff:ignore[private-member-access]  # pyright: ignore[reportPrivateUsage]
+        for action in parser._actions:  # ruff:ignore[private-member-access]
             if isinstance(action, argparse._SubParsersAction):  # ruff:ignore[private-member-access]  # pyright: ignore[reportPrivateUsage]
                 seen = set()
                 for name, subparser in action._name_parser_map.items():  # ruff:ignore[private-member-access]
@@ -903,8 +845,6 @@ def test_help_strings_follow_one_style() -> None:
 
 def test_help_groups_the_shared_arguments() -> None:
     """The shared arguments sit in titled groups, thus the help of a command of 77 options has a shape."""
-    import artistools.__main__
-
     parser = artistools.__main__.build_parser()
     subactions = [a for a in parser._actions if isinstance(a, argparse._SubParsersAction)]  # ruff:ignore[private-member-access]  # pyright: ignore[reportPrivateUsage]
     for command in ("plotspectra", "plotlightcurves", "plotestimators"):
@@ -931,8 +871,6 @@ def test_quiet_short_flag_and_slow_command_timing(
     capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """-q means --quiet, and a command that runs past the threshold reports its wall time."""
-    import artistools.__main__
-
     argsraw = ["plotestimators", "-modelpath", str(modelpath), "--listvariables", "-q"]
 
     # a quick run says nothing about its time
@@ -960,8 +898,6 @@ def test_unknown_flag_names_the_closest_one(capsys: pytest.CaptureFixture[str]) 
     The message was "Unrecognised arguments: --listvaraibles" with no suggestion, and an ambiguous
     short flag listed -t because argparse reads -timeday as -t with a joined value.
     """
-    import artistools.__main__
-
     # the suggestion comes from the arguments of the subcommand, not from the top-level parser
     with pytest.raises(SystemExit):
         artistools.__main__.main(argsraw=["plotspectra", ".", "-timeday", "300"])
@@ -977,8 +913,10 @@ def test_unknown_flag_names_the_closest_one(capsys: pytest.CaptureFixture[str]) 
 
     # a suggestion never names a hidden alias
     with pytest.raises(SystemExit):
-        artistools.__main__.main(argsraw=["plotspectra", ".", "--plotcmfx"])
-    assert "-dist_mpc" not in capsys.readouterr().err
+        artistools.__main__.main(argsraw=["plotspectra", ".", "--dist_mpcx"])
+    message = capsys.readouterr().err
+    assert "Did you mean --distmpc?" in message
+    assert "dist_mpc?" not in message
 
 
 def test_an_error_names_the_remedy_on_a_help_line(capsys: pytest.CaptureFixture[str]) -> None:
@@ -986,8 +924,6 @@ def test_an_error_names_the_remedy_on_a_help_line(capsys: pytest.CaptureFixture[
 
     The two parts were one sentence, thus a long remedy hid the fault that it followed.
     """
-    import artistools.__main__
-
     at.misc.print_error("no time was given", "Give a time or a timestep, e.g. -timedays 250")
     message = capsys.readouterr().err
     assert message.splitlines() == ["error: no time was given", "help: Give a time or a timestep, e.g. -timedays 250"]
@@ -1011,11 +947,8 @@ def test_an_error_names_the_remedy_on_a_help_line(capsys: pytest.CaptureFixture[
 def test_every_command_takes_quiet() -> None:
     """run_command alone implements --quiet, thus every command must take it.
 
-    Six commands of 34 declared the flag, and the other 28 refused -q. No module reads args.quiet,
-    thus addcommandargs adds the flag and no module declares it.
+    No module reads args.quiet, thus addcommandargs adds the flag and no module declares it.
     """
-    import artistools.__main__
-
     parser = artistools.__main__.build_parser()
     for subcommand, subparser in get_every_subcommand(parser):
         if subparser.get_default("argparser") is None:
@@ -1030,7 +963,6 @@ def test_every_time_and_wavelength_option_takes_a_unit() -> None:
 
     plotspectra reads -lambdamin as a number in the unit of -xunit, thus it alone takes a plain float.
     """
-    import artistools.__main__
     from artistools.misc import time_days_arg
     from artistools.misc import time_days_range_arg
     from artistools.misc import wavelength_angstroms_arg
@@ -1045,7 +977,7 @@ def test_every_time_and_wavelength_option_takes_a_unit() -> None:
     checked = 0
     for subcommand, subparser in get_every_subcommand(artistools.__main__.build_parser()):
         for action in subparser._actions:  # ruff:ignore[private-member-access]
-            if type(action).__name__ == "UnsupportedArgument" or subcommand in {"plotspectra", "spec"}:
+            if isinstance(action, at.misc.UnsupportedArgument) or subcommand in {"plotspectra", "spec"}:
                 continue
             if action.dest in {"timemin", "timemax", "timedays"}:
                 assert action.type is not float, f"{subcommand} {action.option_strings} reads no unit"
@@ -1057,7 +989,6 @@ def test_every_time_and_wavelength_option_takes_a_unit() -> None:
 
 def test_every_command_that_reads_a_model_takes_explain() -> None:
     """--explain shows the selection before a long read, thus each command with a model path must take it."""
-    import artistools.__main__
     from artistools.misc import MODELPATH_DESTS
 
     for subcommand, subparser in get_every_subcommand(artistools.__main__.build_parser()):
@@ -1073,6 +1004,14 @@ def get_every_subcommand(parser: argparse.ArgumentParser) -> Iterator[tuple[str,
             for name, subparser in action.choices.items():
                 yield name, subparser
                 yield from get_every_subcommand(subparser)
+
+
+def get_name_of_each_subparser(parser: argparse.ArgumentParser) -> dict[argparse.ArgumentParser, str]:
+    """Return the first name of each subcommand by its parser, because an alias of a command has the same parser."""
+    names: dict[argparse.ArgumentParser, str] = {}
+    for name, subparser in get_every_subcommand(parser):
+        names.setdefault(subparser, name)
+    return names
 
 
 def get_flags_of_dest(parser: argparse.ArgumentParser) -> dict[str, list[str]]:
@@ -1095,15 +1034,9 @@ def test_a_wavelength_range_takes_both_spellings() -> None:
     ejectaopacity took -lambdamin alone, thus "-xmin 100" there gave "unrecognized arguments" and a
     suggestion of -mgi, which names a cell. Three other commands take both spellings.
     """
-    import artistools.__main__
-
     parser = artistools.__main__.build_parser()
-    seen: set[int] = set()
     checked = 0
-    for subcommand, subparser in get_every_subcommand(parser):
-        if id(subparser) in seen:
-            continue
-        seen.add(id(subparser))
+    for subparser, subcommand in get_name_of_each_subparser(parser).items():
         for flags in get_flags_of_dest(subparser).values():
             # a command that takes one of the two spellings takes the other one for the same value
             if "-lambdamin" in flags:
@@ -1122,15 +1055,9 @@ def test_every_command_reads_the_same_cell_grammar() -> None:
     first character and plotted the cell 1. Six commands gave the argument a type or an action of
     their own, thus a range reached some and not others.
     """
-    import artistools.__main__
-
     parser = artistools.__main__.build_parser()
-    seen: set[int] = set()
     checked = 0
-    for subcommand, subparser in get_every_subcommand(parser):
-        if id(subparser) in seen:
-            continue
-        seen.add(id(subparser))
+    for subparser, subcommand in get_name_of_each_subparser(parser).items():
         for action in subparser._actions:  # ruff:ignore[private-member-access]
             if "-modelgridindex" not in action.option_strings:
                 continue
@@ -1150,17 +1077,11 @@ def test_every_command_reads_the_same_timestep_grammar() -> None:
     Six commands gave -timestep the type int, thus "-ts 40-45" and "-ts last" each stopped with
     "invalid int value" there, and worked on the commands that read a range.
     """
-    import artistools.__main__
-
     parser = artistools.__main__.build_parser()
-    seen: set[int] = set()
     checked = 0
-    for subcommand, subparser in get_every_subcommand(parser):
-        if id(subparser) in seen:
-            continue
-        seen.add(id(subparser))
+    for subparser, subcommand in get_name_of_each_subparser(parser).items():
         for action in subparser._actions:  # ruff:ignore[private-member-access]
-            if "-timestep" not in action.option_strings or type(action).__name__ == "UnsupportedArgument":
+            if "-timestep" not in action.option_strings or isinstance(action, at.misc.UnsupportedArgument):
                 continue
 
             # no command reads the text as an int, thus each one takes "last" and a range
@@ -1178,7 +1099,6 @@ def test_an_option_that_reads_a_list_gives_back_the_model_path() -> None:
     label. normalize_path_list then gave the working folder, and the command plotted that folder
     with no message.
     """
-    import artistools.__main__
     from artistools.misc import separate_trailing_folders
 
     parser = artistools.__main__.build_parser()
@@ -1239,8 +1159,6 @@ def test_a_joined_value_takes_the_longest_flag() -> None:
     argparse reads the first two characters of a single-dash token, thus -ts70 gave -t the value
     "s70", and -ts kept no value. The command then plotted a time in days that the user never gave.
     """
-    import artistools.__main__
-
     parser = artistools.__main__.build_parser()
     for token, timestep, timedays in (
         ("-ts70", "70", None),
@@ -1266,8 +1184,6 @@ def test_a_flag_with_letters_after_it_names_the_flag_that_the_user_means(capsys:
 
     The command took "-timesteps 40" as the timestep "s" and the spectrum path "40".
     """
-    import artistools.__main__
-
     parser = artistools.__main__.build_parser()
     for token, flag in (("-timesteps", "--timestep"), ("-modelpaths", "--modelpath"), ("-tslast", "--ts")):
         with pytest.raises(SystemExit):
@@ -1282,8 +1198,6 @@ def test_v_keeps_the_meaning_that_each_command_gave_it() -> None:
     Four commands gave -v to -velocity or to -rhoscale, and a script holds such a command.
     Thus -v keeps that meaning there, and --verbose is the only form of the new argument.
     """
-    import artistools.__main__
-
     olddestof = {
         "plotradfield": "velocity_kmps",
         "plotnltepops": "velocity_kmps",
@@ -1315,8 +1229,6 @@ def test_a_flag_of_another_command_names_the_mistake(capsys: pytest.CaptureFixtu
     "plotdensity -obsspec 100" read as "-o bsspec" and wrote the plot to a file named bsspec, and
     "plotspectra -tmin 100" read as "-t min" and left 100 for a positional argument.
     """
-    import artistools.__main__
-
     with pytest.raises(SystemExit):
         artistools.__main__.main(argsraw=["plotdensity", "-obsspec", "100"])
     assert "-obsspec is not an argument of this command" in capsys.readouterr().err
@@ -1369,12 +1281,8 @@ def test_a_flag_of_another_command_names_the_mistake(capsys: pytest.CaptureFixtu
 def test_every_output_argument_records_what_the_command_writes() -> None:
     """addarg_output records a kind, thus the dispatcher keeps the promise of -o for every command.
 
-    Two helpers held two contracts: one promised that a path with no file extension names a folder,
-    which the command creates, and the other promised nothing. 17 modules never applied either rule,
-    and "inputmodel to_tardis -o newfolder" stopped with FileNotFoundError.
+    "inputmodel to_tardis -o newfolder" stopped with FileNotFoundError.
     """
-    import artistools.__main__
-
     parser = artistools.__main__.build_parser()
     modulebycommand = get_module_of_each_command()
 
@@ -1391,9 +1299,9 @@ def test_every_output_argument_records_what_the_command_writes() -> None:
         # an alias of a command names the same module, thus the name of the command covers it
         if kind == "file" and subparser.get_default("outputdefaultname") is None and subcommand in modulebycommand:
             text = modulebycommand[subcommand].read_text(encoding="utf-8")
-            assert any(
-                name in text for name in ("resolve_outputfile", "resolve_frameset_paths", "resolve_table_outputfile")
-            ), f"{subcommand} writes one file, thus it must name that file"
+            assert re.search(r"\b(?:resolve_outputfile|resolve_frameset_paths|resolve_table_outputfile)\(", text), (
+                f"{subcommand} writes one file, thus it must name that file"
+            )
 
     assert withoutput > 20, "the tree must hold many commands that write output"
 
@@ -1419,8 +1327,6 @@ def test_a_command_that_asks_before_it_overwrites_has_force() -> None:
     If a command asks and has no --force, --explain gives the incorrect text "the command overwrites it". The user also
     cannot give -f to the prompt.
     """
-    import artistools.__main__
-
     modulebycommand = get_module_of_each_command()
     # confirm_overwrite_matches also asks, e.g. in writespectra
     asks = re.compile(r"\b(?:confirm_overwrite\w*|resolve_table_outputfile|user_agrees)\(")
@@ -1449,8 +1355,6 @@ def test_the_command_listing_stays_short() -> None:
     description wrapped over two or three lines and the listing ran to 88 lines for 45 commands. A long
     name or a long description still takes a second line, thus one line for each command is not the limit.
     """
-    import artistools.__main__
-
     with mock.patch.dict(os.environ, {"COLUMNS": "80"}):
         helptext = artistools.__main__.build_parser().format_help()
     listing = helptext.partition("Plot commands:")[2].partition("\nOptions:")[0]
@@ -1469,8 +1373,6 @@ def test_the_help_of_a_long_command_holds_no_wall_of_flags() -> None:
     A command of more flags than MAXUSAGEFLAGS names them "[options]", and the help text below the
     usage names each one. A command of few flags keeps them in the usage line.
     """
-    import artistools.__main__
-
     parser = artistools.__main__.build_parser()
     subactions = [a for a in parser._actions if isinstance(a, argparse._SubParsersAction)]  # ruff:ignore[private-member-access]  # pyright: ignore[reportPrivateUsage]
 
@@ -1488,26 +1390,6 @@ def test_the_help_of_a_long_command_holds_no_wall_of_flags() -> None:
     assert "(default:" in estimatorshelp, "a default that carries a value still shows"
 
 
-def test_a_missing_optional_package_gives_no_traceback(capsys: pytest.CaptureFixture[str]) -> None:
-    """import_optional names the command that installs a package, thus a traceback adds nothing.
-
-    The handler of the dispatcher took an AssertionError, a FileNotFoundError, and a ValueError, thus
-    a command that needs pypdf or imageio printed a traceback above that message.
-    """
-    import artistools.__main__
-
-    def raise_missing(args: argparse.Namespace) -> None:  # ruff:ignore[unused-function-parameter]
-        at.misc.import_optional("nosuchpackage")
-
-    with mock.patch.object(at.listtimesteps, "main", raise_missing), pytest.raises(SystemExit) as exitinfo:
-        artistools.__main__.main(argsraw=["timesteps", "-modelpath", str(modelpath)])
-
-    assert exitinfo.value.code == 1
-    message = capsys.readouterr().err
-    assert "This command needs nosuchpackage" in message
-    assert "Traceback" not in message
-
-
 def test_completions_writes_the_code_to_a_redirect(
     capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1516,7 +1398,6 @@ def test_completions_writes_the_code_to_a_redirect(
     --quiet sent the code to the null device, thus "completions zsh --quiet > file" wrote an empty file. An old
     script runs "completions > file" and sources that file, thus a redirect with no shell gets the code too.
     """
-    import artistools.__main__
     from artistools.completions import get_completion_code
 
     monkeypatch.setenv("SHELL", "/bin/zsh")

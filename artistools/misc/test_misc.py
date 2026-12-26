@@ -3939,7 +3939,9 @@ def test_the_dispatcher_reports_an_error_with_no_traceback(
         artistools.__main__.main(argsraw=["version"])
 
     assert exitinfo.value.code == code
-    assert expected in capsys.readouterr().err
+    message = capsys.readouterr().err
+    assert expected in message
+    assert "Traceback" not in message
 
 
 def test_the_dispatcher_shows_the_context_notes_of_an_error(

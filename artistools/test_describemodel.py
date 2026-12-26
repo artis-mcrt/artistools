@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 import artistools as at
+import artistools.__main__
 
 modelpath = at.get_path("testdata") / "testmodel"
 modelpath_classic_3d = at.get_path("testdata") / "test-classicmode_3d"
@@ -12,8 +13,6 @@ modelpath_classic_3d = at.get_path("testdata") / "test-classicmode_3d"
 
 def test_describe_counts_the_cells_and_the_rank_files_of_each_run_folder(capsys: pytest.CaptureFixture[str]) -> None:
     """The summary must count the cells with matter and the rank files of all the job folders, e.g. job0 and job1."""
-    import artistools.__main__
-
     artistools.__main__.main(argsraw=["describe", str(modelpath_classic_3d), "--quiet"])
     output = capsys.readouterr().out
     assert "1000 cells, 695 cells with matter" in output
@@ -271,8 +270,6 @@ def test_commands_leave_out_the_classic_estimators_of_a_nested_model(tmp_path: P
 def test_describe_compares_the_settings_of_two_models(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     """The table must give each setting that differs, and no row for a rename or for a new text of the same value."""
     import json
-
-    import artistools.__main__
 
     oldoptions = """
         constexpr int MPKTS = 100000;
