@@ -303,9 +303,10 @@ def remove_failed_nlte_solutions(dfpops: pl.DataFrame) -> pl.DataFrame:
     level. A later ARTIS writes no rows, thus the function also removes the ground levels of such an element.
     """
     keys = ["timestep", "modelgridindex", "Z"]
-    dffailed = dfpops.filter(pl.col("n_NLTE") < 0).select(keys).unique()
-    if dffailed.is_empty():
+    dfmarkers = dfpops.filter(pl.col("n_NLTE") < 0)
+    if dfmarkers.is_empty():
         return dfpops
+    dffailed = dfmarkers.select(keys).unique()
     elements = ", ".join(get_elsymbol(Z) for Z in dffailed["Z"].unique().sort())
     print_warning(
         f"ARTIS found no NLTE solution of {elements} in one or more of the cells"

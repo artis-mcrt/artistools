@@ -203,7 +203,8 @@ def get_nist_transitions(filename: Path | str) -> pl.DataFrame:
                 else:
                     A = ASSUMED_A_PER_S_OF_NIST_LINE
                     assumedcount += 1
-                lower_energy_ev, upper_energy_ev = (float(x.strip(" []")) for x in row[5].split("-"))
+                # NIST marks an interpolated energy with [], a theoretical energy with (), and an uncertain level with ?
+                lower_energy_ev, upper_energy_ev = (float(x.strip(" []()?")) for x in row[5].split("-"))
                 if wavelengthkind == "Air":
                     lambda_angstroms = hc_in_ev_angstrom / (upper_energy_ev - lower_energy_ev)
                 lower_statweight, upper_statweight = (float(x.strip()) for x in row[12].split("-"))

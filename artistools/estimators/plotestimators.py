@@ -73,6 +73,7 @@ from artistools.estimators.plotitems import get_styles_of_subplots
 from artistools.estimators.plotitems import is_expression_item
 from artistools.estimators.plotitems import is_ionseriestype
 from artistools.estimators.plotitems import is_seriestype
+from artistools.estimators.plotitems import is_valid_ion
 from artistools.estimators.plotitems import normalise_plotitems
 from artistools.estimators.plotitems import resolve_item_alias
 from artistools.estimators.plotitems import SERIES_LINESTYLES
@@ -1398,9 +1399,15 @@ def get_multi_ion_series_plans(
     fullrangeestimators holds the cells outside --xmin and --xmax also, see get_xlist. A cumulative count sums them,
     thus the value at an x does not change with the x range of the plot.
     """
+    if unknownnames := [ionstr for ionstr in ionlist if not is_valid_ion(ionstr)]:
+        print_warning(
+            f"Can't plot {seriestype} for {', '.join(unknownnames)} because this is no element, ion, or isotope"
+        )
     # the series of an ion keeps the name of its plot item, e.g. "Fe 2" or "Fe II", because a series style uses it. Two
     # spellings of one ion give two series, as two plot items do
-    ionentries = sorted(((get_iontuple(ionstr), ionstr) for ionstr in ionlist), key=get_ionentry_sortkey)
+    ionentries = sorted(
+        ((get_iontuple(ionstr), ionstr) for ionstr in ionlist if ionstr not in unknownnames), key=get_ionentry_sortkey
+    )
     print(f"Subplot with ions: {[iontuple for iontuple, _ in ionentries]}")
 
     missingions: set[tuple[int, str | int]] = set()

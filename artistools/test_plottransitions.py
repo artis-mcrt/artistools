@@ -130,6 +130,16 @@ def test_nist_transitions_take_the_medium_and_the_unit_of_the_heading(
     assert ("gives air wavelengths" in output) == (heading is not None and heading.startswith("Air"))
 
 
+@pytest.mark.parametrize("energies", ["0.23217279 - 1.96448604?", "[0.23217279] - (1.96448604)"])
+def test_nist_transitions_take_a_level_energy_with_a_mark(tmp_path: Path, energies: str) -> None:
+    """NIST marks the energy of an uncertain, interpolated, or theoretical level."""
+    (tmp_path / "nist.txt").write_text(
+        f"   | 7155.17 | : | 1.90e-01 | C+ | {energies} | | | | | | | 10 - 10 | M1 | | |", encoding="utf-8"
+    )
+    row = at.plottransitions.get_nist_transitions(tmp_path / "nist.txt").row(0, named=True)
+    assert (row["lower_energy_ev"], row["upper_energy_ev"]) == pytest.approx((0.23217279, 1.96448604))
+
+
 def test_gaussian_line_profile_is_symmetric() -> None:
     """The window of a line holds the same count of points on each side of the centre."""
     transitions = pl.DataFrame({"lambda_angstroms": [6000.0], "flux_factor": [1.0], "pop": [1.0]})

@@ -1893,7 +1893,7 @@ def test_reader_of_a_remote_model_runs_on_the_server(tmp_path: Path) -> None:
             # request brings back the standard error of the host
             for tokens, expected in (
                 (["nosuchvariable"], ("'nosuchvariable' is not an estimator variable", "")),
-                (["-plot", "populations", "Fe II", "Zz IX"], (None, "Can't plot populations for {(-1, 9)}")),
+                (["-plot", "populations", "Fe II", "Zz IX"], (None, "Can't plot populations for Zz IX")),
             ):
 
                 def draw_remote_plot(plottokens: list[str] = tokens) -> None:
@@ -2805,7 +2805,7 @@ def test_read_rank_outputfiles_names_an_empty_cell(tmp_path: Path, has_allranks_
     (tmp_path / "estimators_0000.out").write_text("timestep 0 modelgridindex 0\n\n")
     (tmp_path / "model.txt").write_text("1\n1.0\n0 0.0 0.0 0.0 0.0\n")
     if has_allranks_file:
-        (tmp_path / "nlte_allranks.out").write_text("timestep modelgridindex nnlevel\n")
+        (tmp_path / "nlte_allranks.out").write_text("timestep modelgridindex n_NLTE\n")
 
     for modelgridindex in (0, [0]):
         with pytest.raises(ValueError, match="Cell 0 holds no matter"):
@@ -2834,7 +2834,7 @@ def write_rank_output_model(modelpath: Path, rowsoffolder: dict[str, list[tuple[
             "".join(f"timestep {timestep} modelgridindex 0\n\n" for timestep in timesteps), encoding="utf-8"
         )
         (folderpath / "nlte_0000.out").write_text(
-            "timestep modelgridindex nnlevel\n"
+            "timestep modelgridindex n_NLTE\n"
             + "".join(f"{timestep} {cell} {value}\n" for timestep, cell, value in rows),
             encoding="utf-8",
         )
@@ -2881,10 +2881,10 @@ def test_read_rank_outputfiles_drops_the_repeated_timestep_of_a_restart(tmp_path
     dfout = read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out")
 
     assert dfout.filter(modelgridindex=0)["timestep"].to_list() == [0, 1, 2], "each timestep must appear one time"
-    assert dfout.filter(timestep=1, modelgridindex=0)["nnlevel"].item() == 2, "the rows of the earlier folder stay"
+    assert dfout.filter(timestep=1, modelgridindex=0)["n_NLTE"].item() == 2, "the rows of the earlier folder stay"
 
     # the earlier folder holds no row for cell 4, thus the row of the later folder stays
-    assert dfout.filter(timestep=1, modelgridindex=4)["nnlevel"].item() == 8
+    assert dfout.filter(timestep=1, modelgridindex=4)["n_NLTE"].item() == 8
 
 
 def write_restart_rank_files(
@@ -3010,7 +3010,7 @@ def test_the_cache_of_the_rank_files_keeps_the_type_of_a_column_that_ends_with_n
     (tmp_path / "nlte_0000.out").rename(tmp_path / "nlte_allranks.out")
     dfout = modelinfo.read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out", cachefilename="nltecache.parquet")
     assert (tmp_path / "nltecache.parquet").is_file()
-    assert dfout["nnlevel"].dtype == pl.Float64
+    assert dfout["n_NLTE"].dtype == pl.Float64
 
 
 @pytest.mark.parametrize("restarttimesteps", [[2, 3], [2]])
@@ -3096,8 +3096,8 @@ def test_read_rank_outputfiles_reads_a_model_with_no_estimator_files(tmp_path: P
 
     dfout = read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out")
     assert dfout["timestep"].to_list() == [0, 1, 2]
-    assert dfout["nnlevel"].to_list() == pytest.approx([1.0, 2.0, 3.0])
-    assert read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out", timestep=2)["nnlevel"].to_list() == pytest.approx([
+    assert dfout["n_NLTE"].to_list() == pytest.approx([1.0, 2.0, 3.0])
+    assert read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out", timestep=2)["n_NLTE"].to_list() == pytest.approx([
         3.0
     ])
 
@@ -3136,7 +3136,7 @@ def test_read_rank_outputfiles_of_a_timestep_list_equals_the_filter_of_a_full_re
 
     dfnotimestep = read_rank_outputfiles(tmp_path, filename, timestep=[6, 7])
     assert dfnotimestep.is_empty()
-    assert dfnotimestep.schema["nnlevel"] == pl.Float64
+    assert dfnotimestep.schema["n_NLTE"] == pl.Float64
 
 
 @pytest.mark.parametrize("timestep", [1, [1]])
@@ -3148,7 +3148,7 @@ def test_read_nltepops_of_one_timestep_keeps_the_cells_of_a_restart(tmp_path: Pa
     dfpops = at.nltepops.read_nltepops(tmp_path, timestep=timestep).sort("modelgridindex")
 
     assert dfpops["modelgridindex"].to_list() == [0, 4]
-    assert dfpops["nnlevel"].to_list() == [2, 8]
+    assert dfpops["n_NLTE"].to_list() == [2, 8]
     pltest.assert_frame_equal(at.nltepops.read_nltepops(tmp_path).sort("modelgridindex"), dfpops)
 
 
@@ -3178,7 +3178,7 @@ def test_parquet_cache_of_the_rank_text_gives_the_rows_of_the_text(
 
     filename = "nlte_{mpirank:04d}.out"
     cachename = "nltecache.parquet"
-    sortkeys = ["timestep", "modelgridindex", "nnlevel"]
+    sortkeys = ["timestep", "modelgridindex", "n_NLTE"]
     for timestep, cells in ((None, None), (1, None), ([0, 2], None), (None, 2), (1, [0, 4])):
         pltest.assert_frame_equal(
             read_rank_outputfiles(
@@ -3191,7 +3191,7 @@ def test_parquet_cache_of_the_rank_text_gives_the_rows_of_the_text(
 
     # a text that a new job writes must replace the rows of the cache
     textfile = next((tmp_path / "job0").glob("nlte_*.out*"))
-    newtext = "timestep modelgridindex nnlevel\n0 0 77.5\n"
+    newtext = "timestep modelgridindex n_NLTE\n0 0 77.5\n"
     if textform == "compressed_rank_file":
         with gzip.open(textfile, "wb") as fout:
             fout.write(newtext.encode())
@@ -3199,7 +3199,7 @@ def test_parquet_cache_of_the_rank_text_gives_the_rows_of_the_text(
         textfile.write_text(newtext, encoding="utf-8")
     os.utime(textfile, (textfile.stat().st_atime, textfile.stat().st_mtime + 100.0))
     dfnew = read_rank_outputfiles(tmp_path, filename, timestep=0, cachefilename=cachename)
-    assert dfnew["nnlevel"].to_list() == [77.5]
+    assert dfnew["n_NLTE"].to_list() == [77.5]
 
 
 def test_parquet_cache_of_the_rank_text_follows_the_state_of_the_text(
@@ -3219,7 +3219,7 @@ def test_parquet_cache_of_the_rank_text_follows_the_state_of_the_text(
         )
 
     with mock.patch.object(modelinfo, "get_rank_text_state", side_effect=[(1.0, 1), (2.0, 1)]):
-        assert read_rows()["nnlevel"].to_list() == [0.5, 1.5, 2.5]
+        assert read_rows()["n_NLTE"].to_list() == [0.5, 1.5, 2.5]
     assert not cachefile.exists()
 
     assert read_rows().height == 3
@@ -3231,7 +3231,7 @@ def test_parquet_cache_of_the_rank_text_follows_the_state_of_the_text(
         ftext.write("1 0 8.5\n")
     os.utime(textfile, (mtime, mtime))
     dfappended = read_rows()
-    assert dfappended["nnlevel"].to_list() == [0.5, 1.5, 2.5, 8.5]
+    assert dfappended["n_NLTE"].to_list() == [0.5, 1.5, 2.5, 8.5]
 
     textfile.unlink()
     pltest.assert_frame_equal(read_rows(), dfappended)
@@ -3249,7 +3249,7 @@ def test_parquet_cache_of_the_rank_text_stays_for_a_slightly_older_file_of_all_r
     rankfile = tmp_path / "job0" / "nlte_0000.out"
     dfranks = modelinfo.read_rank_outputfiles(tmp_path, filename, cachefilename=cachename)
     allranksfile = rankfile.with_name("nlte_allranks.out")
-    allranksfile.write_text("timestep modelgridindex nnlevel\n0 0 1.0\n", encoding="utf-8")
+    allranksfile.write_text("timestep modelgridindex n_NLTE\n0 0 1.0\n", encoding="utf-8")
     oldertime = rankfile.stat().st_mtime - 10.0
     os.utime(allranksfile, (oldertime, oldertime))
     rankfile.unlink()
@@ -3272,11 +3272,11 @@ def test_parquet_cache_of_the_rank_text_warns_of_newer_text_with_absent_ranks(
     (tmp_path / "input.txt").write_text("\n".join(["0"] * 21 + ["2"]) + "\n", encoding="utf-8")
     rankzero = runfolder / "nlte_0000.out"
     rankone = runfolder / "nlte_0001.out"
-    rankone.write_text("timestep modelgridindex nnlevel\n0 3 3.5\n0 4 4.5\n", encoding="utf-8")
+    rankone.write_text("timestep modelgridindex n_NLTE\n0 3 3.5\n0 4 4.5\n", encoding="utf-8")
 
     def read_values() -> list[float]:
         dfrows = modelinfo.read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out", cachefilename="nltecache.parquet")
-        return dfrows.sort("modelgridindex")["nnlevel"].to_list()
+        return dfrows.sort("modelgridindex")["n_NLTE"].to_list()
 
     assert read_values() == [0.5, 1.5, 3.5, 4.5]
     assert (runfolder / "nltecache.parquet").is_file()
@@ -3304,7 +3304,7 @@ def test_parquet_cache_of_the_rank_text_stays_after_a_compression_of_the_text(
 
     def read_values() -> list[float]:
         dfrows = modelinfo.read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out", cachefilename="nltecache.parquet")
-        return dfrows.sort("modelgridindex")["nnlevel"].to_list()
+        return dfrows.sort("modelgridindex")["n_NLTE"].to_list()
 
     assert read_values() == [0.5, 1.5, 2.5]
 
@@ -3337,12 +3337,12 @@ def test_stale_parquet_cache_of_the_rank_text_is_replaced_for_small_text(
 
     def read_values() -> list[float]:
         dfrows = modelinfo.read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out", cachefilename="nltecache.parquet")
-        return dfrows["nnlevel"].to_list()
+        return dfrows["n_NLTE"].to_list()
 
     assert read_values() == [0.5]
 
     newtime = textfile.stat().st_mtime + 1000.0
-    textfile.write_text("timestep modelgridindex nnlevel\n0 0 7.5\n", encoding="utf-8")
+    textfile.write_text("timestep modelgridindex n_NLTE\n0 0 7.5\n", encoding="utf-8")
     os.utime(textfile, (newtime, newtime))
     monkeypatch.setattr(modelinfo, "MIN_TEXT_BYTES_FOR_RANK_CACHE", 10**12)
     assert read_values() == [7.5]
@@ -3364,10 +3364,10 @@ def test_parquet_cache_conversion_of_a_file_of_all_ranks_with_no_rows_gives_an_e
     def read_rows() -> pl.DataFrame:
         return modelinfo.read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out", cachefilename="nltecache.parquet")
 
-    assert read_rows()["nnlevel"].to_list() == [0.5]
+    assert read_rows()["n_NLTE"].to_list() == [0.5]
 
     allranksfile = tmp_path / "job0" / "nlte_allranks.out"
-    allranksfile.write_text("timestep modelgridindex nnlevel\n", encoding="utf-8")
+    allranksfile.write_text("timestep modelgridindex n_NLTE\n", encoding="utf-8")
     newtime = textfile.stat().st_mtime + 1000.0
     os.utime(allranksfile, (newtime, newtime))
 
@@ -3386,11 +3386,11 @@ def test_parquet_cache_of_the_rank_text_stays_for_older_text_of_all_ranks(
     # line 22 of input.txt gives the number of MPI processes
     (tmp_path / "input.txt").write_text("\n".join(["0"] * 21 + ["2"]) + "\n", encoding="utf-8")
     rankone = runfolder / "nlte_0001.out"
-    rankone.write_text("timestep modelgridindex nnlevel\n0 3 3.5\n0 4 4.5\n", encoding="utf-8")
+    rankone.write_text("timestep modelgridindex n_NLTE\n0 3 3.5\n0 4 4.5\n", encoding="utf-8")
 
     def read_values() -> list[float]:
         dfrows = modelinfo.read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out", cachefilename="nltecache.parquet")
-        return dfrows.sort("modelgridindex")["nnlevel"].to_list()
+        return dfrows.sort("modelgridindex")["n_NLTE"].to_list()
 
     assert read_values() == [0.5, 1.5, 3.5, 4.5]
 
@@ -3404,8 +3404,7 @@ def write_allranks_nlte_file(modelpath: Path, mtime: float) -> Path:
     """Write the nlte file of all ranks for timestep 0 of the model of write_rank_output_model, with other values."""
     allranksfile = modelpath / "nlte_allranks.out"
     allranksfile.write_text(
-        "timestep modelgridindex nnlevel\n" + "".join(f"0 {cell} {cell + 10.5}\n" for cell in range(5)),
-        encoding="utf-8",
+        "timestep modelgridindex n_NLTE\n" + "".join(f"0 {cell} {cell + 10.5}\n" for cell in range(5)), encoding="utf-8"
     )
     os.utime(allranksfile, (mtime, mtime))
     return allranksfile
@@ -3426,7 +3425,7 @@ def test_read_rank_outputfiles_takes_the_rank_files_for_some_cells(tmp_path: Pat
 
     def read_values(modelgridindex: int | None = None) -> list[float]:
         dfout = read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out", timestep=0, modelgridindex=modelgridindex)
-        return dfout["nnlevel"].to_list()
+        return dfout["n_NLTE"].to_list()
 
     # the script gives the combined file the time of the newest file of a rank
     assert read_values() == pytest.approx([cell + 10.5 for cell in range(5)])
@@ -3463,9 +3462,9 @@ def test_read_rank_outputfiles_takes_the_file_of_all_ranks_for_a_missing_rank_fi
     write_allranks_nlte_file(tmp_path, mtime=1000.0)
 
     dfall = read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out")
-    assert dfall["nnlevel"].to_list() == pytest.approx([cell + 10.5 for cell in range(5)])
+    assert dfall["n_NLTE"].to_list() == pytest.approx([cell + 10.5 for cell in range(5)])
     dfcell = read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out", modelgridindex=4)
-    assert dfcell["nnlevel"].to_list() == pytest.approx([14.5])
+    assert dfcell["n_NLTE"].to_list() == pytest.approx([14.5])
 
 
 def test_read_rank_outputfiles_takes_the_macroatom_rows_of_each_rank(tmp_path: Path) -> None:
@@ -3516,11 +3515,11 @@ def test_read_rank_outputfiles_keeps_the_numbers_beside_a_file_with_only_the_hea
     from artistools.misc.modelinfo import read_rank_outputfiles
 
     write_rank_output_model(tmp_path, {"job0": [(0, 0, 1.0)], "job1": [(1, 0, 2.0)]})
-    (tmp_path / "job0" / "nlte_0000.out").write_text("timestep modelgridindex nnlevel\n", encoding="utf-8")
+    (tmp_path / "job0" / "nlte_0000.out").write_text("timestep modelgridindex n_NLTE\n", encoding="utf-8")
 
     dfout = read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out")
-    assert dfout.schema["nnlevel"] == pl.Float64
-    assert dfout["nnlevel"].to_list() == pytest.approx([2.0])
+    assert dfout.schema["n_NLTE"] == pl.Float64
+    assert dfout["n_NLTE"].to_list() == pytest.approx([2.0])
 
     # a timestep of the job folder with only the header gives no row, thus a caller can read all timesteps instead
     assert read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out", timestep=0).is_empty()
@@ -4651,7 +4650,7 @@ def test_read_rank_outputfiles_drops_the_cut_last_line_of_a_stopped_job(
     write_rank_output_model(tmp_path, {".": [(0, 0, 0.5), (1, 0, 10.5)]})
     (tmp_path / "nlte_0000.out").unlink()
     # ARTIS ends a zstd frame at the flush of each timestep
-    timesteplines = [["timestep modelgridindex nnlevel"], ["0 0 0.5", "0 1 1.5", "0 2 2.5"], ["1 0 10.5", "1 1 417.9"]]
+    timesteplines = [["timestep modelgridindex n_NLTE"], ["0 0 0.5", "0 1 1.5", "0 2 2.5"], ["1 0 10.5", "1 1 417.9"]]
     textfile = tmp_path / filename
     if filename.endswith(".zst"):
         with textfile.open("wb") as fout:
@@ -4690,7 +4689,7 @@ def test_read_rank_outputfiles_skips_a_file_of_all_ranks_with_no_complete_line(
     (tmp_path / "job1" / filename).write_bytes(content)
 
     dfout = modelinfo.read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out", cachefilename="nltecache.parquet")
-    assert dfout["nnlevel"].to_list() == pytest.approx([1.0, 2.0])
+    assert dfout["n_NLTE"].to_list() == pytest.approx([1.0, 2.0])
     assert f"{filename} is empty" in capsys.readouterr().err
 
 
@@ -4708,7 +4707,7 @@ def test_read_rank_outputfiles_keeps_the_row_before_a_last_line_of_spaces(
     monkeypatch.setattr(modelinfo, "MIN_TEXT_BYTES_FOR_RANK_CACHE", 1)
     for cachefilename in (None, "nltecache.parquet"):
         dfout = modelinfo.read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out", cachefilename=cachefilename)
-        assert dfout["nnlevel"].to_list() == pytest.approx([0.5, 10.5])
+        assert dfout["n_NLTE"].to_list() == pytest.approx([0.5, 10.5])
 
 
 @pytest.mark.parametrize("filename", ["nlte_0000.out.xz", "nlte_allranks.out.xz"])
@@ -4729,7 +4728,7 @@ def test_read_rank_outputfiles_gives_an_error_for_damaged_compressed_data(
     write_rank_output_model(tmp_path, {".": [(0, 0, 0.5), (1, 0, 10.5)]})
     (tmp_path / "nlte_0000.out").unlink()
     rng = np.random.default_rng(seed=1)
-    text = "timestep modelgridindex nnlevel\n" + "".join(
+    text = "timestep modelgridindex n_NLTE\n" + "".join(
         f"{timestep} {cell} {value}\n" for timestep in range(20) for cell in (0, 1, 2) for value in rng.random(1000)
     )
     # the damage goes into the compressed data, before the check and the index at the end of the stream
@@ -4758,7 +4757,7 @@ def test_damaged_data_that_is_not_text_gives_the_error_of_the_decompression(
     monkeypatch.setattr(modelinfo, "MIN_TEXT_BYTES_FOR_RANK_CACHE", 1)
     write_rank_output_model(tmp_path, {".": [(0, 0, 0.5)]})
     (tmp_path / "nlte_0000.out").unlink()
-    header = b"timestep modelgridindex nnlevel\n"
+    header = b"timestep modelgridindex n_NLTE\n"
     damageddata = bytearray(gzip.compress(header + b"0 0 \xff\xfe\n" + b"0 0 0.5\n" * 100_000))
     damageddata[-5] ^= 0xFF
     (tmp_path / "nlte_allranks.out.gz").write_bytes(damageddata)

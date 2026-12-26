@@ -4883,6 +4883,18 @@ def test_a_special_species_with_no_column_gives_a_warning(capsys: pytest.Capture
         assert f"the model holds no {column}\n" in stderr
 
 
+@pytest.mark.parametrize("unknownname", ["Zz IX", "999", "foo"])
+def test_populations_leave_out_a_name_that_is_no_ion(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], unknownname: str
+) -> None:
+    """The plot draws the other ions, and a warning names the unknown one."""
+    at.estimators.plotestimators.main(
+        argsraw=["--plot", "populations", "Fe II", unknownname, str(modelpath), "-ts", "40", "-o", str(tmp_path)]
+    )
+    assert f"Can't plot populations for {unknownname} because" in capsys.readouterr().err
+    assert list(tmp_path.glob("*.pdf"))
+
+
 def test_a_species_with_a_suffix_takes_its_own_column(capsys: pytest.CaptureFixture[str]) -> None:
     """A species with a suffix, e.g. Ni_otherstable, takes its own column. A suffix with no column stops the command.
 
