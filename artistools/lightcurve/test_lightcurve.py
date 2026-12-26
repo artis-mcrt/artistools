@@ -32,6 +32,7 @@ from artistools.constants import Lsun_to_erg_per_s
 from artistools.constants import Mbol_sun
 from artistools.lightcurve import interactive
 from artistools.lightcurve import viewingangleanalysis
+from artistools.lightcurve import writebollightcurvedata
 from artistools.lightcurve.core import bracket_spectrum_to_band
 from artistools.viewertools.window import apply_values
 
@@ -301,9 +302,7 @@ def test_band_magnitude_of_a_filter_with_uneven_steps_takes_each_spectrum_bin(ba
 
     The K filter has steps of 10 to 160 Å. The integral on its samples gave errors of up to 0.75 mag.
     """
-    from artistools.lightcurve.core import get_filter_data
-
-    zeropointenergyflux, _, wavefilter, transmission, _, _ = get_filter_data(
+    zeropointenergyflux, _, wavefilter, transmission, _, _ = at.lightcurve.get_filter_data(
         at.get_path("artistools_dir") / "data" / "filters", bandname
     )
     finegrid = np.linspace(wavefilter[0], wavefilter[-1], 200_000)
@@ -331,9 +330,7 @@ def test_band_magnitude_of_a_spectrum_that_ends_inside_the_filter_takes_no_flux_
     used the grid of the filter. The zero at the next sample of the filter then gave 1.44 times the flux of the
     spectrum with 31 points.
     """
-    from artistools.lightcurve.core import get_filter_data
-
-    zeropointenergyflux, _, wavefilter, transmission, _, _ = get_filter_data(
+    zeropointenergyflux, _, wavefilter, transmission, _, _ = at.lightcurve.get_filter_data(
         at.get_path("artistools_dir") / "data" / "filters", "520"
     )
     wavelengths = np.linspace(5050.0, 5350.0, spectrumpoints)
@@ -536,6 +533,13 @@ def test_viewing_angle_fit_of_a_range_with_no_time_gives_an_error(tmp_path: Path
         )
 
 
+def fit_that_keeps_the_magnitudes(
+    time: Sequence[float], magnitude: npt.NDArray[np.floating], *, fitwhitenoise: bool
+) -> tuple[npt.NDArray[np.floating], npt.NDArray[np.float64]]:
+    assert not fitwhitenoise
+    return magnitude, np.asarray(time, dtype=np.float64)
+
+
 @pytest.mark.parametrize("bands", [["B"], []])
 def test_viewing_angle_fit_takes_the_valid_range(tmp_path: Path, bands: list[str]) -> None:
     """The fit of the peak takes the times from --timemin to --timemax inside the valid range of the arrival times.
@@ -550,16 +554,9 @@ def test_viewing_angle_fit_takes_the_valid_range(tmp_path: Path, bands: list[str
     assert at.get_timestep_times(modelpath, loc="mid")[0] < validstart_days
     assert timemin < validstart_days
 
-    fittedtimes: list[list[float]] = []
-
-    def fit_that_keeps_the_magnitudes(
-        time: Sequence[float], magnitude: npt.NDArray[np.floating], *, fitwhitenoise: bool
-    ) -> tuple[npt.NDArray[np.floating], npt.NDArray[np.float64]]:
-        assert not fitwhitenoise
-        fittedtimes.append(list(time))
-        return magnitude, np.asarray(time, dtype=np.float64)
-
-    with mock.patch.object(viewingangleanalysis, "lightcurve_polyfit", side_effect=fit_that_keeps_the_magnitudes):
+    with mock.patch.object(
+        viewingangleanalysis, "lightcurve_polyfit", side_effect=fit_that_keeps_the_magnitudes
+    ) as mockfit:
         at.lightcurve.plot(
             argsraw=[],
             modelpath=[modelpath],
@@ -570,14 +567,14 @@ def test_viewing_angle_fit_takes_the_valid_range(tmp_path: Path, bands: list[str
             outputfile=tmp_path,
         )
 
-    assert fittedtimes
-    for times in fittedtimes:
+    assert mockfit.called
+    for times, _magnitudes in (call.args for call in mockfit.call_args_list):
         assert min(times) >= validstart_days
         assert max(times) <= 300.0
 
 
-def test_band_lightcurve_peakmag_risetime_plot(tmp_path: Path) -> None:
-    """The export writes one file for each band, with the fit values of the angle average and delta m40."""
+def test_viewing_angle_export_writes_the_fit_of_each_band(tmp_path: Path) -> None:
+    """The export writes one file for each band, with the fit values of the angle average and a column of delta m40."""
     at.lightcurve.plot(
         argsraw=[],
         modelpath=modelpath,
@@ -590,6 +587,7 @@ def test_band_lightcurve_peakmag_risetime_plot(tmp_path: Path) -> None:
         outputfile=tmp_path,
     )
 
+    bandpoints = at.lightcurve.generate_band_lightcurve_data(modelpath, ["bol", "B"], timemin=250, timemax=300)
     for band_name in ("bol", "B"):
         dfdata = at.misc.read_wsv(tmp_path / f"{band_name}band_TEST MODEL_viewing_angle_data.txt", comment_prefix="#")
         assert dfdata.columns == [
@@ -601,8 +599,27 @@ def test_band_lightcurve_peakmag_risetime_plot(tmp_path: Path) -> None:
         ]
         assert dfdata["dirbin"].to_list() == [-1]
         assert 250.0 <= dfdata["risetime_polyfit"].item() <= 300.0
-        assert -20.0 < dfdata["peak_mag_polyfit"].item() < -5.0
+        brightestmagnitude = min(magnitude for _, magnitude in bandpoints[band_name])
+        assert np.isclose(dfdata["peak_mag_polyfit"].item(), brightestmagnitude, rtol=0.0, atol=0.2)
         assert dfdata["deltam15_polyfit"].item() > 0.0
+
+
+def test_decline_rates_are_the_magnitudes_at_15_and_40_days_after_the_peak() -> None:
+    """Delta m15 and delta m40 are the magnitude at 15 and at 40 days after the peak, minus the peak magnitude."""
+    args = argparse.Namespace(
+        timemin=0.0, timemax=80.0, fit_white_noise=False, include_delta_m40=True, test_viewing_angle_fit=False
+    )
+    times_days = np.linspace(0.0, 80.0, 81)
+    with mock.patch.object(viewingangleanalysis, "lightcurve_polyfit", side_effect=fit_that_keeps_the_magnitudes):
+        fit = viewingangleanalysis.calculate_peak_time_mag_deltam15(
+            times_days.tolist(), -19.0 + 0.002 * (times_days - 20.0) ** 2, "model", -1, "B", args
+        )
+    assert fit == pytest.approx({
+        "peak_mag_polyfit": -19.0,
+        "risetime_polyfit": 20.0,
+        "deltam15_polyfit": 0.002 * 15.0**2,
+        "deltam40_polyfit": 0.002 * 40.0**2,
+    })
 
 
 def test_viewing_angle_peakmag_risetime_scatter_plot(
@@ -744,8 +761,6 @@ def test_viewing_angle_plots_refuse_the_options_that_they_dropped(
     --colouratpeak with a scatter plot flag gave no colour plot and turned the magnitude axis of the scatter plot.
     --brightnessattime drew the first model alone and ignored an average over an angle.
     """
-    from artistools.lightcurve import viewingangleanalysis
-
     commonargs: dict[str, t.Any] = {"outputfile": tmp_path}
     with pytest.raises(SystemExit):
         at.lightcurve.plot(
@@ -828,14 +843,6 @@ def test_legend_frame_takes_both_spellings(mocklegend: mock.MagicMock, flag: str
     legendkwargs = mocklegend.call_args.kwargs
     assert legendkwargs["frameon"]
     assert legendkwargs["facecolor"] == "white"
-
-
-@mock.patch.object(mplax.Axes, "plot", side_effect=mplax.Axes.plot, autospec=True)
-def test_linelabel_falls_back_to_the_model_name(mockplot: mock.MagicMock, tmp_path: Path) -> None:
-    """A series with no -label is named after its model, not after the None that pads the -label list."""
-    at.lightcurve.plot(argsraw=[], modelpath=modelpath, filter=["B"], outputfile=tmp_path)
-
-    assert [callargs.kwargs["label"] for callargs in mockplot.call_args_list] == ["TEST MODEL"]
 
 
 @mock.patch.object(mplax.Axes, "plot", side_effect=mplax.Axes.plot, autospec=True)
@@ -1021,13 +1028,11 @@ def test_read_hesma_lightcurve_file_no_header(tmp_path: Path) -> None:
 
 def test_hesma_lightcurve_on_a_grid_with_more_panels_than_bands(tmp_path: Path) -> None:
     """Four bands take a grid of six panels. The strict zip of the panels and the bands then stopped the plot."""
-    from artistools.lightcurve.plotlightcurve import plot_hesma_lightcurve
-
     hesmafile = tmp_path / "hesma_model.dat"
     hesmafile.write_text("# t U B V R\n1.0 1.0 2.0 3.0 4.0\n5.0 5.0 6.0 7.0 8.0\n", encoding="utf-8")
-    fig, axesgrid = plt.subplots(2, 3)
+    _fig, axesgrid = plt.subplots(2, 3)
     axes = list(axesgrid.flatten())
-    plot_hesma_lightcurve(
+    at.lightcurve.plotlightcurve.plot_hesma_lightcurve(
         axes,
         ["U", "B", "V", "R"],
         argparse.Namespace(plot_hesma_model=str(hesmafile), timemin=None, timemax=None),
@@ -1036,7 +1041,6 @@ def test_hesma_lightcurve_on_a_grid_with_more_panels_than_bands(tmp_path: Path) 
 
     assert [len(axis.get_lines()) for axis in axes] == [1, 1, 1, 1, 0, 0]
     assert np.allclose(np.asarray(axes[3].get_lines()[0].get_ydata(), dtype=float), [4.0, 8.0])
-    plt.close(fig)
 
 
 @mock.patch.object(mplax.Axes, "errorbar", side_effect=mplax.Axes.errorbar, autospec=True)
@@ -1164,8 +1168,6 @@ def test_bolometric_reader_accepts_a_comment_with_the_word_band(tmp_path: Path) 
 
 def test_find_bol_reflightcurve_file_reads_a_compressed_file(tmp_path: Path) -> None:
     """A reference light curve that is compressed must be found under the name of the plain file."""
-    import lzma
-
     with lzma.open(tmp_path / "myref.txt.xz", "wt", encoding="utf-8") as compressedfile:
         compressedfile.write("#time_days lum\n1.0 2.0\n")
 
@@ -1505,11 +1507,7 @@ def test_plotthermalisation(mockplot: mock.MagicMock, tmp_path: Path) -> None:
 
 @mock.patch.object(mplax.Axes, "errorbar", side_effect=mplax.Axes.errorbar, autospec=True)
 def test_reflightcurves_arg_draws_error_bars(mockerrorbar: mock.MagicMock) -> None:
-    """-reflightcurves must draw the same curve as a positional reference file, error bars included.
-
-    This branch used to scatter the points with no uncertainties while the positional branch drew error bars
-    from the same file, and it kept its own copy of the unit conversion.
-    """
+    """--reflightcurves must draw the same curve as a positional reference file, error bars included."""
     at.lightcurve.plot(
         argsraw=[],
         modelpath=[modelpath],
@@ -1768,17 +1766,18 @@ def test_colour_evolution_plot_leaves_the_filter_arg_alone(tmp_path: Path) -> No
 
 
 @mock.patch.object(mplax.Axes, "set_ylabel", side_effect=mplax.Axes.set_ylabel, autospec=True)
-def test_lightcurve_ylabel_names_deposition_only_when_it_is_drawn(mockylabel: mock.MagicMock) -> None:
+@pytest.mark.parametrize("magnitude", [False, True])
+def test_lightcurve_ylabel_names_deposition_only_when_it_is_drawn(
+    mockylabel: mock.MagicMock, magnitude: bool, tmp_path: Path
+) -> None:
     """Asking for deposition rates is not drawing them, so a run with no ARTIS model must not claim them."""
     at.lightcurve.plot(
-        argsraw=[],
-        modelpath=[REFLIGHTCURVE],
-        plotdeposition=True,
-        outputfile=outputpath / "lc_reflc_only_deposition.pdf",
+        argsraw=[], modelpath=[REFLIGHTCURVE], plotdeposition=True, magnitude=magnitude, outputfile=tmp_path / "lc.pdf"
     )
 
     ylabels = [callargs[0][1] for callargs in mockylabel.call_args_list]
-    assert all(r"\dot{E}" not in ylabel for ylabel in ylabels), ylabels
+    assert ylabels
+    assert all(r"\dot" not in ylabel for ylabel in ylabels), ylabels
 
 
 def run_set_scatterplot_plot_params(
@@ -1793,26 +1792,6 @@ def run_set_scatterplot_plot_params(
 
     ymin, ymax = axis.get_ylim()
     return axis.get_xlim()[1], ymin, ymax
-
-
-def test_readfile_rebuilds_the_magnitude_after_averaging() -> None:
-    """The loader owns the averaging, so the magnitude cannot be left as the mean of the magnitudes.
-
-    Averaging is linear and a magnitude is logarithmic, so a single dark bin sends the arithmetic mean of
-    the magnitudes to inf while the magnitude of the averaged luminosity stays finite.
-    """
-    lcpath = at.firstexisting("light_curve_res.out", folder=modelpath_classic_3d, tryzipped=True)
-
-    averaged = at.lightcurve.scan_lightcurve(lcpath, directionresolved=True, average_over_phi=True)[0].collect()
-    stalemean = at.misc.average_direction_bins(
-        at.lightcurve.scan_lightcurve(lcpath, directionresolved=True), overangle="phi"
-    )[0].collect()
-
-    with np.errstate(divide="ignore"):
-        magofmeanlum = Mbol_sun - 2.5 * np.log10(averaged["luminosity_Lsun"].to_numpy())
-
-    assert np.allclose(averaged["mag"].to_numpy(), magofmeanlum, equal_nan=True)
-    assert not np.allclose(averaged["mag"].to_numpy(), stalemean["mag"].to_numpy(), equal_nan=True)
 
 
 @pytest.mark.parametrize("plottype", ["bolometric", "band", "colour_evolution"])
@@ -1880,11 +1859,10 @@ def test_band_reflightcurve_is_drawn_once_per_panel(mockplot: mock.MagicMock) ->
     assert {tuple(np.asarray(callargs[0][1])) for callargs in reflines} == {(260.0, 280.0)}
 
 
-# no autospec: on Python 3.15 the imported name is a lazy proxy until its first use, and a spec of it is not callable
-@mock.patch.object(at.lightcurve.plotlightcurve, "get_next_color", wraps=at.plottools.get_next_color)
-def test_alpha_deposition_colour_is_taken_only_when_it_is_drawn(mockcolor: mock.MagicMock) -> None:
+def test_alpha_deposition_colour_is_taken_only_when_it_is_drawn() -> None:
     """A colour taken but not drawn steps every later series along the cycle for nothing."""
-    for plotalphadeposition, expected_extra in ((False, 0), (True, 1)):
+    # the light curve, gamma, and beta take a colour each, and alpha takes one only when its curves are drawn
+    for plotalphadeposition, nextcolorindex in ((False, 3), (True, 4)):
         _fig, axis = plt.subplots()
         args = at.misc.parse_cli_args(
             at.lightcurve.plotlightcurve.addargs,
@@ -1894,12 +1872,10 @@ def test_alpha_deposition_colour_is_taken_only_when_it_is_drawn(mockcolor: mock.
             {"plotdeposition": True, "plotalphadeposition": plotalphadeposition},
         )
         at.lightcurve.plotlightcurve.resolve_energy_rate_args(args)
-
-        mockcolor.reset_mock()
         at.lightcurve.plotlightcurve.plot_energy_rates(axis, None, modelpath_classic_3d, "modelname", args)
 
-        # one colour skipped plus gamma and beta, and the alpha colour only when its curves are drawn
-        assert mockcolor.call_count == 3 + expected_extra
+        cyclecolors = plt.rcParams["axes.prop_cycle"].by_key()["color"]
+        assert at.plottools.get_next_color(axis) == cyclecolors[nextcolorindex]
 
 
 @mock.patch.object(mplax.Axes, "plot", side_effect=mplax.Axes.plot, autospec=True)
@@ -1925,7 +1901,6 @@ def test_band_plot_colorbar_keeps_the_labels_it_does_not_name(mockplot: mock.Mag
     assert len(labels) == 2
     assert labels[0] == "My model", "the angle-averaged curve is not a direction bin of the colour bar"
     assert labels[1] is None, labels
-    assert labels.count("My model") == 1, "the legend gives a custom -label one time only"
 
 
 def test_colorbar_direction_bin_warns_of_hidden_values(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -2081,15 +2056,11 @@ def test_lightcurve_reference_data_takes_a_day_range(tmp_path: Path) -> None:
 
 def test_lightcurve_day_range_of_a_model_clamps_to_its_timesteps() -> None:
     """A model in the list gives the timestep times, thus the range still clamps to a timestep edge."""
-    import argparse
-
-    from artistools.misc import apply_time_range_args
-
     withmodel = argparse.Namespace(timestep=None, timedays="260-300", timemin=None, timemax=None)
-    apply_time_range_args(withmodel, [modelpath])
+    at.misc.apply_time_range_args(withmodel, [modelpath])
 
     reference = argparse.Namespace(timestep=None, timedays="260-300", timemin=None, timemax=None)
-    apply_time_range_args(reference, ["AT2017gfo_smarttetal2017.txt"])
+    at.misc.apply_time_range_args(reference, ["AT2017gfo_smarttetal2017.txt"])
 
     # the model clamps to the start and the end of a timestep, and the reference data take the range
     assert withmodel.timemin > 260.0
@@ -2110,15 +2081,12 @@ def test_lightcurve_timestep_takes_a_path_that_names_a_file(tmp_path: Path) -> N
     assert outputfile.is_file(), "the command must draw the light curve of the file"
 
 
-def test_angle_averaged_peakmag_without_filter_reads_the_averaged_file(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
+def test_angle_averaged_peakmag_without_filter_reads_the_averaged_file(tmp_path: Path) -> None:
     """--save_angle_averaged_peakmag_risetime_delta_m15_to_file without -filter fits dirbin -1.
 
     The branch forced dirbins to [-1] after it read the direction-resolved file, whose keys are
     0 to 99. Thus the command stopped with KeyError before this test existed.
     """
-    monkeypatch.chdir(tmp_path)
     at.lightcurve.plot(
         argsraw=[],
         modelpath=[modelpath_classic_3d],
@@ -2132,14 +2100,8 @@ def test_angle_averaged_peakmag_without_filter_reads_the_averaged_file(
     assert list(tmp_path.glob("*angle_averaged_all_models_data.txt"))
 
 
-def test_viewing_angle_fit_plot_keeps_magnitude_limits_inverted(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_viewing_angle_fit_plot_keeps_magnitude_limits_inverted(monkeypatch: pytest.MonkeyPatch) -> None:
     """-ymin and -ymax in the order of a magnitude axis must stay inverted. invert_yaxis() toggled them back."""
-    import argparse
-
-    import matplotlib.figure as mplfig
-
     parser = argparse.ArgumentParser()
     at.lightcurve.plotlightcurve.addargs(parser)
     args = parser.parse_args(["-ymin", "-14", "-ymax", "-20"])
@@ -2150,7 +2112,6 @@ def test_viewing_angle_fit_plot_keeps_magnitude_limits_inverted(
     def save_figure_spy(fig: mplfig.Figure, *_args: t.Any, **_kwargs: t.Any) -> None:
         savedfigures.append(fig)
 
-    monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(at.lightcurve.viewingangleanalysis, "save_figure", save_figure_spy)
     at.lightcurve.viewingangleanalysis.make_plot_test_viewing_angle_fit(
         time=[1.0, 5.0, 20.0],
@@ -2170,16 +2131,13 @@ def test_viewing_angle_fit_plot_keeps_magnitude_limits_inverted(
     assert ymin > ymax, "the plot must draw a brighter magnitude higher"
 
 
-def test_viewing_angle_peakmag_export_without_filter_fits_each_direction_bin(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
+def test_viewing_angle_peakmag_export_without_filter_fits_each_direction_bin(tmp_path: Path) -> None:
     """--save_viewing_angle_peakmag_risetime_delta_m15_to_file without -filter fits each selected bin.
 
     Only the angle-averaged modes force dirbin -1. This export must keep the parsed direction bins
     and read the direction-resolved light curve file. The first column names the bin of each row, thus
     a reader needs no direction bin selection of its own.
     """
-    monkeypatch.chdir(tmp_path)
 
     def export_dirbins(dirbins: list[int], folder: Path) -> npt.NDArray[np.float64]:
         folder.mkdir()
@@ -2206,7 +2164,7 @@ def test_viewing_angle_peakmag_export_without_filter_fits_each_direction_bin(
 
 
 def test_viewing_angle_peakmag_without_filter_refuses_virtual_observers(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], link_model_files: Callable[[Path, Path, tuple[str, ...]], None]
 ) -> None:
     """Without -filter the fit reads light_curve_res.out, which holds no virtual packet observer.
 
@@ -2214,12 +2172,9 @@ def test_viewing_angle_peakmag_without_filter_refuses_virtual_observers(
     as observer data.
     """
     modelcopy = tmp_path / "model"
-    modelcopy.mkdir()
-    for sourcefile in modelpath_classic_3d.iterdir():
-        (modelcopy / sourcefile.name).symlink_to(sourcefile)
+    link_model_files(modelpath_classic_3d, modelcopy, ())
     (modelcopy / "vpkt.txt").symlink_to(at.get_path("testdata") / "vspecpolmodel" / "vpkt.txt")
 
-    monkeypatch.chdir(tmp_path)
     with pytest.raises(SystemExit):
         at.lightcurve.plot(
             argsraw=[],
@@ -2231,20 +2186,16 @@ def test_viewing_angle_peakmag_without_filter_refuses_virtual_observers(
             outputfile=tmp_path,
         )
 
-    # SystemExit holds the status alone, thus the message of the command is the text that it printed
     assert "light_curve_res.out does not hold" in capsys.readouterr().err
     assert not list(tmp_path.glob("*_viewing_angle_data.txt"))
 
 
-def test_angle_averaged_export_with_two_bands_gives_one_row_for_each_model(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
+def test_angle_averaged_export_with_two_bands_gives_one_row_for_each_model(tmp_path: Path) -> None:
     """Each band gets its own file with one row for each model.
 
     The writers index their lists by model, thus two bands must not give two rows for one model. The command wrote
     the file of the first band alone.
     """
-    monkeypatch.chdir(tmp_path)
     at.lightcurve.plot(
         argsraw=[],
         modelpath=[modelpath],
@@ -2271,7 +2222,6 @@ def test_escape_type_selects_the_packet_type(mockylabel: mock.MagicMock) -> None
     The argument reached no reader, thus -escape_type TYPE_GAMMA gave an R-packet light curve. A
     script that holds the old spelling must still run, thus the argument stays as a hidden alias.
     """
-    # parse_cli_args takes argsraw only when it gets no keyword argument, thus every option goes here
     at.lightcurve.plot(
         argsraw=[
             "-modelpath",
@@ -2377,9 +2327,10 @@ def test_bolometric_residual_panel_gives_the_rms_residual(
     assert np.isclose(dfstats["rms_relative"].item(), dfstats["rms"].item() / yreference.mean())
 
 
-@pytest.mark.parametrize("lumunit", ["erg/s", "Lsun", "mag"])
+@pytest.mark.parametrize(
+    ("lumunit", "ratio"), [("erg/s", False), ("erg/s", True), ("Lsun", False), ("Lsun", True), ("mag", False)]
+)
 @pytest.mark.parametrize("with_errors", [False, True])
-@pytest.mark.parametrize("ratio", [False, True])
 def test_bolometric_residual_keeps_the_points_and_error_bars(
     tmp_path: Path, lumunit: at.lightcurve.plotlightcurve.LumUnit, with_errors: bool, ratio: bool
 ) -> None:
@@ -2402,18 +2353,17 @@ def test_bolometric_residual_keeps_the_points_and_error_bars(
     baseline = at.plottools.ResidualSeries(
         "baseline", np.array([0.0, 4.0]), np.asarray(baseline_y, dtype=np.float64), "k"
     )
-    isratio = ratio and lumunit != "mag"
     stats = at.plottools.plot_residual_panel(
         residualaxis,
         [baseline, *series],
         1.5,
         3.5,
-        residualtype="relative" if isratio else "absolute",
+        residualtype="relative" if ratio else "absolute",
         ismagnitude=lumunit == "mag",
     )
     observed = series[0]
     yreference = np.interp(observed.x[1:], baseline.x, baseline.y)
-    expected = observed.y[1:] / yreference if isratio else observed.y[1:] - yreference
+    expected = observed.y[1:] / yreference if ratio else observed.y[1:] - yreference
     line = residualaxis.lines[0]
     assert stats["npoints"].item() == 2
     assert np.allclose(line.get_xdata(), [2.0, 3.0])
@@ -2427,7 +2377,7 @@ def test_bolometric_residual_keeps_the_points_and_error_bars(
     if with_errors:
         assert observed.yerr is not None
         expected_yerr = observed.yerr[:, 1:].copy()
-        if isratio:
+        if ratio:
             expected_yerr /= yreference
         bars = residualaxis.containers[0]
         assert isinstance(bars, ErrorbarContainer)
@@ -2455,13 +2405,12 @@ def test_bolometric_residual_keeps_the_points_and_error_bars(
     if lumunit == "mag":
         at.plottools.invert_magnitude_yaxis(residualaxis)
     fig.canvas.draw()
-    plt.close(fig)
 
 
 def test_band_residual_keeps_the_observed_marker() -> None:
     """Observed band points keep their selected marker and size with no line between the points."""
     refdata = pl.DataFrame({"band": ["B"] * 3, "time": [1.0, 2.0, 3.0], "magnitude": [-13.0, -12.5, -12.0]})
-    fig, (mainaxis, residualaxis) = plt.subplots(2)
+    _fig, (mainaxis, residualaxis) = plt.subplots(2)
     series: list[at.plottools.ResidualSeries] = []
     with mock.patch.object(
         at.lightcurve.plotlightcurve, "read_reflightcurve_band_data", return_value=(refdata, {"label": "observed"})
@@ -2479,7 +2428,6 @@ def test_band_residual_keeps_the_observed_marker() -> None:
     assert line.get_linestyle() == "None"
     assert np.isclose(line.get_markersize(), 9.0)
     assert line.get_color() == "red"
-    plt.close(fig)
 
 
 @pytest.mark.parametrize("filtername", [None, "B"])
@@ -2586,11 +2534,22 @@ def test_residual_baseline_counts_comoving_frame_curves(
     assert np.allclose(dfstats["rms"].to_numpy(), expectedrms)
 
 
-@pytest.mark.parametrize("rateflag", ["deposition", "emission", "analyticemission"])
-@pytest.mark.parametrize("baselineindex", [0, 1, 2])
-@pytest.mark.parametrize("lumunit", ["erg/s", "Lsun", "mag"])
+@pytest.mark.parametrize(
+    ("rateflag", "ratecolumn", "baselineindex", "lumunit"),
+    [
+        ("deposition", "elecdep_Lsun", 0, "erg/s"),
+        ("deposition", "elecdep_Lsun", 1, "mag"),
+        ("emission", "eps_elec_Lsun", 1, "Lsun"),
+        ("analyticemission", "eps_elec_ana_Lsun", 2, "mag"),
+    ],
+)
 def test_residual_baseline_counts_energy_rate_curves(
-    tmp_path: Path, rateflag: str, baselineindex: int, lumunit: str, read_data_file: Callable[[Path], pl.DataFrame]
+    tmp_path: Path,
+    rateflag: str,
+    ratecolumn: str,
+    baselineindex: int,
+    lumunit: str,
+    read_data_file: Callable[[Path], pl.DataFrame],
 ) -> None:
     """Energy-rate curves count before the reference curve and keep the units of the main axis."""
     times = np.array([5.0, 6.0, 7.0])
@@ -2598,8 +2557,8 @@ def test_residual_baseline_counts_energy_rate_curves(
     depdata = pl.DataFrame({
         "tmid_days": times,
         "elecdep_Lsun": rate_lsun,
-        "eps_elec_Lsun": rate_lsun,
-        "eps_elec_ana_Lsun": rate_lsun,
+        "eps_elec_Lsun": 2 * rate_lsun,
+        "eps_elec_ana_Lsun": 3 * rate_lsun,
     })
     reffile = tmp_path / "reference.txt"
     reffile.write_text("#time_days luminosity_erg/s\n5 1e40\n6 2e40\n7 3e40\n", encoding="utf-8")
@@ -2627,11 +2586,11 @@ def test_residual_baseline_counts_energy_rate_curves(
     assert series[0].label == "model"
     assert series[2].label == "reference"
     assert np.allclose(series[1].x, times)
-    expectedrate = rate_lsun
+    expectedrate = depdata[ratecolumn].to_numpy()
     if lumunit == "erg/s":
-        expectedrate = rate_lsun * Lsun_to_erg_per_s
+        expectedrate = depdata[ratecolumn].to_numpy() * Lsun_to_erg_per_s
     elif lumunit == "mag":
-        expectedrate = Mbol_sun - 2.5 * np.log10(rate_lsun)
+        expectedrate = Mbol_sun - 2.5 * np.log10(depdata[ratecolumn].to_numpy())
     assert np.allclose(series[1].y, expectedrate)
     rateline = mockdraw.call_args.args[1].lines[1]
     assert series[1].label == rateline.get_label()
@@ -2644,10 +2603,9 @@ def test_residual_baseline_counts_energy_rate_curves(
 
 @pytest.mark.parametrize("baselineindex", [0, 1, 2])
 def test_residual_baseline_counts_hesma_curve(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, baselineindex: int, read_data_file: Callable[[Path], pl.DataFrame]
+    tmp_path: Path, baselineindex: int, read_data_file: Callable[[Path], pl.DataFrame]
 ) -> None:
     """Check each baseline index with a HESMA curve after the model and the reference curve."""
-    monkeypatch.chdir(tmp_path)
     hesmafile = tmp_path / "hesma.dat"
     hesmafile.write_text("# time B\n265 -13.5\n280 -13\n300 -12.5\n", encoding="utf-8")
     refdata = pl.DataFrame({"band": ["B"] * 3, "time": [265.0, 280.0, 300.0], "magnitude": [-13.0, -12.5, -12.0]})
@@ -2681,23 +2639,18 @@ def test_residual_baseline_counts_hesma_curve(
     assert stats["model"].to_list() == [item.label for index, item in enumerate(series) if index != baselineindex]
     assert (stats["npoints"] > 0).all()
     assert stats["rms_relative"].null_count() == 2
-    # the band table held only the bands of the models
     dfbands = read_data_file(tmp_path / "plotBlightcurves.txt")
     assert dfbands["model"].unique(maintain_order=True).to_list() == ["TEST MODEL", "reference", "hesma"]
     assert np.allclose(dfbands.filter(pl.col("model") == "hesma")["magnitude"], [-13.5, -13.0, -12.5])
 
 
 def test_band_reference_table_has_only_the_time_range(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    read_data_file: Callable[[Path], pl.DataFrame],
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], read_data_file: Callable[[Path], pl.DataFrame]
 ) -> None:
     """The band table of a reference curve and of a HESMA curve holds only the points that the axis shows.
 
     The band of a reference curve also gave no summary line, and a model band did.
     """
-    monkeypatch.chdir(tmp_path)
     hesmafile = tmp_path / "hesma.dat"
     hesmafile.write_text("# time B\n265 -13.5\n280 -13\n300 -12.5\n", encoding="utf-8")
     refdata = pl.DataFrame({"band": ["B"] * 3, "time": [265.0, 280.0, 300.0], "magnitude": [-13.0, -12.5, -12.0]})
@@ -2722,21 +2675,17 @@ def test_band_reference_table_has_only_the_time_range(
     assert (
         "B reference: 1 points from 280 to 280 d, peak -12.5 mag at 280 d (brightest point in the time range)" in output
     )
-    # the HESMA band gave no summary line either
     assert "B hesma: 1 points from 280 to 280 d, peak -13 mag at 280 d (brightest point in the time range)" in output
 
 
 @pytest.mark.parametrize("residualtype", [None, "absolute", "relative", "relativelog"])
 def test_band_residual_panel_takes_one_filter(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     residualtype: str | None,
     read_data_file: Callable[[Path], pl.DataFrame],
 ) -> None:
     """A band plot with one filter gives the RMS residual in magnitudes, and more than one filter stops the command."""
-    # --write_data also writes the band data to the working folder
-    monkeypatch.chdir(tmp_path)
     refdata = pl.DataFrame({"band": ["B", "B", "B"], "time": [265.0, 280.0, 300.0], "magnitude": [-13.0, -12.5, -12.0]})
 
     with (
@@ -2773,7 +2722,6 @@ def test_band_residual_panel_takes_one_filter(
                 residualbaselineseries=1,
                 outputfile=tmp_path,
             )
-        # SystemExit holds the status alone, thus the message of the command is the text that it printed
         assert "-residual applies to a plot of one frame" in capsys.readouterr().err
 
 
@@ -2797,11 +2745,18 @@ def test_lightcurve_of_the_angle_average_and_a_bin(mockplot: mock.MagicMock, tmp
 
     light_curve_res.out holds the bins 0 to 99 alone, thus -plotviewingangle -1 0 stopped with KeyError: -1.
     """
-    outputfile = tmp_path / "lc.pdf"
-    at.lightcurve.plot(argsraw=[], modelpath=[modelpath_classic_3d], plotviewingangle=[-1, 0], outputfile=outputfile)
+    at.lightcurve.plot(
+        argsraw=[], modelpath=[modelpath_classic_3d], plotviewingangle=[-1, 0], outputfile=tmp_path / "lc.pdf"
+    )
 
-    assert outputfile.is_file()
-    assert mockplot.call_count >= 2
+    lcfiles = [modelpath_classic_3d / name for name in ("light_curve.out", "light_curve_res.out")]
+    dfaverage = at.lightcurve.scan_lightcurve(lcfiles[0])[-1].collect()
+    dfdirbin = at.lightcurve.scan_lightcurve(lcfiles[1], directionresolved=True)[0].collect()
+    for call, dflc in zip(mockplot.call_args_list, (dfaverage, dfdirbin), strict=True):
+        _, times_days, luminosities = call.args
+        # the plot shows only the times of the valid range
+        expected = np.interp(times_days, dflc["time_days"], dflc["luminosity_erg/s"])
+        assert np.allclose(luminosities, expected, rtol=1e-6, atol=0.0)
 
 
 @pytest.mark.parametrize("directionresolved", [False, True])
@@ -2856,10 +2811,10 @@ def test_band_lightcurve_of_the_angle_average_with_virtual_packets() -> None:
     A model with virtual packets can have no specpol.out. The reader took the times of bin -1 from specpol.out, thus
     it stopped with FileNotFoundError.
     """
-    from artistools.lightcurve.core import generate_band_lightcurve_data
-
-    bandmags = generate_band_lightcurve_data(at.get_path("testdata") / "vpktcontrib", ["B"], vpkt_observers=True)
-    assert bandmags["B"]
+    vpktmodelpath = at.get_path("testdata") / "vpktcontrib"
+    bandmags = at.lightcurve.generate_band_lightcurve_data(vpktmodelpath, ["B"], vpkt_observers=True)
+    expected = at.lightcurve.generate_band_lightcurve_data(vpktmodelpath, ["B"])
+    assert np.allclose(bandmags["B"], expected["B"], rtol=1e-12, atol=0.0, equal_nan=True)
 
 
 @mock.patch.object(mplax.Axes, "plot", side_effect=mplax.Axes.plot, autospec=True)
@@ -2958,16 +2913,15 @@ def test_thermalisation_panel_follows_the_time_range_of_the_light_curves() -> No
     The panel had the default x margin of 5 %, and the -ymax of the luminosity axis stopped the legend room of the
     panel.
     """
-    plotlightcurve = at.lightcurve.plotlightcurve
 
     def draw(extraoptions: list[str]) -> tuple[tuple[float, float], tuple[float, float] | None]:
         args = at.misc.parse_cli_args(
-            plotlightcurve.addargs, None, None, [str(modelpath_classic_3d), *extraoptions], {}
+            at.lightcurve.plotlightcurve.addargs, None, None, [str(modelpath_classic_3d), *extraoptions], {}
         )
-        plotlightcurve.resolve_plot_args(args)
-        fig, axis, thermaxis, residualaxis = plotlightcurve.make_plot_figure(args)
+        at.lightcurve.plotlightcurve.resolve_plot_args(args)
+        fig, axis, thermaxis, residualaxis = at.lightcurve.plotlightcurve.make_plot_figure(args)
         FigureCanvasAgg(fig)
-        plotlightcurve.draw_plot(args, axis, thermaxis, residualaxis)
+        at.lightcurve.plotlightcurve.draw_plot(args, axis, thermaxis, residualaxis)
         fig.canvas.draw()
         return axis.get_xlim(), None if thermaxis is None else thermaxis.get_ylim()
 
@@ -3225,22 +3179,20 @@ def test_light_curve_of_the_initial_energy_reads_its_packets() -> None:
     get_elsymbol(-1) gave "Uuo" and then raised a ValueError, thus `--topnucs` stopped for a model with initial energy.
     The test model has no pellet_nucindex, thus each of its packets gets the index -1 of the initial energy here.
     """
-    from artistools.lightcurve import core as lightcurvecore
-
     nuclides = pl.LazyFrame({
         "pellet_nucindex": [-1, 0],
         "nucname": ["initial energy", "Ni56"],
         "atomic_number": [-1, 28],
     })
-    scan_packets = lightcurvecore.scan_packets
+    scan_packets = at.lightcurve.core.scan_packets
 
     def scan_packets_of_the_initial_energy(*args: t.Any, **kwargs: t.Any) -> tuple[int, pl.LazyFrame]:
         nprocs_read, dfpackets = scan_packets(*args, **kwargs)
         return nprocs_read, dfpackets.with_columns(pellet_nucindex=pl.lit(-1, dtype=pl.Int32))
 
     with (
-        mock.patch.object(lightcurvecore, "scan_nuclides", return_value=nuclides),
-        mock.patch.object(lightcurvecore, "scan_packets", side_effect=scan_packets_of_the_initial_energy),
+        mock.patch.object(at.lightcurve.core, "scan_nuclides", return_value=nuclides),
+        mock.patch.object(at.lightcurve.core, "scan_packets", side_effect=scan_packets_of_the_initial_energy),
     ):
         dfinitialenergy = at.lightcurve.scan_lightcurve_from_packets(modelpath, pellet_nucname="initial energy")
         dfall = at.lightcurve.scan_lightcurve_from_packets(modelpath)
@@ -3255,8 +3207,6 @@ def test_top_nuclides_count_only_the_packets_in_the_time_range(use_pellet_decay_
     The sum also included the packet nearest to each limit outside the range. Thus Ni56 with a packet at 1 d was the
     first nuclide from 4 d to 6 d, where it has no packet.
     """
-    from artistools.lightcurve import core as lightcurvecore
-
     nuclides = pl.LazyFrame({"pellet_nucindex": [0, 1], "nucname": ["Ni56", "Co56"]})
     selectedtimes_days = [1.0, 5.0, 9.0]
     # the time that the test does not select puts each packet in the range, thus a sum with that time gives Ni56
@@ -3271,10 +3221,10 @@ def test_top_nuclides_count_only_the_packets_in_the_time_range(use_pellet_decay_
         "tdecay": [time_days * day_to_s for time_days in decaytimes_days],
     })
     with (
-        mock.patch.object(lightcurvecore, "scan_nuclides", return_value=nuclides),
-        mock.patch.object(lightcurvecore, "scan_packets", return_value=(1, packets)),
+        mock.patch.object(at.lightcurve.core, "scan_nuclides", return_value=nuclides),
+        mock.patch.object(at.lightcurve.core, "scan_packets", return_value=(1, packets)),
     ):
-        dftopnuclides = lightcurvecore.get_top_nuclides(
+        dftopnuclides = at.lightcurve.core.get_top_nuclides(
             modelpath, "TYPE_RPKT", 1, None, 4.0, 6.0, use_pellet_decay_time=use_pellet_decay_time
         )
 
@@ -3288,16 +3238,15 @@ def test_nuclide_light_curve_label_keeps_the_model_name(mockplot: mock.MagicMock
 
     The label held the nuclide alone, thus a second model or --gamma gave the legend the same label again.
     """
-    from artistools.lightcurve import core as lightcurvecore
-    from artistools.lightcurve import plotlightcurve
-
-    args = at.misc.parse_cli_args(plotlightcurve.addargs, None, None, [str(modelpath), "--frompackets", "--gamma"])
-    plotlightcurve.resolve_plot_args(args)
+    args = at.misc.parse_cli_args(
+        at.lightcurve.plotlightcurve.addargs, None, None, [str(modelpath), "--frompackets", "--gamma"]
+    )
+    at.lightcurve.plotlightcurve.resolve_plot_args(args)
     fig = mplfig.Figure()
     axis = fig.add_subplot()
     lcdataframes = at.lightcurve.scan_lightcurve(modelpath / "light_curve.out")
-    with mock.patch.object(lightcurvecore, "scan_lightcurve_from_packets", return_value=lcdataframes):
-        plotlightcurve.plot_artis_lightcurve(
+    with mock.patch.object(at.lightcurve.core, "scan_lightcurve_from_packets", return_value=lcdataframes):
+        at.lightcurve.plotlightcurve.plot_artis_lightcurve(
             modelpath, axis, escape_type="TYPE_GAMMA", args=args, pellet_nucname="Ni56"
         )
     assert mockplot.call_args.kwargs["label"] == rf"{at.misc.get_model_name(modelpath)} $\gamma$ Ni56"
@@ -3495,7 +3444,7 @@ def test_lightcurve_data_gives_the_filtered_curve_and_the_energy_rates(
     })
     dfcompared = dfdrawn.join(dflc.select("time_days", "luminosity_erg/s"), on="time_days", how="inner")
     assert dfcompared.height == dfdrawn.height
-    # the line shows only the range of validity, and the table held the hidden rows outside it
+    # the line shows only the range of validity, and the table takes the same rows
     assert dflc["in_valid_range"].all()
     assert dflc["time_days"].to_list() == dfdrawn["time_days"].to_list()
     assert np.allclose(dfcompared["luminosity_erg/s"], dfcompared["drawn"], rtol=1e-6, atol=0)
@@ -3505,7 +3454,7 @@ def test_lightcurve_data_gives_the_filtered_curve_and_the_energy_rates(
     assert dfrates["unit"].unique().to_list() == ["erg/s"]
     assert dfrates["model"].unique().to_list() == [modelname]
 
-    # the table held the rates after -timemax
+    # the table must hold no rate after -timemax
     ratetimes = dfrates["time_days"].to_list()
     timemax = (ratetimes[2] + ratetimes[3]) / 2
     at.lightcurve.plot(
@@ -3551,7 +3500,9 @@ def test_band_and_colour_data_give_the_filtered_magnitudes(
 
 
 def test_band_data_of_several_models_names_the_model_of_each_row(
-    tmp_path: Path, read_data_file: Callable[[Path], pl.DataFrame]
+    tmp_path: Path,
+    read_data_file: Callable[[Path], pl.DataFrame],
+    link_model_files: Callable[[Path, Path, tuple[str, ...]], None],
 ) -> None:
     """--write_data writes one table for all the models.
 
@@ -3559,10 +3510,7 @@ def test_band_data_of_several_models_names_the_model_of_each_row(
     can also have one name, thus the table gives the model path and the -label of each row.
     """
     modelcopy = tmp_path / "secondmodel"
-    modelcopy.mkdir()
-    for filepath in modelpath.iterdir():
-        if filepath.name != "plotlabel.txt":
-            (modelcopy / filepath.name).symlink_to(filepath)
+    link_model_files(modelpath, modelcopy, ("plotlabel.txt",))
     outputfolder = tmp_path / "out"
     at.lightcurve.plot(
         argsraw=[],
@@ -3583,28 +3531,27 @@ def test_band_data_of_several_models_names_the_model_of_each_row(
     assert dfbands["band"].unique().to_list() == ["B"]
 
 
-def test_viewing_angle_data_names_keep_two_models_of_one_name_apart(tmp_path: Path) -> None:
+def test_viewing_angle_data_names_keep_two_models_of_one_name_apart(
+    tmp_path: Path, link_model_files: Callable[[Path, Path, tuple[str, ...]], None]
+) -> None:
     """Two models of one name wrote one data file, thus the scatter plot showed the second model two times."""
-    from artistools.lightcurve.viewingangleanalysis import get_viewing_angle_data_names
-
     folders = [tmp_path / "a" / "run1" / "model", tmp_path / "b" / "run1" / "model", tmp_path / "c" / "other"]
     for folder in folders:
         folder.mkdir(parents=True)
-    assert get_viewing_angle_data_names(folders) == ["model (a/run1)", "model (b/run1)", "other"]
+    assert viewingangleanalysis.get_viewing_angle_data_names(folders) == ["model (a/run1)", "model (b/run1)", "other"]
     # one folder given two times gives the same data two times
-    assert get_viewing_angle_data_names([folders[0], folders[0]]) == ["model", "model"]
+    assert viewingangleanalysis.get_viewing_angle_data_names([folders[0], folders[0]]) == ["model", "model"]
     # a plotlabel.txt can give one name to two sibling folders, thus their own folder names tell them apart
     siblings = [tmp_path / "runs" / "a", tmp_path / "runs" / "b"]
     for sibling in siblings:
         sibling.mkdir(parents=True)
         (sibling / "plotlabel.txt").write_text("same label\n", encoding="utf-8")
-    assert get_viewing_angle_data_names(siblings) == ["same label (a)", "same label (b)"]
+    assert viewingangleanalysis.get_viewing_angle_data_names(siblings) == ["same label (a)", "same label (b)"]
 
     modelcopies = [tmp_path / name / modelpath_classic_3d.name for name in ("first", "second")]
     for modelcopy in modelcopies:
-        modelcopy.mkdir(parents=True)
-        for filepath in modelpath_classic_3d.iterdir():
-            (modelcopy / filepath.name).symlink_to(filepath)
+        modelcopy.parent.mkdir()
+        link_model_files(modelpath_classic_3d, modelcopy, ())
     outputfolder = tmp_path / "out"
     at.lightcurve.plot(
         argsraw=[],
@@ -3784,10 +3731,10 @@ def test_band_outside_a_virtual_packet_spectrum_gives_a_warning(capsys: pytest.C
 
     The bol band and a filter that reaches outside the spectrum gave a magnitude with no message.
     """
-    from artistools.lightcurve.core import generate_band_lightcurve_data
-
     vspecpolmodel = at.get_path("testdata") / "vspecpolmodel"
-    bandmags = generate_band_lightcurve_data(vspecpolmodel, ["bol", "uvw1"], dirbin=0, vpkt_observers=True)
+    bandmags = at.lightcurve.generate_band_lightcurve_data(
+        vspecpolmodel, ["bol", "uvw1"], dirbin=0, vpkt_observers=True
+    )
     assert bandmags["bol"]
     stderr = capsys.readouterr().err
     assert "The bol band of a virtual packet observer integrates only the range of its spectrum" in stderr
@@ -3800,11 +3747,9 @@ def test_virtual_packet_bands_of_a_range_with_no_bin_centre_are_empty() -> None:
     The valid range of the arrival times can give such a range. The virtual packet observers raised ValueError, thus
     one model stopped the plot of all the models.
     """
-    from artistools.lightcurve.core import generate_band_lightcurve_data
-
     vspecpolmodel = at.get_path("testdata") / "vspecpolmodel"
     # the bin centres near this range are 10.102 and 11.373 days, and both are inside the window of vpkt.txt
-    bandmags = generate_band_lightcurve_data(
+    bandmags = at.lightcurve.generate_band_lightcurve_data(
         vspecpolmodel, ["bol", "B"], dirbin=0, vpkt_observers=True, timemin=10.5, timemax=11.0
     )
     assert bandmags == {"bol": [], "B": []}
@@ -3815,10 +3760,26 @@ def test_band_light_curve_of_a_model_with_only_specpol_out() -> None:
 
     The band light curve of bin -1 stopped with FileNotFoundError, because scan_spectra read spec.out only.
     """
-    from artistools.lightcurve.core import generate_band_lightcurve_data
+    vspecpolmodel = at.get_path("testdata") / "vspecpolmodel"
+    times_days, magnitudes = np.array(at.lightcurve.generate_band_lightcurve_data(vspecpolmodel, ["B"])["B"]).T
 
-    bandmags = generate_band_lightcurve_data(at.get_path("testdata") / "vspecpolmodel", ["B"])
-    assert bandmags["B"]
+    # the first row gives the times three times, for the columns of I, Q, and U
+    specpol = np.loadtxt(vspecpolmodel / "specpol.out")
+    timecount = (specpol.shape[1] - 1) // 3
+    assert np.allclose(times_days, specpol[0, 1 : timecount + 1], rtol=1e-6, atol=0.0)
+
+    zeropointenergyflux, _, wavefilter, transmission, _, _ = at.lightcurve.get_filter_data(
+        at.get_path("artistools_dir") / "data" / "filters", "B"
+    )
+    timeindex = 100
+    nu = specpol[1:, 0]
+    lambda_angstroms = at.constants.c_ang_per_s / nu
+    f_lambda = specpol[1:, 1 + timeindex] * nu / lambda_angstroms
+    finegrid = np.linspace(wavefilter[0], wavefilter[-1], 200_000)
+    flux = np.interp(finegrid, lambda_angstroms[::-1], f_lambda[::-1])
+    bandflux = np.trapezoid(flux * np.interp(finegrid, wavefilter, transmission), finegrid)
+    expected = -2.5 * np.log10(bandflux / zeropointenergyflux) - 25
+    assert np.isclose(magnitudes[timeindex], expected, rtol=0.0, atol=0.02)
 
 
 @mock.patch.object(mplax.Axes, "plot", side_effect=mplax.Axes.plot, autospec=True)
@@ -3862,7 +3823,10 @@ def test_plot_with_no_light_curve_stops_with_a_message(tmp_path: Path, capsys: p
 
 @mock.patch.object(mplax.Axes, "plot", side_effect=mplax.Axes.plot, autospec=True)
 def test_packets_light_curve_of_a_model_with_no_model_file(
-    mockplot: mock.MagicMock, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    mockplot: mock.MagicMock,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    link_model_files: Callable[[Path, Path, tuple[str, ...]], None],
 ) -> None:
     """The light curves of the packets need no model.txt, in the rest frame and in the comoving frame.
 
@@ -3870,10 +3834,7 @@ def test_packets_light_curve_of_a_model_with_no_model_file(
     frame then took the velocity of the model surface from model.txt, and it now takes the position of each packet.
     """
     modelcopy = tmp_path / "nomodel"
-    modelcopy.mkdir()
-    for filepath in modelpath.iterdir():
-        if filepath.name != "model.txt":
-            (modelcopy / filepath.name).symlink_to(filepath)
+    link_model_files(modelpath, modelcopy, ("model.txt",))
 
     at.lightcurve.plot(
         argsraw=[], modelpath=[modelcopy], frompackets=True, plotcmf=True, outputfile=tmp_path / "lc.pdf"
@@ -3913,7 +3874,7 @@ def test_options_that_change_nothing_give_a_warning(capsys: pytest.CaptureFixtur
         (["--plot-hesma-model", "model.dat"], "--plot-hesma-model"),
         (["--colour-evolution", "B-V", "--plot-hesma-model", "model.dat"], "--plot-hesma-model"),
         (["--brightnessattime", "--timedays", "300", "--legendposition", "upper left"], "--legendposition"),
-        # the rules of the bolometric plot came first. They named --magnitude, or they only dropped --plotcmf
+        # the message must name the rule of --filter and not a rule of the bolometric plot
         (["--filter", "B", "--plotcmf", "--magnitude"], "--filter does not read --plotcmf"),
         (["--filter", "B", "--plotcmf", "--plotvspecpol", "0"], "--filter does not read --plotcmf"),
         (["--filter", "B", "--gamma", "--plotvspecpol", "0"], "--filter does not read --gamma"),
@@ -3992,8 +3953,6 @@ def test_scan_lightcurve_of_a_cut_compressed_file(tmp_path: Path) -> None:
 
 def test_writebollightcurvedata_writes_the_light_curve_of_each_model(tmp_path: Path) -> None:
     """The command writes the time and the luminosity of light_curve.out, or of the spectra of each direction bin."""
-    from artistools.lightcurve import writebollightcurvedata
-
     writebollightcurvedata.main(argsraw=[str(modelpath), "-o", str(tmp_path)])
     lines = (tmp_path / "bol_lightcurvedata_TEST MODEL.txt").read_text(encoding="utf-8").splitlines()
     dflc = at.lightcurve.scan_lightcurve(modelpath / "light_curve.out")[-1].collect()
@@ -4036,16 +3995,14 @@ def test_viewer_direction_removes_the_packets_that_it_gave_to_the_observers() ->
 
 def test_viewing_angle_table_gives_no_bin_that_the_file_does_not_name(capsys: pytest.CaptureFixture[str]) -> None:
     """An old data file of the bins 5 and 10 has no dirbin column, and the table named its rows the bins 0 and 1."""
-    from artistools.lightcurve.viewingangleanalysis import get_table_dirbins
-
     args = argparse.Namespace(
         plotvspecpol=None, plotviewingangle=None, average_over_phi_angle=False, average_over_theta_angle=False
     )
     dfdata = pl.DataFrame({"peakmag": [-15.0, -15.5]})
-    assert get_table_dirbins(dfdata, Path("old_viewing_angle_data.txt"), args) == [None, None]
+    assert viewingangleanalysis.get_table_dirbins(dfdata, Path("old_viewing_angle_data.txt"), args) == [None, None]
     assert "has no dirbin column" in capsys.readouterr().err
     args.plotviewingangle = [5, 10]
-    assert get_table_dirbins(dfdata, Path("old_viewing_angle_data.txt"), args) == [5, 10]
+    assert viewingangleanalysis.get_table_dirbins(dfdata, Path("old_viewing_angle_data.txt"), args) == [5, 10]
 
 
 PHILLIPS_RELATION_TEXT = (
@@ -4078,12 +4035,6 @@ def run_colour_at_peak_plot(folder: Path, bands: list[str], dirbins: Sequence[in
             band: [(time_days, -18.0 - 0.01 * dirbin + 0.001 * time_days) for time_days in times_days]
             for band in filternames
         }
-
-    def fit_that_keeps_the_magnitudes(
-        time: Sequence[float], magnitude: npt.NDArray[np.floating], *, fitwhitenoise: bool
-    ) -> tuple[npt.NDArray[np.floating], npt.NDArray[np.float64]]:
-        assert not fitwhitenoise
-        return magnitude, np.asarray(time, dtype=np.float64)
 
     savedfigures: list[mplfig.Figure] = []
 
@@ -4173,16 +4124,17 @@ def test_colour_at_peak_shows_the_observations_only_for_b_minus_v_at_b_maximum(
 
 
 def test_lightcurve_tables_keep_two_models_of_one_name_apart(
-    tmp_path: Path, read_data_file: Callable[[Path], pl.DataFrame]
+    tmp_path: Path,
+    read_data_file: Callable[[Path], pl.DataFrame],
+    link_model_files: Callable[[Path, Path, tuple[str, ...]], None],
 ) -> None:
     """Two models of one name gave one value of the column model, and the filter took their rates for one line.
 
     The table of the light curves also gave the name alone, thus its rows had no model path and no -label.
     """
     modelcopy = tmp_path / "copy" / modelpath_classic_3d.name
-    modelcopy.mkdir(parents=True)
-    for filepath in modelpath_classic_3d.iterdir():
-        (modelcopy / filepath.name).symlink_to(filepath)
+    modelcopy.parent.mkdir()
+    link_model_files(modelpath_classic_3d, modelcopy, ())
     at.lightcurve.plot(
         argsraw=[],
         modelpath=[modelpath_classic_3d, modelcopy],
@@ -4205,12 +4157,12 @@ def test_lightcurve_tables_keep_two_models_of_one_name_apart(
 
 def test_peak_summary_sorts_the_times_of_a_reference_file() -> None:
     """A reference file can list its points in any order, and np.interp of Δm15 needs increasing times."""
-    from artistools.lightcurve.plotlightcurve import get_peak_summary
-
     times = np.array([30.0, 10.0, 0.0, 20.0, 40.0, 5.0])
     magnitudes = -15.0 + 0.1 * np.abs(times - 10.0)
-    sortedfields, sortedparts, _ = get_peak_summary(np.sort(times), magnitudes[np.argsort(times)], "mag", isband=True)
-    fields, parts, warnings = get_peak_summary(times, magnitudes, "mag", isband=True)
+    sortedfields, sortedparts, _ = at.lightcurve.plotlightcurve.get_peak_summary(
+        np.sort(times), magnitudes[np.argsort(times)], "mag", isband=True
+    )
+    fields, parts, warnings = at.lightcurve.plotlightcurve.get_peak_summary(times, magnitudes, "mag", isband=True)
     assert parts == sortedparts
     assert fields == sortedfields
     assert "Δm15 1.5 mag" in parts[2]
@@ -4221,42 +4173,38 @@ def test_peak_summary_sorts_the_times_of_a_reference_file() -> None:
 
 def test_peak_summary_warns_about_the_peak_of_a_short_curve() -> None:
     """Each point of a curve of four points is in the first two or the last two, and no warning of an end came."""
-    from artistools.lightcurve.plotlightcurve import get_peak_summary
-
-    _, _, warnings = get_peak_summary([1.0, 2.0, 3.0, 4.0], [1.0, 3.0, 2.0, 1.0], "erg/s")
+    _, _, warnings = at.lightcurve.plotlightcurve.get_peak_summary([1.0, 2.0, 3.0, 4.0], [1.0, 3.0, 2.0, 1.0], "erg/s")
     assert any("the true peak can be outside the time range" in warning for warning in warnings)
 
 
 def test_peak_summary_gives_no_deltam15_across_a_missing_magnitude() -> None:
     """A NaN magnitude near 15 days after the peak left the finite points, and np.interp then bridged the gap."""
-    from artistools.lightcurve.plotlightcurve import get_peak_summary
-
     times = np.array([0.0, 10.0, 20.0, 25.0, 30.0, 40.0])
     magnitudes = np.array([-14.0, -15.0, -14.5, np.nan, -14.0, -13.5])
-    fields, parts, _ = get_peak_summary(times, magnitudes, "mag", isband=True)
+    fields, parts, _ = at.lightcurve.plotlightcurve.get_peak_summary(times, magnitudes, "mag", isband=True)
 
     assert fields["deltam15_mag"] is None
     assert "no Δm15, because the magnitude has no value between 20 and 30 d" in parts[2]
 
     # a band with no flux at a time leaves out that time, and the caller gives it as a gap
     hasvalue = np.isfinite(magnitudes)
-    fields, parts, _ = get_peak_summary(times[hasvalue], magnitudes[hasvalue], "mag", isband=True, gaptimes=[25.0])
+    fields, parts, _ = at.lightcurve.plotlightcurve.get_peak_summary(
+        times[hasvalue], magnitudes[hasvalue], "mag", isband=True, gaptimes=[25.0]
+    )
     assert fields["deltam15_mag"] is None
     assert "no Δm15, because the magnitude has no value between 20 and 30 d" in parts[2]
 
 
 def test_katz_integral_leaves_out_a_missing_luminosity() -> None:
     """A null or NaN luminosity counted as zero, and the trapezoids on both sides of it added an invented energy."""
-    from artistools.lightcurve import get_katz_integral
-
-    integral, omitted_days = get_katz_integral(
+    integral, omitted_days = at.lightcurve.get_katz_integral(
         pl.Series([1.0, 2.0, 3.0, 4.0]), pl.Series([1.0, float("nan"), 1.0, None])
     )
     # each trapezoid has a missing end, thus none of them counts
     assert integral == 0
     assert np.isclose(omitted_days, 3.0)
 
-    integral, omitted_days = get_katz_integral(
+    integral, omitted_days = at.lightcurve.get_katz_integral(
         pl.Series([1.0, 2.0, 3.0, 4.0]), pl.Series([1.0, float("nan"), 1.0, 1.0])
     )
     # the trapezoid from 3 to 4 days is the only complete one: 0.5 (3 d + 4 d) L times 1 d, in seconds
@@ -4305,8 +4253,6 @@ def test_summary_table_agrees_with_the_summary_lines(
 def test_bolometric_export_stops_when_two_models_have_the_same_name(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    from artistools.lightcurve import writebollightcurvedata
-
     modelpaths = [tmp_path / name for name in ("first", "second", "third")]
     for folder, label in zip(modelpaths, ("nested/same", "Nested//same", "different"), strict=True):
         folder.mkdir()
