@@ -50,21 +50,14 @@ def replace_outdated_file(newfilepath: Path, destpath: Path, outdatedfile: tuple
     out-of-date file could both pass the check, and the second rename would replace the first writer's
     fresh file while a reader scans it. A writer that finds the lock taken waits for the holder, and the
     operating system releases the lock of a holder that dies, so the lock needs no age heuristic that
-    could steal it from a paused but live writer.
+    could steal it from a paused but live writer. A platform or a file system without flock gets the check
+    without the lock. Two simultaneous replacements of one out-of-date file can then race, which the identity
+    check narrows but cannot close.
 
     The lock file stays in place once created. Removing it while a rival waits on it would hand out a
     second lock on a new inode, and two writers would hold the lock at once. The dot prefix keeps it out
     of the globs that find the parquet files, like the .partial file.
     """
-    try:
-        import fcntl
-    except ImportError:
-        # a platform without flock gets the unlocked check. Two simultaneous replacements of one
-        # out-of-date file can then race, which the identity check narrows but cannot close
-        if get_file_identity(destpath) in {None, outdatedfile}:
-            newfilepath.replace(destpath)
-        return
-
     lockpath = destpath.with_name(f".{destpath.name}.replace-lock")
     # NFS gives flock as a POSIX lock, and an exclusive POSIX lock needs a descriptor that can write. A user without
     # write access to the lock of a different user reads it, which flock accepts on a local file system
@@ -77,7 +70,7 @@ def replace_outdated_file(newfilepath: Path, destpath: Path, outdatedfile: tuple
     with contextlib.suppress(OSError):
         lockpath.chmod(0o666)
     try:
-        fcntl.flock(lockfd, fcntl.LOCK_EX)
+        take_write_lock(lockfd)
         identity = get_file_identity(destpath)
         if identity is None or identity == outdatedfile:
             newfilepath.replace(destpath)
@@ -156,6 +149,9 @@ def format_mtime(mtime: float | str | None) -> str:
 # run by up to 6 seconds with no write, and every batch cache of that run became stale. The value
 # keeps a margin above that, because the drift grows with the time that the ranks take to write
 MTIME_TOLERANCE_S = 30.0
+
+# zstd and the ustar format of tar keep only the whole seconds of the time of a file, e.g. of estimators_allranks.out
+CUT_MTIME_TOLERANCE_S = 1.0
 
 
 def mtime_matches_stamp(foundmtime: str | None, textsource_mtime: float) -> bool:

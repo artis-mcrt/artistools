@@ -52,6 +52,7 @@ from artistools.inputmodel.slice1dfromconein3dmodel import make_cone
 from artistools.misc import add_help_note
 from artistools.misc import clear_at_reload
 from artistools.misc import contiguous_runs
+from artistools.misc import CUT_MTIME_TOLERANCE_S
 from artistools.misc import exit_with_error
 from artistools.misc import firstexisting_or_none
 from artistools.misc import get_artis_option
@@ -843,10 +844,6 @@ def allranks_textsource_change(
     if (textsize := str(textbytes)) != stampedsize:
         return f"the text changed from {stampedsize} to {textsize} bytes after the conversion"
     return None
-
-
-# zstd and the ustar format of tar keep only the whole seconds of the time of a file, e.g. of estimators_allranks.out
-CUT_MTIME_TOLERANCE_S = 1.0
 
 
 def text_is_older_than_cache(

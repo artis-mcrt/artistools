@@ -6,6 +6,7 @@ tests/data, e.g. testmodel and test-classicmode_3d.
 
 import argparse
 import contextlib
+import errno
 import gzip
 import importlib.metadata
 import io
@@ -851,6 +852,11 @@ def test_read_wsv_takes_the_header_comment_after_a_citation(tmp_path: Path) -> N
     filepath.write_text("#a b\n#c d\n1 2\n")
     assert at.misc.read_wsv(filepath, comment_prefix="#", header_from_comment=True).columns == ["a", "b"]
 
+    # a blank line above the names made the first row of the data the header
+    filepath.write_text("\n# a b\n1 2\n3 4\n")
+    dfdata = at.misc.read_wsv(filepath, comment_prefix="#", header_from_comment=True)
+    pltest.assert_frame_equal(dfdata, pl.DataFrame({"a": [1, 3], "b": [2, 4]}))
+
 
 def test_read_wsv_all_null_inference_sample(tmp_path: Path) -> None:
     """A column whose first 10000 rows are all null tokens must still infer as numeric from the later rows."""
@@ -1266,6 +1272,18 @@ def test_write_parquet_atomic_applies_the_identity_rule_without_hard_links(tmp_p
             pl.DataFrame({"a": [7, 8, 9]}), parquetpath, replaces=at.misc.get_file_identity(parquetpath)
         )
     assert pl.read_parquet(parquetpath)["a"].to_list() == [7, 8, 9]
+
+
+def test_write_parquet_atomic_replaces_an_outdated_file_without_a_lock(tmp_path: Path) -> None:
+    """A file system with no locks, e.g. NFS with no lock service, stopped the replacement of a stale cache."""
+    fcntl = pytest.importorskip("fcntl")
+    parquetpath = tmp_path / "model.txt.parquet"
+    pl.DataFrame({"a": [1]}).write_parquet(parquetpath)
+    with mock.patch.object(fcntl, "flock", side_effect=OSError(errno.ENOLCK, "No locks available")):
+        at.misc.write_parquet_atomic(
+            pl.DataFrame({"a": [2]}), parquetpath, replaces=at.misc.get_file_identity(parquetpath)
+        )
+    assert pl.read_parquet(parquetpath)["a"].to_list() == [2]
 
 
 def test_replace_outdated_file_ignores_a_leftover_lock_file(tmp_path: Path) -> None:
@@ -3219,6 +3237,28 @@ def test_parquet_cache_of_the_rank_text_follows_the_state_of_the_text(
     pltest.assert_frame_equal(read_rows(), dfappended)
 
 
+def test_parquet_cache_of_the_rank_text_stays_for_a_slightly_older_file_of_all_ranks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A file of all ranks that is 10 s older than the files of the ranks replaced the only copy of a timestep."""
+    from artistools.misc import modelinfo
+
+    monkeypatch.setattr(modelinfo, "MIN_TEXT_BYTES_FOR_RANK_CACHE", 1)
+    write_rank_output_model(tmp_path, {"job0": [(0, 0, 1.0), (1, 0, 2.0)]})
+    filename, cachename = "nlte_{mpirank:04d}.out", "nltecache.parquet"
+    rankfile = tmp_path / "job0" / "nlte_0000.out"
+    dfranks = modelinfo.read_rank_outputfiles(tmp_path, filename, cachefilename=cachename)
+    allranksfile = rankfile.with_name("nlte_allranks.out")
+    allranksfile.write_text("timestep modelgridindex nnlevel\n0 0 1.0\n", encoding="utf-8")
+    oldertime = rankfile.stat().st_mtime - 10.0
+    os.utime(allranksfile, (oldertime, oldertime))
+    rankfile.unlink()
+
+    pltest.assert_frame_equal(modelinfo.read_rank_outputfiles(tmp_path, filename, cachefilename=cachename), dfranks)
+    onlycopystate = modelinfo.get_rank_text_cache_only_copy_state(tmp_path, tmp_path / "job0", filename, cachename)
+    assert onlycopystate == ([], True)
+
+
 def test_parquet_cache_of_the_rank_text_warns_of_newer_text_with_absent_ranks(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -4326,6 +4366,19 @@ def test_the_examples_name_the_full_command_in_each_help() -> None:
     parser = at.commands.build_script_parser("plotartisestimators")
     assert parser is not None
     assert "artistools plotestimators Te TR . -t 300" in parser.format_help()
+
+
+def test_the_server_gives_false_for_a_folder_that_the_user_cannot_search(tmp_path: Path) -> None:
+    """Path.is_file raises PermissionError in such a folder on Python 3.13, and the client raised it again."""
+    isfile = Path.is_file
+
+    def is_file_of_python_313(path: Path) -> bool:
+        if path.name == "input.txt":
+            raise PermissionError(errno.EACCES, "Permission denied", str(path))
+        return isfile(path)
+
+    with mock.patch.object(Path, "is_file", is_file_of_python_313):
+        assert at.misc.modelpaths.get_remote_path_kind(tmp_path) == (True, False, False)
 
 
 def test_the_server_answers_each_request_in_this_process(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

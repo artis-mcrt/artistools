@@ -226,6 +226,7 @@ from artistools.misc.modelpaths import path_is_file as path_is_file
 from artistools.misc.modelpaths import path_is_reference_data as path_is_reference_data
 from artistools.misc.modelpaths import require_reference_data_file as require_reference_data_file
 from artistools.misc.modelpaths import resolve_modelpath as resolve_modelpath
+from artistools.misc.parquetcache import CUT_MTIME_TOLERANCE_S as CUT_MTIME_TOLERANCE_S
 from artistools.misc.parquetcache import format_mtime as format_mtime
 from artistools.misc.parquetcache import get_file_identity as get_file_identity
 from artistools.misc.parquetcache import get_file_state as get_file_state

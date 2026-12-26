@@ -478,10 +478,10 @@ def normalise_whitespace(
 
 
 def get_comment_column_names(filepath: Path, comment_prefix: str, separator: str | None = None) -> list[str] | None:
-    """Return the column names in the comment lines at the start of a file, or None if the first line is no comment.
+    """Return the column names in the comment lines at the start of a file, or None if the data comes first.
 
     The first comment line gives the names. A file can start with a different comment, e.g. a citation. Thus, when the
-    first line has a different count of names from the data, the next comment line with that count gives them. A line
+    first comment has a different count of names from the data, the next comment line with that count gives them. A line
     of units can follow the names, and it has the same count. A separator of None separates the columns at whitespace.
     """
     leadingcomments: list[list[str]] = []
@@ -496,8 +496,6 @@ def get_comment_column_names(filepath: Path, comment_prefix: str, separator: str
             elif text:
                 datacolumncount = len(text.split(comment_prefix, 1)[0].split(separator))
                 break
-            elif not leadingcomments:
-                return None
 
     if not leadingcomments:
         return None
@@ -528,7 +526,7 @@ def read_wsv(
     "nan" or "NA", becomes null, and it does not make the column a string column.
 
     When columns is given, the function parses and returns only those columns, in the given order, which
-    saves memory on a wide file. When header_from_comment is True and the first line is a comment, the words of a
+    saves memory on a wide file. When header_from_comment is True and a comment comes before the data, the words of a
     comment become the column names. get_comment_column_names selects that comment. This covers a file whose header
     line is a comment.
     line_filter is an expression on the column "line" of the raw text, and the function keeps only the lines for
