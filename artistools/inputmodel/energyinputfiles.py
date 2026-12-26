@@ -17,11 +17,9 @@ from artistools.misc import addarg_action
 from artistools.misc import addarg_darkmode
 from artistools.misc import addarg_data_output
 from artistools.misc import addarg_figscale
-from artistools.misc import addarg_force
 from artistools.misc import addarg_modelpath
 from artistools.misc import addarg_output
 from artistools.misc import addarg_show
-from artistools.misc import confirm_overwrite
 from artistools.misc import exit_with_error
 from artistools.misc import output_data
 from artistools.misc import parse_cli_args
@@ -183,7 +181,7 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     )
     addarg_modelpath(parser, positional=True, default=Path())
     addarg_output(parser, kind="file", helptext="Path for the plot of plotrate")
-    addarg_force(parser)
+    parser.add_argument("-f", "--force", action="store_true", help=argparse.SUPPRESS)
     addarg_show(parser)
     addarg_data_output(parser)
 
@@ -202,7 +200,6 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
 
     if args.action == "plotrate":
         plotfile = resolve_outputfile(args.outputfile, "energyfiles_plotrate.pdf")
-        confirm_overwrite([plotfile.parent], [plotfile.name], force=args.force)
         fig, axesgrid = make_frame_figure(args)
         axis = axesgrid[0][0]
         plotteddata = plot_energy_rate(modelpath, axis)

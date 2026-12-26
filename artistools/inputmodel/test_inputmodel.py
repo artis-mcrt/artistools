@@ -2507,31 +2507,35 @@ def test_an_unreadable_model_cache_is_not_deleted(tmp_path: Path) -> None:
     assert parquetfilepath.is_file(), "the unreadable cache must stay for the identity-checked rewrite"
 
 
-def test_downscale_mass_fractions_matches_cell_loop() -> None:
+def test_downscale_weighted_mean_matches_cell_loop() -> None:
     """The reshape and sum must give the same result as a loop over the cells of each block."""
     from artistools.inputmodel.downscale3dgrid import downscale_cell_sums
-    from artistools.inputmodel.downscale3dgrid import downscale_mass_fractions
+    from artistools.inputmodel.downscale3dgrid import downscale_weighted_mean
 
     rng = np.random.default_rng(seed=3)
-    grid, merge, nabund = 6, 3, 4
+    grid, merge = 6, 3
     smallgrid = grid // merge
     rho = rng.uniform(0.0, 1.0, size=(grid, grid, grid))
     rho[:merge, :merge, :merge] = 0.0
-    massfracs = rng.uniform(0.0, 1.0, size=(grid, grid, grid, nabund))
+    massfrac = rng.uniform(0.0, 1.0, size=(grid, grid, grid))
+    massfrac[0, 0, 0] = np.nan
 
     rho_small_expected = np.zeros((smallgrid, smallgrid, smallgrid))
-    massfracs_small_expected = np.zeros((smallgrid, smallgrid, smallgrid, nabund))
+    massfrac_small_expected = np.zeros((smallgrid, smallgrid, smallgrid))
     for x, y, z in itertools.product(range(smallgrid), repeat=3):
         for xx, yy, zz in itertools.product(range(merge), repeat=3):
             rho_cell = rho[x * merge + xx, y * merge + yy, z * merge + zz]
             rho_small_expected[x, y, z] += rho_cell
-            massfracs_small_expected[x, y, z, :] += massfracs[x * merge + xx, y * merge + yy, z * merge + zz] * rho_cell
+            if rho_cell > 0:
+                massfrac_small_expected[x, y, z] += massfrac[x * merge + xx, y * merge + yy, z * merge + zz] * rho_cell
         if rho_small_expected[x, y, z] > 0:
-            massfracs_small_expected[x, y, z, :] /= rho_small_expected[x, y, z]
+            massfrac_small_expected[x, y, z] /= rho_small_expected[x, y, z]
 
     assert np.allclose(downscale_cell_sums(rho, merge), rho_small_expected, rtol=1e-12, atol=0.0)
-    assert np.allclose(downscale_mass_fractions(massfracs, rho, merge), massfracs_small_expected, rtol=1e-12, atol=0.0)
-    assert np.all(downscale_mass_fractions(massfracs, rho, merge)[0, 0, 0] == 0)
+    massfrac_small = downscale_weighted_mean(massfrac, rho, merge)
+    assert np.allclose(massfrac_small, massfrac_small_expected, rtol=1e-12, atol=0.0)
+    # a block with no mass gives 0, also if the mass fraction of an empty cell is NaN
+    assert massfrac_small[0, 0, 0] == 0
 
 
 def test_remap_mass_weighted_quantity_matches_cell_loop() -> None:
@@ -5065,7 +5069,15 @@ def test_from_e2e_model_main(
         ]
     )
     lzreplaced, _ = at.inputmodel.scan_modeldata(tmp_path / "replaced", printwarningsonly=True)
-    assert lzreplaced.select(pl.col("rho").is_finite().all()).collect().item()
+    rhoreplaced = lzreplaced.select("rho").collect().to_series()
+    assert rhoreplaced.is_finite().all()
+
+    # a range of velocities that holds each cell gives the same factor as --globaldynscale
+    localfolder = tmp_path / "replacedlocal"
+    replaceargs = ["-replacedyn", str(tmp_path / "dyn3d"), "--localdynscale", "0", "1"]
+    at.inputmodel.from_e2e_model.main(argsraw=[*gridargs3d, *replaceargs, "-o", str(localfolder)])
+    lzreplacedlocal, _ = at.inputmodel.scan_modeldata(localfolder, printwarningsonly=True)
+    assert np.allclose(lzreplacedlocal.select("rho").collect().to_series(), rhoreplaced, rtol=1e-6, atol=0.0)
 
     # a model of format version 2 has the cell ids 0 to N - 1, and the joins then gave each cell the next cell
     at.inputmodel.makeartismodel.main(
@@ -7413,7 +7425,7 @@ def test_downscale_2d_mirror_and_empty_cells(tmp_path: Path) -> None:
         argsraw=[], modelpath=[source / "model.txt"], downscale2dgrid=True, outputgridsize=2
     )
     assert (source / "downscale_2_2d" / "model.txt.zst").is_file()
-    with pytest.raises(ValueError, match="mirror plane"):
+    with pytest.raises(ValueError, match="mirror symmetry"):
         at.inputmodel.makeartismodel.main(
             argsraw=[],
             modelpath=[source],

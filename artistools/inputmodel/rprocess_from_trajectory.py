@@ -779,6 +779,14 @@ def delete_gridparticlecontributions(outputfolder: Path) -> None:
             print(f"  Deleted {oldfile}, which is a file of an earlier model in the output folder")
 
 
+def save_or_delete_gridparticlecontributions(dfcontribs: pl.DataFrame | None, outputfolder: Path) -> None:
+    """Write gridcontributions.txt.zst for a new model, or delete the file of an earlier model if dfcontribs is None."""
+    if dfcontribs is None:
+        delete_gridparticlecontributions(outputfolder)
+    else:
+        save_gridparticlecontributions(dfcontribs, outputfolder / "gridcontributions.txt")
+
+
 def get_dfnucabundances(
     dfcontribs: pl.DataFrame,
     particleids: Iterable[int],

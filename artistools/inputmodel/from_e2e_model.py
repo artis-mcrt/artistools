@@ -41,9 +41,8 @@ from artistools.inputmodel.maptogrid import get_ncoordgrid
 from artistools.inputmodel.maptogrid import get_spherical_cell_volumes
 from artistools.inputmodel.maptogrid import get_spherical_grid_edges
 from artistools.inputmodel.maptogrid import NCOORDGRID_DEFAULTS
-from artistools.inputmodel.rprocess_from_trajectory import delete_gridparticlecontributions
 from artistools.inputmodel.rprocess_from_trajectory import get_gridparticlecontributions_or_none
-from artistools.inputmodel.rprocess_from_trajectory import save_gridparticlecontributions
+from artistools.inputmodel.rprocess_from_trajectory import save_or_delete_gridparticlecontributions
 from artistools.misc import add_help_note
 from artistools.misc import addarg_force
 from artistools.misc import addarg_output
@@ -394,13 +393,12 @@ def get_grid(
         vygridl, vygridc, vygridr = axis_grid(numb_cells_ARTIS_y)
         vzgridl, vzgridc, vzgridr = axis_grid(numb_cells_ARTIS_z)
 
-        x3d = op(op(vxgridc, np.ones(numb_cells_ARTIS_y)), np.ones(numb_cells_ARTIS_z)) * (CLIGHT * t_model_init_s)
-        y3d = op(op(np.ones(numb_cells_ARTIS_x), vygridc), np.ones(numb_cells_ARTIS_z)) * (CLIGHT * t_model_init_s)
-        z3d = op(op(np.ones(numb_cells_ARTIS_x), np.ones(numb_cells_ARTIS_y)), vzgridc) * (CLIGHT * t_model_init_s)
-
-        x3d_min = op(op(vxgridl, np.ones(numb_cells_ARTIS_y)), np.ones(numb_cells_ARTIS_z)) * (CLIGHT * t_model_init_s)
-        y3d_min = op(op(np.ones(numb_cells_ARTIS_x), vygridl), np.ones(numb_cells_ARTIS_z)) * (CLIGHT * t_model_init_s)
-        z3d_min = op(op(np.ones(numb_cells_ARTIS_x), np.ones(numb_cells_ARTIS_y)), vzgridl) * (CLIGHT * t_model_init_s)
+        x3d, y3d, z3d = (
+            mesh * (CLIGHT * t_model_init_s) for mesh in np.meshgrid(vxgridc, vygridc, vzgridc, indexing="ij")
+        )
+        x3d_min, y3d_min, z3d_min = (
+            mesh * (CLIGHT * t_model_init_s) for mesh in np.meshgrid(vxgridl, vygridl, vzgridl, indexing="ij")
+        )
         if eqsymfac == 2:
             z3d = abs(z3d)
         volgrid = op(op(vxgridr - vxgridl, vygridr - vygridl), vzgridr - vzgridl) * (CLIGHT * t_model_init_s) ** 3
@@ -426,10 +424,9 @@ def get_grid(
     rho2dtraj = np.zeros(ntraj)  # this is the 2D density!!!
     hsmooth = np.zeros(ntraj)
     for i in range(ntraj):
-        cont = True
         hl, hr = 0.00001 * CLIGHT * t_model_init_s, 1.0 * CLIGHT * t_model_init_s
         dist = np.sqrt((rcyltraj[i] - neighbourrcyl) ** 2 + (zcyltraj[i] - neighbourz) ** 2)
-        while cont:
+        while (hr - hl) / hl >= 1e-5:
             h1 = 0.5 * (hl + hr)
             wsph = sphkernel(dist, h1)
             rhos = np.sum(wsph * neighbourmass)
@@ -438,11 +435,8 @@ def get_grid(
                 hl = h1
             else:
                 hr = h1
-            if abs(hr - hl) / hl < 1e-5:
-                cont = False
-                hsmooth[i] = 0.5 * (hl + hr)
-                wsph = sphkernel(dist, 0.5 * (hl + hr))
-                rho2dtraj[i] = np.sum(wsph * neighbourmass)
+        hsmooth[i] = 0.5 * (hl + hr)
+        rho2dtraj[i] = np.sum(sphkernel(dist, hsmooth[i]) * neighbourmass)
 
     rho2dhat = rho2dtraj * f1corr(rcyltraj, hsmooth)
 
@@ -552,24 +546,19 @@ def get_grid(
     else:
         # renormalise each partial density, so that the isotopic masses on the mapped grid equal the
         # isotopic masses of the tracers
-        rescfacx = np.zeros(ncomp)
-        for n in np.arange(ncomp):
-            # mass_arr holds the masses after --nodyn, --nohmns and --notorus, thus an excluded tracer gives no mass.
-            # The 3D grid holds both halves of an equatorially symmetric model, thus it holds eqsymfac times the mass
-            rescfacx[n] = eqsymfac * np.sum(xiso0[:, n] * mass_arr * msol) / (np.sum(xint[n, :, :] * volgrid) + 1e-100)
-            xint[n, :, :] *= rescfacx[n]
-        # ... recompute total density from partial densities?
+        # mass_arr holds the masses after --nodyn, --nohmns and --notorus, thus an excluded tracer gives no mass.
+        # The 3D grid holds both halves of an equatorially symmetric model, thus it holds eqsymfac times the mass
+        nuclidemass_tracers = eqsymfac * (mass_arr * msol) @ xiso0
+        xint *= (nuclidemass_tracers / (np.tensordot(xint, volgrid, axes=3) + 1e-100))[:, None, None, None]
+        # ... recompute total density from partial densities
         rhoint = np.sum(xint, axis=0)
         # ... renormalise the total density
         rescfac = eqsymfac * np.sum(mtraj) / np.sum(rhoint * volgrid)
         rhoint *= rescfac
         print("rescfac 1:", rescfac)
-        # ... and finally renormalise every partial density by the same factor
-        for k in np.arange(ncomp):
-            xint[k, :, :] *= rescfac
-        # ... obtain mass fractions
-        for m in np.arange(ncomp):
-            xint[m, :, :] /= rhoint + 1e-100
+        # ... and finally renormalise every partial density by the same factor, and obtain mass fractions
+        xint *= rescfac
+        xint /= rhoint + 1e-100
 
     dmgrid = rhoint * volgrid
     mtot = np.sum(dmgrid)
@@ -1023,6 +1012,32 @@ def map_to_artis(
     the dynamical ejecta also gives the particles of its gridcontributions.txt to a cell. If the dynamical ejecta have
     no gridcontributions.txt and a cell gets their material, the result has no particle contributions.
     """
+    if model_dim == 2:
+        modelmeta: dict[str, t.Any] = {
+            "dimensions": 2,
+            "ncoordgridrcyl": grid_dims[0],
+            "ncoordgridz": grid_dims[1],
+            "wid_init_rcyl": vmax_on_c * CLIGHT * t_model_init_s / grid_dims[0],
+            "wid_init_z": 2 * vmax_on_c * CLIGHT * t_model_init_s / grid_dims[1],
+            "t_model_init_days": t_model_init_s / day_to_s,
+            "vmax_cmps": vmax_on_c * CLIGHT,
+        }
+    else:
+        # add_derived_cols_to_modeldata reads the cell widths, thus --dimensions 1 after a 3D map needs them
+        wid_init_x, wid_init_y, wid_init_z = (2 * vmax_on_c * CLIGHT * t_model_init_s / ncells for ncells in grid_dims)
+        modelmeta = {
+            "dimensions": 3,
+            "ncoordgridx": grid_dims[0],
+            "ncoordgridy": grid_dims[1],
+            "ncoordgridz": grid_dims[2],
+            "wid_init": wid_init_x,
+            "wid_init_x": wid_init_x,
+            "wid_init_y": wid_init_y,
+            "wid_init_z": wid_init_z,
+            "t_model_init_days": t_model_init_s / day_to_s,
+            "vmax_cmps": vmax_on_c * CLIGHT,
+        }
+
     dfmodel: pl.DataFrame
     if model_dim == 2:
         ngridrcyl = grid_dims[0]
@@ -1091,18 +1106,12 @@ def map_to_artis(
         assert y3d is not None, "Error, y3d is None!"
         assert z3d is not None, "Error, z3d is None!"
 
-        dfmodel = dfmodel.with_columns([pl.Series("bin_state", bin_state.flatten(order="F"))])
-
-        cell_width = max(abs((x3d).flatten(order="F"))) / (grid_dims[0] / 2)
-        x_mid = (x3d).flatten(order="F") + cell_width / 2
-        y_mid = (y3d).flatten(order="F") + cell_width / 2
-        z_mid = (z3d).flatten(order="F") + cell_width / 2
-
-        vel_r_mid_on_c = np.sqrt(x_mid**2 + y_mid**2 + z_mid**2) / (t_model_init_s * CLIGHT)
-        dfmodel = dfmodel.with_columns([
-            pl.Series("vel_r_mid_on_c", vel_r_mid_on_c),
-            pl.lit(cell_width**3).alias("volume"),
-        ])
+        dfmodel = (
+            add_derived_cols_to_modeldata(dfmodel, modelmeta=modelmeta)
+            .select(cs.by_name(dfmodel.columns) | cs.by_name("volume", "vel_r_mid_on_c"))
+            .collect()
+            .with_columns(bin_state=pl.Series(bin_state.flatten(order="F")))
+        )
         M_tot_before_replacing = dfmodel.select(pl.col("rho").dot(pl.col("volume"))).item() / msol
 
         lzdyn_model, dyn_modelmeta_in = scan_modeldata(modelpath=Path(replacedyn))
@@ -1199,23 +1208,13 @@ def map_to_artis(
             )
             # write the "replaced" ejecta to separate model files for a plot and a consistency check
             # 1) 3D dynamical ejecta weighted but not scaled
-            dyn_model = dyn_model.join(
-                dfmodel.select(["inputcellid", "bin_state"]), on="inputcellid", how="left", maintain_order="left"
-            ).with_columns((pl.col("rho") * pl.col("bin_state")).alias("rho"))
+            dyn_model = dyn_model.with_columns(pl.col("rho") * pl.col("bin_state"))
             save_initelemabundances(dfelabundances=dyn_abunds, outpath=outputfolder / "dyn_abunds.txt")
-            dyn_modelmeta = {
-                "dimensions": 3,
-                "ncoordgridx": grid_dims[0],
-                "ncoordgridy": grid_dims[1],
-                "ncoordgridz": grid_dims[2],
-                "t_model_init_days": t_model_init_s / day_to_s,
-                "vmax_cmps": vmax_on_c * CLIGHT,
-            }
             # the files for the consistency check also hold bin_state, which selects the cells of the dynamical ejecta
             dyn_extracols = ("bin_state",)
             save_modeldata(
                 dfmodel=dyn_model,
-                modelmeta=dyn_modelmeta,
+                modelmeta=modelmeta,
                 outpath=outputfolder / "dyn_model_notrescaled.txt",
                 extracols=dyn_extracols,
             )
@@ -1223,7 +1222,7 @@ def map_to_artis(
             dyn_model = dyn_model.with_columns([pl.col("rho") * resc_factor])
             save_modeldata(
                 dfmodel=dyn_model,
-                modelmeta=dyn_modelmeta,
+                modelmeta=modelmeta,
                 outpath=outputfolder / "dyn_model_rescaled.txt",
                 extracols=dyn_extracols,
             )
@@ -1262,62 +1261,30 @@ def map_to_artis(
 
             M_tot_after_replacing = dfmodel.select(pl.col("rho").dot(pl.col("volume"))).item() / msol
 
-            if global_dyn_scale:
-                dyn_DF = dfmodel.filter(pl.col("inputcellid").is_in(id_list))
-                M_dyn_prev = (dyn_DF.select((pl.col("rho") * pl.col("volume")).sum()).item()) / msol
-                print(f"  Dynamical ejecta mass after replacing: {M_dyn_prev} Msun")
+            if global_dyn_scale or local_dyn_scale is not None:
+                isscaledcell = pl.col("inputcellid").is_in(id_list)
+                scaledcells = "replaced cells"
+                helptext = "Give a lower --replacethr, or a model of --replacedyn with mass in the replaced cells"
+                if not global_dyn_scale and local_dyn_scale is not None:
+                    v_min, v_max = local_dyn_scale
+                    isscaledcell &= pl.col("vel_r_mid_on_c").is_between(v_min, v_max)
+                    scaledcells = f"replaced cells from v = {v_min}c to {v_max}c"
+                    helptext = "Give --localdynscale a range of velocities that holds more replaced cells"
 
-                global_mass_scaling = get_dyn_mass_scaling(
-                    M_tot_before_replacing,
-                    M_tot_after_replacing,
-                    M_dyn_prev,
-                    "replaced cells",
-                    "Give a lower --replacethr, or a model of --replacedyn with mass in the replaced cells",
+                cellmass_msun = pl.col("rho") * pl.col("volume") / msol
+                mass_scaled_msun = dfmodel.filter(isscaledcell).select(cellmass_msun.sum()).item()
+                print(f"  Mass of the {scaledcells} after replacing: {mass_scaled_msun} Msun")
+                massscaling = get_dyn_mass_scaling(
+                    M_tot_before_replacing, M_tot_after_replacing, mass_scaled_msun, scaledcells, helptext
                 )
-                print(f"  Rescale replaced dynamical ejecta globally by {global_mass_scaling}..")
-
-                dfmodel = dfmodel.with_columns([
-                    pl
-                    .when(pl.col("inputcellid").is_in(id_list))
-                    .then(pl.col("rho") * global_mass_scaling)
-                    .otherwise(pl.col("rho"))
-                    .alias("rho")
-                ])
-
-                M_rescaled = (dfmodel.select((pl.col("rho") * cell_width**3).sum()).item()) / msol
-                print(f"  New ejecta mass after replacing and rescaling: {M_rescaled} Msun")
-
-            elif local_dyn_scale is not None:
-                v_min, v_max = local_dyn_scale
-
-                mask = (pl.col("bin_state") > bs_thr) & (pl.col("vel_r_mid_on_c").is_between(v_min, v_max))
-                v_range_id_list = dfmodel.filter(mask).select("inputcellid").to_series().to_list()
-
-                dyn_DF_vrange = dfmodel.filter(pl.col("inputcellid").is_in(v_range_id_list))
-                M_dyn_vrange_prev = (dyn_DF_vrange.select((pl.col("rho") * pl.col("volume")).sum()).item()) / msol
-                print(f"  Dynamical ejecta mass after replacing: {M_dyn_vrange_prev} Msun")
-
-                local_mass_scaling = get_dyn_mass_scaling(
-                    M_tot_before_replacing,
-                    M_tot_after_replacing,
-                    M_dyn_vrange_prev,
-                    f"replaced cells from v = {v_min}c to {v_max}c",
-                    "Give --localdynscale a range of velocities that holds more replaced cells",
+                print(f"  Rescale the density of the {scaledcells} by {massscaling}..")
+                dfmodel = dfmodel.with_columns(
+                    pl.when(isscaledcell).then(pl.col("rho") * massscaling).otherwise(pl.col("rho")).alias("rho")
                 )
                 print(
-                    f"  Rescale replaced dynamical ejecta locally by {local_mass_scaling} from v={v_min} to {v_max}.."
+                    "  New ejecta mass after replacing and rescaling:"
+                    f" {dfmodel.select(cellmass_msun.sum()).item()} Msun"
                 )
-
-                dfmodel = dfmodel.with_columns([
-                    pl
-                    .when(pl.col("inputcellid").is_in(v_range_id_list))
-                    .then(pl.col("rho") * local_mass_scaling)
-                    .otherwise(pl.col("rho"))
-                    .alias("rho")
-                ])
-
-                M_rescaled = (dfmodel.select((pl.col("rho") * cell_width**3).sum()).item()) / msol
-                print(f"  New ejecta mass after replacing and rescaling: {M_rescaled} Msun")
 
         if dfgridcontributions is not None:
             cellmass_g = pl.col("rho").cast(pl.Float64) * pl.col("volume")
@@ -1355,32 +1322,6 @@ def map_to_artis(
         print("Done!")
 
         dfelabundances = dfabundances
-
-    if model_dim == 2:
-        modelmeta = {
-            "dimensions": 2,
-            "ncoordgridrcyl": grid_dims[0],
-            "ncoordgridz": grid_dims[1],
-            "wid_init_rcyl": vmax_on_c * CLIGHT * t_model_init_s / grid_dims[0],
-            "wid_init_z": 2 * vmax_on_c * CLIGHT * t_model_init_s / grid_dims[1],
-            "t_model_init_days": t_model_init_s / day_to_s,
-            "vmax_cmps": vmax_on_c * CLIGHT,
-        }
-    else:
-        # add_derived_cols_to_modeldata reads the cell widths, thus --dimensions 1 after a 3D map needs them
-        wid_init_x, wid_init_y, wid_init_z = (2 * vmax_on_c * CLIGHT * t_model_init_s / ncells for ncells in grid_dims)
-        modelmeta = {
-            "dimensions": 3,
-            "ncoordgridx": grid_dims[0],
-            "ncoordgridy": grid_dims[1],
-            "ncoordgridz": grid_dims[2],
-            "wid_init": wid_init_x,
-            "wid_init_x": wid_init_x,
-            "wid_init_y": wid_init_y,
-            "wid_init_z": wid_init_z,
-            "t_model_init_days": t_model_init_s / day_to_s,
-            "vmax_cmps": vmax_on_c * CLIGHT,
-        }
 
     return dfmodel, dfelabundances, modelmeta, dfgridcontributions
 
@@ -1562,14 +1503,9 @@ def apply_density_perturbations(
     Delta_v = 2 * vmax / N_x
     if halfperiod_on_c is not None:
         # apply sinusoidal density perturbations
-        x = np.linspace(-vmax + Delta_v / 2, vmax - Delta_v / 2, N_x)
-        y = np.linspace(-vmax + Delta_v / 2, vmax - Delta_v / 2, N_x)
-        z = np.linspace(-vmax + Delta_v / 2, vmax - Delta_v / 2, N_x)
+        v = np.linspace(-vmax + Delta_v / 2, vmax - Delta_v / 2, N_x)
         # the flattened meshgrid varies the last axis fastest, as the cell index of ARTIS varies x fastest
-        x_mesh, y_mesh, z_mesh = np.meshgrid(x, y, z)
-        X = z_mesh.flatten()
-        Y = x_mesh.flatten()
-        Zcoord = y_mesh.flatten()
+        Zcoord, Y, X = (mesh.ravel() for mesh in np.meshgrid(v, v, v, indexing="ij"))
         Z = np.tile(np.concatenate([np.ones(N_x**2, dtype=int), np.zeros(N_x**2, dtype=int)]), int(N_x / 2))
 
         # Radius
@@ -1984,7 +1920,4 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
         dfelabundances=dfelabundances,
         deletecellidfiles=True,
     )
-    if dfgridcontributions is not None:
-        save_gridparticlecontributions(dfgridcontributions, args.outputfile)
-    else:
-        delete_gridparticlecontributions(Path(args.outputfile))
+    save_or_delete_gridparticlecontributions(dfgridcontributions, Path(args.outputfile))
