@@ -26,6 +26,7 @@ from artistools.misc import LINESTYLE_ALIASES
 from artistools.misc import modelpath_cache
 from artistools.misc import parse_cli_args
 from artistools.misc import path_is_file
+from artistools.misc import positive_int_arg
 from artistools.misc import print_error
 from artistools.misc import separate_trailing_folders
 from artistools.misc import SERIES_DEFAULT
@@ -635,7 +636,11 @@ def get_option_kind(action: argparse.Action) -> str:
         return "list"
     if action.choices:
         return "choice"
-    if action.type is int and isinstance(action.default, int) and not isinstance(action.default, bool):
+    if (
+        action.type in {int, positive_int_arg}
+        and isinstance(action.default, int)
+        and not isinstance(action.default, bool)
+    ):
         return "int"
     return "text"
 

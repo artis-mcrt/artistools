@@ -372,20 +372,22 @@ def resolve_output_argument(args: argparse.Namespace) -> None:
     """Apply the rule of -o that addarg_output recorded on the parser of the command.
 
     A command that writes one file takes the name of that file when -o names a folder. A command that
-    writes a folder of files gets that folder. The folder exists after this either way.
+    writes a folder of files gets that folder. The folder exists after this either way, unless --explain stops the
+    command.
     """
     kind = getattr(args, "outputkind", None)
     if kind is None:
         return
 
+    makefolder = not getattr(args, "explain", False)
     outputfile = getattr(args, "outputfile", None)
     if kind == "folder":
         # a command that takes no -o names its own folder, thus there is nothing to make
-        if outputfile:
+        if outputfile and makefolder:
             make_output_folder(outputfile, "writes")
     elif (defaultname := getattr(args, "outputdefaultname", None)) is not None:
         # resolve_outputfile gives the name of the command when -o names a folder or nothing
-        args.outputfile = resolve_outputfile(outputfile, defaultname)
+        args.outputfile = resolve_outputfile(outputfile, defaultname, makefolder=makefolder)
 
 
 def addarg_modelgridindex(
@@ -655,12 +657,12 @@ def addarg_figscale(
     group = arggroup(parser, "Appearance")
     group.add_argument(
         "-figscale",
-        type=float,
+        type=positive_float_arg,
         default=1.0,
         help=helptext or "Scale factor for plot area. 1.0 fills the text width of a page",
     )
     if include_figwidthscale:
-        group.add_argument("-figwidthscale", type=float, default=1.0, help="Scale factor for plot width")
+        group.add_argument("-figwidthscale", type=positive_float_arg, default=1.0, help="Scale factor for plot width")
 
 
 def addarg_filter(parser: argparse.ArgumentParser) -> None:
@@ -882,7 +884,9 @@ def addarg_data_output(parser: argparse.ArgumentParser) -> None:
 
 def addarg_dpi(parser: argparse.ArgumentParser, *, default: int = 250) -> None:
     """Add the --dpi argument setting the resolution of a raster output file."""
-    arggroup(parser, "Output").add_argument("-dpi", type=int, default=default, help="Dots per inch for the output file")
+    arggroup(parser, "Output").add_argument(
+        "-dpi", type=positive_int_arg, default=default, help="Dots per inch for the output file"
+    )
 
 
 def addarg_labelfontsize(parser: argparse.ArgumentParser) -> None:
@@ -1158,9 +1162,12 @@ def print_explanation(
         setattr(parsedargs, itemsdest, resolve_positional_modelpath(args, itemsdest))
 
     print_heading("The arguments select these data and files. --explain stops the command before it reads the data")
+    # an older spelling can be a separate action of the same dest, thus each dest gives one line
+    shown = {"help", "explain", "quiet", *MODELPATH_DESTS}
     for action in parser._actions:  # ruff:ignore[private-member-access]
-        if action.dest in {"help", "explain", "quiet", *MODELPATH_DESTS} or not hasattr(args, action.dest):
+        if action.dest in shown or not hasattr(args, action.dest):
             continue
+        shown.add(action.dest)
         parsedvalue = getattr(parsedargs, action.dest, None)
         if parsedvalue is not None and parsedvalue != parser.get_default(action.dest):
             flag = get_shown_flags(action)[0] if action.option_strings else action.dest

@@ -316,3 +316,23 @@ def test_removal_of_old_comparison_files_follows_the_letter_case_of_the_file_sys
     else:
         assert questionfiles == {writtenpath}
         assert {path.name for path in remainingfiles} == {*oldnames, writtenpath.name}
+
+
+def test_comparison_export_writes_a_repeated_timestep_one_time(tmp_path: Path) -> None:
+    """A repeated timestep doubled the rows of each cell and the count of the times."""
+    outputfolders = [tmp_path / name for name in ("once", "repeated")]
+    for outputfolder, timesteps in zip(outputfolders, ([50, 40], [50, 50, 40]), strict=True):
+        at.writecomparisondata.main(
+            argsraw=[], modelpath=modelpath, outputfile=outputfolder, selected_timesteps=timesteps
+        )
+    for path in outputfolders[0].iterdir():
+        assert (outputfolders[1] / path.name).read_bytes() == path.read_bytes(), path.name
+
+
+def test_comparison_export_names_a_timestep_beyond_the_model(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A valid timestep and then a timestep beyond the model gave an IndexError."""
+    with pytest.raises(SystemExit):
+        at.writecomparisondata.main(argsraw=[], modelpath=modelpath, outputfile=tmp_path, selected_timesteps=[50, 5000])
+    assert "holds no estimators for the timesteps 5000" in " ".join(capsys.readouterr().err.split())

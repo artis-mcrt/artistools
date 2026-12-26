@@ -4235,6 +4235,13 @@ def test_resolve_frameset_paths_gives_o_to_one_frame_and_fields_to_the_frames(tm
     assert frameset.frametemplate == template
     assert frameset.productpath == tmp_path / "sphericalplot.gif"
 
+    # each frame has its own folder, and no folder has the literal name with the field
+    template = tmp_path / "ts_{timestep}" / "frame_{timestep}.png"
+    frameset = at.misc.resolve_frameset_paths(
+        template, framecount=2, framename=framename, productname="evo.gif", combines=True, gifduration=500
+    )
+    assert frameset.productpath == tmp_path / "evo.gif"
+
 
 def test_a_list_keyword_takes_the_type_of_its_argument() -> None:
     """A list keyword must give the same values as the command line, e.g. "default" for the default of a series.
@@ -5197,6 +5204,36 @@ def test_explain_says_that_a_plot_command_overwrites_its_figure(
     )
     assert "--force overwrites" in get_overwrite_text(tmp_path, argparse.Namespace(force=True))
     assert "the command overwrites the files" in get_overwrite_text(tmp_path, argparse.Namespace())
+
+
+@pytest.mark.parametrize("command", [["writespectra"], ["plotopacity", "-t", "300"]])
+def test_explain_makes_no_output_folder(command: list[str], tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """--explain made the folder of -o, although it only prints the plan."""
+    from artistools.__main__ import main
+
+    outputfolder = tmp_path / "newfolder"
+    main(argsraw=[*command, str(at.get_path("testartismodel")), "-o", str(outputfolder), "--explain"])
+    assert f"Output: {outputfolder}" in capsys.readouterr().out
+    assert not outputfolder.exists()
+
+
+def test_explain_gives_one_line_for_an_argument_with_hidden_spellings(capsys: pytest.CaptureFixture[str]) -> None:
+    """--explain gave a line for each older spelling that is a separate action, e.g. --xunits and -x."""
+    from artistools.__main__ import main
+
+    main(argsraw=["plotspectra", str(at.get_path("testartismodel")), "-t", "300", "-xunits", "nm", "--explain"])
+    lines = [line.strip() for line in capsys.readouterr().out.splitlines() if line.endswith("= nm")]
+    assert lines == ["--xunit = nm"]
+
+
+def test_figure_size_and_resolution_must_be_positive(capsys: pytest.CaptureFixture[str]) -> None:
+    """A value of 0 passed the parse. The command then failed after the read, or it wrote a figure with no message."""
+    from artistools.__main__ import main
+
+    for flag, badvalue in (("--figscale", "0"), ("--figwidthscale", "-1"), ("--dpi", "0")):
+        with pytest.raises(SystemExit):
+            main(argsraw=["plotestimators", "Te", flag, badvalue, str(at.get_path("testartismodel"))])
+        assert f"Argument {flag}: " in capsys.readouterr().err
 
 
 def test_explain_takes_the_model_folder_from_the_end_of_the_items(capsys: pytest.CaptureFixture[str]) -> None:

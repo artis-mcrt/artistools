@@ -552,7 +552,9 @@ class SuggestingArgumentParser(argparse.ArgumentParser):
                 joinsvalue = value.startswith("-") and action.nargs in {None, "?"}
                 return [f"{flag}={value}"] if joinsvalue else [flag, value]
 
-            helptext = f"Did you mean {flag}?" if length > 2 else suggest_flags(name, self.get_visible_flags())
+            standard = get_standard_flag(flag)
+            shownflag = standard if standard in action.option_strings else flag
+            helptext = f"Did you mean {shownflag}?" if length > 2 else suggest_flags(name, self.get_visible_flags())
             if not helptext and action.nargs != 0:
                 helptext = f"Put a space between {flag} and its value"
             self.exit_with_help(f"{name} is not an argument of this command", helptext)

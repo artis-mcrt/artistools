@@ -286,7 +286,7 @@ def test_shared_cli_args_consistent() -> None:
                 assert flags == {"-maxpacketfiles", "-maxpacketsfiles", "--maxpacketfiles", "--maxpacketsfiles"}, label
                 assert action.type is int, label
             elif dest == "figscale":
-                assert action.type is float, label
+                assert action.type is at.misc.positive_float_arg, label
             elif dest == "outputfile":
                 # both directions: a command that hand-rolls -o alone makes argparse read
                 # "-outputfile name" as "-o utputfile" plus a stray token
@@ -1267,7 +1267,7 @@ def test_a_flag_with_letters_after_it_names_the_flag_that_the_user_means(capsys:
     import artistools.__main__
 
     parser = artistools.__main__.build_parser()
-    for token, flag in (("-timesteps", "-timestep"), ("-modelpaths", "-modelpath"), ("-tslast", "-ts")):
+    for token, flag in (("-timesteps", "--timestep"), ("-modelpaths", "--modelpath"), ("-tslast", "--ts")):
         with pytest.raises(SystemExit):
             parser.parse_args(["plotestimators", token, "40"])
 

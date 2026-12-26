@@ -287,7 +287,7 @@ def test_make_vpkt_input_refuses_each_fatal_setting_of_artis(changes: dict[str, 
     )
     assert (
         at.make_vpkt_input.fatal_config_error(
-            dc.replace(at.misc.modelinfo.VpktConfig(), vgrid_lambda_ranges=[(0.0, 6000.0)])
+            dc.replace(at.misc.modelinfo.VpktConfig(), vgrid_lambda_ranges=[(0.0, 6000.0), (6000.0, 3500.0)])
         )
         is None
     )

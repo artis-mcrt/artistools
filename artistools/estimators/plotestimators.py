@@ -3357,7 +3357,7 @@ def addargs(parser: argparse.ArgumentParser) -> None:
 
     addarg_figscale(parser, include_figwidthscale=True)
     # deprecated spelling of -figwidthscale kept as a hidden alias
-    parser.add_argument("-scalefigwidth", dest="figwidthscale", type=float, help=argparse.SUPPRESS)
+    parser.add_argument("-scalefigwidth", dest="figwidthscale", type=positive_float_arg, help=argparse.SUPPRESS)
 
     addarg_show(parser)
     addarg_darkmode(parser)
