@@ -1,6 +1,7 @@
 import itertools
 import math
 import re
+import shutil
 import typing as t
 from collections.abc import Callable
 from collections.abc import Sequence
@@ -1541,6 +1542,12 @@ def test_plotopacity_calculates_only_the_bins_of_the_plot(tmp_path: Path, capsys
     pltest.assert_frame_equal(plotted[0][1], plotted[1][1], rel_tol=1e-9)
 
 
+def test_plotopacity_refuses_a_bin_width_of_zero(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        at.lines.plotopacity.main(argsraw=[str(modelpath), "-timestep", "40", "--deltalambda", "0"])
+    assert "--deltalambda" in capsys.readouterr().err
+
+
 def test_plotopacity_window_holds_the_nearest_whole_number_of_bins() -> None:
     """The window of the moving average holds the whole number of bins that is nearest to its width.
 
@@ -1749,8 +1756,10 @@ def test_plotopacity_writes_the_drawn_values(
     assert np.allclose(dfbins["planckmean_exopac_cm2_per_g"], mockaxhline.call_args.args[1], rtol=1e-12, atol=0.0)
 
     mockplot.reset_mock()
+    shutil.copy(tmp_path / "opac_movingaverage.txt", tmp_path / "noaverage_movingaverage.txt")
     at.lines.plotopacity.main(argsraw=[*commonargs, "-movingaveragewidth", "0", "-o", str(tmp_path / "noaverage.pdf")])
-    assert not (tmp_path / "noaverage_movingaverage.txt").exists()
+    # an empty table replaces the moving averages of an earlier command
+    assert "the table has no rows" in (tmp_path / "noaverage_movingaverage.txt").read_text(encoding="utf-8")
     dfbins = read_data_file(tmp_path / "noaverage.txt")
     assert "planckmean_exopac_cm2_per_g" not in dfbins.columns
     assert mockaxhline.call_count == 1
