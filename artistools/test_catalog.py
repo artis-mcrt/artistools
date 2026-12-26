@@ -84,7 +84,7 @@ def test_catalog_gives_no_nlte_for_a_model_with_nlte_pops_on_false(tmp_path: Pat
 
 
 def test_catalog_prints_the_methods_and_the_table_and_asks_before_it_overwrites_a_file(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], read_data_file: Callable[[io.StringIO], pl.DataFrame]
 ) -> None:
     """The standard output gives the method of each column and the table, and -o asks before it replaces a file."""
     from artistools.catalog import main
@@ -96,7 +96,7 @@ def test_catalog_prints_the_methods_and_the_table_and_asks_before_it_overwrites_
     productstart = printedlines.index("# the method of each column:")
     tablestart = next(index for index, line in enumerate(printedlines) if line.startswith("modelname "))
     assert all(line.startswith("# ") for line in printedlines[productstart:tablestart])
-    dfcatalog = pl.read_csv(io.StringIO("\n".join(printedlines[tablestart:])), separator=" ", null_values="nan")
+    dfcatalog = read_data_file(io.StringIO("\n".join(printedlines[tablestart:])))
     assert dfcatalog["modelname"].to_list() == ["TEST MODEL"]
     assert dfcatalog["modelfolder"].to_list() == ["testmodel"]
 

@@ -79,8 +79,6 @@ def test_matplotlib_saves_eps_with_type42_fonts() -> None:
 
 def test_external_packages_find_their_names() -> None:
     """The packages pynonthermal and artisatomic read these names, thus a release that moves one stops them."""
-    import importlib
-
     externalnames = {
         "artistools": ["get_elsymbol", "get_ionstring", "get_path"],  # pynonthermal, artisatomic
         "artistools.atomic": ["get_composition_data", "get_levels"],  # artisatomic, pynonthermal
@@ -122,16 +120,15 @@ def test_top_level_api_is_the_documented_list() -> None:
     assert public == TOPLEVEL_API
 
     readme = Path(at.__file__).parent.parent / "README.md"
-    if readme.is_file():
-        readmetext = readme.read_text(encoding="utf-8")
-        assert not [name for name in sorted(TOPLEVEL_API) if f"`at.{name}`" not in readmetext]
-        # a row of a name that left the top level tells the user to call a name that does not exist
-        readmenames = {
-            name
-            for name in re.findall(r"`at\.(\w+)`", readmetext)
-            if not isinstance(getattr(at, name, None), types.ModuleType)
-        }
-        assert readmenames <= TOPLEVEL_API, f"the README names {sorted(readmenames - TOPLEVEL_API)} at the top level"
+    readmetext = readme.read_text(encoding="utf-8")
+    assert not [name for name in sorted(TOPLEVEL_API) if f"`at.{name}`" not in readmetext]
+    # a row of a name that left the top level tells the user to call a name that does not exist
+    readmenames = {
+        name
+        for name in re.findall(r"`at\.(\w+)`", readmetext)
+        if not isinstance(getattr(at, name, None), types.ModuleType)
+    }
+    assert readmenames <= TOPLEVEL_API, f"the README names {sorted(readmenames - TOPLEVEL_API)} at the top level"
 
 
 def test_help_shows_the_top_level_names_and_the_readers() -> None:
@@ -170,13 +167,9 @@ def test_help_shows_the_top_level_names_and_the_readers() -> None:
 def test_readme_python_examples_run_on_the_test_model(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Each Python block of the README must run, because a change of a reader can break a block and no other test fails.
 
-    A test of the names alone passed an example that read all of spec_res.out for direction bin -1.
     The blocks share one namespace, because a later block uses the modelpath of the first block.
     """
     readme = Path(at.__file__).parent.parent / "README.md"
-    if not readme.is_file():
-        pytest.skip("an installed wheel has no README")
-
     blocks = re.findall(r"```python\n(.*?)```", readme.read_text(encoding="utf-8"), re.DOTALL)
     assert len(blocks) >= 2
     modelpath = at.get_path("testdata") / "testmodel"
@@ -196,8 +189,7 @@ def test_reader_prefix_tells_lazy_from_eager(package_modules: list[Path]) -> Non
     """A reader with the prefix scan_ returns a LazyFrame, and a reader with the prefix read_ returns eager data.
 
     The README gives this rule to the users. read_spec returned a LazyFrame, and get_spectra returned a dictionary of
-    them, thus the name did not tell a user when the reader read the data. The test read only the core modules and
-    misc, thus it did not find scan_cell_estimators in writecomparisondata, which returned a DataFrame.
+    them, thus the name did not tell a user when the reader read the data.
     """
     import ast
 

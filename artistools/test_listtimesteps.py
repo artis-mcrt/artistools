@@ -9,11 +9,7 @@ modelpath = at.get_path("testdata") / "testmodel"
 
 
 def test_timesteps_command_lists_the_days_of_each_timestep(capsys: pytest.CaptureFixture[str]) -> None:
-    """The timesteps command gives the table that a user needs to select a -timestep value.
-
-    Before this command, the mapping from a timestep to its days appeared only inside the error message
-    for a wrong value.
-    """
+    """The timesteps command gives the table that a user needs to select a -timestep value."""
     at.listtimesteps.main(argsraw=["-modelpath", str(modelpath)])
     table = capsys.readouterr().out
 

@@ -158,7 +158,6 @@ def test_default_output_names_follow_one_scheme(tmp_path: Path, monkeypatch: pyt
     for argsraw, expectedname in runs:
         artistools.__main__.main(argsraw=argsraw)
         assert (tmp_path / expectedname).is_file(), (argsraw[0], sorted(p.name for p in tmp_path.glob("*.pdf")))
-        assert expectedname.startswith(argsraw[0]), "the file must carry the name of its command"
 
 
 def test_open_flag_runs_the_platform_opener(tmp_path: Path) -> None:

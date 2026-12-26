@@ -110,13 +110,16 @@ def test_report_replaces_a_link_at_the_page_and_leaves_its_target(tmp_path: Path
         "get_spectra_html",
         "get_temperature_html",
     ]
-    with (
-        mock.patch.object(report, "get_report_timesteps", return_value=([], "no timesteps")),
-        mock.patch.multiple(report, **dict.fromkeys(sectionnames, mock.DEFAULT)) as mocksections,
-    ):
-        for mocksection in mocksections.values():
-            mocksection.return_value = ""
-        report.main(argsraw=[str(modelpath_classic_3d), "-o", str(reportfolder), "--force"])
+
+    def write_empty_report() -> None:
+        with mock.patch.multiple(
+            report,
+            get_report_timesteps=mock.Mock(return_value=([], "no timesteps")),
+            **{name: mock.Mock(return_value="") for name in sectionnames},
+        ):
+            report.main(argsraw=[str(modelpath_classic_3d), "-o", str(reportfolder), "--force"])
+
+    write_empty_report()
 
     assert target.read_text(encoding="utf-8") == "keep\n"
     assert not (reportfolder / "index.html").is_symlink()
@@ -124,13 +127,7 @@ def test_report_replaces_a_link_at_the_page_and_leaves_its_target(tmp_path: Path
 
     # a figure of a timestep of the earlier report stayed and seemed to belong to the new report
     (reportfolder / "spectrum_timestep007.png").write_bytes(b"")
-    with (
-        mock.patch.object(report, "get_report_timesteps", return_value=([], "no timesteps")),
-        mock.patch.multiple(report, **dict.fromkeys(sectionnames, mock.DEFAULT)) as mocksections,
-    ):
-        for mocksection in mocksections.values():
-            mocksection.return_value = ""
-        report.main(argsraw=[str(modelpath_classic_3d), "-o", str(reportfolder), "--force"])
+    write_empty_report()
     assert not (reportfolder / "spectrum_timestep007.png").exists()
 
 

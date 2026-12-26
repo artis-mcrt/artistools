@@ -33,9 +33,7 @@ def pytest_configure(config: t.Any) -> None:
         return
 
     outputpath = get_path("testoutput")
-    assert isinstance(outputpath, Path)
     repopath = get_path("artistools_repository")
-    assert isinstance(repopath, Path)
 
     if outputpath.exists():
         # a command that writes a folder of frames keeps that folder, thus this loop reads
@@ -62,10 +60,8 @@ def close_figures() -> "Generator[None]":
     """Close pyplot figures after each test that requests this fixture."""
     import matplotlib.pyplot as plt
 
-    try:
-        yield
-    finally:
-        plt.close("all")
+    yield
+    plt.close("all")
 
 
 @pytest.fixture
@@ -80,7 +76,6 @@ def trajectory_copy(tmp_path: Path) -> Path:
     from artistools.paths import get_path
 
     testdatapath = get_path("testdata")
-    assert isinstance(testdatapath, Path)
     trajectorypath = tmp_path / "trajectories"
     # CodSpeed runs a benchmark test more than one time in one process, with the same tmp_path
     trajectorypath.mkdir(exist_ok=True)
@@ -159,7 +154,6 @@ def write_packets_runfolder() -> "Callable[[Path, str, float], None]":
 
     def write_packets_runfolder(modelfolder: Path, runfolder: str, energy: float) -> None:
         testdatapath = get_path("testdata")
-        assert isinstance(testdatapath, Path)
         sourcemodel = testdatapath / "test-classicmode_3d"
         if not (modelfolder / "input.txt").exists():
             shutil.copy(sourcemodel / "input.txt", modelfolder)
@@ -192,7 +186,6 @@ def copy_vpktcontrib_model() -> "Callable[[Path, str, str], Path]":
 
     def copy_vpktcontrib_model(modelfolder: Path, timewindowline: str, rangesline: str) -> Path:
         testdatapath = get_path("testdata")
-        assert isinstance(testdatapath, Path)
         sourcedir = testdatapath / "vpktcontrib"
         modelfolder.mkdir()
         for filename in ("input.txt", "vpackets_0000.out.zst", "vpackets_0001.out.zst"):
@@ -231,17 +224,12 @@ def write_zstd_frames() -> "Callable[[Path, Sequence[str]], None]":
 
     ARTIS writes the estimator file of all ranks in this form, one frame after the other.
     """
-    from artistools.misc import get_decompress_open
+    from artistools.misc import write_zstd_lines
 
     def write_zstd_frames(filepath: Path, texts: "Sequence[str]") -> None:
-        frames: list[bytes] = []
-        for index, text in enumerate(texts):
-            framepath = filepath.with_name(f"{filepath.name}.frame{index}")
-            with get_decompress_open(".zst")(framepath, "wt", encoding="utf-8") as framefile:
-                framefile.write(text)
-            frames.append(framepath.read_bytes())
-            framepath.unlink()
-        filepath.write_bytes(b"".join(frames))
+        with filepath.open("wb") as framefile:
+            for text in texts:
+                write_zstd_lines(framefile, text.splitlines())
 
     return write_zstd_frames
 
