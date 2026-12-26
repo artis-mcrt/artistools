@@ -263,7 +263,14 @@ def test_transition_superlevel_uses_only_the_kept_levels(tmp_path: Path) -> None
 @pytest.mark.parametrize(("option", "expected"), [("true", 8000.0), ("false", 5000.0)])
 def test_transitions_take_the_model_excitation_temperature(tmp_path: Path, option: str, expected: float) -> None:
     (tmp_path / "artisoptions.h").write_text(f"constexpr bool LTEPOP_EXCITATION_USE_TJ = {option};\n", encoding="utf-8")
-    nltepops = pl.DataFrame({"modelgridindex": [0], "Z": [26], "ion_stage": [2], "level": [0], "n_NLTE": [10.0]})
+    nltepops = pl.DataFrame({
+        "timestep": [0],
+        "modelgridindex": [0],
+        "Z": [26],
+        "ion_stage": [2],
+        "level": [0],
+        "n_NLTE": [10.0],
+    })
     cell = at.plottransitions.CellConditions(
         modelgridindex=0,
         timestep=0,
@@ -284,6 +291,7 @@ def test_transitions_of_an_ion_with_no_nlte_row_take_the_ion_density_estimator(t
     """
     (tmp_path / "artisoptions.h").write_text("constexpr bool LTEPOP_EXCITATION_USE_TJ = true;\n", encoding="utf-8")
     nltepops = pl.DataFrame({
+        "timestep": [0, 0],
         "modelgridindex": [0, 0],
         "Z": [28, 28],
         "ion_stage": [2, 2],
@@ -313,6 +321,40 @@ def test_transitions_of_an_ion_with_no_nlte_row_take_the_ion_density_estimator(t
 
     nickel = at.plottransitions.add_nlte_pop(transitions.head(1), levels, conditions, (28, 2))
     assert nickel["upper_pop_nlte"].to_list() == [1.0]
+
+
+def test_transitions_of_an_element_with_nlte_markers_take_the_ion_density_estimators(tmp_path: Path) -> None:
+    """Each ion of an element with a negative population takes its nnion_ estimator, as an ion with no NLTE row does.
+
+    An older ARTIS wrote negative populations as markers for an element with no NLTE solution. The command summed them.
+    """
+    nltepops = pl.DataFrame({
+        "timestep": [0] * 5,
+        "modelgridindex": [0] * 5,
+        "Z": [26, 26, 26, 28, 28],
+        "ion_stage": [2, 2, 3, 2, 2],
+        "level": [0, 1, 0, 0, -1],
+        "n_NLTE": [20.0, -1e-16, 3.0, 5.0, 1.0],
+    })
+    cell = at.plottransitions.CellConditions(
+        modelgridindex=0,
+        timestep=0,
+        time_days=1.0,
+        velocity=1000.0,
+        estimators={"Te": 5000.0, "TR": 6000.0, "nnion_Fe_II": 100.0, "nnion_Fe_III": 40.0, "nnion_Ni_II": 7.0},
+    )
+    ionlist = [(26, 2), (26, 3), (28, 2)]
+    with mock.patch.object(at.plottransitions, "read_nltepops", return_value=nltepops):
+        conditions = at.plottransitions.get_model_conditions(tmp_path, cell, ionlist, [])
+    # Ni II keeps its NLTE rows, because the level -1 is a superlevel and not a marker
+    assert conditions.ionpopdict == pytest.approx({(26, 2): 100.0, (26, 3): 40.0, (28, 2): 6.0})
+    assert conditions.dfnltepops is not None
+    assert conditions.dfnltepops["Z"].unique().to_list() == [28]
+
+    # a cell that holds only markers has NLTE output, thus the command does not stop
+    with mock.patch.object(at.plottransitions, "read_nltepops", return_value=nltepops.filter(pl.col("Z") == 26)):
+        conditions = at.plottransitions.get_model_conditions(tmp_path, cell, ionlist[:2], [])
+    assert conditions.ionpopdict == pytest.approx({(26, 2): 100.0, (26, 3): 40.0})
 
 
 def test_transitions_of_an_lte_timestep_take_the_ion_density_estimators(tmp_path: Path) -> None:

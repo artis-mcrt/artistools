@@ -911,8 +911,6 @@ def normalise_plotitems(plotitems: t.Any, estimatorcolumns: Collection[str]) -> 
         if not directive
     ]
 
-    # a subplot with no series draws an empty frame, e.g. in the viewer after the user removed its last series
-
     seriestype = get_seriestype_of_names(plotvars, estimatorcolumns)
     if seriestype is not None and any(isinstance(plotvar, pl.Expr) for plotvar in plotvars):
         exit_with_error(

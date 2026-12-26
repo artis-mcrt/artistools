@@ -231,8 +231,6 @@ def get_opacity_lines(
 
         check_ion_has_transitions_table(dftransitions, ionstr)
 
-        # a line reads its level populations by the position of the level
-
         levelframes.append(
             dflevels.select(
                 pl.lit(len(ionstrs), dtype=pl.UInt32).alias("ionindex"), pl.col("g").cast(pl.Float64), "energy_ev"

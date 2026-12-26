@@ -60,6 +60,7 @@ from artistools.misc import print_warning
 from artistools.misc import require_reference_data_file
 from artistools.misc import resolve_outputfile
 from artistools.misc import zopen
+from artistools.nltepops import exclude_nlte_markers
 from artistools.nltepops import read_nltepops
 from artistools.plottools import make_frame_figure
 from artistools.plottools import save_figure
@@ -484,7 +485,7 @@ def get_model_conditions(
     dfnltepops = read_nltepops(modelpath, modelgridindex=cell.modelgridindex, timestep=cell.timestep)
     if not dfnltepops.is_empty():
         # get_ion_populations needs one row for each level, as get_cell_line_inputs of linecontributions gives it
-        dfnltepops = dfnltepops.unique(
+        dfnltepops = exclude_nlte_markers(dfnltepops).unique(
             subset=["modelgridindex", "Z", "ion_stage", "level"], keep="first", maintain_order=True
         )
     elif cell.timestep < (numltetimesteps := get_num_lte_timesteps(modelpath)):
@@ -511,9 +512,10 @@ def get_model_conditions(
     )
     print_detail(
         "ARTIS writes no NLTE row of an element with no NLTE solution in the cell, e.g. an element with no NLTE"
-        " levels. An ion of such an element takes the LTE populations of its nnion_ estimator: n_ion g exp(-E / k"
-        " T_exc) / Z. Z is the partition function at T_exc of the levels that ARTIS keeps. An ion with no NLTE row and"
-        " no nnion_ estimator has a population of zero"
+        " levels. An older ARTIS wrote negative populations for an element with NLTE levels but no NLTE solution."
+        " artistools excludes all the rows of that element in the cell. In both cases, an ion takes the LTE"
+        " populations of its nnion_ estimator: n_ion g exp(-E / k T_exc) / Z. Z is the partition function at T_exc of"
+        " the levels that ARTIS keeps. An ion with no NLTE row and no nnion_ estimator has a population of zero"
     )
     warn_about_autoionising_levels(modelpath)
     figure_title = (
