@@ -211,6 +211,7 @@ def get_catalog_row(modelfolder: Path, folder: Path) -> dict[str, t.Any]:
             row |= getcolumns(modelfolder)
         except FileNotFoundError:
             continue
+        # a fault in one model must not stop the table of the other models
         except (Exception, pl.exceptions.PanicException) as exc:  # ruff:ignore[catch-exception-or-base-exception]
             failures.append(f"{partname} ({type(exc).__name__}: {exc})")
     if failures:

@@ -246,6 +246,7 @@ def get_phi_bin_steps() -> list[int]:
     bin, thus the steps are [0, 1, 2, 3, 4, 9, 8, 7, 6, 5] for ten bins.
     """
     nphibins = get_viewingdirection_phibincount()
+    # pi/2 must be an exact boundary because of the change in behaviour there
     assert nphibins % 2 == 0
 
     return list(range(nphibins // 2)) + list(reversed(range(nphibins // 2, nphibins)))

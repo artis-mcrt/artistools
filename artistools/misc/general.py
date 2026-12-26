@@ -271,6 +271,7 @@ def parallel_map[IterableType, ResultType](
     progressclass = get_progress_class()
 
     executor: Executor
+    # a free-threaded build runs the threads of a pool in parallel
     if sys._is_gil_enabled():  # ruff:ignore[private-member-access]  # pyright: ignore[reportPrivateUsage]
         import multiprocessing as mp
 

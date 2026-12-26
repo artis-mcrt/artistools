@@ -409,16 +409,20 @@ def test_codex_finds_the_claude_setup() -> None:
     assert (repo / ".codex" / "hooks.json").resolve() == (repo / ".claude" / "settings.json").resolve()
     settings = json.loads((repo / ".claude" / "settings.json").read_text(encoding="utf-8"))
     assert set(settings) <= {"description", "hooks"}
+    # Codex sets no CLAUDE_PROJECT_DIR, thus each command finds the root of the checkout with git
     prefix = '"${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel)}"/.claude/hooks/'
+    commands = {
+        event: {hook["command"] for group in groups for hook in group["hooks"]}
+        for event, groups in settings["hooks"].items()
+    }
+    assert all(command.startswith(prefix) for eventcommands in commands.values() for command in eventcommands)
     for event, scripts in {
         "PostToolUse": {"check-python-file.sh", "check-rust-file.sh"},
         "PreToolUse": {"guard-uv-lock.sh"},
         "SessionStart": {"warn-conflict-copies.sh"},
         "Stop": {"verify-tree.sh"},
     }.items():
-        commands = {hook["command"] for group in settings["hooks"][event] for hook in group["hooks"]}
-        assert {prefix + script for script in scripts} <= commands
-        assert all(command.startswith(prefix) for command in commands)
+        assert {prefix + script for script in scripts} <= commands[event]
 
     agentrole = tomllib.loads((repo / ".codex" / "agents" / "ste-style-reviewer.toml").read_text(encoding="utf-8"))
     agentmd = (repo / ".claude" / "agents" / "ste-style-reviewer.md").read_text(encoding="utf-8")
