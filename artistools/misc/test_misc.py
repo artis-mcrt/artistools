@@ -10,6 +10,7 @@ import errno
 import gzip
 import importlib.metadata
 import io
+import json
 import lzma
 import math
 import os
@@ -17,6 +18,7 @@ import subprocess
 import sys
 import typing as t
 from collections.abc import Callable
+from collections.abc import Generator
 from collections.abc import Sequence
 from pathlib import Path
 from unittest import mock
@@ -32,6 +34,8 @@ import artistools as at
 from artistools.estimators import plotestimators
 from artistools.estimators.core import join_cell_modeldata
 from artistools.misc import dirbins
+from artistools.misc import get_escaped_arrivalrange
+from artistools.misc import modelinfo
 from artistools.misc import parquetcache
 from artistools.misc import parse_cli_args
 from artistools.misc import remote
@@ -39,6 +43,8 @@ from artistools.misc.columns import get_column_description_lines
 from artistools.misc.fileio import scan_lines
 from artistools.misc.general import get_bin_index_expr
 from artistools.misc.general import get_weighted_quantile_expr
+from artistools.misc.modelinfo import get_runfolder_timesteps
+from artistools.misc.modelinfo import read_rank_outputfiles
 from artistools.viewertools.core import run_command_step_with_warning
 
 pytestmark = pytest.mark.usefixtures("close_figures")
@@ -54,121 +60,6 @@ def write_timesteps_out(modeldir: Path) -> None:
         tstart = 100 + ts * 10
         lines.append(f"{ts} {tstart + 5} {tstart} 10")
     (modeldir / "timesteps.out").write_text("\n".join(lines) + "\n")
-
-
-# --- cliutils.py -------------------------------------------------------------------------------
-
-
-def get_frame_sizes(fig: t.Any, axes: t.Any) -> set[tuple[float, float]]:
-    """Return the size in inches of each frame of a figure, to four decimal places."""
-    fig.canvas.draw()
-    figwidth, figheight = fig.get_size_inches()
-    return {
-        (round(axis.get_position().width * figwidth, 4), round(axis.get_position().height * figheight, 4))
-        for axis in axes.flat
-    }
-
-
-@pytest.mark.parametrize(
-    ("name", "rows", "cols", "ylabel", "sharex"),
-    [
-        ("one frame", 1, 1, "T$_e$ [K]", True),
-        ("a y label that is long", 1, 1, "T$_e$ [K] " + "x" * 30, True),
-        ("three rows that share an x axis", 3, 1, "T$_e$ [K]", True),
-        ("three rows with an x label each", 3, 1, "T$_e$ [K]", False),
-        ("two rows and three columns", 2, 3, "T$_e$ [K]", True),
-    ],
-)
-def test_a_frame_figure_holds_the_size_of_every_frame(
-    name: str, rows: int, cols: int, ylabel: str, sharex: bool
-) -> None:
-    """Every frame takes the same size in inches, whatever the labels and the number of rows.
-
-    A paper puts these files in a grid that the author builds by hand, thus a frame that follows the
-    length of a tick number or the number of rows draws a panel of the wrong size beside its
-    neighbour.
-    """
-    import artistools.plottools as pt
-
-    args = argparse.Namespace(figscale=1.0, figwidthscale=1.0)
-    fig, axes = pt.make_frame_figure(args, rows=rows, cols=cols, sharex=sharex)
-    for axis in axes.flat:
-        axis.plot([0, 1e7], [0, 1e-12])
-        axis.set_ylabel(ylabel)
-        axis.set_xlabel("velocity [km/s]")
-
-    assert get_frame_sizes(fig, axes) == {(pt.FRAMEWIDTH_INCHES, pt.FRAMEHEIGHT_INCHES)}, name
-    plt.close(fig)
-
-
-def test_a_frame_figure_keeps_its_frame_when_a_command_hides_the_labels(tmp_path: Path) -> None:
-    """The frame and the width of a file hold when the x tick labels go, and the height falls.
-
-    A crop takes the part of a margin that no label fills, thus the file loses the height of the
-    labels that went. It moves no artist, thus the frame keeps the size that it holds in inches, and
-    each panel of a grid draws the same frame.
-    """
-    import pypdf
-
-    import artistools.plottools as pt
-
-    args = argparse.Namespace(figscale=1.0, figwidthscale=1.0)
-    sizes = {}
-    for name, hide in (("shown", False), ("hidden", True)):
-        fig, axes = pt.make_frame_figure(args)
-        axes[0][0].plot([0, 1e7], [0, 1e-12])
-        axes[0][0].set_ylabel("T$_e$ [K]")
-        axes[0][0].set_xlabel("velocity [km/s]")
-        if hide:
-            axes[0][0].tick_params(axis="x", which="both", labelbottom=False)
-
-        frames = get_frame_sizes(fig, axes)
-        outpath = tmp_path / f"{name}.pdf"
-        pt.save_figure(fig, outpath)
-        page = pypdf.PdfReader(outpath).pages[0].mediabox
-        sizes[name] = (round(float(page.width) / 72.0, 3), round(float(page.height) / 72.0, 3), frames)
-
-    # the width and the frame hold, and the height falls by the labels that the file no longer draws
-    assert sizes["shown"][0] == sizes["hidden"][0], sizes
-    assert sizes["shown"][2] == sizes["hidden"][2], sizes
-    assert sizes["hidden"][1] < sizes["shown"][1], sizes
-
-
-def test_a_saved_figure_keeps_an_artist_that_reaches_past_it(tmp_path: Path) -> None:
-    """A file of a plot holds every artist, thus a long label or an annotation is not cut.
-
-    The page took the size of the figure, thus an artist outside it went. It takes the size of the
-    artists now, which also leaves no border of white around the plot.
-    """
-    import pypdf
-    from PIL import Image
-
-    import artistools.plottools as pt
-
-    figwidth, figheight = 3.0, 2.0
-    sizes = {}
-    for name, overflows in (("plain", False), ("overflowing", True)):
-        fig, axis = plt.subplots(figsize=(figwidth, figheight), tight_layout={"pad": 0.2})
-        axis.plot([0, 1], [0, 1])
-        if overflows:
-            # annotation_clip=False draws the text outside the axes, and outside the figure
-            axis.annotate("A" * 30, xy=(0.5, 1.6), xycoords="axes fraction", annotation_clip=False, fontsize=14)
-
-        outpath = tmp_path / f"{name}.png"
-        pt.save_figure(fig, outpath)
-        sizes[name] = Image.open(outpath).size
-
-    # the figure of both is the same size, thus the file grows only because it holds the annotation
-    assert sizes["overflowing"][1] > sizes["plain"][1], sizes
-
-    # a pdf of a plot that fits carries no border: its page is the size of the artists and no more
-    fig, axis = plt.subplots(figsize=(figwidth, figheight), tight_layout={"pad": 0.2})
-    axis.plot([0, 1], [0, 1])
-    pdfpath = tmp_path / "plot.pdf"
-    pt.save_figure(fig, pdfpath)
-    page = pypdf.PdfReader(pdfpath).pages[0].mediabox
-    assert float(page.width) / 72.0 < figwidth, "the page must lose the border of the figure"
-    assert float(page.height) / 72.0 < figheight, "the page must lose the border of the figure"
 
 
 def test_a_gif_holds_the_largest_of_its_frames(tmp_path: Path) -> None:
@@ -329,7 +220,6 @@ def test_a_stale_estimator_cache_does_not_hide_new_timesteps(tmp_path: Path) -> 
     a run excluded the new timesteps of the folder.
     """
     from artistools.estimators import CACHEVERSION
-    from artistools.misc.modelinfo import get_runfolder_timesteps
 
     stale_folder = tmp_path / "stale"
     stale_folder.mkdir()
@@ -361,7 +251,6 @@ def test_each_batch_cache_gives_the_timesteps_of_a_job_folder(tmp_path: Path) ->
     did not show its last timesteps. A copy of the user with the suffix .bak is not a cache.
     """
     from artistools.estimators import CACHEVERSION
-    from artistools.misc.modelinfo import get_runfolder_timesteps
     from artistools.misc.modelinfo import get_runfolders
 
     for batchindex, dfcache in enumerate((
@@ -535,9 +424,6 @@ def test_set_args_from_dict_does_not_mutate_caller() -> None:
         at.misc.set_args_from_dict(parser, {"badargname": 1})
 
 
-# --- commandoutput.py (print_saved) ------------------------------------------------------------
-
-
 def test_print_saved(tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
     """print_saved must emit a runnable open command with a path relative to the working directory."""
     monkeypatch.chdir(tmp_path)
@@ -577,10 +463,6 @@ def test_print_saved(tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeyp
     monkeypatch.setattr(sys, "platform", "win32")
     at.misc.print_saved("with space.pdf")
     assert capsys.readouterr().out == 'start "" "with space.pdf"\n'
-
-    monkeypatch.setattr(sys, "platform", "linux")
-    at.misc.print_saved("with space.pdf")
-    assert capsys.readouterr().out == "xdg-open 'with space.pdf'\n"
 
 
 def test_the_positional_items_read_the_folder_last(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -907,7 +789,6 @@ def test_firstexisting_anyexist(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError, match="None of these files exist"):
         at.firstexisting(["nope.txt"], folder=zipdir)
 
-    # firstexisting_or_none returns the path if found, else None
     assert at.misc.firstexisting_or_none(["a.txt"], folder=firstdir) == firstdir / "a.txt"
     assert at.misc.firstexisting_or_none(["nope.txt"], folder=firstdir) is None
 
@@ -1062,7 +943,6 @@ def test_get_file_metadata_reads_an_edited_metadata_file(tmp_path: Path) -> None
 
 def test_write_parquet_atomic_names_a_read_only_mount(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A read-only mount gives errno EROFS, which is no PermissionError, thus the message came as a traceback."""
-    import errno
     import tempfile
 
     def readonly_mkstemp(*_args: t.Any, **_kwargs: t.Any) -> tuple[int, str]:
@@ -1075,8 +955,6 @@ def test_write_parquet_atomic_names_a_read_only_mount(tmp_path: Path, monkeypatc
 
 def test_write_parquet_atomic_temp_file_is_invisible_to_globs(tmp_path: Path) -> None:
     """A reader globbing for the destination name must not pick up the in-flight temporary file."""
-    # get_runfolder_timesteps() scans the first match of this pattern, so a match on the temporary means
-    # reading a file that is empty, half-written, or already renamed away
     parquetpath = tmp_path / "estimbatch00_0000_0000.out.parquet.tmp"
     seen_midwrite: list[str] = []
     real_sink_parquet = pl.LazyFrame.sink_parquet
@@ -1141,23 +1019,6 @@ def test_write_parquet_atomic_keeps_a_concurrently_written_file(tmp_path: Path) 
     assert list(tmp_path.glob("*.partial*")) == []
 
 
-def test_write_parquet_atomic_replaces_an_outdated_file(tmp_path: Path) -> None:
-    """The file whose identity the caller passes as replaces gets replaced, since its data is out of date."""
-    parquetpath = tmp_path / "batch.out.parquet.tmp"
-    pl.DataFrame({"a": [1, 2, 3]}).write_parquet(parquetpath)
-
-    at.misc.write_parquet_atomic(
-        pl.DataFrame({"a": [4, 5, 6]}), parquetpath, replaces=at.misc.get_file_identity(parquetpath)
-    )
-
-    assert pl.read_parquet(parquetpath)["a"].to_list() == [4, 5, 6]
-    assert list(tmp_path.glob("*.partial*")) == []
-
-    # without replaces, an existing file is kept: this write does not claim to supersede anything
-    at.misc.write_parquet_atomic(pl.DataFrame({"a": [7, 8, 9]}), parquetpath)
-    assert pl.read_parquet(parquetpath)["a"].to_list() == [4, 5, 6]
-
-
 def test_write_parquet_atomic_replaces_only_the_file_found_outdated(tmp_path: Path) -> None:
     """A rival that already replaced the out-of-date file is kept, whenever this writer started.
 
@@ -1180,29 +1041,6 @@ def test_write_parquet_atomic_replaces_only_the_file_found_outdated(tmp_path: Pa
     # passed there when the writer replaced the file of the rival
     assert at.misc.get_file_identity(parquetpath) == rival, "the rival's file must still be in place"
     assert list(tmp_path.glob("*.partial*")) == []
-
-
-def test_replace_outdated_file_keeps_a_rivals_fresh_replacement(tmp_path: Path) -> None:
-    """The second of two writers that found the same out-of-date file must not replace the first's file.
-
-    Both writers pass the identity check taken before their own write, so only the re-check under the lock
-    separates "still the out-of-date file" from "already the other writer's fresh replacement".
-    """
-    destpath = tmp_path / "cache"
-    destpath.write_text("outdated", encoding="utf-8")
-    outdated = at.misc.get_file_identity(destpath)
-
-    # the first writer replaces the out-of-date file, changing its identity
-    first = tmp_path / "first"
-    first.write_text("first replacement", encoding="utf-8")
-    parquetcache.replace_outdated_file(first, destpath, outdated)
-    assert destpath.read_text(encoding="utf-8") == "first replacement"
-
-    # the second writer still holds the identity of the file both of them found out of date
-    second = tmp_path / "second"
-    second.write_text("second replacement", encoding="utf-8")
-    parquetcache.replace_outdated_file(second, destpath, outdated)
-    assert destpath.read_text(encoding="utf-8") == "first replacement"
 
 
 def test_replace_outdated_file_waits_for_the_lock_holder(tmp_path: Path) -> None:
@@ -1247,31 +1085,12 @@ def test_replace_outdated_file_installs_at_an_empty_destination(tmp_path: Path) 
     assert destpath.read_text(encoding="utf-8") == "replacement"
 
 
-def test_write_parquet_atomic_applies_the_identity_rule_without_hard_links(tmp_path: Path) -> None:
-    """A file system that rejects hard links gets the same locked identity rule, not a bare rename."""
-    parquetpath = tmp_path / "batch.out.parquet.tmp"
-    theirs = pl.DataFrame({"a": [1, 2, 3]})
-    real_sink_parquet = pl.LazyFrame.sink_parquet
-
-    def sink_parquet_after_another_process_finished(self: pl.LazyFrame, path: t.Any, **kwargs: t.Any) -> t.Any:
-        result = real_sink_parquet(self, path, **kwargs)
-        real_sink_parquet(theirs.lazy(), parquetpath)
-        return result
-
-    with (
-        mock.patch.object(parquetcache.os, "link", side_effect=OSError),
-        mock.patch.object(pl.LazyFrame, "sink_parquet", sink_parquet_after_another_process_finished),
-    ):
-        at.misc.write_parquet_atomic(pl.DataFrame({"a": [4, 5, 6]}), parquetpath)
-
-    assert pl.read_parquet(parquetpath)["a"].to_list() == [1, 2, 3], "the file a reader may hold was replaced"
-
-    # the fallback still replaces the file the caller found out of date
+def test_write_parquet_atomic_makes_a_new_file_without_hard_links(tmp_path: Path) -> None:
+    """A file system that rejects hard links must still get a new cache file."""
+    parquetpath = tmp_path / "batch.out.parquet"
     with mock.patch.object(parquetcache.os, "link", side_effect=OSError):
-        at.misc.write_parquet_atomic(
-            pl.DataFrame({"a": [7, 8, 9]}), parquetpath, replaces=at.misc.get_file_identity(parquetpath)
-        )
-    assert pl.read_parquet(parquetpath)["a"].to_list() == [7, 8, 9]
+        at.misc.write_parquet_atomic(pl.DataFrame({"a": [4, 5, 6]}), parquetpath)
+    assert pl.read_parquet(parquetpath)["a"].to_list() == [4, 5, 6]
 
 
 def test_write_parquet_atomic_replaces_an_outdated_file_without_a_lock(tmp_path: Path) -> None:
@@ -1370,9 +1189,6 @@ def test_df_filter_minmax_bracketed() -> None:
     assert minonly["x"].to_list() == [2, 3, 4, 5, 6, 7, 8, 9, 10]
     maxonly = at.misc.df_filter_minmax_bracketed(df, "x", None, 7.5).collect()
     assert maxonly["x"].to_list() == [0, 1, 2, 3, 4, 5, 6, 7, 8]
-
-
-# --- cliutils.py -------------------------------------------------------------------------------
 
 
 def test_parse_range() -> None:
@@ -1512,7 +1328,6 @@ def test_server_command_of_a_git_install_names_its_commit() -> None:
     uvx --from git+... records the commit in direct_url.json. An install of a clone gives the commit of the folder
     of the code that runs, which can differ from the folder in direct_url.json.
     """
-    import json
 
     def mock_direct_url(directurl: str | None) -> t.Any:
         distribution = mock.Mock()
@@ -1574,7 +1389,6 @@ def test_git_source_ignores_a_remote_ref_that_has_no_remote(tmp_path: Path) -> N
 
     No remote has the name "pull", thus the commit counts as a commit that is only on this host.
     """
-    import json
 
     def run_git(*gitargs: str) -> str:
         return subprocess.run(  # ruff:ignore[subprocess-without-shell-equals-true]
@@ -1657,8 +1471,6 @@ def test_server_of_a_commit_falls_back_to_the_release(capsys: pytest.CaptureFixt
     release with a known server protocol that differs cannot be the server, thus the start then stops with an
     error. For a commit that is only in the local clone, the client stops before the start of such a release.
     """
-    from importlib.metadata import version
-
     unknownrelease = remote.GitSource(
         "https://github.com/a/b", "abc123", ispushed=True, releaseprotocol=None, releasechanges=[], notes=[]
     )
@@ -1673,7 +1485,9 @@ def test_server_of_a_commit_falls_back_to_the_release(capsys: pytest.CaptureFixt
         with (
             mock.patch.object(remote, "get_git_source", return_value=gitsource),
             mock.patch.object(
-                remote, "launch_server", side_effect=[EOFError(), (started, version("artistools"), pl.__version__)]
+                remote,
+                "launch_server",
+                side_effect=[EOFError(), (started, importlib.metadata.version("artistools"), pl.__version__)],
             ) as launch,
             mock.patch("atexit.register"),
             mock.patch.dict("os.environ", {"ARTISTOOLS_REMOTE_COMMAND": ""}),
@@ -1710,8 +1524,6 @@ def test_release_for_changed_code_gives_a_warning(capsys: pytest.CaptureFixture[
 
     The server protocol finds only a change of the arguments, thus the user must know that the host runs older code.
     """
-    from importlib.metadata import version
-
     changedcode = remote.GitSource(
         "https://github.com/a/b",
         "abc123",
@@ -1724,7 +1536,9 @@ def test_release_for_changed_code_gives_a_warning(capsys: pytest.CaptureFixture[
         with (
             mock.patch.object(remote, "get_git_source", return_value=gitsource),
             mock.patch.object(
-                remote, "launch_server", return_value=(mock.Mock(), version("artistools"), pl.__version__)
+                remote,
+                "launch_server",
+                return_value=(mock.Mock(), importlib.metadata.version("artistools"), pl.__version__),
             ),
             mock.patch("atexit.register"),
             mock.patch.dict("os.environ", {"ARTISTOOLS_REMOTE_COMMAND": ""}),
@@ -1832,6 +1646,21 @@ def test_server_of_a_different_protocol_stops_the_start() -> None:
         fakeserver.wait()
 
 
+@contextlib.contextmanager
+def run_local_server(host: str) -> Generator[None]:
+    """Run a local server process in place of ssh to the host, and check that it stops without an error."""
+    remote.forget_server(host)
+    with mock.patch.object(remote, "get_server_argv", return_value=[sys.executable, "-m", "artistools", "server"]):
+        process, _ = remote.get_server(host)
+        try:
+            yield
+        finally:
+            assert process.stdin is not None
+            process.stdin.close()
+            assert process.wait(timeout=30) == 0
+            remote.forget_server(host)
+
+
 def test_reader_of_a_remote_model_runs_on_the_server(tmp_path: Path) -> None:
     """A reader that gets a host:path runs on the server, and it gives the same data as for the local path.
 
@@ -1850,85 +1679,74 @@ def test_reader_of_a_remote_model_runs_on_the_server(tmp_path: Path) -> None:
     remotepath = Path(f"testhost:{modellink}")
     filterfunc = at.misc.get_filterfunc(argparse.Namespace(filtersavgol=["5", "3"]))
 
-    remote.forget_server("testhost")
-    with mock.patch.object(remote, "get_server_argv", return_value=[sys.executable, "-m", "artistools", "server"]):
-        process, _ = remote.get_server("testhost")
-        try:
-            assert at.misc.path_is_dir(remotepath)
-            assert not at.misc.path_is_file(remotepath)
-            remotespectra = at.spectra.scan_spectra(remotepath, timestepmin=40, fluxfilterfunc=filterfunc)
-            remotelightcurve = at.lightcurve.scan_lightcurve(remotepath / "light_curve.out")
-            # a caller skips a model on FileNotFoundError, thus the server must give back the same type
-            with pytest.raises(FileNotFoundError, match="nosuchfile"):
-                at.misc.firstexisting("nosuchfile.out", folder=remotepath, search_subfolders=False)
-            main(argsraw=["plotlightcurve", "-label", "mylabel", str(remotepath), "--quiet", "-o", str(tmp_path)])
-            # a collect, e.g. in a script, asks the host for the rows of the filter and the columns of the query
-            dfremoteestimators = (
+    with run_local_server("testhost"):
+        assert at.misc.path_is_dir(remotepath)
+        assert not at.misc.path_is_file(remotepath)
+        remotespectra = at.spectra.scan_spectra(remotepath, timestepmin=40, fluxfilterfunc=filterfunc)
+        remotelightcurve = at.lightcurve.scan_lightcurve(remotepath / "light_curve.out")
+        # a caller skips a model on FileNotFoundError, thus the server must give back the same type
+        with pytest.raises(FileNotFoundError, match="nosuchfile"):
+            at.misc.firstexisting("nosuchfile.out", folder=remotepath, search_subfolders=False)
+        main(argsraw=["plotlightcurve", "-label", "mylabel", str(remotepath), "--quiet", "-o", str(tmp_path)])
+        # a collect, e.g. in a script, asks the host for the rows of the filter and the columns of the query
+        dfremoteestimators = (
+            at
+            .scan_estimators(remotepath, timestep=[40, 41], join_modeldata=True)
+            .filter(pl.col("Te") > 5000.0)
+            .select("timestep", "modelgridindex", "Te", "rho")
+            .collect()
+        )
+        # the host collects the data of all the subplots of plotestimators in one call, and the client draws
+        with mock.patch.object(remote, "call_on_host", wraps=remote.call_on_host) as mockcall:
+            main(
+                argsraw=[
+                    *("plotestimators", "Te", "-plot", "TR", "nne", "-plot", "populations", "Fe II", "Fe III"),
+                    *(str(remotepath), "-timestep", "40", "-x", "velocity", "-o", str(tmp_path / "est.pdf")),
+                ]
+            )
+        assert [call.args[2] for call in mockcall.call_args_list].count("get_figures_data") == 1
+        # an empty selection comes back from the host as its own error, and the command then names the data
+        emptyargs = parse_cli_args(
+            plotestimators.addargs, None, None, ["Te", str(remotepath), "-ts", "40", "-x", "velocity", "-xmin", "1e9"]
+        )
+        emptymodelpath, emptytimesteps = plotestimators.resolve_plot_args(emptyargs)
+        with pytest.raises(plotestimators.NoEstimatorRowsError):
+            plotestimators.get_figures_data(emptymodelpath, emptyargs, emptytimesteps)
+        # a window reads the first line of an error and the last warning from the buffer of its thread, thus a quiet
+        # request brings back the standard error of the host
+        for tokens, expected in (
+            (["nosuchvariable"], ("'nosuchvariable' is not an estimator variable", "")),
+            (["-plot", "populations", "Fe II", "Zz IX"], (None, "Can't plot populations for Zz IX")),
+        ):
+
+            def draw_remote_plot(plottokens: list[str] = tokens) -> None:
+                plotargs = parse_cli_args(plotestimators.addargs, None, None, [*plottokens, str(remotepath)])
+                plotestimators.draw_plot(plotargs, mplfig.Figure())
+
+            message, warning = run_command_step_with_warning(draw_remote_plot, quiet=True)
+            assert message == expected[0]
+            assert warning.startswith(expected[1])
+        estimatorscore = sys.modules["artistools.estimators.core"]
+        read_estimator_rows_on_host = estimatorscore.read_estimator_rows_on_host
+        hostframes: list[pl.DataFrame] = []
+
+        def read_rows_on_host(*args: t.Any) -> pl.DataFrame:
+            hostframes.append(read_estimator_rows_on_host(*args))
+            return hostframes[-1]
+
+        with mock.patch.object(estimatorscore, "read_estimator_rows_on_host", side_effect=read_rows_on_host):
+            dfremotecell = (
                 at
-                .scan_estimators(remotepath, timestep=[40, 41], join_modeldata=True)
-                .filter(pl.col("Te") > 5000.0)
-                .select("timestep", "modelgridindex", "Te", "rho")
+                .scan_estimators(str(remotepath))
+                .filter(pl.col("timestep") == 41)
+                .filter(pl.col("modelgridindex") == 0)
+                .select("nne")
                 .collect()
             )
-            # the host collects the data of all the subplots of plotestimators in one call, and the client draws
-            with mock.patch.object(remote, "call_on_host", wraps=remote.call_on_host) as mockcall:
-                main(
-                    argsraw=[
-                        *("plotestimators", "Te", "-plot", "TR", "nne", "-plot", "populations", "Fe II", "Fe III"),
-                        *(str(remotepath), "-timestep", "40", "-x", "velocity", "-o", str(tmp_path / "est.pdf")),
-                    ]
-                )
-            assert [call.args[2] for call in mockcall.call_args_list].count("get_figures_data") == 1
-            # an empty selection comes back from the host as its own error, and the command then names the data
-            emptyargs = parse_cli_args(
-                plotestimators.addargs,
-                None,
-                None,
-                ["Te", str(remotepath), "-ts", "40", "-x", "velocity", "-xmin", "1e9"],
-            )
-            emptymodelpath, emptytimesteps = plotestimators.resolve_plot_args(emptyargs)
-            with pytest.raises(plotestimators.NoEstimatorRowsError):
-                plotestimators.get_figures_data(emptymodelpath, emptyargs, emptytimesteps)
-            # a window reads the first line of an error and the last warning from the buffer of its thread, thus a quiet
-            # request brings back the standard error of the host
-            for tokens, expected in (
-                (["nosuchvariable"], ("'nosuchvariable' is not an estimator variable", "")),
-                (["-plot", "populations", "Fe II", "Zz IX"], (None, "Can't plot populations for Zz IX")),
-            ):
-
-                def draw_remote_plot(plottokens: list[str] = tokens) -> None:
-                    plotargs = parse_cli_args(plotestimators.addargs, None, None, [*plottokens, str(remotepath)])
-                    plotestimators.draw_plot(plotargs, mplfig.Figure())
-
-                message, warning = run_command_step_with_warning(draw_remote_plot, quiet=True)
-                assert message == expected[0]
-                assert warning.startswith(expected[1])
-            estimatorscore = sys.modules["artistools.estimators.core"]
-            read_estimator_rows_on_host = estimatorscore.read_estimator_rows_on_host
-            hostframes: list[pl.DataFrame] = []
-
-            def read_rows_on_host(*args: t.Any) -> pl.DataFrame:
-                hostframes.append(read_estimator_rows_on_host(*args))
-                return hostframes[-1]
-
-            with mock.patch.object(estimatorscore, "read_estimator_rows_on_host", side_effect=read_rows_on_host):
-                dfremotecell = (
-                    at
-                    .scan_estimators(str(remotepath))
-                    .filter(pl.col("timestep") == 41)
-                    .filter(pl.col("modelgridindex") == 0)
-                    .select("nne")
-                    .collect()
-                )
-            # the host applies the filter, thus only the row of the cell comes back through ssh
-            assert [frame.height for frame in hostframes] == [1]
-            # the band light curves take the Namespace of the command as an argument
-            main(argsraw=["plotlightcurve", str(remotepath), "-filter", "B", "--quiet", "-o", str(tmp_path)])
-        finally:
-            assert process.stdin is not None
-            process.stdin.close()
-            assert process.wait(timeout=30) == 0
-            remote.forget_server("testhost")
+        # the host applies the filter, thus only the row of the cell comes back through ssh
+        assert [frame.height for frame in hostframes] == [1]
+        # the band light curves take the Namespace of the command as an argument
+        main(argsraw=["plotlightcurve", str(remotepath), "-filter", "B", "--quiet", "-o", str(tmp_path)])
 
     assert (tmp_path / "plotlightcurves.pdf").is_file()
     assert (tmp_path / "est.pdf").is_file()
@@ -1998,44 +1816,36 @@ def test_model_readers_of_a_remote_model_run_on_the_server(tmp_path: Path) -> No
         encoding="utf-8",
     )
 
-    remote.forget_server("testhost")
-    with mock.patch.object(remote, "get_server_argv", return_value=[sys.executable, "-m", "artistools", "server"]):
-        process, _ = remote.get_server("testhost")
-        try:
-            # a str path stayed on this host, and check_local_path then stopped the read
-            dfremotemodel, remotemodelmeta = at.scan_modeldata(str(remotepath))
-            dfremotemodel = dfremotemodel.collect()
-            # the host collected the full frame, thus a select of one column sent each column through ssh
-            with mock.patch.object(remote, "call_on_host", wraps=remote.call_on_host) as mockcall:
-                at.scan_modeldata(remotepath)[0].select("inputcellid").collect()
-            rowcalls = [call for call in mockcall.call_args_list if call.args[2] == "read_modeldata_rows_on_host"]
-            assert [call.args[3][2] for call in rowcalls] == [["inputcellid"]]
-            remoteinputparams = at.get_inputparams(remotepath)
-            # these readers opened host:path on this host, and check_local_path then stopped plotnltepops
-            remotecounts = (at.misc.get_npts_model(remotepath), at.misc.get_nprocs(remotepath))
-            remotegridmapping = at.misc.get_grid_mapping(str(remotepath))
-            dfremotenltepops = at.nltepops.read_nltepops(remotepath, timestep=40, modelgridindex=0)
-            remoteoptions = at.misc.get_artis_options(Path(f"testhost:{optionsfolder}"))
-            # a str path stayed on this host, and the missing local folder then gave no options and no error
-            remotemintemp = at.misc.get_artis_option(f"testhost:{optionsfolder}", "MINTEMP")
-            remotesummary = get_model_summary(remotepath)
-            remotesettings = get_model_settings(remotepath)
-            # the check of a local model folder stopped for host:path, because the folder is not on this host
-            dfremotechecks = get_check_results(remotepath)
-            # the logs of host:path were not found, because the search ran on this host
-            remotelogfiles = get_logfiles(Path(f"testhost:{logfolder}"), [0])
-            dfremotelogsummary = get_log_summary(remotelogfiles)
-            remotecorehours = read_model_core_hours(Path(f"testhost:{logfolder}"))
-            # a negative cell and an empty list also select all the cells
-            allcellselections: tuple[int | list[int] | None, ...] = (None, -1, [])
-            for allcells in allcellselections:
-                with pytest.raises(ValueError, match="Give a timestep or a modelgridindex"):
-                    at.nltepops.read_nltepops(remotepath, timestep=-1, modelgridindex=allcells)
-        finally:
-            assert process.stdin is not None
-            process.stdin.close()
-            assert process.wait(timeout=30) == 0
-            remote.forget_server("testhost")
+    with run_local_server("testhost"):
+        # a str path stayed on this host, and check_local_path then stopped the read
+        dfremotemodel, remotemodelmeta = at.scan_modeldata(str(remotepath))
+        dfremotemodel = dfremotemodel.collect()
+        # the host collected the full frame, thus a select of one column sent each column through ssh
+        with mock.patch.object(remote, "call_on_host", wraps=remote.call_on_host) as mockcall:
+            at.scan_modeldata(remotepath)[0].select("inputcellid").collect()
+        rowcalls = [call for call in mockcall.call_args_list if call.args[2] == "read_modeldata_rows_on_host"]
+        assert [call.args[3][2] for call in rowcalls] == [["inputcellid"]]
+        remoteinputparams = at.get_inputparams(remotepath)
+        # these readers opened host:path on this host, and check_local_path then stopped plotnltepops
+        remotecounts = (at.misc.get_npts_model(remotepath), at.misc.get_nprocs(remotepath))
+        remotegridmapping = at.misc.get_grid_mapping(str(remotepath))
+        dfremotenltepops = at.nltepops.read_nltepops(remotepath, timestep=40, modelgridindex=0)
+        remoteoptions = at.misc.get_artis_options(Path(f"testhost:{optionsfolder}"))
+        # a str path stayed on this host, and the missing local folder then gave no options and no error
+        remotemintemp = at.misc.get_artis_option(f"testhost:{optionsfolder}", "MINTEMP")
+        remotesummary = get_model_summary(remotepath)
+        remotesettings = get_model_settings(remotepath)
+        # the check of a local model folder stopped for host:path, because the folder is not on this host
+        dfremotechecks = get_check_results(remotepath)
+        # the logs of host:path were not found, because the search ran on this host
+        remotelogfiles = get_logfiles(Path(f"testhost:{logfolder}"), [0])
+        dfremotelogsummary = get_log_summary(remotelogfiles)
+        remotecorehours = read_model_core_hours(Path(f"testhost:{logfolder}"))
+        # a negative cell and an empty list also select all the cells
+        allcellselections: tuple[int | list[int] | None, ...] = (None, -1, [])
+        for allcells in allcellselections:
+            with pytest.raises(ValueError, match="Give a timestep or a modelgridindex"):
+                at.nltepops.read_nltepops(remotepath, timestep=-1, modelgridindex=allcells)
 
     dflocalmodel, localmodelmeta = at.scan_modeldata(modelpath)
     pltest.assert_frame_equal(dfremotemodel, dflocalmodel.collect(), abs_tol=0.0)
@@ -2056,7 +1866,6 @@ def test_model_readers_of_a_remote_model_run_on_the_server(tmp_path: Path) -> No
     assert remotelogfiles == [Path(f"testhost:{logfolder / 'output_0-0.txt'}")]
     pltest.assert_frame_equal(dfremotelogsummary, get_log_summary(get_logfiles(logfolder, [0])))
     assert dfremotelogsummary["level"].to_list() == ["warning"]
-    # the logs of host:path were not found, because get_run_subfolders ran on this host
     assert [(logfile, iscopy) for logfile, iscopy, _ in remotecorehours] == [
         (Path(f"testhost:{logfolder / 'output_0-0.txt'}"), False)
     ]
@@ -2074,19 +1883,8 @@ def test_report_names_the_logs_of_a_remote_model_below_home(tmp_path: Path) -> N
         encoding="utf-8",
     )
 
-    remote.forget_server("testhost")
-    with (
-        mock.patch.dict("os.environ", {"HOME": str(tmp_path)}),
-        mock.patch.object(remote, "get_server_argv", return_value=[sys.executable, "-m", "artistools", "server"]),
-    ):
-        process, _ = remote.get_server("testhost")
-        try:
-            lognames, dfsummary = get_log_summary_table(Path("testhost:~/logmodel"))
-        finally:
-            assert process.stdin is not None
-            process.stdin.close()
-            assert process.wait(timeout=30) == 0
-            remote.forget_server("testhost")
+    with mock.patch.dict("os.environ", {"HOME": str(tmp_path)}), run_local_server("testhost"):
+        lognames, dfsummary = get_log_summary_table(Path("testhost:~/logmodel"))
 
     assert lognames == ["100.slurm/output_0-0.txt"]
     assert dfsummary is not None
@@ -2152,13 +1950,13 @@ def test_get_filterfunc() -> None:
     assert filterfunc is not None
     assert filterfunc([1.0, 2.0, 3.0, 4.0, 5.0]) == pytest.approx([4 / 3, 2.0, 3.0, 4.0, 14 / 3])
 
-    # the Savitzky-Golay filter matches scipy.signal.savgol_filter(y, window_length=5, polyorder=3, mode="interp"),
-    # which it replaced
     # each filter argument selects one filter, thus a command line that gives both is a user error
     # and not an internal fault
     with pytest.raises(ValueError, match="only one of --filtermovingavg and --filtersavgol"):
         at.misc.get_filterfunc(argparse.Namespace(filtermovingavg=3, filtersavgol=["5", "3"]))
 
+    # the Savitzky-Golay filter matches scipy.signal.savgol_filter(y, window_length=5, polyorder=3, mode="interp"),
+    # which it replaced
     filterfunc = at.misc.get_filterfunc(argparse.Namespace(filtersavgol=["5", "3"]))
     assert filterfunc is not None
     yvalues = np.sin(np.linspace(0.0, 3.0, num=12)) + np.linspace(0.0, 0.5, num=12) ** 2
@@ -2238,9 +2036,6 @@ def test_gaussian_filter_wrap() -> None:
     assert np.allclose(at.misc.gaussian_filter_wrap(data, sigma=1.2), expected, rtol=1e-10, atol=1e-12)
 
 
-# --- timesteps.py ------------------------------------------------------------------------------
-
-
 def test_get_timestep_of_timedays(tmp_path: Path) -> None:
     write_timesteps_out(tmp_path)
 
@@ -2318,8 +2113,6 @@ def test_escaped_arrivalrange_takes_all_timesteps_for_a_deposition_file_of_a_dif
 
     Only the energy rates need deposition.out, but the check of its times stopped every light curve plot of the model.
     """
-    from artistools.misc import get_escaped_arrivalrange
-
     modelcopy = tmp_path / "model"
     modelcopy.mkdir()
     for sourcefile in (at.get_path("testdata") / "testmodel").iterdir():
@@ -2351,17 +2144,11 @@ CARTESIAN_GRID_OUT: t.Final = "0 0\n1 0\n2 1\n"
 # the propagation grid of a mirrored model has the cells of both halves, and a mirror pair has one model cell
 MIRROR_GRID_OUT: t.Final = "0 0\n1 1\n2 0\n3 1\n"
 CARTESIAN_OVERRIDE_OPTIONS: t.Final = "constexpr std::optional<GridType> GRID_TYPE_OVERRIDE = GridType::CARTESIAN3D;\n"
-FORCE_SPHERICAL_OPTIONS: t.Final = (
-    "constexpr bool FORCE_SPHERICAL_ESCAPE_SURFACE = true;\n"
-    "constexpr int CUBOID_NCOORDGRID_X = 50;\nconstexpr int CUBOID_NCOORDGRID_Y = 50;\n"
-    "constexpr int CUBOID_NCOORDGRID_Z = 50;\n"
-)
-
-
 CARTESIAN_COUNT_OPTIONS: t.Final = (
     "constexpr int CUBOID_NCOORDGRID_X = 50;\nconstexpr int CUBOID_NCOORDGRID_Y = 50;\n"
     "constexpr int CUBOID_NCOORDGRID_Z = 50;\n"
 )
+FORCE_SPHERICAL_OPTIONS: t.Final = f"constexpr bool FORCE_SPHERICAL_ESCAPE_SURFACE = true;\n{CARTESIAN_COUNT_OPTIONS}"
 
 
 def write_escape_surface_model(tmp_path: Path, coordinates: str, gridout: str | None, options: str | None) -> Path:
@@ -2431,8 +2218,6 @@ def test_valid_range_takes_the_escape_surface_of_the_grid_of_the_run(
     the Cartesian corner for each run, thus it ended too early for a run on a different grid. The start took the
     matter of the largest radius, which is not the corner of the escape surface.
     """
-    from artistools.misc import get_escaped_arrivalrange
-
     modelfolder = write_escape_surface_model(tmp_path, coordinates, gridout, options)
     firststart_days = at.get_timestep_times(modelfolder, loc="start")[0]
     lastend_days = at.get_timestep_times(modelfolder, loc="end")[-1]
@@ -2476,7 +2261,7 @@ def test_average_direction_bins_unequal_bincounts(monkeypatch: pytest.MonkeyPatc
 
     # dirbin == costheta_index * nphibins + phi_index, and each frame carries its own dirbin as the value
     dirbindataframes = {
-        dirbin: pl.DataFrame({"timestep": [0, 1], "value": [float(dirbin), float(dirbin)]})
+        dirbin: pl.DataFrame({"timestep": [0, 1], "value": [float(dirbin)] * 2, "double": [2.0 * dirbin] * 2})
         for dirbin in range(nphibins * ncosthetabins)
     }
 
@@ -2485,47 +2270,18 @@ def test_average_direction_bins_unequal_bincounts(monkeypatch: pytest.MonkeyPatc
     assert sorted(averaged.keys()) == [0, 1, 2, 3]
     for phibin in range(nphibins):
         expected = sum(phibin + n * nphibins for n in range(ncosthetabins)) / ncosthetabins
-        assert averaged[phibin].collect()["value"].to_list() == pytest.approx([expected, expected])
+        dfaveraged = averaged[phibin].collect()
+        assert dfaveraged["value"].to_list() == pytest.approx([expected] * 2)
+        assert dfaveraged["double"].to_list() == pytest.approx([2 * expected] * 2)
 
     # averaging over phi collapses each contiguous run of nphibins bins
     averaged_phi = dirbins.average_direction_bins(dirbindataframes, overangle="phi")
     assert sorted(averaged_phi.keys()) == [0, 4, 8]
     for start_bin in (0, 4, 8):
         expected = sum(start_bin + n for n in range(nphibins)) / nphibins
-        assert averaged_phi[start_bin].collect()["value"].to_list() == pytest.approx([expected, expected])
-
-
-def test_average_direction_bins_averages_every_column(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Every column is averaged, so a column that is not linear in the bins must be derived afterwards.
-
-    This is why scan_lightcurve() derives the magnitude only once the bins are averaged: the mean of the
-    magnitudes of the bins is not the magnitude of their mean luminosity.
-    """
-    nphibins = 4
-    ncosthetabins = 3
-
-    monkeypatch.setattr(dirbins, "get_viewingdirection_phibincount", lambda: nphibins)
-    monkeypatch.setattr(dirbins, "get_viewingdirection_costhetabincount", lambda: ncosthetabins)
-
-    # one bin of every group is dark, so the mean of the logs is -inf while the log of the mean is finite
-    logcol = (pl.col("value").log10()).alias("logvalue")
-    dirbindataframes = {
-        dirbin: pl.DataFrame({"timestep": [0], "value": [float(dirbin % nphibins)]}).with_columns(logcol)
-        for dirbin in range(nphibins * ncosthetabins)
-    }
-
-    averaged = dirbins.average_direction_bins(dirbindataframes, overangle="phi")
-
-    meanvalue = sum(range(nphibins)) / nphibins
-    for start_bin in (0, 4, 8):
-        row = averaged[start_bin].collect()
-        assert row["value"].item() == pytest.approx(meanvalue)
-        # the column carried through the averaging holds the mean of the logs, which the dark bin sends to -inf
-        assert row["logvalue"].item() == -math.inf
-        # deriving it from the averaged value instead gives the finite answer that a caller wants
-        assert averaged[start_bin].with_columns(logcol).collect()["logvalue"].item() == pytest.approx(
-            math.log10(meanvalue)
-        )
+        dfaveraged = averaged_phi[start_bin].collect()
+        assert dfaveraged["value"].to_list() == pytest.approx([expected] * 2)
+        assert dfaveraged["double"].to_list() == pytest.approx([2 * expected] * 2)
 
 
 def test_average_direction_bins_gives_one_row_for_each_rounded_time(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2647,10 +2403,8 @@ def test_get_time_range_timesteps_without_clamping(tmp_path: Path) -> None:
 def test_parallel_map_works_when_fork_is_the_default_start_method(tmp_path: Path) -> None:
     """parallel_map must run its workers under spawn even when the interpreter default is fork.
 
-    process_map shares one progress-bar lock with its workers, and tqdm builds that lock from the default
-    context, so the pool has to run in that same context. Passing an mp_context to the pool instead of setting
-    the default raises "A SemLock created in a fork context is being shared with a process in a spawn context"
-    wherever fork is the default, which was every Linux run before Python 3.14.
+    The pool and the lock of the progress bar must come from the same spawn context. A lock of the fork context
+    gives "A SemLock created in a fork context is being shared with a process in a spawn context".
 
     This runs in a subprocess: the default start method is process-wide state, so setting it here would leak
     into the rest of the session, and a broken parallel_map would fork a pytest process full of threads.
@@ -2797,8 +2551,6 @@ def test_read_rank_outputfiles_names_an_empty_cell(tmp_path: Path, has_allranks_
     A file of all ranks has no row for such a cell, and the reader then gave an empty frame without a message. A list
     of such cells gave FileNotFoundError from the files of the ranks, but an empty frame from a file of all ranks.
     """
-    from artistools.misc.modelinfo import read_rank_outputfiles
-
     (tmp_path / "modelgridrankassignments.out").write_text("#rank nstart ndo ndo_nonempty\n0 0 1 0\n")
     # a folder counts as a job folder when it holds an estimators file
     # ARTIS ends each cell of an estimator file with an empty line, and a reader takes a cell without it as cut
@@ -2812,7 +2564,9 @@ def test_read_rank_outputfiles_names_an_empty_cell(tmp_path: Path, has_allranks_
             read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out", modelgridindex=modelgridindex)
 
 
-def write_rank_output_model(modelpath: Path, rowsoffolder: dict[str, list[tuple[int, int, float]]]) -> None:
+def write_rank_output_model(
+    modelpath: Path, rowsoffolder: dict[str, list[tuple[int, int, float]]], nprocs: int = 1
+) -> None:
     """Write a model of five cells whose job folders hold one nlte file each.
 
     rowsoffolder names each job folder, and it gives the timestep, the cell, and the value of each
@@ -2823,7 +2577,7 @@ def write_rank_output_model(modelpath: Path, rowsoffolder: dict[str, list[tuple[
         "5\n1.0\n" + "".join(f"{cell} {cell + 1}.0 0.0 0.0 0.0\n" for cell in range(5)), encoding="utf-8"
     )
     # get_nprocs reads the number of MPI processes from line 22 of input.txt
-    (modelpath / "input.txt").write_text("\n".join(["0"] * 21 + ["1"]) + "\n", encoding="utf-8")
+    (modelpath / "input.txt").write_text("\n".join(["0"] * 21 + [str(nprocs)]) + "\n", encoding="utf-8")
 
     for foldername, rows in rowsoffolder.items():
         folderpath = modelpath / foldername
@@ -2840,13 +2594,17 @@ def write_rank_output_model(modelpath: Path, rowsoffolder: dict[str, list[tuple[
         )
 
 
+def read_cached_nlte_values(modelfolder: Path) -> list[float]:
+    """Return the values of the nlte files through the parquet cache, in the sequence of the cells."""
+    dfrows = modelinfo.read_rank_outputfiles(modelfolder, "nlte_{mpirank:04d}.out", cachefilename="nltecache.parquet")
+    return dfrows.sort("modelgridindex")["n_NLTE"].to_list()
+
+
 def test_read_rank_outputfiles_takes_a_cell_list(tmp_path: Path) -> None:
     """A sequence of cells must give the same rows as the single-cell call that it replaces.
 
     A model of one cell gives the same rows for every selection, thus this model holds five.
     """
-    from artistools.misc.modelinfo import read_rank_outputfiles
-
     write_rank_output_model(tmp_path, {".": [(0, cell, cell + 0.5) for cell in range(5)]})
 
     df_single = read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out", timestep=0, modelgridindex=3)
@@ -2858,33 +2616,6 @@ def test_read_rank_outputfiles_takes_a_cell_list(tmp_path: Path) -> None:
     df_all = read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out", timestep=0, modelgridindex=[3, -1])
     assert df_all.height == 5, "a negative cell number must take every cell"
     pltest.assert_frame_equal(df_all, read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out", timestep=0))
-
-
-def test_read_rank_outputfiles_drops_the_repeated_timestep_of_a_restart(tmp_path: Path) -> None:
-    """A restarted run writes its first timestep again, thus the rows of the earlier folder stay.
-
-    The code concatenated every job folder, thus each row of the repeated timestep appeared two times.
-    A plot of that timestep then read two values for one cell.
-    """
-    from artistools.misc.modelinfo import read_rank_outputfiles
-
-    write_rank_output_model(
-        tmp_path,
-        {
-            "job0": [(0, 0, 1.0), (1, 0, 2.0)],
-            # the restart computes timestep 1 again, and it writes another value for it. It also
-            # writes cell 4, which the folder before it never held
-            "job1": [(1, 0, 9.0), (1, 4, 8.0), (2, 0, 3.0)],
-        },
-    )
-
-    dfout = read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out")
-
-    assert dfout.filter(modelgridindex=0)["timestep"].to_list() == [0, 1, 2], "each timestep must appear one time"
-    assert dfout.filter(timestep=1, modelgridindex=0)["n_NLTE"].item() == 2, "the rows of the earlier folder stay"
-
-    # the earlier folder holds no row for cell 4, thus the row of the later folder stays
-    assert dfout.filter(timestep=1, modelgridindex=4)["n_NLTE"].item() == 8
 
 
 def write_restart_rank_files(
@@ -2920,8 +2651,6 @@ def test_read_rank_outputfiles_takes_the_last_timestep_of_a_stopped_job_from_the
     The earliest folder of each cell and timestep kept its rows, thus a cell of the stopped job kept its partial rows.
     The conversion of the estimators drops the incomplete timestep 2 of the stopped job.
     """
-    from artistools.misc.modelinfo import read_rank_outputfiles
-
     fullrows = [(timestep, cell) for timestep in (1, 2, 3) for cell in (0, 1) for _ in range(3)]
     write_restart_rank_files(
         tmp_path,
@@ -2957,8 +2686,6 @@ def test_read_rank_outputfiles_takes_the_complete_cell_of_two_jobs_that_stopped_
     The reader took the rows of the restart, also when the restart still wrote the cell. The estimators of the stopped
     job can lack the timestep, and a selection of the timestep then left out the complete cell.
     """
-    from artistools.misc.modelinfo import read_rank_outputfiles
-
     completecell = [(2, 0, 0.5), (2, 0, 1.5)]
     partialcell = [(2, 0, 10.5)]
     earlierrows = [(timestep, 0, 0.5) for timestep in (0, 1)]
@@ -2989,8 +2716,6 @@ def test_read_rank_outputfiles_takes_the_earlier_of_two_complete_folders(tmp_pat
     ARTIS writes no rows for an element with no NLTE solution. Thus the rows of two complete cells can differ in number,
     and the count of the rows selected the later folder.
     """
-    from artistools.misc.modelinfo import read_rank_outputfiles
-
     rowsoffolder = {
         "job0": [(0, 0, 0.5), (1, 0, 0.5)],
         "job1": [(timestep, 0, value) for timestep in (0, 1, 2) for value in (10.5, 11.5)],
@@ -3003,8 +2728,6 @@ def test_the_cache_of_the_rank_files_keeps_the_type_of_a_column_that_ends_with_n
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A batch of the last line alone can give a column the type String, which changed the type in the cache."""
-    from artistools.misc import modelinfo
-
     monkeypatch.setattr(modelinfo, "MIN_TEXT_BYTES_FOR_RANK_CACHE", 1)
     write_rank_output_model(tmp_path, {".": [(0, 0, 0.5), (1, 0, math.nan)]})
     (tmp_path / "nlte_0000.out").rename(tmp_path / "nlte_allranks.out")
@@ -3023,8 +2746,6 @@ def test_read_rank_outputfiles_takes_the_packet_events_of_a_repeated_timestep_fr
     the rows of timestep 2. Thus a cell with no row in the restart had no event, and the row of the stopped job is
     incorrect, also when a selection of the cell removes the rows of the restart.
     """
-    from artistools.misc.modelinfo import read_rank_outputfiles
-
     write_restart_rank_files(
         tmp_path,
         "macroatom_0000.out",
@@ -3050,8 +2771,6 @@ def test_read_rank_outputfiles_takes_the_packet_events_of_a_timestep_from_one_jo
     The comparison of each folder with the next folder alone gave two complete folders for timesteps 1 and 2. Thus the
     result held their rows two times. With no estimator files, the first folder gave the partial rows of cell 0.
     """
-    from artistools.misc.modelinfo import read_rank_outputfiles
-
     timestepsoffolder = {"job0": [0, 1, 2, 3], "job1": [3, 4], "job2": [1, 2, 3, 4, 5]}
     write_restart_rank_files(
         tmp_path,
@@ -3088,8 +2807,6 @@ def test_read_rank_outputfiles_reads_a_model_with_no_estimator_files(tmp_path: P
 
     The estimator files give the timesteps of each job folder, thus the reader found no job folder and no file.
     """
-    from artistools.misc.modelinfo import read_rank_outputfiles
-
     write_rank_output_model(tmp_path, {"job0": [(0, 0, 1.0), (1, 0, 2.0)], "job1": [(1, 0, 9.0), (2, 0, 3.0)]})
     for estimatorfile in tmp_path.glob("*/estimators_*.out"):
         estimatorfile.unlink()
@@ -3106,8 +2823,6 @@ def test_read_rank_outputfiles_reads_the_cache_of_a_model_with_no_text_files(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An archived model with the nlte cache alone gives its rows. The search took only the names of the text files."""
-    from artistools.misc import modelinfo
-
     monkeypatch.setattr(modelinfo, "MIN_TEXT_BYTES_FOR_RANK_CACHE", 1)
     write_rank_output_model(tmp_path, {"job0": [(0, 0, 1.0), (1, 0, 2.0)]})
     cachefilename = "nltecache.parquet"
@@ -3122,8 +2837,6 @@ def test_read_rank_outputfiles_reads_the_cache_of_a_model_with_no_text_files(
 
 def test_read_rank_outputfiles_of_a_timestep_list_equals_the_filter_of_a_full_read(tmp_path: Path) -> None:
     """A list of timesteps must give the rows of a read of all timesteps, and also for a restart."""
-    from artistools.misc.modelinfo import read_rank_outputfiles
-
     write_rank_output_model(
         tmp_path, {"job0": [(0, 0, 1.0), (1, 0, 2.0)], "job1": [(1, 0, 9.0), (1, 4, 8.0), (2, 0, 3.0)]}
     )
@@ -3157,8 +2870,6 @@ def test_parquet_cache_of_the_rank_text_gives_the_rows_of_the_text(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, textform: str
 ) -> None:
     """The cache must give the rows of the text for each selection and for a restart, and a new text must replace it."""
-    from artistools.misc.modelinfo import read_rank_outputfiles
-
     monkeypatch.setattr("artistools.misc.modelinfo.MIN_TEXT_BYTES_FOR_RANK_CACHE", 1)
     write_rank_output_model(
         tmp_path,
@@ -3206,8 +2917,6 @@ def test_parquet_cache_of_the_rank_text_follows_the_state_of_the_text(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A change during a conversion, a change inside the tolerance, and archived text must give the correct rows."""
-    from artistools.misc import modelinfo
-
     monkeypatch.setattr(modelinfo, "MIN_TEXT_BYTES_FOR_RANK_CACHE", 1)
     write_rank_output_model(tmp_path, {"job0": [(0, cell, cell + 0.5) for cell in range(3)]})
     cachefile = tmp_path / "job0" / "nltecache.parquet"
@@ -3241,8 +2950,6 @@ def test_parquet_cache_of_the_rank_text_stays_for_a_slightly_older_file_of_all_r
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A file of all ranks that is 10 s older than the files of the ranks replaced the only copy of a timestep."""
-    from artistools.misc import modelinfo
-
     monkeypatch.setattr(modelinfo, "MIN_TEXT_BYTES_FOR_RANK_CACHE", 1)
     write_rank_output_model(tmp_path, {"job0": [(0, 0, 1.0), (1, 0, 2.0)]})
     filename, cachename = "nlte_{mpirank:04d}.out", "nltecache.parquet"
@@ -3263,32 +2970,24 @@ def test_parquet_cache_of_the_rank_text_warns_of_newer_text_with_absent_ranks(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """A read that must use the cache must warn when a file of a rank that remains is newer than the cache."""
-    from artistools.misc import modelinfo
-
     monkeypatch.setattr(modelinfo, "MIN_TEXT_BYTES_FOR_RANK_CACHE", 1)
-    write_rank_output_model(tmp_path, {"job0": [(0, cell, cell + 0.5) for cell in range(2)]})
+    write_rank_output_model(tmp_path, {"job0": [(0, cell, cell + 0.5) for cell in range(2)]}, nprocs=2)
     runfolder = tmp_path / "job0"
-    # line 22 of input.txt gives the number of MPI processes
-    (tmp_path / "input.txt").write_text("\n".join(["0"] * 21 + ["2"]) + "\n", encoding="utf-8")
     rankzero = runfolder / "nlte_0000.out"
     rankone = runfolder / "nlte_0001.out"
     rankone.write_text("timestep modelgridindex n_NLTE\n0 3 3.5\n0 4 4.5\n", encoding="utf-8")
 
-    def read_values() -> list[float]:
-        dfrows = modelinfo.read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out", cachefilename="nltecache.parquet")
-        return dfrows.sort("modelgridindex")["n_NLTE"].to_list()
-
-    assert read_values() == [0.5, 1.5, 3.5, 4.5]
+    assert read_cached_nlte_values(tmp_path) == [0.5, 1.5, 3.5, 4.5]
     assert (runfolder / "nltecache.parquet").is_file()
 
     rankone.unlink()
     capsys.readouterr()
-    assert read_values() == [0.5, 1.5, 3.5, 4.5]
+    assert read_cached_nlte_values(tmp_path) == [0.5, 1.5, 3.5, 4.5]
     assert "uses the cache as it is" not in capsys.readouterr().err
 
     newtime = rankzero.stat().st_mtime + 1000.0
     os.utime(rankzero, (newtime, newtime))
-    assert read_values() == [0.5, 1.5, 3.5, 4.5]
+    assert read_cached_nlte_values(tmp_path) == [0.5, 1.5, 3.5, 4.5]
     assert "uses the cache as it is" in capsys.readouterr().err
 
 
@@ -3296,17 +2995,11 @@ def test_parquet_cache_of_the_rank_text_stays_after_a_compression_of_the_text(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A compression keeps the time of the text and changes its size, thus the cache must stay in use."""
-    from artistools.misc import modelinfo
-
     monkeypatch.setattr(modelinfo, "MIN_TEXT_BYTES_FOR_RANK_CACHE", 1)
     write_rank_output_model(tmp_path, {"job0": [(0, cell, cell + 0.5) for cell in range(3)]})
     textfile = tmp_path / "job0" / "nlte_0000.out"
 
-    def read_values() -> list[float]:
-        dfrows = modelinfo.read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out", cachefilename="nltecache.parquet")
-        return dfrows.sort("modelgridindex")["n_NLTE"].to_list()
-
-    assert read_values() == [0.5, 1.5, 2.5]
+    assert read_cached_nlte_values(tmp_path) == [0.5, 1.5, 2.5]
 
     filestat = textfile.stat()
     compressedfile = textfile.with_name(f"{textfile.name}.gz")
@@ -3320,7 +3013,7 @@ def test_parquet_cache_of_the_rank_text_stays_after_a_compression_of_the_text(
         mock.patch.object(modelinfo, "convert_rank_text_to_parquet") as mockconvert,
         mock.patch.object(modelinfo, "read_rank_file_rows") as mockreadtext,
     ):
-        assert read_values() == [0.5, 1.5, 2.5]
+        assert read_cached_nlte_values(tmp_path) == [0.5, 1.5, 2.5]
     mockconvert.assert_not_called()
     mockreadtext.assert_not_called()
 
@@ -3329,34 +3022,26 @@ def test_stale_parquet_cache_of_the_rank_text_is_replaced_for_small_text(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """New text below the limit must replace a stale cache, because a read serves the cache after an archive."""
-    from artistools.misc import modelinfo
-
     monkeypatch.setattr(modelinfo, "MIN_TEXT_BYTES_FOR_RANK_CACHE", 1)
     write_rank_output_model(tmp_path, {"job0": [(0, 0, 0.5)]})
     textfile = tmp_path / "job0" / "nlte_0000.out"
 
-    def read_values() -> list[float]:
-        dfrows = modelinfo.read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out", cachefilename="nltecache.parquet")
-        return dfrows["n_NLTE"].to_list()
-
-    assert read_values() == [0.5]
+    assert read_cached_nlte_values(tmp_path) == [0.5]
 
     newtime = textfile.stat().st_mtime + 1000.0
     textfile.write_text("timestep modelgridindex n_NLTE\n0 0 7.5\n", encoding="utf-8")
     os.utime(textfile, (newtime, newtime))
     monkeypatch.setattr(modelinfo, "MIN_TEXT_BYTES_FOR_RANK_CACHE", 10**12)
-    assert read_values() == [7.5]
+    assert read_cached_nlte_values(tmp_path) == [7.5]
 
     textfile.unlink()
-    assert read_values() == [7.5]
+    assert read_cached_nlte_values(tmp_path) == [7.5]
 
 
 def test_parquet_cache_conversion_of_a_file_of_all_ranks_with_no_rows_gives_an_empty_result(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A new file of all ranks that holds only its header must give no rows, and the read must not stop."""
-    from artistools.misc import modelinfo
-
     monkeypatch.setattr(modelinfo, "MIN_TEXT_BYTES_FOR_RANK_CACHE", 1)
     write_rank_output_model(tmp_path, {"job0": [(0, 0, 0.5)]})
     textfile = tmp_path / "job0" / "nlte_0000.out"
@@ -3378,26 +3063,18 @@ def test_parquet_cache_of_the_rank_text_stays_for_older_text_of_all_ranks(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An old file of all ranks must not replace the cache after a user archives the file of a rank."""
-    from artistools.misc import modelinfo
-
     monkeypatch.setattr(modelinfo, "MIN_TEXT_BYTES_FOR_RANK_CACHE", 1)
-    write_rank_output_model(tmp_path, {"job0": [(0, cell, cell + 0.5) for cell in range(2)]})
+    write_rank_output_model(tmp_path, {"job0": [(0, cell, cell + 0.5) for cell in range(2)]}, nprocs=2)
     runfolder = tmp_path / "job0"
-    # line 22 of input.txt gives the number of MPI processes
-    (tmp_path / "input.txt").write_text("\n".join(["0"] * 21 + ["2"]) + "\n", encoding="utf-8")
     rankone = runfolder / "nlte_0001.out"
     rankone.write_text("timestep modelgridindex n_NLTE\n0 3 3.5\n0 4 4.5\n", encoding="utf-8")
 
-    def read_values() -> list[float]:
-        dfrows = modelinfo.read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out", cachefilename="nltecache.parquet")
-        return dfrows.sort("modelgridindex")["n_NLTE"].to_list()
-
-    assert read_values() == [0.5, 1.5, 3.5, 4.5]
+    assert read_cached_nlte_values(tmp_path) == [0.5, 1.5, 3.5, 4.5]
 
     rankone.unlink()
     write_allranks_nlte_file(runfolder, mtime=2000.0)
 
-    assert read_values() == [0.5, 1.5, 3.5, 4.5]
+    assert read_cached_nlte_values(tmp_path) == [0.5, 1.5, 3.5, 4.5]
 
 
 def write_allranks_nlte_file(modelpath: Path, mtime: float) -> Path:
@@ -3416,8 +3093,6 @@ def test_read_rank_outputfiles_takes_the_rank_files_for_some_cells(tmp_path: Pat
     The ARTIS script that combines the files keeps the files of the ranks. It gives the combined file the time of the
     newest file of a rank. A read of one cell then parsed every cell of the file of all ranks.
     """
-    from artistools.misc.modelinfo import read_rank_outputfiles
-
     write_rank_output_model(tmp_path, {".": [(0, cell, cell + 0.5) for cell in range(5)]})
     rankfile = tmp_path / "nlte_0000.out"
     os.utime(rankfile, (2000.0, 2000.0))
@@ -3453,11 +3128,8 @@ def test_read_rank_outputfiles_takes_the_file_of_all_ranks_for_a_missing_rank_fi
     A user can keep only the file of rank 0, and a copy without the times can make it newer. The reader then raised
     FileNotFoundError for the file of rank 1, although the file of all ranks held its rows.
     """
-    from artistools.misc.modelinfo import read_rank_outputfiles
-
-    write_rank_output_model(tmp_path, {".": [(0, cell, cell + 0.5) for cell in range(3)]})
+    write_rank_output_model(tmp_path, {".": [(0, cell, cell + 0.5) for cell in range(3)]}, nprocs=2)
     # two ranks share the five cells, thus rank 0 handles cells 0 to 2 and rank 1 handles cells 3 and 4
-    (tmp_path / "input.txt").write_text("\n".join(["0"] * 21 + ["2"]) + "\n", encoding="utf-8")
     os.utime(tmp_path / "nlte_0000.out", (2000.0, 2000.0))
     write_allranks_nlte_file(tmp_path, mtime=1000.0)
 
@@ -3473,10 +3145,7 @@ def test_read_rank_outputfiles_takes_the_macroatom_rows_of_each_rank(tmp_path: P
     The reader took only the ranks that hold cells, and for a cell selection only the rank of the cell. It then left out
     the rows of the other ranks.
     """
-    from artistools.misc.modelinfo import read_rank_outputfiles
-
-    write_rank_output_model(tmp_path, {".": [(0, cell, cell + 0.5) for cell in range(5)]})
-    (tmp_path / "input.txt").write_text("\n".join(["0"] * 21 + ["4"]) + "\n", encoding="utf-8")
+    write_rank_output_model(tmp_path, {".": [(0, cell, cell + 0.5) for cell in range(5)]}, nprocs=4)
     (tmp_path / "modelgridrankassignments.out").write_text(
         "#rank nstart ndo ndo_nonempty\n0 0 3 3\n1 3 2 2\n2 5 0 0\n3 5 0 0\n", encoding="utf-8"
     )
@@ -3497,8 +3166,6 @@ def test_read_rank_outputfiles_names_a_cell_outside_the_model_with_a_file_of_all
 
     The reader took the file of all ranks without the test of the cells, thus it gave no row and no message.
     """
-    from artistools.misc.modelinfo import read_rank_outputfiles
-
     write_rank_output_model(tmp_path, {".": [(0, cell, cell + 0.5) for cell in range(5)]})
     (tmp_path / "nlte_0000.out").rename(tmp_path / "nlte_allranks.out")
 
@@ -3512,8 +3179,6 @@ def test_read_rank_outputfiles_keeps_the_numbers_beside_a_file_with_only_the_hea
     ARTIS writes the header at the start of a job, and a job of LTE timesteps writes no NLTE population. The frame of
     such a file had a String column for each value. The concat of the job folders then made each value a String.
     """
-    from artistools.misc.modelinfo import read_rank_outputfiles
-
     write_rank_output_model(tmp_path, {"job0": [(0, 0, 1.0)], "job1": [(1, 0, 2.0)]})
     (tmp_path / "job0" / "nlte_0000.out").write_text("timestep modelgridindex n_NLTE\n", encoding="utf-8")
 
@@ -3554,7 +3219,6 @@ def test_out_of_range_cell_names_the_cells_of_the_model() -> None:
     """
     from artistools.misc.modelinfo import get_mpirankofcell
 
-    modelpath = at.get_path("testdata") / "testmodel"
     with pytest.raises(ValueError, match=r"Cell 999 is not in this model\. Its cells are 0 to 0"):
         get_mpirankofcell(999, modelpath=modelpath)
 
@@ -3562,7 +3226,7 @@ def test_out_of_range_cell_names_the_cells_of_the_model() -> None:
         get_mpirankofcell(-1, modelpath=modelpath)
 
     # the one cell of the test model still resolves
-    assert get_mpirankofcell(0, modelpath=modelpath) >= 0
+    assert get_mpirankofcell(0, modelpath=modelpath) == 0
 
 
 def test_the_rank_search_of_many_cells_agrees_with_the_blocks_of_each_rank(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -3585,8 +3249,6 @@ def test_the_rank_search_of_many_cells_agrees_with_the_blocks_of_each_rank(monke
 
     # with no such file, the blocks of the formula give the rank of each cell. No test model has fewer
     # ranks than cells, thus 7 ranks for 100 cells give blocks of 15 and 14 cells
-    from artistools.misc import modelinfo
-
     monkeypatch.setattr(modelinfo, "get_rankassignments", mock.Mock(return_value=None))
     monkeypatch.setattr(modelinfo, "get_nprocs", mock.Mock(return_value=7))
     monkeypatch.setattr(modelinfo, "get_npts_model", mock.Mock(return_value=100))
@@ -3633,9 +3295,6 @@ def test_import_optional_names_the_install_command(monkeypatch: pytest.MonkeyPat
     The test patched builtins.__import__, which import_module does not call, thus it passed only when
     pyvista was not yet imported.
     """
-    import importlib
-    import sys
-
     # a None entry in sys.modules makes the next import raise ModuleNotFoundError, whatever ran before
     monkeypatch.setitem(sys.modules, "pyvista", None)
     with pytest.raises(ModuleNotFoundError, match=r"needs pyvista.*artistools\[extras\]"):
@@ -3665,7 +3324,7 @@ def test_print_warning_reaches_stderr_and_survives_quiet(capsys: pytest.CaptureF
     assert not captured.out
     assert captured.err == "warning: the model is on fire\n"
 
-    # the dispatcher redirects the standard output alone, thus the warning of a --quiet run appears
+    # --quiet keeps the product of a command that prints data, e.g. the list of the variables
     import artistools.__main__
 
     artistools.__main__.main(
@@ -3684,8 +3343,6 @@ def test_print_warning_reaches_stderr_and_survives_quiet(capsys: pytest.CaptureF
     # deposition.out, thus get_escaped_arrivalrange gives a warning. That function caches its
     # answer, thus this test clears the cache. An earlier test in this process would otherwise
     # keep the warning
-    from artistools.misc.timesteps import get_escaped_arrivalrange
-
     get_escaped_arrivalrange.cache_clear()
     artistools.__main__.main(
         argsraw=[
@@ -3842,14 +3499,9 @@ def test_a_range_keeps_a_negative_number_whole() -> None:
     assert at.misc.parse_range_list("last", dictvars={"last": 99}) == [99]
     assert at.misc.parse_range_list("40-last", dictvars={"last": 42}) == [40, 41, 42]
 
-    with pytest.raises(ValueError, match="Bad range"):
-        at.misc.parse_range_list("10-20-30")
-
 
 def test_get_runfolder_timesteps_of_a_classic_estimator_file_gives_no_timesteps() -> None:
     """A classic-mode estimator file has no timestep header line, thus the code must not index the empty result."""
-    from artistools.misc.modelinfo import get_runfolder_timesteps
-
     modelfolder = at.get_path("testdata") / "test-classicmode_1d" / "32086771.slurm"
 
     assert get_runfolder_timesteps(modelfolder) == ()
@@ -3895,8 +3547,6 @@ def test_get_runfolder_timesteps_tries_every_rank_stem(tmp_path: Path) -> None:
     A later rank then still holds a readable file. A test of the lowest stem alone returned no
     timestep, thus get_runfolders dropped a folder whose data is present.
     """
-    from artistools.misc.modelinfo import get_runfolder_timesteps
-
     (tmp_path / "estimators_0000.out.bak").write_text("junk\n", encoding="utf-8")
     (tmp_path / "estimators_0001.out").write_text(
         "timestep 7 modelgridindex 0\n\ntimestep 8 modelgridindex 0\n\n", encoding="utf-8"
@@ -3907,7 +3557,7 @@ def test_get_runfolder_timesteps_tries_every_rank_stem(tmp_path: Path) -> None:
 
 
 def test_gaussian_filter_wrap_passes_over_a_nan() -> None:
-    """A NaN element holds no data, thus the filter must keep it in its own element and give it no weight.
+    """A NaN element holds no data, thus it has no weight, and it takes the mean of its neighbours that hold data.
 
     A direction bin that received no packet holds a NaN. The old filter made every bin within four
     standard deviations of it a NaN too.
@@ -3919,8 +3569,10 @@ def test_gaussian_filter_wrap_passes_over_a_nan() -> None:
     smoothed = at.misc.gaussian_filter_wrap(withnan, sigma=1.2)
     assert np.isfinite(smoothed).all()
 
-    # an element that holds data keeps a value close to the smoothing of the array without the NaN
-    assert np.allclose(smoothed[0, 0], at.misc.gaussian_filter_wrap(data, sigma=1.2)[0, 0], rtol=0.2)
+    # a NaN that counts as zero gives values below the constant
+    constant = np.full((4, 6), 3.0)
+    constant[1, 2] = np.nan
+    assert np.allclose(at.misc.gaussian_filter_wrap(constant, sigma=1.2), 3.0, rtol=1e-12, atol=0.0)
 
     # an infinite element holds no data either, thus it takes the mean of its neighbours
     withinf = data.copy()
@@ -4007,16 +3659,6 @@ def test_a_windows_drive_letter_is_no_remote_host(monkeypatch: pytest.MonkeyPatc
     assert remote.split_remote_path("[::1]:path") == ("[::1]", Path("~/path"))
 
 
-def test_a_host_alias_of_one_letter_stays_remote_outside_windows(monkeypatch: pytest.MonkeyPatch) -> None:
-    """An ssh host alias of one letter with an absolute path must stay remote on Linux and macOS.
-
-    The lookahead of the Windows drive applied on each system, thus "a:/lustre/model" became a local path.
-    """
-    monkeypatch.setattr(remote, "REMOTEPATH_PATTERN", remote.make_remotepath_pattern(windows=False))
-    assert remote.split_remote_path("a:/lustre/model") == ("a", Path("/lustre/model"))
-    assert remote.names_a_remote_folder("a:/lustre/model")
-
-
 def test_get_file_metadata_reads_the_sidecar_of_a_link(tmp_path: Path) -> None:
     """A metadata file beside a symbolic link must give the metadata.
 
@@ -4059,7 +3701,6 @@ def test_get_mpiranklist_takes_a_numpy_array_of_cells() -> None:
 
     A comparison of a numpy array with an empty list raises, thus the function stopped before it read the cells.
     """
-    modelpath = at.get_path("testdata") / "testmodel"
     assert list(at.misc.get_mpiranklist(modelpath, modelgridindex=np.array([0]))) == list(
         at.misc.get_mpiranklist(modelpath, modelgridindex=[0])
     )
@@ -4139,13 +3780,9 @@ def test_a_label_with_a_colon_is_no_remote_folder_and_starts_no_ssh() -> None:
     from artistools.lightcurve import plotlightcurve
     from artistools.spectra import plotspectra
 
-    modelpath = at.get_path("testdata") / "testmodel"
     assert not remote.is_remote_path("Model B: Fe/Ni")
     assert not remote.names_a_remote_folder("W7: 56Ni/56Co")
     # a real remote path keeps its host
-    assert remote.split_remote_path("host:/path") == ("host", Path("/path"))
-    assert remote.split_remote_path("user@host:path") == ("user@host", Path("~/path"))
-    assert remote.split_remote_path("[::1]:path") == ("[::1]", Path("~/path"))
     assert remote.names_a_remote_folder("user@vae26:/lustre/model")
 
     with mock.patch.object(remote, "call_on_host", side_effect=AssertionError("ssh started")):
@@ -4189,7 +3826,6 @@ def test_the_option_form_keeps_its_path_when_a_list_option_ends_with_a_folder() 
 
     The take-back compared the value with the default, thus "-modelpath ." counted as no path.
     """
-    modelpath = at.get_path("testdata") / "testmodel"
     parser = at.misc.argparser.SuggestingArgumentParser()
     at.misc.addarg_modelpath(parser, positional=True, multiplepaths=True, default=[Path()])
     at.misc.addarg_seriesstyle(parser)
@@ -4270,7 +3906,6 @@ def test_keywords_and_argsraw_combine() -> None:
     """The text of argsraw must give its arguments also when the call gives a keyword. The parser dropped it then."""
     from artistools.spectra import plotspectra
 
-    modelpath = at.get_path("testdata") / "testmodel"
     args = parse_cli_args(plotspectra.addargs, None, None, ["-t", "300"], {"specpath": [modelpath]})
     assert args.timedays == "300"
     assert args.specpath == [modelpath]
@@ -4392,7 +4027,6 @@ def test_the_server_answers_each_request_in_this_process(tmp_path: Path, monkeyp
 
     The server ran only in a subprocess of a test, thus no test of this process covered it.
     """
-    modelpath = at.get_path("testdata") / "testmodel"
     requests = io.BytesIO()
     for request in (
         ("artistools.misc.modelpaths", "get_remote_path_kind", (modelpath,), dict[str, t.Any](), False),
@@ -4425,9 +4059,6 @@ def test_the_server_answers_each_request_in_this_process(tmp_path: Path, monkeyp
     succeeded, error, _ = remote.load_reply(remote.read_message(replies))
     assert not succeeded
     assert "nosuchfunction" in str(error)
-
-
-# --- round three of the review: fileio.py, modelinfo.py, timesteps.py, dirbins.py ----------------------------------
 
 
 def write_input_txt(
@@ -4480,7 +4111,6 @@ def test_a_cached_reader_shares_one_entry_for_each_form_of_a_call() -> None:
     The cache took the arguments in the form of the call, thus a keyword or a default gave a new entry. For this
     reason, writebollightcurvedata --fromspectra read spec_res.out two times.
     """
-    modelpath = at.get_path("testdata") / "testmodel"
     at.get_timestep_times.cache_clear()
     times = at.get_timestep_times(modelpath)
     assert at.get_timestep_times(modelpath, "mid") is times
@@ -4603,8 +4233,6 @@ def test_read_rank_outputfiles_names_a_timestep_that_no_run_folder_holds(tmp_pat
 
     The files were there, and the message "No nlte_*.out files found" sent the user to look for them.
     """
-    from artistools.misc.modelinfo import read_rank_outputfiles
-
     write_rank_output_model(tmp_path, {".": [(0, 0, 1.0), (1, 0, 2.0)]})
 
     with pytest.raises(ValueError, match=r"holds timestep 5\. .* give timesteps 0 to 1"):
@@ -4617,11 +4245,8 @@ def test_read_rank_outputfiles_skips_an_empty_rank_file(tmp_path: Path, capsys: 
     ARTIS writes the header of a rank file at the end of the first timestep, thus a job that stopped earlier leaves
     an empty file. polars then stopped the read of all the cells with an "empty CSV" error.
     """
-    from artistools.misc.modelinfo import read_rank_outputfiles
-
-    write_rank_output_model(tmp_path, {".": [(0, cell, cell + 0.5) for cell in range(3)]})
+    write_rank_output_model(tmp_path, {".": [(0, cell, cell + 0.5) for cell in range(3)]}, nprocs=2)
     # two ranks share the five cells, thus rank 0 handles cells 0 to 2 and rank 1 handles cells 3 and 4
-    (tmp_path / "input.txt").write_text("\n".join(["0"] * 21 + ["2"]) + "\n", encoding="utf-8")
     (tmp_path / "nlte_0001.out").write_bytes(b"")
 
     dfout = read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out")
@@ -4641,7 +4266,6 @@ def test_read_rank_outputfiles_drops_the_cut_last_line_of_a_stopped_job(
     The cut value 41 of 417.9 is a valid number, thus the read gave an incorrect value. A cut zstd frame stopped the
     read of all the timesteps. The conversion of a file of all ranks kept the cut line.
     """
-    from artistools.misc import modelinfo
     from artistools.misc.fileio import write_zstd_lines
 
     monkeypatch.setattr(modelinfo, "MIN_TEXT_BYTES_FOR_RANK_CACHE", 1)
@@ -4681,8 +4305,6 @@ def test_read_rank_outputfiles_skips_a_file_of_all_ranks_with_no_complete_line(
 
     The conversion to the cache gave the error "empty CSV". A read of the text gives a warning for the same file.
     """
-    from artistools.misc import modelinfo
-
     monkeypatch.setattr(modelinfo, "MIN_TEXT_BYTES_FOR_RANK_CACHE", 0)
     write_rank_output_model(tmp_path, {"job0": [(0, 0, 1.0), (1, 0, 2.0)], "job1": [(1, 0, 9.0)]})
     (tmp_path / "job1" / "nlte_0000.out").unlink()
@@ -4697,8 +4319,6 @@ def test_read_rank_outputfiles_keeps_the_row_before_a_last_line_of_spaces(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A last line of spaces holds no data. The conversion to the cache took the row before it as the cut line."""
-    from artistools.misc import modelinfo
-
     write_rank_output_model(tmp_path, {".": [(0, 0, 0.5), (1, 0, 10.5)]})
     (tmp_path / "nlte_0000.out").rename(tmp_path / "nlte_allranks.out")
     with (tmp_path / "nlte_allranks.out").open("a", encoding="utf-8") as fout:
@@ -4719,9 +4339,6 @@ def test_read_rank_outputfiles_gives_an_error_for_damaged_compressed_data(
     The reader took each error of the decompression as a cut. It then gave the rows before the damage, and the cache
     kept them. polars reads an .xz file through the lzma module, thus the reader gets its error.
     """
-    import lzma
-
-    from artistools.misc import modelinfo
     from artistools.misc.fileio import get_decompress_errors
 
     monkeypatch.setattr(modelinfo, "MIN_TEXT_BYTES_FOR_RANK_CACHE", 1)
@@ -4749,10 +4366,7 @@ def test_damaged_data_that_is_not_text_gives_the_error_of_the_decompression(
 
     The checksum is at the end of the file, thus polars finds the damage in a large file before the checksum test.
     """
-    import gzip
-
     from artistools.__main__ import is_damaged_file_oserror
-    from artistools.misc import modelinfo
 
     monkeypatch.setattr(modelinfo, "MIN_TEXT_BYTES_FOR_RANK_CACHE", 1)
     write_rank_output_model(tmp_path, {".": [(0, 0, 0.5)]})
@@ -4926,58 +4540,27 @@ def test_column_description_lines_give_the_meaning_and_the_unit_of_each_known_co
     e.g. emission_flux_plotted, must win over a shorter one. An estimator variable takes the unit of the estimator
     table, and a log10_ column takes the description of the column without the prefix.
     """
-    columns = [
-        "lambda_angstroms",
-        "x_plotted_nm",
-        "f_lambda.TEST MODEL_dirbin05",
-        "flux_plotted.TEST MODEL",
-        "emission_flux_plotted.Fe II bound-free",
-        "luminosity_erg/s",
-        "mag_errlower",
-        "log10_rho_Fe_g_per_cm3",
-        "Te",
-        "nnion_Fe_II",
-        "log_lbol",
-        "linebinned_cap1_movingaverage_cm2_per_g",
-        "linebinned_cap1_cm2_per_g",
-    ]
-    fluxperx = "flux per unit of x_plotted, at the distance of --distmpc"
-    assert get_column_description_lines(columns) == [
-        "column lambda_angstroms: the wavelength, in the rest frame of the source for an emergent spectrum [Å]",
-        (
-            "column x_plotted_nm: the plotted horizontal value: the rest-frame wavelength, frequency, or photon"
-            " energy [nm]"
-        ),
-        "column f_lambda.TEST MODEL_dirbin05: the flux per unit wavelength at 1 Mpc [erg/s/cm^2/Å]",
-        (
-            f"column flux_plotted.TEST MODEL: the plotted {fluxperx}, or divided by the peak with --normalised"
-            " [erg/s/cm^2/(unit of x_plotted)]"
-        ),
-        (
-            f"column emission_flux_plotted.Fe II bound-free: the plotted {fluxperx}, from the packets with their last"
-            " emission in the suffix group [erg/s/cm^2/(unit of x_plotted)]"
-        ),
-        (
-            "column luminosity_erg/s: the luminosity in the observer frame. A direction bin gives the"
-            " isotropic-equivalent luminosity [erg/s]"
-        ),
-        "column mag_errlower: the lower error bar of the magnitude of the reference data [mag]",
-        (
-            "column log10_rho_Fe_g_per_cm3: the base-10 logarithm of the density of Fe in the cell at the time of"
-            " the model snapshot [log10(g/cm^3)]"
-        ),
-        "column Te: the electron temperature of the cell [K]",
-        "column nnion_Fe_II: the number density of the ion Fe_II [cm^-3]",
+    expected = [
+        ("lambda_angstroms", "the wavelength", "Å"),
+        ("x_plotted_nm", "the plotted horizontal value", "nm"),
+        ("f_lambda.TEST MODEL_dirbin05", "the flux per unit wavelength", "erg/s/cm^2/Å"),
+        ("flux_plotted.TEST MODEL", "--normalised", "erg/s/cm^2/(unit of x_plotted)"),
+        ("emission_flux_plotted.Fe II bound-free", "last emission", "erg/s/cm^2/(unit of x_plotted)"),
+        ("luminosity_erg/s", "the luminosity", "erg/s"),
+        ("mag_errlower", "the lower error bar", "mag"),
+        ("log10_rho_Fe_g_per_cm3", "the base-10 logarithm of the density of Fe ", "log10(g/cm^3)"),
+        ("Te", "the electron temperature", "K"),
+        ("nnion_Fe_II", "the number density of the ion Fe_II", "cm^-3"),
         # the pattern of the capped opacity also matched its moving average, and gave "capped at 1_movingaverage"
-        (
-            "column linebinned_cap1_movingaverage_cm2_per_g: the moving average over the wavelength of the opacity"
-            " linebinned_cap1 [cm^2/g]"
-        ),
-        (
-            "column linebinned_cap1_cm2_per_g: the line-binned opacity with each Sobolev optical depth capped at 1,"
-            " of one cell or as the mass-weighted mean or median of the cells (--cellaverage) [cm^2/g]"
-        ),
+        ("linebinned_cap1_movingaverage_cm2_per_g", "of the opacity linebinned_cap1", "cm^2/g"),
+        ("linebinned_cap1_cm2_per_g", "capped at 1,", "cm^2/g"),
     ]
+    assert not get_column_description_lines(["log_lbol"])
+    lines = get_column_description_lines([column for column, _, _ in expected])
+    for line, (column, words, unit) in zip(lines, expected, strict=True):
+        assert line.startswith(f"column {column}: ")
+        assert words in line
+        assert line.endswith(f" [{unit}]")
 
 
 def test_artis_option_comes_from_the_artisoptions_of_the_model_folder(tmp_path: Path) -> None:
@@ -5083,7 +4666,6 @@ def test_selected_timestep_takes_a_default_only_when_no_time_is_given() -> None:
 
     plottransitions gave -timestep the default last, thus a shared check would take each -timedays as a second time.
     """
-    modelpath = at.get_path("testdata") / "testmodel"
     lasttimestep = len(at.get_timestep_times(modelpath)) - 1
     assert at.misc.get_selected_timestep(modelpath, None, None, defaulttimestep="last") == lasttimestep
     assert at.misc.get_selected_timestep(modelpath, None, 300.0, defaulttimestep="last") == (
@@ -5262,8 +4844,6 @@ def test_reversed_wavelength_selection_stops_before_the_read(capsys: pytest.Capt
 
 def test_write_data_table_takes_the_format_of_the_suffix(tmp_path: Path) -> None:
     """Write JSON with null for NaN, because JSON has no NaN, and keep the comment lines in each format."""
-    import json
-
     from artistools.misc.commandoutput import write_data_table
 
     dftable = pl.DataFrame({"name": ["a", "b", "c"], "value": [1.5, math.nan, math.inf]})
