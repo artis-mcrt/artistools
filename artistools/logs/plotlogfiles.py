@@ -13,6 +13,7 @@ from artistools.logs.core import get_logs_with_archive
 from artistools.logs.core import LOG_ARCHIVE_NAME
 from artistools.logs.core import read_archived_logs
 from artistools.logs.core import read_time_taken
+from artistools.misc import add_help_note
 from artistools.misc import addarg_darkmode
 from artistools.misc import addarg_data_output
 from artistools.misc import addarg_legend
@@ -166,7 +167,10 @@ def make_plot(
 
 
 def get_model_output_files(outputfile: Path | str, modelnames: Sequence[str]) -> list[str]:
-    """Return the path of the file of each model, or stop if two models get the same path."""
+    """Return the path of the file of each model.
+
+    The function stops with an error if two models get the same path, or if a path does not end with .pdf.
+    """
     if len(modelnames) > 1 and "{" not in str(outputfile):
         exit_with_error(
             f"The output file {outputfile} has no field, thus each model would replace the file of the model before it",
@@ -179,6 +183,16 @@ def get_model_output_files(outputfile: Path | str, modelnames: Sequence[str]) ->
         "Two models have the same name. Plot each model with its own command, or give each model a different name in"
         " the plotlabel.txt of its model folder",
     )
+    # make_plot writes PDF data to each name, thus a different suffix would name the format incorrectly
+    if otherformats := [path for path in modeloutputfiles if Path(path).suffix.lower() != ".pdf"]:
+        msg = (
+            f"'{Path(otherformats[0]).name}' does not name a PDF file, and plotlogfiles writes one PDF file with a page"
+            " for each timestep"
+        )
+        # the output argument reads a new name with a dot as a file, e.g. -o results.v2/
+        helptext = "Give a name that ends with .pdf, or a folder. The name of a new folder must have no dot"
+        raise add_help_note(ValueError(msg), helptext)
+
     return modeloutputfiles
 
 

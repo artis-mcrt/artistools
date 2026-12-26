@@ -100,6 +100,46 @@ def test_estimparse_gives_the_index_columns_for_a_text_of_empty_cells(tmp_path: 
         assert dict(dfempty.schema) == {"timestep": pl.Int32, "modelgridindex": pl.Int32}
 
 
+def test_estimparse_missing_values_within_and_across_ranks(tmp_path: Path) -> None:
+    """Use zero for an absent species and null for a scalar that a cell omits."""
+    rank0 = (
+        "timestep 0 modelgridindex 0 TR 1000\n\n"
+        "timestep 0 modelgridindex 5 EMPTYCELL\n\n"
+        "timestep 0 modelgridindex 1 Te 2000\n"
+        "populations Z=26 1: 3 Fe56: 2\n"
+        "gamma_R Z=26 1: 7\n"
+        "heating: gamma/gamma_dep 0.5\n\n"
+        "timestep 0 modelgridindex 2 TR 0\n\n"
+        "timestep 0 modelgridindex 3 Te nan\n\n"
+    )
+    rank1 = "timestep 0 modelgridindex 4 TR 4000\n\n"
+    (tmp_path / "estimators_0000.out").write_text(rank0, encoding="utf-8")
+    (tmp_path / "estimators_0001.out").write_text(rank1, encoding="utf-8")
+    expected = pl.DataFrame({
+        "TR": [1000.0, None, 0.0, None, 4000.0],
+        "Te": [None, 2000.0, None, math.nan, None],
+        "heating_gamma/gamma_dep": [None, 0.5, None, None, None],
+        "nnion_Fe_I": [0.0, 3.0, 0.0, 0.0, 0.0],
+        "nnelement_Fe": [0.0, 3.0, 0.0, 0.0, 0.0],
+        "nniso_Fe56": [0.0, 2.0, 0.0, 0.0, 0.0],
+        "gamma_R_Fe_I": [0.0, 7.0, 0.0, 0.0, 0.0],
+    }).cast(pl.Float32)
+    pltest.assert_frame_equal(at.rustext.estimparse(tmp_path, 0, 1).select(expected.columns), expected)
+    allranks = tmp_path / "estimators_allranks.out"
+    allranks.write_text(rank0 + rank1, encoding="utf-8")
+    pltest.assert_frame_equal(at.rustext.estimparse_allranks(allranks).select(expected.columns), expected)
+
+
+def test_estimparse_rejects_values_after_an_empty_cell_header(tmp_path: Path) -> None:
+    """Reject a value after EMPTYCELL before it can change the previous cell."""
+    (tmp_path / "estimators_0000.out").write_text(
+        "timestep 0 modelgridindex 0 Te 2000\n\ntimestep 0 modelgridindex 1 EMPTYCELL\nheating: ff 123\n\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(Exception, match=r"estimators_0000\.out:4: the line gives a value after an EMPTYCELL header"):
+        at.rustext.estimparse(tmp_path, 0, 0)
+
+
 def test_estimparse_roman_numerals_agree_with_the_python_table(tmp_path: Path) -> None:
     """The ion columns of the Rust reader must have the names that get_ionstring gives.
 
@@ -246,6 +286,15 @@ def test_estimparse_rejects_a_cell_with_no_index(tmp_path: Path, text: str, mess
     (tmp_path / "estimators_0000.out").write_text(text, encoding="utf-8")
     with pytest.raises(Exception, match=re.escape(message)):
         at.rustext.estimparse(tmp_path, 0, 0)
+
+
+def test_bin_kernels_reject_a_nan_edge() -> None:
+    df = pl.DataFrame({"x": [0.5, 1.5], "e": [2.0, 3.0]})
+    edges = [0.0, math.nan, 2.0]
+    with pytest.raises(Exception, match="the bin edges"):
+        at.rustext.get_bin_indices(df, "x", edges)
+    with pytest.raises(Exception, match="the bin edges"):
+        at.rustext.sum_weights_in_bins(df, "x", "e", edges)
 
 
 def test_bin_kernels_take_a_null_as_no_bin() -> None:
