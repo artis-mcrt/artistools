@@ -751,9 +751,13 @@ def read_reflightcurve_band_table(data_path: Path, lines: list[str], *, header_f
     csvlines = [text for line in lines if (text := line.split("#", 1)[0].rstrip())]
     if header_from_comment and (names := get_comment_column_names(data_path, "#", separator=",")) is not None:
         csvlines.insert(0, ",".join(names))
-    lightcurve_data = pl.read_csv("\n".join(csvlines).encode())
+    # the name of a band can be a number, e.g. 400, and the filter of a band compares text
+    bandschema = {"band": pl.String}
+    lightcurve_data = pl.read_csv("\n".join(csvlines).encode(), schema_overrides=bandschema)
     if lightcurve_data.width == 1:
-        lightcurve_data = read_wsv(data_path, comment_prefix="#", header_from_comment=header_from_comment)
+        lightcurve_data = read_wsv(
+            data_path, comment_prefix="#", header_from_comment=header_from_comment, schema_overrides=bandschema
+        )
     return lightcurve_data
 
 

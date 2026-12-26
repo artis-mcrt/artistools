@@ -3648,6 +3648,22 @@ def test_reference_band_data_takes_a_header_line_that_starts_with_a_hash(tmp_pat
     assert np.allclose(dfband["magnitude"].to_numpy(), [12.0 - 5 * np.log10(10e6) + 5, 12.5 - 5 * np.log10(10e6) + 5])
 
 
+@pytest.mark.parametrize("separator", [" ", ","])
+def test_reference_band_data_reads_a_numeric_band_name_as_text(tmp_path: Path, separator: str) -> None:
+    """The bands 400 and 520 became integers, and the filter of --band 400 stopped with a ComputeError.
+
+    A band B after many rows of a numeric band stopped the read of a file with commas.
+    """
+    datafile = tmp_path / "refband.dat"
+    rows = [("time", "magnitude", "band"), *[("55800.0", "12.0", "400")] * 150, ("55801.0", "12.5", "B")]
+    datafile.write_text("".join(f"{separator.join(row)}\n" for row in rows), encoding="utf-8")
+    (tmp_path / "refband.dat.meta.yml").write_text("label: ref\ntimecorrection: 55790.0\n", encoding="utf-8")
+
+    dfband, _ = at.lightcurve.core.read_reflightcurve_band_data(datafile)
+
+    assert dfband["band"].to_list() == [*["400"] * 150, "B"]
+
+
 @pytest.mark.parametrize(("zvalue", "distance_mpc"), [("1e-3", 4.28), ("0", None), ("-0.01", None)])
 def test_reference_band_data_takes_its_distance_from_a_redshift(
     tmp_path: Path, zvalue: str, distance_mpc: float | None
