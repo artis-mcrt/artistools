@@ -31,21 +31,20 @@ command -v uv >/dev/null 2>&1 || allow_stop
 check_checkout() (
 projectdir="$1"
 cd "$projectdir" 2>/dev/null || exit 0
-# two sessions can work in two checkouts, e.g. a worktree, thus each checkout has its own marker and state
+# two sessions can work in two checkouts, e.g. a worktree, thus each checkout has its own state
 checkoutid="$(printf '%s' "$projectdir" | cksum | cut -d ' ' -f 1)"
-marker="${TMPDIR:-/tmp}/artistools-claude-pyedit-$(id -u)-$checkoutid"
 statefile="${TMPDIR:-/tmp}/artistools-claude-pystate-$(id -u)-$checkoutid"
 
-# the marker makes the next stop check the tree again, also in a new session, until the errors go
+# a checkout with no state gets a check, thus the next stop checks the tree again, also in a new session, until the
+# errors go
 fail_check() {
-    touch "$marker" 2>/dev/null
+    rm -f "$statefile"
     exit 1
 }
 
-# The PostToolUse hook writes the marker after an Edit or a Write. A command of Bash can also change a Python file,
-# e.g. with sed or a script, and no hook sees that change. Thus the state also holds the commit and a checksum of the
-# Python changes, and a different state runs the check. The commits since the last check count only if they change
-# a Python file
+# A command of Bash can change a Python file, e.g. with sed or a script, and no hook sees that change. Thus the state
+# holds the commit and a checksum of the Python changes, and a different state runs the check. The commits since the
+# last check count only if they change a Python file
 head="$(git rev-parse HEAD 2>/dev/null)"
 # a rename of an untracked file keeps its bytes, thus the names of the untracked files also go in the checksum
 changes="$({ git diff HEAD -- '*.py'; git ls-files --others --exclude-standard -- '*.py'; \
@@ -56,9 +55,6 @@ lasthead="${laststate%% *}"
 printf '%s' "$state" >"$statefile" 2>/dev/null
 
 needscheck=0
-hasmarker=""
-[ -f "$marker" ] && hasmarker=1 && needscheck=1
-rm -f "$marker"
 if [ -n "$laststate" ] && [ "$state" != "$laststate" ]; then
     if [ "${laststate#* }" != "$changes" ]; then
         needscheck=1
@@ -83,7 +79,7 @@ for tool in ruff ty pyrefly; do
 done
 if [ -n "$missingtools" ]; then
     # a session that changed no Python file needs no check, thus it needs no .venv
-    if [ -z "$hasmarker" ] && [ -z "$(git status --porcelain -- '*.py' 2>/dev/null)" ] \
+    if [ -z "$(git status --porcelain -- '*.py' 2>/dev/null)" ] \
         && branchchanges="$(git diff --name-only origin/main...HEAD -- '*.py' 2>/dev/null)" && [ -z "$branchchanges" ]; then
         exit 0
     fi
