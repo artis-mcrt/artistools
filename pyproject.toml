@@ -167,15 +167,7 @@ profile = "release"
 manifest-path = "rust/Cargo.toml"
 module-name = "artistools.rustext"
 use-base-python = true
-include = [
-    "artistools/data/**",
-    "artistools/**/matplotlibrc",
-]
-exclude = [
-    { path = "**/test_*.py", format = "wheel" },
-    { path = "set_version.py", format = "sdist" },
-    { path = "check_wheel.py", format = "sdist" },
-]
+exclude = [{ path = "**/test_*.py", format = "wheel" }]
 
 [tool.pyrefly]
 preset = "strict"
