@@ -242,6 +242,8 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         action="store",
         default="artis",
         choices=["artis", *get_elsymbolslist()[1:]],
+        # the help listed each choice, which made one line of 367 characters
+        metavar="COMPOSITION",
         help="The composition: artis for the ARTIS cell, or the symbol of one element, e.g. Fe",
     )
 
@@ -936,6 +938,11 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
         # this plot reads a stats file that an earlier command with -ostat wrote, thus it calls no solver
         make_ntstats_plot(args.plotstats, args)
         return
+
+    if args.write_data and not (args.makeplot or args.ostat):
+        print_warning(
+            "--write-data gives the data of a plot, and this command makes no plot. Give --makeplot or --ostat"
+        )
 
     if args.differentialform:
         print_warning("--differentialform has no effect. The solver gives only the integral form")

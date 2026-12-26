@@ -124,8 +124,7 @@ def read_cell_estimators(modelpath: str | Path, selected_timesteps: Sequence[int
     """
     times = get_timestep_times(modelpath)
     dftimes = pl.LazyFrame(
-        {"timestep": list(selected_timesteps), "time_days": [times[ts] for ts in selected_timesteps]},
-        schema={"timestep": pl.Int32, "time_days": pl.Float64},
+        {"timestep": range(len(times)), "time_days": times}, schema={"timestep": pl.Int32, "time_days": pl.Float64}
     )
 
     # A cell can first appear after the first timestep. The inner join selects its rows at each timestep.
@@ -425,7 +424,8 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
     args.modelpath = normalize_path_list(args.modelpath)
 
     modelpathlist = args.modelpath
-    selected_timesteps = args.selected_timesteps
+    # a repeated timestep gives each file a repeated block
+    selected_timesteps = list(dict.fromkeys(args.selected_timesteps))
     if not selected_timesteps:
         msg = "Give at least one timestep with --selected-timesteps"
         raise ValueError(msg)

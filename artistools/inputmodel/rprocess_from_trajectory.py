@@ -620,14 +620,13 @@ def get_trajectory_qdotintegral(particleid: int, traj_root: Path, nts_max: int, 
     if dfthermo["nstep"].to_list() != list(range(dfrange["nstep"].to_list()[0], nts_max + 1)):
         msg = f"The energy_thermo.dat of particle {particleid} has no Qdot value at each timestep up to {nts_max}"
         raise ValueError(msg)
-    assert all(dfthermo["Qdot"] >= 0.0)
+    if not (dfthermo["Qdot"].is_finite() & (dfthermo["Qdot"] >= 0.0)).all():
+        msg = f"The energy_thermo.dat of particle {particleid} has a Qdot value that is negative or not finite"
+        raise ValueError(msg)
 
     dfthermo = dfthermo.with_columns(Qdot_expansionadjusted=pl.col("Qdot") * pl.col("time_s") / t_model_s)
 
-    qdotintegral = float(np.trapezoid(y=dfthermo["Qdot_expansionadjusted"], x=dfthermo["time_s"]))
-    assert qdotintegral >= 0.0
-
-    return qdotintegral
+    return float(np.trapezoid(y=dfthermo["Qdot_expansionadjusted"], x=dfthermo["time_s"]))
 
 
 def get_trajectory_abund_q(particleid: int, traj_root: Path, t_model_s: float) -> dict[tuple[int, int] | str, float]:
@@ -650,7 +649,9 @@ def get_trajectory_abund_q(particleid: int, traj_root: Path, t_model_s: float) -
     massfractotal = dftrajnucabund["massfrac"].sum()
     dftrajnucabund = dftrajnucabund.filter(pl.col("Z") >= 1)
 
-    assert math.isclose(massfractotal, 1.0, rel_tol=0.02)
+    if not math.isclose(massfractotal, 1.0, rel_tol=0.02):
+        msg = f"The mass fractions in {abundancefile} of particle {particleid} sum to {massfractotal:.4g} and not to 1"
+        raise ValueError(msg)
     check_traj_time_matches(particleid, traj_time_s, t_model_s)
 
     dict_traj_nuc_abund: dict[tuple[int, int] | str, float] = {
@@ -880,7 +881,9 @@ def add_abundancecontributions(
     n_missing_particles = len(missing_particle_ids)
     print(f"  {n_missing_particles} particles are missing network abundance data out of {len(particleids)}")
 
-    assert len(particleids) > n_missing_particles
+    if n_missing_particles == len(particleids):
+        msg = f"No particle of gridcontributions.txt has network abundances in {traj_root}"
+        raise FileNotFoundError(msg)
 
     print(f"Reading trajectory abundances took {time.perf_counter() - timestart:.1f} seconds")
 

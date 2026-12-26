@@ -296,6 +296,8 @@ class RenderedPlot(t.NamedTuple):
     elementcolourrows: frozenset[int]
     # the plot used the data of the last plot, thus it printed none of the warnings of the data
     reuseddata: bool
+    # the data of the plot and its key, see get_data_key
+    keyeddata: "tuple[str, FiguresData]"
 
 
 class SeriesSwatch(t.NamedTuple):
@@ -520,6 +522,7 @@ def reload_model_data(viewer: "EstimatorViewer", modeldata: ModelData) -> None:
     viewer.listedcells.clear()
     # the model can hold new data, thus the next plot reads it
     viewer.lastdata = None
+    viewer.levelnames = None
     values = viewer.values
     alltimesteps = (values.first, values.last) == (oldvalidtimesteps[0], oldvalidtimesteps[-1])
     if is_evolution(values) and alltimesteps:
@@ -702,11 +705,13 @@ def get_smoothing(rows: OptionRows) -> tuple[str, tuple[int, ...]]:
 
 def set_smoothing(rows: OptionRows, mode: str, numbers: "Sequence[int]") -> OptionRows:
     """Return the rows with a new smoothing, e.g. "savgol" with the window length 5 and the order 2."""
+    # the Savitzky-Golay filter takes an odd window length of at least 3, and an order less than that length
+    length = max(numbers[0] + 1 - numbers[0] % 2, 3)
     return set_row_values(
         rows,
         {
             "--filtermovingavg": (str(numbers[0]),) if mode == "movingavg" else None,
-            "--filtersavgol": tuple(str(number) for number in numbers[:2]) if mode == "savgol" else None,
+            "--filtersavgol": (str(length), str(min(numbers[1], length - 1))) if mode == "savgol" else None,
         },
     )
 
@@ -814,6 +819,8 @@ class EstimatorViewer:
         self.defaultxvariables: dict[tuple[bool, OptionRows], str] = {}
         # the cells of the cell controls for each set of options, see get_listed_cells
         self.listedcells: dict[OptionRows, list[int]] = {}
+        # the names of the NLTE levels of the model, or None until a card of a subplot reads them
+        self.levelnames: list[str] | None = None
         timegiven = time_is_given(args)
         isimage = args.slice is not None or args.dimensionreduce == 2 or args.projection is not None
         # plotestimators plots all the cells against time when the command gives no time. On a large model that plot
@@ -871,8 +878,8 @@ class EstimatorViewer:
         self.darkcolours: tuple[str, str] | None = None
         # the line of each series in the last plot, by the index of its subplot and its name
         self.swatches: Mapping[tuple[int, str], SeriesSwatch] = {}
-        # the data of the last plot and its key, see get_data_key. The worker thread sets and reads it, and Reload
-        # Data clears it
+        # the data of the last plot that the window showed, and its key, see get_data_key. The worker thread reads it,
+        # and Reload Data clears it
         self.lastdata: tuple[str, FiguresData] | None = None
         # the last warning of the plot that read the data, which a plot with the same data shows again
         self.datawarning = ""
@@ -1069,7 +1076,6 @@ class EstimatorViewer:
             figuresdata = lastdata[1] if lastdata is not None and lastdata[0] == datakey else None
             reuseddata = figuresdata is not None
             figuresdata = draw_plot(plotargs, fig, self.modeldata.batchcaches, figuresdata)
-            self.lastdata = (datakey, figuresdata)
             figuredata = figuresdata[0][0]
             # render_command gives the figure these colours after the draw, see apply_dark_colours
             darkcolours = DARKMODE_COLOURS if plotargs.darkmode else self.darkcolours
@@ -1089,11 +1095,13 @@ class EstimatorViewer:
                 if islines
                 else frozenset(),
                 reuseddata=reuseddata,
+                keyeddata=(datakey, figuresdata),
             )
 
         def keep(plot: RenderedPlot) -> None:
             self.isimage, self.xlimitscale, self.plotxbins, self.plotmarkers, self.plotcolorbyion = plot[:5]
             self.swatches, self.elementcolourrows = plot.swatches, plot.elementcolourrows
+            self.lastdata = plot.keyeddata
             # a plot with the data of the last plot printed none of its warnings, e.g. of an ion that the model lacks
             if plot.reuseddata:
                 self.warning = self.warning or self.datawarning
@@ -1826,17 +1834,12 @@ def open_window(
         return (numbers[0] if numbers else 5, numbers[1] if len(numbers) > 1 else 2)
 
     def set_smoothing_numbers(mode: str, length: int, order: int) -> None:
-        # the order of the Savitzky-Golay filter must be less than its window length
-        rows = set_smoothing(viewer.values.otheroptions, mode, (length, min(order, length - 1)))
+        rows = set_smoothing(viewer.values.otheroptions, mode, (length, order))
         apply(dc.replace(viewer.values, otheroptions=rows))
 
     def on_smoothing_mode(index: int) -> None:
         mode = str(smoothingbox.itemData(index))
-        length, order = get_smoothing_numbers()
-        if mode == "savgol":
-            # the filter takes an odd window length of at least 3
-            length = max(length + 1 - length % 2, 3)
-        set_smoothing_numbers(mode, length, order)
+        set_smoothing_numbers(mode, *get_smoothing_numbers())
 
     def on_smoothing_length(length: int) -> None:
         mode, _ = get_smoothing(viewer.values.otheroptions)

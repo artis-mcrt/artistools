@@ -41,7 +41,6 @@ from artistools.misc import addarg_notitle
 from artistools.misc import addarg_output
 from artistools.misc import addarg_positional_items
 from artistools.misc import addarg_show
-from artistools.misc import addarg_verbose
 from artistools.misc import CellListAction
 from artistools.misc import CommaJoinAction
 from artistools.misc import exit_with_error
@@ -117,12 +116,17 @@ def plot_reference_data(
     estimators_celltimestep: dict[str, t.Any],
     dfpopthision: pl.DataFrame,
     annotatelines: bool,
+    departuremode: bool,
 ) -> list[LevelSeries]:
     """Overplot the CHIANTI level populations for the same conditions, and return the series that the axes draw.
 
-    The function draws a series only when a level map file is available.
+    The function draws a series only when a level map file is available. The file gives departure coefficients. Without
+    departuremode, the LTE populations at T_e change them to populations, which have the same sum as the ARTIS
+    populations of the same levels.
     """
     drawnseries: list[LevelSeries] = []
+    # the reference data has no superlevel
+    dfresolved = dfpopthision.filter(pl.col("config") != "superlevel")
     nne, Te, TR, W = (estimators_celltimestep[s] for s in ("nne", "Te", "TR", "W"))
     # comparison to Chianti file
     elsym = get_elsymbol(atomic_number)
@@ -140,7 +144,7 @@ def plot_reference_data(
                 file_nne = float(firstline[firstline.find("ne = ") + 5 :].split(",")[0])
                 file_Te = float(firstline[firstline.find("Te = ") + 5 :].split(",")[0])
                 file_TR = float(firstline[firstline.find("TR = ") + 5 :].split(",")[0])
-                file_W = float(firstline[firstline.find("W = ") + 5 :].split(",")[0])
+                file_W = float(firstline[firstline.find("W = ") + 4 :].split(",")[0])
                 if math.isclose(file_nne, nne, rel_tol=0.01) and math.isclose(file_Te, Te, abs_tol=10):
                     if file_W > 0:
                         bbstr = " with dilute blackbody"
@@ -163,14 +167,29 @@ def plot_reference_data(
                         row = line.split()
                         with contextlib.suppress(KeyError, IndexError, ValueError):
                             levelnum = levelnumofconfigterm[row[1], row[2]]
-                            if levelnum in dfpopthision["level"].to_numpy():
+                            if levelnum in dfresolved["level"].to_numpy():
                                 levelnums.append(levelnum)
                                 if firstdep < 0:
                                     firstdep = float(row[0])
                                 depcoeffs.append(float(row[0]) / firstdep)
+                    if departuremode:
+                        columnname, yvalues = "depcoeff_over_first", pl.Series(depcoeffs, dtype=pl.Float64)
+                    else:
+                        ltepop = pl.col("depcoeff") * pl.col("n_LTE_T_e_normed")
+                        columnname = "per_cm3"
+                        yvalues = (
+                            pl
+                            .DataFrame(
+                                {"level": levelnums, "depcoeff": depcoeffs},
+                                schema={"level": dfresolved.schema["level"], "depcoeff": pl.Float64},
+                            )
+                            .join(dfresolved, on="level", how="left", maintain_order="left")
+                            .select(ltepop * pl.col("n_NLTE").sum() / ltepop.sum())
+                            .to_series()
+                        )
                     ax.plot(
                         levelnums,
-                        depcoeffs,
+                        yvalues,
                         linewidth=1.5,
                         color=color,
                         label=f"CHIANTI NLTE{bbstr}",
@@ -178,7 +197,7 @@ def plot_reference_data(
                         marker=marker,
                         zorder=-1,
                     )
-                    drawnseries.append((f"{depfilepath.stem}_depcoeff_over_first", levelnums, depcoeffs))
+                    drawnseries.append((f"{depfilepath.stem}_{columnname}", levelnums, yvalues))
 
         if annotatelines and atomic_number == 28 and ion_stage == 2:
             annotate_emission_line(ax=ax, y=0.04, upperlevel=6, lowerlevel=0, label=r"7378$~\mathrm{{\AA}}$")
@@ -598,7 +617,13 @@ def make_ionsubplot(
     # a comparison with reference data needs the estimator values of the cell, thus skip it if they are absent
     if args.plotrefdata and {"Te", "TR", "W", "nne"} <= estimators.get((timestep, modelgridindex), {}).keys():
         referenceseries += plot_reference_data(
-            ax, atomic_number, ion_stage, estimators[timestep, modelgridindex], dfpopthision, annotatelines=True
+            ax,
+            atomic_number,
+            ion_stage,
+            estimators[timestep, modelgridindex],
+            dfpopthision,
+            annotatelines=True,
+            departuremode=args.departuremode,
         )
 
     if not (args.print_data or args.write_data):
@@ -1034,14 +1059,10 @@ def make_singletimestep_plot(
             W = math.nan
             nne = math.nan
 
-        dfpop = dfpop_allcells.filter(pl.col("modelgridindex") == modelgridindex)
-
-        if dfpop.is_empty():
+        if modelgridindex not in mgis_withdata:
             print(f"No NLTE population data for modelgrid cell {modelgridindex} timestep {timestep}")
             # skip this cell alone. A return would discard the panels that the earlier cells filled
             continue
-
-        dfpop = dfpop.filter(pl.col("Z") == atomic_number)
 
         subplot_title = modelname
         if len(subplot_title) > 10:
@@ -1058,7 +1079,7 @@ def make_singletimestep_plot(
                 modelpath,
                 atomic_number,
                 int(ion_stage),
-                dfpop,
+                dfpop_element,
                 adata,
                 estimators,
                 T_e,
@@ -1202,7 +1223,8 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     addarg_legend(parser)
     addarg_show(parser)
     addarg_darkmode(parser)
-    addarg_verbose(parser)
+    # an older script can hold this flag, which has no effect
+    parser.add_argument("--verbose", action="store_true", help=argparse.SUPPRESS)
 
     addarg_labelfontsize(parser)
 

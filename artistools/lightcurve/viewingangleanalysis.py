@@ -1013,8 +1013,14 @@ def plot_viewanglebrightness_at_fixed_time(modelpath: Path, args: argparse.Names
 
     lcdataframes = dict(zip(lcdataframes_lazy.keys(), pl.collect_all(list(lcdataframes_lazy.values())), strict=True))
 
-    timetoplot = match_closest_time(reftime=args.timedays, searchtimes=lcdataframes[0]["time_days"].to_list())
-    print(timetoplot)
+    times_days = lcdataframes[0]["time_days"].to_list()
+    timetoplot = match_closest_time(reftime=args.timedays, searchtimes=times_days)
+    print_detail(f"The light curve time nearest to --timedays {args.timedays:g} is {timetoplot:.4g} days")
+    if not min(times_days) <= args.timedays <= max(times_days):
+        print_warning(
+            f"--timedays {args.timedays:g} is outside the light curve, which holds the times from"
+            f" {min(times_days):.4g} to {max(times_days):.4g} days"
+        )
 
     # the colour bar shows one angle, thus the x axis shows the other one
     xlabels = phi_viewing_angle_bins if args.colorbarcostheta else costheta_viewing_angle_bins
@@ -1038,7 +1044,7 @@ def plot_viewanglebrightness_at_fixed_time(modelpath: Path, args: argparse.Names
     axis.set_ylabel("erg/s")
     axis.set_yscale("log")
 
-    set_plot_title(axis, f"time = {args.timedays} days", args)
+    set_plot_title(axis, f"time = {timetoplot:.4g} days", args)
     # -o names the folder, as for the other plots of the viewing angles
     plotname = get_viewing_angle_data_folder(args) / f"plotviewinganglebrightnessat{args.timedays}days.pdf"
     dfplotted = pl.DataFrame(

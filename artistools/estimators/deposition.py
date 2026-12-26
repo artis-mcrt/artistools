@@ -95,10 +95,11 @@ def get_analytic_deposition_channels(dfestim: pl.LazyFrame, channels: Sequence[s
     """Return the channels that hold an analytic rate, and the channels with no evidence of their scheme.
 
     ARTIS gives the analytic rate for spontaneous fission. It also gives it for the positrons, the electrons, and the
-    alpha particles if the model sets PARTICLE_THERMALISATION_SCHEME to INSTANTFULLDEPOSITION. Then the channel equals
-    its emission_ana_ column in each row. An analytic rate is the rate of the timestep of its own row. A Monte Carlo
-    channel, e.g. gamma, holds the rate of the timestep before its row. A channel that is zero in each row equals its
-    emission_ana_ column with either scheme, thus that agreement is no evidence.
+    alpha particles if the model sets PARTICLE_THERMALISATION_SCHEME to INSTANTFULLDEPOSITION, or to INSTANT in an ARTIS
+    from June 2024 to March 2026. Then the channel equals its emission_ana_ column in each row. An analytic rate is the
+    rate of the timestep of its own row. A Monte Carlo channel, e.g. gamma, holds the rate of the timestep before its
+    row. A channel that is zero in each row equals its emission_ana_ column with either scheme, thus that agreement is
+    no evidence.
     """
     colnames = dfestim.collect_schema().names()
     candidates = [channel for channel in channels if channel != "gamma" and f"emission_ana_{channel}" in colnames]

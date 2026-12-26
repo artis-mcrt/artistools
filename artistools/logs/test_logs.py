@@ -849,13 +849,6 @@ def test_read_time_taken_keeps_the_times_before_a_cut(capsys: pytest.CaptureFixt
     assert "job0/output_1-0.txt.gz in logfiles.tar.zst is unreadable" in " ".join(capsys.readouterr().err.split())
 
 
-def test_plotlogfiles_keeps_the_figure_and_table_separate(tmp_path: Path) -> None:
-    outputfile = tmp_path / "times.txt"
-    with pytest.raises(ValueError, match="--write-data"):
-        at.logs.plotlogfiles.main(argsraw=[], modelpath=[modelpath_classic_3d], outputfile=outputfile, write_data=True)
-    assert not outputfile.exists()
-
-
 def test_plotlogfiles_refuses_one_file_for_two_models(tmp_path: Path) -> None:
     """Two models can have one name, and the file of the second model then replaced the file of the first."""
     with pytest.raises(ValueError, match="Two figures of this command get the path"):
@@ -863,6 +856,23 @@ def test_plotlogfiles_refuses_one_file_for_two_models(tmp_path: Path) -> None:
             argsraw=[], modelpath=[modelpath_classic_3d] * 2, outputfile=tmp_path / "logs_{modelname}.pdf"
         )
     assert not list(tmp_path.iterdir())
+
+
+def test_plotlogfiles_refuses_a_name_that_is_not_a_pdf_file(tmp_path: Path) -> None:
+    """The command wrote the PDF data of 30 pages to logfiles.png, thus the name gave an incorrect format."""
+    with pytest.raises(ValueError, match=r"'logfiles\.png' does not name a PDF file") as excinfo:
+        at.logs.plotlogfiles.main(argsraw=[], modelpath=[modelpath_classic_3d], outputfile=tmp_path / "logfiles.png")
+    assert "ends with .pdf" in "".join(excinfo.value.__notes__)
+    # the check comes before the command reads the logs, and it writes no file
+    assert not list(tmp_path.iterdir())
+
+    # a new name with a dot is a file for the output argument, thus the help line must say how to name a folder
+    with pytest.raises(ValueError, match=r"'results\.v2' does not name a PDF file") as excinfo:
+        at.logs.plotlogfiles.main(argsraw=[], modelpath=[modelpath_classic_3d], outputfile=tmp_path / "results.v2")
+    assert "new folder must have no dot" in "".join(excinfo.value.__notes__)
+
+    at.logs.plotlogfiles.main(argsraw=[], modelpath=[modelpath_classic_3d], outputfile=tmp_path / "logfiles.PDF")
+    assert (tmp_path / "logfiles.PDF").read_bytes().startswith(b"%PDF")
 
 
 def test_plotlogfiles_output_template_names_a_field_that_the_command_does_not_give(tmp_path: Path) -> None:

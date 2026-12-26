@@ -100,6 +100,8 @@ def find_cache_files(modelfolder: Path) -> tuple[list[Path], list[Path], list[Pa
     caches: list[Path] = []
     leftovers: list[Path] = []
     inprogress: list[Path] = []
+    # this search runs on this host, thus a remote model gives an error and not "No such file or directory"
+    check_local_path(modelfolder)
     for folder in get_cache_folders(modelfolder):
         try:
             paths = sorted(folder.iterdir())

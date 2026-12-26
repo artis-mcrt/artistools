@@ -339,6 +339,23 @@ def test_cut_rank_file_of_a_batch_gives_an_error_that_names_the_file(tmp_path: P
     assert any(str(cutfile) in note for note in excinfo.value.__notes__ or [])
 
 
+@pytest.mark.parametrize("cut", ["in_header", "after_header", "in_first_packet"])
+def test_first_packets_file_with_a_cut_start_gives_an_error_that_names_the_file(tmp_path: Path, cut: str) -> None:
+    """The names of the columns and the values of the first packet must agree, or the error names the file."""
+    with at.zopen(at.get_path("testdata") / "test-classicmode_3d" / "packets" / "packets00_0000.out.zst") as sourcefile:
+        headerline, firstpacket = sourcefile.readline(), sourcefile.readline()
+    packetsfile = tmp_path / "packets00_0000.out"
+    packetsfile.write_text(
+        {"in_header": headerline[:40], "after_header": headerline, "in_first_packet": headerline + firstpacket[:40]}[
+            cut
+        ],
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match=r"packets00_0000\.out has \d+ values, but the packets have \d+ columns"):
+        at.packets.core.get_packets_text_columns(packetsfile, tmp_path)
+
+
 def test_virtual_packets_file_with_no_data_lines_gives_no_rows(tmp_path: Path) -> None:
     """ARTIS writes a line only for a virtual packet that escapes, thus the file of a rank can hold only the header.
 
@@ -735,7 +752,9 @@ def test_packets_reader_takes_the_cache_beside_the_text_files_when_the_cache_fol
     capsys.readouterr()
 
     assert at.packets.get_packets_batch_parquet_paths(tmp_path)[1] == [latercache]
-    assert "Generating" not in capsys.readouterr().out
+    captured = capsys.readouterr()
+    assert "Generating" not in captured.out
+    assert "is the only copy" not in captured.err
     assert not earliercache.exists()
 
 
@@ -1505,6 +1524,52 @@ def test_lastpacketinteraction_image_takes_each_escaped_packet(
     )
 
 
+@pytest.mark.parametrize(
+    ("selection", "message"),
+    [
+        (["--srIItriplet", "--ions", "Fe"], "--srIItriplet selects lines of Sr II alone"),
+        (["--srIItriplet", "--element", "Fe"], "--srIItriplet selects lines of Sr II alone"),
+        # no packet has a last absorption by a line of Og, also with a given end of the axes
+        (["--ions", "Uuo"], "No escaped r-packet of the selection arrives"),
+        (["--ions", "Uuo", "--velocitymax", "0.1c"], "No escaped r-packet of the selection arrives"),
+    ],
+)
+def test_lastpacketinteraction_image_stops_for_a_conflict_or_an_empty_selection(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], selection: list[str], message: str
+) -> None:
+    from artistools.packets import plotlastpacketinteraction
+
+    with pytest.raises(SystemExit):
+        plotlastpacketinteraction.main(
+            argsraw=[
+                str(at.get_path("testdata") / "test-classicmode_3d"),
+                *("--timedays", "6.5", "-o", str(tmp_path)),
+                *selection,
+            ]
+        )
+    assert message in " ".join(capsys.readouterr().err.split())
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.filterwarnings("error::UserWarning")
+def test_required_packets_take_an_element_or_an_ion_stage_with_no_warning() -> None:
+    """An item with no ion stage compared a column with None, which polars warns about."""
+    from artistools.packets.plotlastpacketinteraction import get_required_packets
+
+    classicmodel = at.get_path("testdata") / "test-classicmode_3d"
+    ionsofpackets = {
+        name: get_required_packets(classicmodel, ions)[1].select(pl.len()).collect().item()
+        for name, ions in {
+            "Fe": [(26, None)],
+            "Fe II": [(26, 2)],
+            "II": [(None, 2)],
+            "Fe,II": [(26, None), (None, 2)],
+        }.items()
+    }
+    assert 0 < ionsofpackets["Fe II"] < min(ionsofpackets["Fe"], ionsofpackets["II"])
+    assert ionsofpackets["Fe,II"] == ionsofpackets["Fe"] + ionsofpackets["II"] - ionsofpackets["Fe II"]
+
+
 def test_packet_commands_check_the_valid_range_of_the_arrival_times(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], read_data_file: Callable[[Path], pl.DataFrame]
 ) -> None:
@@ -1819,6 +1884,69 @@ def test_plotspherical_one_pass_matches_one_pass_per_time_range() -> None:
         pltest.assert_frame_equal(
             dfonepass.filter(pl.col("timebin") == timebin).with_columns(timebin=pl.lit(0, dtype=pl.Int32)), dfsingle
         )
+
+
+def test_plotspherical_bin_with_no_temperature_has_no_standard_deviation() -> None:
+    """The packets of some direction bins match no estimator row, thus these bins have no temperature and no sigma."""
+    from artistools.packets.plotspherical import bin_packets_by_direction
+
+    nprocs_read, dfpackets = at.packets.scan_packets(modelpath, packet_type="TYPE_ESCAPE", escape_type="TYPE_RPKT")
+    dfdirbins, _ = bin_packets_by_direction(
+        modelpath,
+        at.packets.add_derived_columns_lazy(dfpackets, modelpath=modelpath),
+        nprocs_read,
+        [(261.55, 333.82)],
+        64,
+        32,
+        ["temperature", "temperature_sigma"],
+        dfestimators=at.scan_estimators(modelpath),
+    )
+    hasnotemperature = dfdirbins["temperature"].is_nan().fill_null(value=False)
+    assert hasnotemperature.any()
+    assert dfdirbins.filter(hasnotemperature)["temperature_sigma"].is_nan().all()
+    assert (dfdirbins.filter(pl.col("temperature").is_finite())["temperature_sigma"] >= 0.0).all()
+
+
+@pytest.mark.parametrize(
+    ("atomic_number", "ion_stage", "expected"),
+    [(26, None, "Z=26 Fe"), (None, 2, "ion stage 2"), (26, 2, "Z=26 Fe ion stage 2")],
+)
+def test_plotspherical_packet_selection_text_has_no_surplus_space(
+    atomic_number: int | None, ion_stage: int | None, expected: str
+) -> None:
+    from artistools.packets.plotspherical import bin_packets_by_direction
+
+    classicmodel = at.get_path("testdata") / "test-classicmode_3d"
+    nprocs_read, dfpackets = at.packets.scan_packets(classicmodel, packet_type="TYPE_ESCAPE", escape_type="TYPE_RPKT")
+    _, condition = bin_packets_by_direction(
+        classicmodel,
+        dfpackets,
+        nprocs_read,
+        [(6.0, 7.0)],
+        8,
+        4,
+        ["luminosity"],
+        atomic_number=atomic_number,
+        ion_stage=ion_stage,
+    )
+    assert condition == f"last emitted/absorbed by {expected}"
+
+
+@pytest.mark.parametrize(
+    ("option", "value", "message"),
+    [
+        ("--nphibins", "0", "0 is not a positive count"),
+        ("--ncosthetabins", "0", "0 is not a positive count"),
+        ("--atomic-number", "500", "No element has the atomic number 500"),
+        ("--atomic-number", "0", "No element has the atomic number 0"),
+    ],
+)
+def test_plotspherical_rejects_a_value_out_of_range(
+    capsys: pytest.CaptureFixture[str], option: str, value: str, message: str
+) -> None:
+    with pytest.raises(SystemExit):
+        at.packets.plotspherical.main(argsraw=[str(modelpath), option, value])
+    assert message in " ".join(capsys.readouterr().err.split())
 
 
 def test_plotspherical_smoothing_wraps_phi_and_crosses_each_pole() -> None:
