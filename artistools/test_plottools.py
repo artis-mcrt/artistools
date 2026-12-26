@@ -1,6 +1,7 @@
 import argparse
 import math
 import re
+import typing as t
 from pathlib import Path
 from unittest import mock
 
@@ -349,6 +350,112 @@ def test_frame_figure_takes_a_shorter_row() -> None:
 
     with pytest.raises(ValueError, match="rowheights gives"):
         at.plottools.make_frame_figure(rows=2, rowheights=(1.0,))
+
+
+def get_frame_sizes(fig: t.Any, axes: t.Any) -> set[tuple[float, float]]:
+    """Return the size in inches of each frame of a figure, to four decimal places."""
+    fig.canvas.draw()
+    figwidth, figheight = fig.get_size_inches()
+    return {
+        (round(axis.get_position().width * figwidth, 4), round(axis.get_position().height * figheight, 4))
+        for axis in axes.flat
+    }
+
+
+@pytest.mark.parametrize(
+    ("name", "rows", "cols", "ylabel", "sharex"),
+    [
+        ("one frame", 1, 1, "T$_e$ [K]", True),
+        ("a y label that is long", 1, 1, "T$_e$ [K] " + "x" * 30, True),
+        ("three rows that share an x axis", 3, 1, "T$_e$ [K]", True),
+        ("three rows with an x label each", 3, 1, "T$_e$ [K]", False),
+        ("two rows and three columns", 2, 3, "T$_e$ [K]", True),
+    ],
+)
+def test_a_frame_figure_holds_the_size_of_every_frame(
+    name: str, rows: int, cols: int, ylabel: str, sharex: bool
+) -> None:
+    """Every frame takes the same size in inches, whatever the labels and the number of rows.
+
+    A paper puts these files in a grid that the author builds by hand, thus a frame that follows the
+    length of a tick number or the number of rows draws a panel of the wrong size beside its
+    neighbour.
+    """
+    args = argparse.Namespace(figscale=1.0, figwidthscale=1.0)
+    fig, axes = at.plottools.make_frame_figure(args, rows=rows, cols=cols, sharex=sharex)
+    for axis in axes.flat:
+        axis.plot([0, 1e7], [0, 1e-12])
+        axis.set_ylabel(ylabel)
+        axis.set_xlabel("velocity [km/s]")
+
+    assert get_frame_sizes(fig, axes) == {(at.plottools.FRAMEWIDTH_INCHES, at.plottools.FRAMEHEIGHT_INCHES)}, name
+    plt.close(fig)
+
+
+def test_a_frame_figure_keeps_its_frame_when_a_command_hides_the_labels(tmp_path: Path) -> None:
+    """The frame and the width of a file hold when the x tick labels go, and the height falls.
+
+    A crop takes the part of a margin that no label fills, thus the file loses the height of the
+    labels that went. It moves no artist, thus the frame keeps the size that it holds in inches, and
+    each panel of a grid draws the same frame.
+    """
+    import pypdf
+
+    args = argparse.Namespace(figscale=1.0, figwidthscale=1.0)
+    sizes = {}
+    for name, hide in (("shown", False), ("hidden", True)):
+        fig, axes = at.plottools.make_frame_figure(args)
+        axes[0][0].plot([0, 1e7], [0, 1e-12])
+        axes[0][0].set_ylabel("T$_e$ [K]")
+        axes[0][0].set_xlabel("velocity [km/s]")
+        if hide:
+            axes[0][0].tick_params(axis="x", which="both", labelbottom=False)
+
+        frames = get_frame_sizes(fig, axes)
+        outpath = tmp_path / f"{name}.pdf"
+        at.plottools.save_figure(fig, outpath)
+        page = pypdf.PdfReader(outpath).pages[0].mediabox
+        sizes[name] = (round(float(page.width) / 72.0, 3), round(float(page.height) / 72.0, 3), frames)
+
+    # the width and the frame hold, and the height falls by the labels that the file no longer draws
+    assert sizes["shown"][0] == sizes["hidden"][0], sizes
+    assert sizes["shown"][2] == sizes["hidden"][2], sizes
+    assert sizes["hidden"][1] < sizes["shown"][1], sizes
+
+
+def test_a_saved_figure_keeps_an_artist_that_reaches_past_it(tmp_path: Path) -> None:
+    """A file of a plot holds every artist, thus a long label or an annotation is not cut.
+
+    The page took the size of the figure, thus an artist outside it went. It takes the size of the
+    artists now, which also leaves no border of white around the plot.
+    """
+    import pypdf
+    from PIL import Image
+
+    figwidth, figheight = 3.0, 2.0
+    sizes = {}
+    for name, overflows in (("plain", False), ("overflowing", True)):
+        fig, axis = plt.subplots(figsize=(figwidth, figheight), tight_layout={"pad": 0.2})
+        axis.plot([0, 1], [0, 1])
+        if overflows:
+            # annotation_clip=False draws the text outside the axes, and outside the figure
+            axis.annotate("A" * 30, xy=(0.5, 1.6), xycoords="axes fraction", annotation_clip=False, fontsize=14)
+
+        outpath = tmp_path / f"{name}.png"
+        at.plottools.save_figure(fig, outpath)
+        sizes[name] = Image.open(outpath).size
+
+    # the figure of both is the same size, thus the file grows only because it holds the annotation
+    assert sizes["overflowing"][1] > sizes["plain"][1], sizes
+
+    # a pdf of a plot that fits carries no border: its page is the size of the artists and no more
+    fig, axis = plt.subplots(figsize=(figwidth, figheight), tight_layout={"pad": 0.2})
+    axis.plot([0, 1], [0, 1])
+    pdfpath = tmp_path / "plot.pdf"
+    at.plottools.save_figure(fig, pdfpath)
+    page = pypdf.PdfReader(pdfpath).pages[0].mediabox
+    assert float(page.width) / 72.0 < figwidth, "the page must lose the border of the figure"
+    assert float(page.height) / 72.0 < figheight, "the page must lose the border of the figure"
 
 
 def test_save_figure_darkmode_gives_a_black_png_and_a_transparent_pdf(tmp_path: Path) -> None:
