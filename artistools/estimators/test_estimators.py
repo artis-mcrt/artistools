@@ -2234,6 +2234,24 @@ def test_estimator_conversion_uses_the_ranks_of_each_job(tmp_path: Path, celltex
     assert at.estimators.scan_estimators(tmp_path).collect()["modelgridindex"].to_list() == [0, 1]
 
 
+def test_conversion_drops_an_incomplete_timestep_of_a_job_with_fewer_ranks(
+    tmp_path: Path, celltexts: list[str]
+) -> None:
+    """The assignments of the model folder split the cells over two ranks, and the earlier job had one rank.
+
+    The conversion counted only the cell that the current assignments give to rank 0. Thus it kept a last timestep
+    that lacked the other cell.
+    """
+    write_model_of_two_cells(tmp_path, nprocs=2)
+    job = tmp_path / "job0"
+    job.mkdir()
+    (job / "output_0-0.txt").write_text("rank 0 of [0..0] in MPI_COMM_WORLD\n", encoding="utf-8")
+    (job / "estimators_0000.out").write_text("".join(two_cell_texts(celltexts[:3], [2])), encoding="utf-8")
+
+    dfestim = at.estimators.scan_estimators(tmp_path).collect()
+    assert dfestim.select("timestep", "modelgridindex").rows() == [(0, 0), (0, 1), (1, 0), (1, 1)]
+
+
 def test_incomplete_newer_rank_files_leave_the_file_of_all_ranks_in_use(
     tmp_path: Path, celltexts: list[str], write_zstd_frames: Callable[[Path, Sequence[str]], None]
 ) -> None:

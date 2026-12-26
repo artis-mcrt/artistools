@@ -1455,15 +1455,9 @@ def get_estimators_parquetfile(
             timestepparts, state, textfiles, textsize = convert_unchanged_text_to_parts(state, partsfolder)
             schema = get_parts_schema(timestepparts)
             if state.allranks:
-                nonempty_cellcounts = get_nonempty_cellcounts(modelpath)
-                if nonempty_cellcounts is not None and state.textfile is None:
-                    # the files of the ranks give the cells of the ranks that the conversion reads, and not of every
-                    # rank
-                    readranks = set(state.mpiranks)
-                    nonempty_cellcounts = {
-                        rank: count for rank, count in nonempty_cellcounts.items() if rank in readranks
-                    }
-                drop_incomplete_last_timesteps(timestepparts, state.runfolder, nonempty_cellcounts)
+                # The text holds the cells of each rank of the job, thus of the full model. The current assignments can
+                # have a different rank count, thus only their sum applies to an earlier job
+                drop_incomplete_last_timesteps(timestepparts, state.runfolder, get_nonempty_cellcounts(modelpath))
                 sort_timestep_parts(timestepparts, schema)
 
             print(f"Took {time.perf_counter() - time_start:.1f} s. Writing parquet file...", end="", flush=True)
