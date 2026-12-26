@@ -1,6 +1,7 @@
 """Plot packet escape luminosity and estimator values on a sphere of viewing directions."""
 
 import argparse
+import math
 import typing as t
 from collections.abc import Sequence
 from pathlib import Path
@@ -87,10 +88,13 @@ def resolve_time_range(
             packettmin, packettmax = (
                 dfpackets.select(tmin=pl.col("t_arrive_d").min(), tmax=pl.col("t_arrive_d").max()).collect().row(0)
             )
-            assert packettmin is not None
-            assert packettmax is not None
+            if packettmin is None or packettmax is None:
+                msg = "No packet gives an arrival time. Give --timemin and --timemax."
+                raise ValueError(msg)
             timemindays = float(packettmin) if timemindays is None else timemindays
-            timemaxdays = float(packettmax) if timemaxdays is None else timemaxdays
+            if timemaxdays is None:
+                # The upper limit is open. Include the last packet when it gives this limit.
+                timemaxdays = math.nextafter(packettmax, math.inf) if packettmax > timemindays else float(packettmax)
         return float(timemindays), float(timemaxdays)
 
     if timemindays is None:
@@ -135,7 +139,10 @@ def bin_packets_by_direction(
     distinctranges = list(dict.fromkeys(timeranges))
     rangebinexpr = pl.lit(None, dtype=pl.Int32)
     for rangebin, (timemindays, timemaxdays) in reversed(list(enumerate(distinctranges))):
-        inrange = pl.col("t_arrive_d").is_between(timemindays, timemaxdays)
+        if not 0 < timemaxdays - timemindays < math.inf:
+            msg = f"The interval must have a positive finite width. The limits are {timemindays} and {timemaxdays} d."
+            raise ValueError(msg)
+        inrange = pl.col("t_arrive_d").cast(pl.Float64).is_between(timemindays, timemaxdays, closed="left")
         rangebinexpr = pl.when(inrange).then(pl.lit(rangebin, dtype=pl.Int32)).otherwise(rangebinexpr)
 
     dfpackets = dfpackets.with_columns(rangebin=rangebinexpr).filter(pl.col("rangebin").is_not_null())
@@ -150,8 +157,8 @@ def bin_packets_by_direction(
         A packet that matched no estimator row holds a null value. The numerator passes over such a
         row, thus the denominator holds only the weights of the rows that have a value.
         """
-        weight = pl.col("e_rf").filter(pl.col(var).is_not_null())
-        return (pl.col(var) * pl.col("e_rf")).sum() / weight.sum()
+        weight = pl.when(pl.col(var).is_finite()).then(pl.col("e_rf").cast(pl.Float64))
+        return (pl.col(var) * weight).sum() / weight.sum()
 
     def energyweightedstd(var: str) -> pl.Expr:
         """Return the standard deviation of a column over a direction bin, with the energy as the weight.
@@ -159,8 +166,8 @@ def bin_packets_by_direction(
         The mean of each bin uses the energy as the weight, thus the standard deviation must use the
         same weight. A plain std() gave each packet the same weight, which does not agree with the mean.
         """
-        weight = pl.col("e_rf").filter(pl.col(var).is_not_null())
-        meansquare = (pl.col(var).pow(2) * pl.col("e_rf")).sum() / weight.sum()
+        weight = pl.when(pl.col(var).is_finite()).then(pl.col("e_rf").cast(pl.Float64))
+        meansquare = (pl.col(var).cast(pl.Float64).pow(2) * weight).sum() / weight.sum()
         squaremean = energyweightedmean(var).pow(2)
 
         # a rounding error can make the difference of two almost equal numbers negative
@@ -487,7 +494,6 @@ def write_frames(
         if not args.notitle:
             axes[0].set_title(f"{timetext}{f' ({condition})' if condition else ''}", loc="left", pad=0)
 
-        # the suffix of the file name sets the format. The default name takes the suffix of -format
         save_figure(fig, outfilename, dpi=args.dpi, pad_inches=0.0, args=args, isframe=frameset.combines)
 
         outputfilenames.append(outfilename)
@@ -594,7 +600,7 @@ def get_requested_time_ranges(args: argparse.Namespace) -> list[tuple[float | No
     from --timemin to --timemax, and a bound of None takes the valid range of the observer.
     """
     tstarts = get_timestep_times(args.modelpath, loc="start")
-    tends = get_timestep_times(args.modelpath, loc="end")
+    tends = [*tstarts[1:], get_timestep_times(args.modelpath, loc="end")[-1]]
     if args.timestep is not None:
         timesteps = parse_range_list(str(args.timestep), dictvars={"last": len(tstarts) - 1})
         if outofrange := [ts for ts in timesteps if not 0 <= ts < len(tstarts)]:
@@ -688,11 +694,9 @@ def main(args: argparse.Namespace | None = None, argsraw: list[str] | None = Non
 
     print_theta_phi_definitions()
 
-    # tstart and tend are requested, but the actual plotted time range may be different
     timeranges = [resolve_time_range(args.modelpath, dfpackets, tstart, tend) for tstart, tend, _ in time_ranges]
     frameset, framepaths = get_frame_paths(args, timeranges, outformat)
 
-    # one pass over the packets gives the map of every frame
     dfdirbins, condition = bin_packets_by_direction(
         modelpath=args.modelpath,
         dfpackets=dfpackets,

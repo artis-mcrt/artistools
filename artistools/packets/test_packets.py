@@ -1794,6 +1794,31 @@ def test_plotspherical_gaussian_filter(tmp_path: Path) -> None:
         assert np.isclose(sigma_bins, 20 / 360 * 64)
 
 
+def test_plotspherical_assigns_a_boundary_packet_to_the_next_frame() -> None:
+    packets = pl.LazyFrame({
+        "dirz": [0.0] * 3,
+        "phi": [0.0] * 3,
+        "e_rf": [1.0, 2.0, 3.0],
+        "emission_velocity": pl.Series([1.1e9, 1.1e9, float("nan")], dtype=pl.Float32),
+        "t_arrive_d": [1.5, 2.0, 2.5],
+    })
+    variables = ["luminosity", "emvelocityoverc", "emvelocityoverc_sigma"]
+    frames, _ = at.packets.plotspherical.bin_packets_by_direction(
+        modelpath, packets, 1, [(1.0, 2.0), (2.0, 3.0)], 1, 1, variables
+    )
+    assert frames["count"].to_list() == [1, 2]
+    assert np.allclose(frames["luminosity"], np.array([1.0, 5.0]) / at.constants.day_to_s, atol=0)
+    assert np.allclose(frames["emvelocityoverc"], 1.1e9 / at.constants.C_cm_per_s)
+    assert np.allclose(frames["emvelocityoverc_sigma"], 0.0, atol=1e-14)
+
+
+def test_plotspherical_needs_a_positive_interval_for_luminosity() -> None:
+    with pytest.raises(ValueError, match="positive"):
+        at.packets.plotspherical.bin_packets_by_direction(
+            modelpath, pl.LazyFrame(), 1, [(1.0, 1.0)], 1, 1, ["luminosity"]
+        )
+
+
 def test_plotspherical_one_pass_matches_one_pass_per_time_range() -> None:
     """The direction maps of several time ranges in one pass must equal the map of each range on its own."""
     from artistools.packets.plotspherical import bin_packets_by_direction
@@ -1802,7 +1827,6 @@ def test_plotspherical_one_pass_matches_one_pass_per_time_range() -> None:
     dfpackets = at.packets.add_derived_columns_lazy(dfpackets, modelpath=modelpath)
     tstarts = at.get_timestep_times(modelpath, loc="start")
     tends = at.get_timestep_times(modelpath, loc="end")
-    # the last range repeats the first one, as every frame does when the observer never gets light from the full ejecta
     timeranges = [(tstarts[ts], tends[ts]) for ts in (60, 61, 62, 60)]
     plotvars = ["luminosity", "emvelocityoverc", "emlosvelocityoverc", "emvelocityoverc_sigma"]
 

@@ -25,6 +25,13 @@ modelpath = at.get_path("testdata") / "testmodel"
 modelpath_classic_3d = at.get_path("testdata") / "test-classicmode_3d"
 
 
+def test_velocity_bins_include_the_lower_edge_and_the_last_upper_edge() -> None:
+    edges = np.linspace(0.0, 12000.0, 51).tolist()
+    data = pl.DataFrame({"v": [-1.0, *edges, 12001.0, float("nan")]})
+    bins = data.select(at.plottools.get_velocity_bin_index_expr(pl.col("v"), edges))
+    assert bins.to_series().to_list() == [None, *range(50), 49, None, None]
+
+
 def test_residuals_take_the_reference_at_each_model_point() -> None:
     """Keep the model points inside the panel and reference ranges, with gaps for non-finite values."""
     model = at.plottools.ResidualSeries(
@@ -147,7 +154,6 @@ def test_residual_panel_keeps_the_resolution_and_line_properties(ratio: bool) ->
     assert np.isclose(line.get_alpha(), mainline.get_alpha())
     assert line.get_drawstyle() == mainline.get_drawstyle()
     fig.canvas.draw()
-    plt.close(fig)
 
 
 @pytest.mark.parametrize("baselineindex", [0, 1, 2])
@@ -344,7 +350,6 @@ def test_frame_figure_takes_a_shorter_row() -> None:
     inchesone = axesone[0][0].get_position().height * figone.get_figheight()
     inchestwo = axestwo[0][0].get_position().height * figtwo.get_figheight()
     assert np.isclose(inchesone, inchestwo, rtol=1e-3)
-    plt.close(figone)
     plt.close(figtwo)
 
     with pytest.raises(ValueError, match="rowheights gives"):
@@ -356,7 +361,6 @@ def test_save_figure_darkmode_gives_a_black_png_and_a_transparent_pdf(tmp_path: 
 
     A transparent PNG frame of a gif shows as white in many image viewers, thus only a vector file is transparent.
     """
-    import matplotlib.colors as mcolors
     import matplotlib.image as mplimage
 
     args = argparse.Namespace(darkmode=True)
@@ -367,8 +371,8 @@ def test_save_figure_darkmode_gives_a_black_png_and_a_transparent_pdf(tmp_path: 
         axis.set_xlabel("velocity")
         with mock.patch.object(mplfig.Figure, "savefig", side_effect=mplfig.Figure.savefig, autospec=True) as spy:
             at.plottools.save_figure(fig, tmp_path / filename, args=args)
-        assert mcolors.same_color(axis.xaxis.label.get_color(), "white")
-        assert mcolors.same_color(axis.lines[0].get_color(), "white")
+        assert mplcolors.same_color(axis.xaxis.label.get_color(), "white")
+        assert mplcolors.same_color(axis.lines[0].get_color(), "white")
         assert spy.call_args.kwargs["transparent"] == (filename == "x.pdf")
 
     corner = mplimage.imread(tmp_path / "x.png")[0, 0]
@@ -575,7 +579,6 @@ def test_set_legend_keeps_a_top_of_the_user() -> None:
     at.plottools.set_legend(ax, argparse.Namespace(ymax=1.02), loc="upper right")
     fig.canvas.draw()
     assert np.isclose(ax.get_ylim()[1], 1.02, rtol=1e-12, atol=0.0)
-    plt.close(fig)
 
 
 @pytest.mark.parametrize(("labelwidth", "legendcols"), [(4, None), (60, None), (4, 1)])
@@ -632,7 +635,6 @@ def test_set_legend_above_the_frame_keeps_the_y_limits() -> None:
     frame = at.plottools.get_legend_frame(legend, canvas.get_renderer())
     assert frame.y0 > 1.0 or np.isclose(frame.y0, 1.0)
     assert np.allclose(ax.get_ylim(), (0.0, 5.0), rtol=1e-12, atol=0.0)
-    plt.close(fig)
 
 
 def test_get_series_colors_greys_then_cycle() -> None:
@@ -742,7 +744,6 @@ def test_prune_log_ticks_follows_the_view() -> None:
     ax.set_ylim(1e2, 1e9)
     second = list(ax.yaxis.get_majorticklocs())
 
-    assert second != first, "the ticks must follow the new view"
     assert max(second) > max(first), f"the zoomed view needs its own high ticks: {second}"
 
 
@@ -822,9 +823,6 @@ def test_viewer_dark_colours_keep_the_colours_of_the_series() -> None:
     A black line on the dark background of the window cannot show, and a series needs its colour for the legend. A
     dark colour of an element, e.g. of O, Si, or S, is a colour of a series too.
     """
-    import matplotlib.colors as mcolors
-    import matplotlib.figure as mplfig
-
     fig = mplfig.Figure()
     axis = fig.add_subplot()
     blackline = axis.plot([0, 1], [0, 1], color="black", label="model")[0]
@@ -843,19 +841,19 @@ def test_viewer_dark_colours_keep_the_colours_of_the_series() -> None:
 
     at.plottools.apply_dark_colours(fig, "#1e1e1e", "#dddddd")
 
-    assert mcolors.same_color(blackline.get_color(), "#dddddd")
-    assert mcolors.same_color(blueline.get_color(), "tab:blue")
-    assert mcolors.same_color(sulphurline.get_color(), "#7d0200")
-    assert mcolors.same_color(axis.xaxis.label.get_color(), "#dddddd")
-    assert mcolors.same_color(axis.get_facecolor(), "#1e1e1e")
-    assert mcolors.same_color(blackbar.get_facecolor(), "#dddddd")
-    assert mcolors.same_color(hollowmarkers.get_markeredgecolor(), "#dddddd")
-    assert mcolors.same_color(hollowmarkers.get_color(), "tab:blue")
-    assert min(mcolors.to_rgb(greyline.get_color())) > 0.6
-    assert mcolors.same_color(midgreyline.get_color(), "0.5")
+    assert mplcolors.same_color(blackline.get_color(), "#dddddd")
+    assert mplcolors.same_color(blueline.get_color(), "tab:blue")
+    assert mplcolors.same_color(sulphurline.get_color(), "#7d0200")
+    assert mplcolors.same_color(axis.xaxis.label.get_color(), "#dddddd")
+    assert mplcolors.same_color(axis.get_facecolor(), "#1e1e1e")
+    assert mplcolors.same_color(blackbar.get_facecolor(), "#dddddd")
+    assert mplcolors.same_color(hollowmarkers.get_markeredgecolor(), "#dddddd")
+    assert mplcolors.same_color(hollowmarkers.get_color(), "tab:blue")
+    assert min(mplcolors.to_rgb(greyline.get_color())) > 0.6
+    assert mplcolors.same_color(midgreyline.get_color(), "0.5")
     # the frame of the legend keeps its transparency
-    assert mcolors.to_hex(legend.get_frame().get_facecolor()) == "#1e1e1e"
-    assert all(mcolors.same_color(text.get_color(), "#dddddd") for text in legend.get_texts())
+    assert mplcolors.to_hex(legend.get_frame().get_facecolor()) == "#1e1e1e"
+    assert all(mplcolors.same_color(text.get_color(), "#dddddd") for text in legend.get_texts())
 
 
 def test_hidden_values_of_a_line_give_a_warning(capsys: pytest.CaptureFixture[str]) -> None:

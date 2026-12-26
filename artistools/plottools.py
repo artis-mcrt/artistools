@@ -38,6 +38,7 @@ from artistools.constants import km_to_cm
 from artistools.misc import AUTO_VELOCITYUNIT_C_MIN_ON_C
 from artistools.misc import exit_with_error
 from artistools.misc import get_auto_velocity_unit
+from artistools.misc import get_bin_index_expr
 from artistools.misc import get_grid_max_radial_velocity_cmps
 from artistools.misc import get_model_coordinates
 from artistools.misc import get_phibin_rank_ascending
@@ -447,7 +448,6 @@ def get_series_colors(isreference: Sequence[bool], usercolors: Sequence[str | No
     askedfor = get_assigned_colors(usercolors)
     cyclecolors = plt.rcParams["axes.prop_cycle"].by_key()["color"]
 
-    # the colours of the cycle that no series has, by value rather than by spelling
     freecycleindices = [i for i, color in enumerate(cyclecolors) if mplcolors.to_hex(color) not in askedfor] or list(
         range(max(len(cyclecolors), 1))
     )
@@ -461,7 +461,6 @@ def get_series_colors(isreference: Sequence[bool], usercolors: Sequence[str | No
             colors.append(usercolor)
             continue
 
-        # step over a colour that the user asked for, thus two series do not get one colour
         while isref and refindex < len(refseries_colors) and mplcolors.to_hex(refseries_colors[refindex]) in askedfor:
             refindex += 1
 
@@ -720,7 +719,6 @@ def get_fitted_legend_columns(ax: mplax.Axes, legendkwargs: dict[str, t.Any]) ->
     ncols = 1
     while ncols < len(handles) and get_frame(ncols).height > MAX_LEGEND_HEIGHT_FRACTION:
         if get_frame(ncols + 1).width > 1.0:
-            # the frame has no room for one more column
             break
         ncols += 1
     return ncols
@@ -1085,7 +1083,6 @@ def get_residuals(
     A reference value of NaN keeps a gap in the residual panel.
     A reference with one point accepts only model points at the same x value.
     """
-    # Keep non-finite reference values as gaps instead of interpolating across them.
     hasx = np.isfinite(reference.x)
     referencex = reference.x[hasx]
     referencey = np.where(np.isfinite(reference.y[hasx]), reference.y[hasx], np.nan)
@@ -2245,7 +2242,7 @@ def get_velocity_bin_index_expr(velocity_kmps: pl.Expr, velocityedges_kmps: Sequ
     """
     nbins = len(velocityedges_kmps) - 1
     lower, upper = velocityedges_kmps[0], velocityedges_kmps[-1]
-    binindex = ((velocity_kmps - lower) / (upper - lower) * nbins).floor().cast(pl.Int64).clip(upper_bound=nbins - 1)
+    binindex = get_bin_index_expr(velocity_kmps, velocityedges_kmps).clip(upper_bound=nbins - 1).cast(pl.Int64)
     return pl.when(velocity_kmps.is_between(lower, upper)).then(binindex)
 
 

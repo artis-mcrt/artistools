@@ -154,8 +154,6 @@ def plot_celltimestep(
     radfielddata_cell holds the radiation field data of the cell at every timestep. velocity_kmps is the
     mid-point radial velocity of the cell, which the title gives.
 
-    A plot that the merge takes in is one part of the product, thus --show and --open leave it alone.
-    merge_pdf_files also deletes such a file, thus an application that opened it would hold nothing.
     """
     # each filter of a range takes the lower limit first, thus a reversed range gave no normalisation
     xmin, xmax = sorted((xmin, xmax))
@@ -228,7 +226,6 @@ def plot_celltimestep(
     if not args.nospec:
         plotkwargs: dict[str, t.Any] = {}
         if not normalised:
-            # outer velocity
             v_surface = modelmeta["vmax_cmps"]
             r_surface = time_days * day_to_s * v_surface
             r_observer = megaparsec_to_cm
@@ -279,7 +276,6 @@ def plot_celltimestep(
 
     if getattr(args, "print_data", False) or getattr(args, "write_data", False):
         output_data(args, {"": get_drawn_series_table(drawnseries, xmin, xmax)}, outputfile)
-    # the suffix of the file name sets the format, e.g. .pdf or .png
     save_figure(fig, outputfile, args=args, isframe=isframe)
     return True
 
@@ -309,8 +305,6 @@ def get_drawn_series_table(
         )
         for label, arr_lambda, j_lambda in drawnseries
     ]
-    if not dfseries:
-        return pl.DataFrame(schema=schema)
     return pl.concat(dfseries).filter(pl.col("lambda_angstroms").is_between(xmin, xmax))
 
 
