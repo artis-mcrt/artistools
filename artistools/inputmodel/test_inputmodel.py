@@ -2548,7 +2548,7 @@ def test_remap_mass_weighted_quantity_matches_cell_loop() -> None:
             expected_rho[new_cell_idx - 1] = masses.sum() / (np.pi * (r_o**2 - r_i**2) * delta_z)
             expected_ye[new_cell_idx - 1] = np.average(dfmodel["Ye"].to_numpy()[old_idxs], weights=masses)
 
-    remap_args = (red_fact, n_r_new, n_z_new, n_r_old, delta_r, delta_z)
+    remap_args = (red_fact, n_r_new, n_z_new, delta_r, delta_z)
     assert np.allclose(remap_mass_weighted_quantity(dfmodel, "mass_g", *remap_args), expected_rho, rtol=1e-12, atol=0.0)
     assert np.allclose(remap_mass_weighted_quantity(dfmodel, "Ye", *remap_args), expected_ye, rtol=1e-12, atol=0.0)
 
@@ -2558,11 +2558,10 @@ def test_remap_mass_weighted_quantity_gives_zero_for_an_empty_coarse_cell() -> N
     from artistools.inputmodel.from_e2e_model import remap_mass_weighted_quantity
 
     red_fact, n_r_new, n_z_new = 2, 2, 1
-    n_r_old = red_fact * n_r_new
     masses = np.array([0.0, 0.0, 1.0, 3.0, 0.0, 0.0, 1.0, 1.0])
     dfmodel = pl.DataFrame({"mass_g": masses, "Ye": np.array([0.1, 0.2, 0.3, 0.4, 0.1, 0.2, 0.3, 0.4])})
 
-    ye = remap_mass_weighted_quantity(dfmodel, "Ye", red_fact, n_r_new, n_z_new, n_r_old, 1.0, 1.0)
+    ye = remap_mass_weighted_quantity(dfmodel, "Ye", red_fact, n_r_new, n_z_new, 1.0, 1.0)
 
     assert ye[0] == 0
     assert ye[1] == pytest.approx((0.3 * 1.0 + 0.4 * 3.0 + 0.3 * 1.0 + 0.4 * 1.0) / 6.0)
