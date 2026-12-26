@@ -309,7 +309,8 @@ def test_describeinputmodel_3d(capsys: pytest.CaptureFixture[str]) -> None:
 
     output = capsys.readouterr().out
     assert "Model contains 1000 grid cells (695 nonempty)" in output
-    assert "M_tot_rho" in output
+    # the mass of the cells, 2.7861855e33 g, is 1.40080 Msun
+    assert "M_tot_rho           1.40080 MSun" in output
 
 
 @pytest.mark.benchmark
@@ -782,9 +783,15 @@ def test_empty_shell_warning_goes_to_the_standard_error(tmp_path: Path, capsys: 
 
 
 def test_makemodel_energyfiles(tmp_path: Path) -> None:
-    at.inputmodel.makeartismodel.main(argsraw=[], modelpath=modelpath, makeenergyinputfiles=True, outputpath=tmp_path)
+    at.inputmodel.makeartismodel.main(
+        argsraw=[], modelpath=modelpath_3d, makeenergyinputfiles=True, outputpath=tmp_path
+    )
 
-    assert (tmp_path / "energydistribution.txt").is_file()
+    _, energy_erg_per_g = at.inputmodel.energyinputfiles.get_cumulative_heating_fraction()
+    cellmass_grams = get_derived_modeldata(modelpath_3d)[0].select("mass_g").collect().to_series().to_numpy()
+    _, energydistribution = at.inputmodel.energyinputfiles.get_etot_fromfile(tmp_path)
+    # the file holds six significant figures
+    assert np.allclose(energydistribution["cell_energy"], energy_erg_per_g * cellmass_grams, rtol=1e-5, atol=0.0)
     assert (tmp_path / "energyrate.txt").is_file()
 
 
@@ -1549,12 +1556,10 @@ def test_save_load_3d_model(tmp_path: Path, capsys: pytest.CaptureFixture[str]) 
         for i in range(2)
     ).get_column("isocolname")
 
-    # give random abundances to the cells
-    randommassfracs = rng.random(dfmodel.height, dtype=np.float32)
-    assert isinstance(randommassfracs, np.ndarray)
-    dfmodel = dfmodel.with_columns([
-        pl.Series(name=isocol, values=randommassfracs, dtype=pl.Float32) for isocol in isocolnames
-    ])
+    # each isotope has its own values, because a reader takes the columns of abundances.txt by position
+    dfmodel = dfmodel.with_columns(
+        pl.Series(name=isocol, values=rng.random(dfmodel.height, dtype=np.float32)) for isocol in isocolnames
+    )
 
     # an abundance counts for nothing when rho is zero. Set each one to zero, so that the values
     # match the dataframe that the reader gives
@@ -1565,7 +1570,7 @@ def test_save_load_3d_model(tmp_path: Path, capsys: pytest.CaptureFixture[str]) 
     # sum isotopic abundances to get elemental abundances
     dfelemabundances = dfmodel.select([
         "inputcellid",
-        *[pl.sum_horizontal(cs.starts_with(elcol)).cast(pl.Float32).alias(elcol) for elcol in elcolnames],
+        *[pl.sum_horizontal(cs.matches(rf"^{elcol}\d+$")).cast(pl.Float32).alias(elcol) for elcol in elcolnames],
     ])
 
     outpath = tmp_path
@@ -1861,7 +1866,7 @@ def test_opacityfile_uniform_multicell(tmp_path: Path) -> None:
 
 
 def test_energyfiles_written_then_described(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    """The energy files must read back with the totals and rate bounds they were written with.
+    """The energy files must read back with the cell ids, the totals, and the rates they were written with.
 
     Each cell gets the energy per gram times its mass. A share in proportion to the density gave a shell
     of a 1D model 0.063 to 16.4 times the intended energy per gram.
@@ -1871,7 +1876,7 @@ def test_energyfiles_written_then_described(tmp_path: Path, capsys: pytest.Captu
     at.inputmodel.energyinputfiles.make_energy_files(cellmass_grams, tmp_path)
 
     etot, energydistribution = at.inputmodel.energyinputfiles.get_etot_fromfile(tmp_path)
-    assert len(energydistribution) == len(cellmass_grams)
+    assert energydistribution["cellid"].to_list() == [1, 2, 3]
     # the files hold six significant figures, thus the shares agree only to that precision
     assert np.allclose(
         energydistribution["cell_energy"].to_numpy() / etot, cellmass_grams / mtot_grams, rtol=1e-5, atol=0.0
@@ -1883,8 +1888,10 @@ def test_energyfiles_written_then_described(tmp_path: Path, capsys: pytest.Captu
     assert etot / mtot_grams == pytest.approx(analytic_etot_per_gram, rel=1e-3)
 
     dfrate = at.inputmodel.energyinputfiles.get_energy_rate_fromfile(tmp_path)
-    assert dfrate["rate"].min() == pytest.approx(0.0)
-    assert dfrate["rate"].max() == pytest.approx(1.0), "the cumulative energy fraction must reach one"
+    dfexpected, _ = at.inputmodel.energyinputfiles.get_cumulative_heating_fraction()
+    assert np.allclose(dfrate["times"], dfexpected["times"], rtol=0.0, atol=1e-9)
+    assert np.allclose(dfrate["rate"], dfexpected["rate"], rtol=0.0, atol=1e-9)
+    assert dfrate["rate"].item(-1) == pytest.approx(1.0), "the cumulative energy fraction must reach one"
 
     at.inputmodel.energyinputfiles.main(argsraw=[], action="describe", modelpath=tmp_path)
     assert "energydistribution.txt" in capsys.readouterr().out
@@ -1982,7 +1989,7 @@ def test_snapshot_electron_fraction_leaves_out_the_free_neutrons() -> None:
 
 
 def test_energyfiles_from_trajectory(trajectory_copy: Path) -> None:
-    """Integrating a trajectory's heating rate must give a positive total energy."""
+    """The total energy is the integral of the heating rate over the seconds from 1 s to 1e7 s."""
     thermofile = trajectory_copy / "energy_thermo.dat"
     with tarfile.open(trajectory_copy / "109215.tar.xz", "r:*") as tarfilehandle:
         memberfile = tarfilehandle.extractfile("./Run_rprocess/energy_thermo.dat")
@@ -1992,7 +1999,9 @@ def test_energyfiles_from_trajectory(trajectory_copy: Path) -> None:
     assert dfthermo["time/s"].to_numpy().min() >= 1.0, "the unphysical sub-second Qdot values must be dropped"
 
     dftimes_and_rate, e_tot = at.inputmodel.energyinputfiles.energy_from_rprocess_calculation(dfthermo)
-    assert e_tot > 0.0
+    dfused = dfthermo.filter(pl.col("time/s") <= 1e7)
+    assert np.isclose(e_tot, np.trapezoid(dfused["Qdot"], dfused["time/s"]), rtol=1e-10, atol=0.0)
+    assert np.allclose(dftimes_and_rate["times"] * day_to_s, dfused["time/s"], rtol=1e-12, atol=0.0)
     assert dftimes_and_rate["rate"].max() == pytest.approx(1.0)
 
 
@@ -2143,7 +2152,7 @@ def test_make1dmodelfromaxis(tmp_path: Path) -> None:
     with pos_min == 0. Thus the velocity of each shell was low by one cell width. The branch also
     read args.t_model, which only the cone branch set, and passed a list of paths to scan_modeldata.
     """
-    _, modelmeta3d = at.inputmodel.scan_modeldata(modelpath_3d)
+    lzmodel3d, modelmeta3d = at.inputmodel.scan_modeldata(modelpath_3d)
     outdirs = {}
     for axis in ("+z", "-z"):
         outdir = tmp_path / f"axis_{axis[1]}_{'pos' if axis[0] == '+' else 'neg'}"
@@ -2165,6 +2174,12 @@ def test_make1dmodelfromaxis(tmp_path: Path) -> None:
     assert np.isclose(dfpos["vel_r_max_kmps"].item(-1), vmax_kmps, rtol=1e-4)
 
     assert np.allclose(dfpos["vel_r_max_kmps"], dfneg["vel_r_max_kmps"], rtol=1e-6)
+
+    # the slice holds the cells whose lower corner is on the z axis, from the origin outwards
+    dfaxiscells = lzmodel3d.filter(pl.col("pos_x_min").abs() < 1.0, pl.col("pos_y_min").abs() < 1.0).sort("pos_z_min")
+    rho_axis = dfaxiscells.select("rho").collect().to_series().to_numpy()
+    assert np.allclose(10 ** dfpos["logrho"].to_numpy(), rho_axis[ncells_along_axis:], rtol=1e-5, atol=0.0)
+    assert np.allclose(10 ** dfneg["logrho"].to_numpy(), rho_axis[:ncells_along_axis][::-1], rtol=1e-5, atol=0.0)
 
 
 def test_profile_along_axis_takes_the_middle_cell_by_index() -> None:
@@ -3272,11 +3287,16 @@ def test_plotinitialabundances_main_passes_the_selection(tmp_path: Path) -> None
 
     with mock.patch.object(mplax.Axes, "plot", side_effect=mplax.Axes.plot, autospec=True) as mockplot:
         at.inputmodel.plotinitialabundances.main(
-            argsraw=[str(modelpath_classic_3d), "-vmax", "0.02", "-thetamin", "90", "-o", str(tmp_path)]
+            argsraw=[
+                str(modelpath_classic_3d),
+                *("-vmin", "0.02", "-vmax", "0.045", "-thetamin", "45", "-thetamax", "90"),
+                *("-o", str(tmp_path)),
+            ]
         )
 
+    # each of the four limits removes at least one cell that the other three keep
     expected = (
-        get_nuclide_massfractions(modelpath_classic_3d, vmax=0.02, thetamin=90.0)
+        get_nuclide_massfractions(modelpath_classic_3d, vmin=0.02, vmax=0.045, thetamin=45.0, thetamax=90.0)
         .group_by("A")
         .agg(pl.col("massfraction").sum())
         .sort("A")
@@ -3285,7 +3305,7 @@ def test_plotinitialabundances_main_passes_the_selection(tmp_path: Path) -> None
     plotted_x, plotted_y = mockplot.call_args.args[1:3]
     assert np.allclose(plotted_x, expected["A"])
     assert np.allclose(plotted_y, expected["massfraction"])
-    assert (tmp_path / "plotinitialabundances_XvsA_vmax0.02_thetamin90.0.pdf").is_file()
+    assert (tmp_path / "plotinitialabundances_XvsA_vmin0.02_vmax0.045_thetamin45.0_thetamax90.0.pdf").is_file()
 
 
 def test_plotinitialabundances_write_data_gives_the_plotted_curves(
@@ -3429,7 +3449,7 @@ def map_grid_with_donor(
     at.inputmodel.save_modeldata(
         lzdonor
         .collect()
-        .with_columns(rho=pl.lit(0.0 if emptydonor else rho), q=pl.lit(1e13), Ye=pl.lit(0.3), X_He4=pl.lit(0.75))
+        .with_columns(rho=pl.lit(0.0 if emptydonor else rho), q=pl.lit(3e13), Ye=pl.lit(0.1), X_He4=pl.lit(0.75))
         .drop(donorcolswithoutdata),
         modelmeta=donormeta,
         outpath=donorfolder,
@@ -3505,9 +3525,11 @@ def test_from_e2e_model_interpolation_with_a_donor_without_q_or_ye(
     dfmodel, _, _ = map_grid_with_donor(tmp_path, 1, interpolate=True, donorcolswithoutdata=missingcols)
 
     assert {"q", "Ye"} - set(dfmodel.columns) == set(missingcols)
-    for col, value in (("q", 1e13), ("Ye", 0.3)):
+    donorweight = np.array(DONOR_TEST_BIN_STATES)
+    for col, donorvalue, gridvalue in (("q", 3e13, 1e13), ("Ye", 0.1, 0.3)):
         if col not in missingcols:
-            np.testing.assert_allclose(dfmodel[col], value, rtol=1e-6)
+            expected = donorweight * donorvalue + (1.0 - donorweight) * gridvalue
+            np.testing.assert_allclose(dfmodel[col], expected, rtol=1e-6)
 
 
 @pytest.mark.parametrize("mass_msun", [0.0, -0.01, math.nan])
