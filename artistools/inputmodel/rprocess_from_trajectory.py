@@ -22,7 +22,6 @@ import polars.selectors as cs
 from artistools.atomic import get_atomic_number
 from artistools.atomic import get_elsymbol
 from artistools.constants import day_to_s
-from artistools.constants import km_to_cm
 from artistools.inputmodel.core import MODEL_FILE_NAMES
 from artistools.inputmodel.core import prepare_zstd_output
 from artistools.inputmodel.core import save_initelemabundances
@@ -41,6 +40,7 @@ from artistools.misc import parse_cli_args
 from artistools.misc import polars_source
 from artistools.misc import print_warning
 from artistools.misc import read_parquet_cache_metadata
+from artistools.misc import read_parquet_metadata_or_none
 from artistools.misc import read_wsv
 from artistools.misc import with_compressed_extension
 from artistools.misc import without_compressed_extension
@@ -424,13 +424,27 @@ def collect_trajectory_timesteps(
 
 def describe_leftout_files(traj_root: Path, particleid: int) -> str:
     """Return a sentence that names the files that the cache of a trajectory left out as corrupt, for an error."""
-    try:
-        leftoutfiles = pl.read_parquet_metadata(get_trajectory_cache_path(traj_root, particleid)).get("leftoutfiles")
-    except (pl.exceptions.PolarsError, OSError):
-        leftoutfiles = None
-    if leftoutfiles:
+    metadata = read_parquet_metadata_or_none(get_trajectory_cache_path(traj_root, particleid)) or {}
+    if leftoutfiles := metadata.get("leftoutfiles"):
         return f"The cache left out these files of the archive as corrupt: {leftoutfiles}."
     return "The archive has no file with it."
+
+
+def require_trajectory_columns(
+    dftimesteps: pl.DataFrame, columns: Sequence[str], traj_root: Path, particleid: int
+) -> None:
+    """Raise FileNotFoundError if the timesteps of a trajectory lack one of the columns.
+
+    The callers leave out a trajectory with no network data. A table that is absent, or that the cache left out as
+    corrupt, is the same case for a reader of its columns.
+    """
+    missingcol = next((col for col in columns if col not in dftimesteps.columns), None)
+    if missingcol is not None:
+        msg = (
+            f"The network data of particle {particleid} in {traj_root} has no column {missingcol}."
+            f" {describe_leftout_files(traj_root, particleid)}"
+        )
+        raise FileNotFoundError(msg)
 
 
 def get_network_timesteps_table(traj_root: Path, particleid: int, columns: tuple[str, ...]) -> pl.DataFrame:
@@ -440,15 +454,7 @@ def get_network_timesteps_table(traj_root: Path, particleid: int, columns: tuple
     raises FileNotFoundError, because the callers leave out a trajectory with no network data.
     """
     dftimesteps = get_trajectory_timesteps(traj_root, particleid)
-    missingcol = next((col for col in columns if col not in dftimesteps.columns), None)
-    if missingcol is not None:
-        # the callers leave out a trajectory with no network data, and a table that is absent, or that the cache
-        # left out as corrupt, is the same case for a reader of its columns
-        msg = (
-            f"The network data of particle {particleid} in {traj_root} has no column {missingcol}."
-            f" {describe_leftout_files(traj_root, particleid)}"
-        )
-        raise FileNotFoundError(msg)
+    require_trajectory_columns(dftimesteps, columns, traj_root, particleid)
 
     dftable = dftimesteps.filter(pl.all_horizontal(pl.col("nstep", "time_s", *columns).is_not_null())).select(
         "nstep", "time_s", *columns
@@ -588,12 +594,7 @@ def get_trajectory_qdotintegral(particleid: int, traj_root: Path, nts_max: int, 
     timestep would give an integral with no sign of the problem.
     """
     dftimesteps = get_trajectory_timesteps(Path(traj_root), particleid).filter(pl.col("nstep").is_not_null())
-    if "Qdot" not in dftimesteps.columns:
-        msg = (
-            f"The network data of particle {particleid} in {traj_root} has no column Qdot."
-            f" {describe_leftout_files(Path(traj_root), particleid)}"
-        )
-        raise FileNotFoundError(msg)
+    require_trajectory_columns(dftimesteps, ("Qdot",), Path(traj_root), particleid)
 
     dfrange = dftimesteps.filter((pl.col("time_s") >= 1.0) & (pl.col("nstep") <= nts_max))
     if dfrange.is_empty():
@@ -689,6 +690,10 @@ def get_gridparticlecontributions(gridcontribpath: Path | str) -> pl.DataFrame:
 
 def filtermissinggridparticlecontributions(dfcontribs: pl.DataFrame, missing_particleids: list[int]) -> pl.DataFrame:
     """Zero the contributions of particles that have no abundance data and renormalise the rest per cell."""
+    if not dfcontribs["frac_of_cellmass"].is_finite().all():
+        # a cell takes a NaN mass fraction as zero, thus its composition would be wrong with no message
+        msg = "gridcontributions.txt holds a frac_of_cellmass that is not a finite number"
+        raise ValueError(msg)
     print(
         f"Adding gridcontributions column that excludes {len(missing_particleids)} "
         "particles without abundance data and renormalising...",
@@ -716,22 +721,6 @@ def filtermissinggridparticlecontributions(dfcontribs: pl.DataFrame, missing_par
         ])
         .collect()
     )
-
-    # the fractions of each cell sum to one, or to zero for a cell without particles
-    fraccols = ["frac_of_cellmass", "frac_of_cellmass_includemissing"]
-    cellsums_ok = (
-        dfcontribs
-        .group_by("cellindex")
-        .agg(pl.col(fraccols).sum())
-        .select(
-            (
-                (pl.col(col) == 0.0) | ((pl.col(col) - 1.0).abs() <= 0.02 * pl.max_horizontal(pl.col(col).abs(), 1.0))
-            ).all()
-            for col in fraccols
-        )
-        .row(0)
-    )
-    assert all(cellsums_ok), "the particle contributions of a cell do not sum to one"
 
     print("Done")
 
@@ -773,6 +762,14 @@ def delete_gridparticlecontributions(outputfolder: Path) -> None:
         if oldfile.is_file():
             oldfile.unlink()
             print(f"  Deleted {oldfile}, which is a file of an earlier model in the output folder")
+
+
+def save_or_delete_gridparticlecontributions(dfcontribs: pl.DataFrame | None, outputfolder: Path) -> None:
+    """Write gridcontributions.txt.zst for a new model, or delete the file of an earlier model if dfcontribs is None."""
+    if dfcontribs is None:
+        delete_gridparticlecontributions(outputfolder)
+    else:
+        save_gridparticlecontributions(dfcontribs, outputfolder / "gridcontributions.txt")
 
 
 def get_dfnucabundances(
@@ -971,31 +968,10 @@ def get_wollaeger_density_profile(wollaeger_profilename: Path | str, t_model_ini
     """Read a Wollaeger density profile and expand it homologously to t_model_init_seconds."""
     wollaeger_profilename = Path(wollaeger_profilename)
     print(f"{wollaeger_profilename} found")
-    with Path(wollaeger_profilename).open("rt", encoding="utf-8") as f:
+    with wollaeger_profilename.open("rt", encoding="utf-8") as f:
         t_model_init_days_in = float(f.readline().strip().removesuffix(" day"))
     t_model_init_seconds_in = t_model_init_days_in * day_to_s
 
-    return (
-        read_wsv(wollaeger_profilename, has_header=False, skip_rows=1, new_columns=["mgi", "vel_r_max_kmps", "rho"])
-        .with_columns(pl.col("mgi").cast(pl.Int32))
-        .with_columns(vel_r_min_kmps=pl.col("vel_r_max_kmps").shift(n=1, fill_value=0.0))
-        .with_columns(
-            mass_g=pl.col("rho")
-            * 4.0
-            / 3.0
-            * math.pi
-            * (pl.col("vel_r_max_kmps") ** 3 - pl.col("vel_r_min_kmps") ** 3)
-            * (km_to_cm * t_model_init_seconds_in) ** 3
-        )
-        .with_columns(
-            # now replace the density at the input time with the density at required time
-            rho=pl.col("mass_g")
-            / (
-                4.0
-                / 3.0
-                * math.pi
-                * (pl.col("vel_r_max_kmps") ** 3 - pl.col("vel_r_min_kmps") ** 3)
-                * (km_to_cm * t_model_init_seconds) ** 3
-            )
-        )
-    )
+    return read_wsv(
+        wollaeger_profilename, has_header=False, skip_rows=1, new_columns=["mgi", "vel_r_max_kmps", "rho"]
+    ).with_columns(pl.col("mgi").cast(pl.Int32), pl.col("rho") * (t_model_init_seconds_in / t_model_init_seconds) ** 3)

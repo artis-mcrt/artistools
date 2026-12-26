@@ -82,11 +82,6 @@ check_checkout() (
 
     cd "$projectdir" || exit 0
 
-    # the Stop hook reads this marker, thus the full tree check runs after a change. Two sessions can work in two
-    # checkouts, e.g. a worktree, thus the name of the marker holds a checksum of the folder of the checkout
-    checkoutid="$(printf '%s' "$projectdir" | cksum | cut -d ' ' -f 1)"
-    touch "${TMPDIR:-/tmp}/artistools-claude-pyedit-$(id -u)-$checkoutid" 2>/dev/null
-
     # the cwd can be in a different checkout at the stop, thus the Stop hook reads here the edited checkouts of the
     # session
     sessionid="$(printf '%s' "$hookinput" | jq -r '.session_id // empty')"

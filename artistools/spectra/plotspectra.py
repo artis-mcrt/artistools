@@ -98,8 +98,8 @@ from artistools.plottools import FRAMEHEIGHT_INCHES
 from artistools.plottools import FRAMEWIDTH_INCHES
 from artistools.plottools import get_drawn_values
 from artistools.plottools import get_next_color
+from artistools.plottools import get_style_colors
 from artistools.plottools import get_summary_table
-from artistools.plottools import glasbey_category20_nogreys
 from artistools.plottools import label_dirbin_series
 from artistools.plottools import make_frame_figure
 from artistools.plottools import make_frame_figure_with_residuals
@@ -1198,10 +1198,6 @@ def draw_dirbin_spectra(
         )
 
         if args.binflux:
-            if args.xunit.lower() != "angstrom":
-                exit_with_error(
-                    f"--binflux averages over wavelength, and --xunit gives {args.xunit}", "Give --xunit angstrom"
-                )
             # the data output gives f_lambda, thus the bins average that column too
             dfspectrum = (
                 bin_spectrum(dfspectrum, BINFLUX_NBINS, "lambda_angstroms", ["y", "f_lambda"])
@@ -1366,13 +1362,9 @@ def make_spectrum_plot(
         axis.margins(x=0.0, y=YMARGIN)
 
     for seriesindex, specpath in enumerate(speclist):
-        seriesname = "UNKNOWN"
         if residualstarts is not None:
             residualstarts.append(len(residualseries or []))
 
-        # only an ARTIS spectrum produces writable series data. Reset it every iteration, so that a reference
-        # spectrum neither reads an unset variable nor re-writes the previous model's spectrum under its own name
-        seriesdata: list[tuple[str, pl.DataFrame]] | None = None
         otherlines: list[Line2D] = []
         if path_is_reference_spectrum(specpath):
             # each panel of --multispecplot gets the same line, thus the table takes the line of the first panel
@@ -1433,17 +1425,17 @@ def make_spectrum_plot(
                     print_warning(f"The data table gives the columns of {specpath} the model name {seriesname}")
                 tableseriesnames.add(seriesname)
                 nseriesplotted += 1
+                if args.print_data or args.write_data:
+                    # one column for each model, direction bin, and panel, e.g. f_lambda.mymodel_dirbin05_300d
+                    for seriessuffix, dfspectrum in seriesdata:
+                        add_to_grid_tables(
+                            gridtables,
+                            get_series_table(dfspectrum, f"{seriesname}{seriessuffix}", args.xunit, args.yvariable),
+                            get_grid_columns(args.xunit),
+                        )
 
         if args.print_data or args.write_data:
             dfothers.append(get_drawn_lines_table(otherlines, args, specpath=str(specpath)))
-        if seriesdata and (args.print_data or args.write_data):
-            # one column for each model, direction bin, and panel, e.g. f_lambda.mymodel_dirbin05_300d
-            for seriessuffix, dfspectrum in seriesdata:
-                add_to_grid_tables(
-                    gridtables,
-                    get_series_table(dfspectrum, f"{seriesname}{seriessuffix}", args.xunit, args.yvariable),
-                    get_grid_columns(args.xunit),
-                )
 
     if residualstarts is not None:
         residualstarts.append(len(residualseries or []))
@@ -2287,7 +2279,7 @@ def draw_plot(
         frameon=False,
         handlelength=1 if args.showemission or args.showabsorption else 2,
         # an ncol of None makes set_legend fit the columns
-        ncol=2 if args.showemission or args.showabsorption else None,
+        ncols=2 if args.showemission or args.showabsorption else None,
         numpoints=1,
         columnspacing=1.0,
     )
@@ -3062,8 +3054,11 @@ def check_bin_drawing_args(args: argparse.Namespace) -> None:
     """Stop the command if an option makes the histogram or the noise band incorrect.
 
     --binflux combines 5 bins, and a filter calculates each value from adjacent bins. Thus the noise of one bin does
-    not apply. An emission plot and a Stokes ratio, e.g. --stokesparam Q/I, draw no band and no histogram.
+    not apply. An emission plot and a Stokes ratio, e.g. --stokesparam Q/I, draw no band and no histogram. --binflux
+    needs a wavelength axis, but it bins the quantity of the axis for a Stokes ratio.
     """
+    if args.binflux and args.xunit != "angstrom" and "/" not in args.stokesparam:
+        exit_with_error(f"--binflux averages over wavelength, and --xunit gives {args.xunit}", "Give --xunit angstrom")
     if args.histogram:
         for option, given in (
             ("--showemission", args.showemission),
@@ -3396,7 +3391,7 @@ def sort_and_reduce_flux_contribution_list(
     rgb_candidates: list[mplt.ColorType] = [(float(r), float(g), float(b)) for r, g, b, _a in tab20_rgba]
     # the first nine glasbey colours repeat the tab10 colours that tab20 already supplies. The slice also omits the
     # tenth colour, which keeps the colour of every series that a published figure already used
-    rgb_candidates.extend(glasbey_category20_nogreys[10:])
+    rgb_candidates.extend(get_style_colors()[10:])
 
     color_list: list[mplt.ColorType] = remove_greys(rgb_candidates)
 

@@ -9,11 +9,11 @@ import polars as pl
 from artistools.atomic import get_elsymbol
 from artistools.atomic import get_ionstages_from_outputfile
 from artistools.atomic import get_ionstring
+from artistools.estimators.core import RANK_TEXTFILENAME_FORMAT
 from artistools.inputmodel import scan_modeldata
 from artistools.misc import clear_at_reload
-from artistools.misc import COMPRESSED_EXTENSIONS
-from artistools.misc import firstexisting
 from artistools.misc import firstexisting_or_none
+from artistools.misc import get_rank_outputfiles
 from artistools.misc import get_run_subfolders
 from artistools.misc import get_runfolders
 from artistools.misc import is_remote_path
@@ -113,19 +113,13 @@ def get_modelgridindex_of_classic_index(modelpath: Path) -> list[int] | None:
 def get_classic_estimator_files(modelpath: Path) -> list[Path]:
     """Return one file for each rank, from the model folder and its job folders.
 
-    The trailing wildcard accepts a compressed file, and also a sibling such as .bak, thus only zopen's
-    own formats take part. Two forms of one rank file share a stem, and firstexisting picks between
-    them, thus its order rules here as it does in every other reader.
+    get_rank_outputfiles selects one form of the file of a rank, in the order of zopen. It ignores a sibling such as
+    .bak.
     """
-    stems = {
-        path.with_suffix("") if path.suffix != ".out" else path
-        for folder in get_run_subfolders(modelpath)
-        for path in folder.glob("estimators_????.out*")
-        if path.suffix == ".out" or path.suffix in COMPRESSED_EXTENSIONS
-    }
-
     return sorted(
-        firstexisting(stem.name, folder=stem.parent, tryzipped=True, search_subfolders=False) for stem in stems
+        path
+        for folder in get_run_subfolders(modelpath)
+        for path in get_rank_outputfiles(folder, RANK_TEXTFILENAME_FORMAT).values()
     )
 
 
@@ -161,20 +155,20 @@ def get_classic_job_folders(modelpath: Path) -> list[Path]:
     return [folder for folder in get_run_subfolders(modelpath) if folder in estimatorfolders]
 
 
-def read_classic_estimators(modelpath: Path) -> dict[tuple[int, int], t.Any] | None:
-    """Return the classic estimators keyed by (timestep, modelgridindex), or None when no files exist.
+def read_classic_estimators(modelpath: Path) -> dict[tuple[int, int], t.Any]:
+    """Return the classic estimators keyed by (timestep, modelgridindex).
 
     The copy of the dictionary and of the dictionary of each cell keeps a caller that changes one of
     them from changing what the next caller reads.
     """
     estimators = read_classic_estimators_cached(resolve_modelpath(modelpath))
 
-    return None if estimators is None else {key: dict(estimcell) for key, estimcell in estimators.items()}
+    return {key: dict(estimcell) for key, estimcell in estimators.items()}
 
 
 @clear_at_reload("estimators")
 @lru_cache(maxsize=2)
-def read_classic_estimators_cached(modelpath: Path) -> dict[tuple[int, int], t.Any] | None:
+def read_classic_estimators_cached(modelpath: Path) -> dict[tuple[int, int], t.Any]:
     """Return the classic estimators of a model, and keep them for the next caller.
 
     The cache serves the no-data report, which reads the model a second time. Do not change the dict
@@ -182,8 +176,10 @@ def read_classic_estimators_cached(modelpath: Path) -> dict[tuple[int, int], t.A
     """
     estimfiles = get_classic_estimator_files(modelpath)
     if not estimfiles:
-        print("No estimator files found")
-        return None
+        msg = (
+            f"{modelpath} and its job folders hold no estimators_????.out file, thus --classicartis has no data to read"
+        )
+        raise FileNotFoundError(msg)
     print(f"Reading {len(estimfiles)} estimator files...")
 
     first_timesteps_in_dir = get_first_ts_in_run_directory(modelpath)

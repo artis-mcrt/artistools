@@ -44,6 +44,7 @@ from artistools.estimators.core import get_cells_along_axis
 from artistools.estimators.core import get_cells_of_slice
 from artistools.estimators.core import get_description
 from artistools.estimators.core import get_levelpop_modeldata
+from artistools.estimators.core import get_model_folder_hint
 from artistools.estimators.core import get_temperature_limits
 from artistools.estimators.core import get_units
 from artistools.estimators.core import get_units_string
@@ -106,7 +107,6 @@ from artistools.misc import addarg_timeminmax
 from artistools.misc import addarg_timestep
 from artistools.misc import addarg_verbose
 from artistools.misc import arggroup
-from artistools.misc import artis_subfolders
 from artistools.misc import dashes_arg
 from artistools.misc import exit_with_error
 from artistools.misc import folder_is_artis_model
@@ -146,9 +146,9 @@ from artistools.nltepops import read_nltepops
 from artistools.nltepops import texifyconfiguration
 from artistools.plottools import get_drawn_values
 from artistools.plottools import get_next_color
+from artistools.plottools import get_style_colors
 from artistools.plottools import get_summary_table
 from artistools.plottools import get_unused_colors
-from artistools.plottools import glasbey_category20_nogreys
 from artistools.plottools import log_axis_limit
 from artistools.plottools import make_frame_figure
 from artistools.plottools import plain_label
@@ -213,7 +213,7 @@ def get_unreserved_elemcolors() -> tuple["mplt.ColorType", ...]:
 
     get_unused_colors compares by value, because the glasbey palette holds rounded copies of the reserved colours.
     """
-    palette = [*colors_tab10, *glasbey_category20_nogreys]
+    palette = [*colors_tab10, *get_style_colors()]
 
     return tuple(get_unused_colors(palette, [mc.to_hex(rgba) for rgba in elementcolors.values()]))
 
@@ -678,7 +678,7 @@ def get_mass_of_each_x_point(estimators: pl.LazyFrame, cellmass: pl.Expr) -> pl.
 
 
 def get_init_abundance_plans(
-    settings: SubplotSettings, specieslist: list[str], estimators: pl.LazyFrame, seriestype: str, **plotkwargs: t.Any
+    settings: SubplotSettings, specieslist: list[str], estimators: pl.LazyFrame, seriestype: str
 ) -> list[SeriesPlan]:
     """Return the series of the initial abundance or mass of each species in specieslist.
 
@@ -765,15 +765,15 @@ def get_init_abundance_plans(
             else estimators.with_columns(celltsweight=pl.col("rho") * pl.col("deltavol_deltat"), yvalue=expr_yvalue)
         )
 
-        # plotkwargs comes last, thus the caller still sets the style of every species
-        speciesplotkwargs: dict[str, t.Any] = {"linewidth": 1.5, "linestyle": linestyle} | plotkwargs
-        speciesplotkwargs["color"] = get_elemcolor(atomic_number=atomic_number)
-
         plans.append(
             SeriesPlan(
                 label=linelabel,
                 dfseries=series,
-                plotkwargs=speciesplotkwargs,
+                plotkwargs={
+                    "linewidth": 1.5,
+                    "linestyle": linestyle,
+                    "color": get_elemcolor(atomic_number=atomic_number),
+                },
                 seriesname=speciesstr,
                 weightname=(
                     "equal weights for each x point"
@@ -810,7 +810,7 @@ def get_average_charge_expr(element: str, colnames: Collection[str]) -> tuple[pl
 
 
 def get_average_ionisation_plans(
-    settings: SubplotSettings, params: Sequence[str], estimators: pl.LazyFrame, **plotkwargs: t.Any
+    settings: SubplotSettings, params: Sequence[str], estimators: pl.LazyFrame
 ) -> list[SeriesPlan]:
     """Return the series of the mean ion charge of each element in params."""
     settings["ylabel"] = "Average ion charge"
@@ -837,7 +837,7 @@ def get_average_ionisation_plans(
             SeriesPlan(
                 label=paramvalue,
                 dfseries=dfplotdata,
-                plotkwargs={"color": color} | plotkwargs,
+                plotkwargs={"color": color},
                 seriesname=paramvalue,
                 weightname=f"number of {elsymb} nuclei in the cell times timestep duration",
             )
@@ -880,7 +880,6 @@ def get_average_excitation_plans(
     modelpath: str | Path,
     temperaturecolumn: str,
     colorbyion: bool = False,
-    **plotkwargs: t.Any,
 ) -> list[SeriesPlan]:
     """Return the series of the mean excitation energy of each requested ion, weighted by the level populations.
 
@@ -934,14 +933,11 @@ def get_average_excitation_plans(
         )
 
         color, dashes, linewidth = get_ion_series_style(atomic_number, ion_stage - 1, colorbyion)
-        seriesplotkwargs = {"linewidth": linewidth, "color": color} | plotkwargs
-        if seriesplotkwargs.get("linestyle", "solid") != "None":
-            seriesplotkwargs["dashes"] = dashes
         plans.append(
             SeriesPlan(
                 label=paramvalue,
                 dfseries=dfplotdata,
-                plotkwargs=seriesplotkwargs,
+                plotkwargs={"linewidth": linewidth, "color": color, "dashes": dashes},
                 seriesname=paramvalue,
                 weightname=weightname,
             )
@@ -984,7 +980,6 @@ def get_levelpop_plans(
     mgilist: Sequence[int],
     modelpath: str | Path,
     estimators: pl.LazyFrame,
-    **plotkwargs: t.Any,
 ) -> list[SeriesPlan]:
     """Return the series of the population of each level in params, directly or per unit velocity."""
     if seriestype == "levelpopulation_dn_on_dvel":
@@ -1134,7 +1129,7 @@ def get_levelpop_plans(
             SeriesPlan(
                 label=label,
                 dfseries=dfseries,
-                plotkwargs=plotkwargs.copy(),
+                plotkwargs={},
                 seriesname=paramvalue,
                 weightname=f"{cellweightname}, and the timestep duration for the mean of a cell",
             )
@@ -1228,7 +1223,7 @@ def get_default_ion_skip_reason(seriestype: str, ionstr: str, estimatorcolumns: 
 
 
 def get_default_plotitem_skip_reason(
-    plotitems: t.Any, estimatorcolumns: Collection[str], modelpath: str | Path
+    plotitems: t.Any, estimatorcolumns: pl.Schema, modelpath: str | Path
 ) -> str | None:
     """Return the reason that the default plot list leaves out a plot item for this model, or None to keep it.
 
@@ -1296,7 +1291,7 @@ def get_default_plotitem_skip_reason(
 
 
 def get_model_default_plotlist(
-    estimatorcolumns: Collection[str], modelpath: str | Path
+    estimatorcolumns: pl.Schema, modelpath: str | Path
 ) -> tuple[list[t.Any], list[tuple[t.Any, str]]]:
     """Return the default plot items that apply to this model, and each other default item with the reason."""
     plotlist: list[t.Any] = []
@@ -1380,7 +1375,6 @@ def get_multi_ion_series_plans(
     modelpath: str | Path,
     poptype: str,
     args: argparse.Namespace,
-    **plotkwargs: t.Any,
 ) -> list[SeriesPlan]:
     """Return the series of an ion-specific property, e.g. populations.
 
@@ -1519,14 +1513,11 @@ def get_multi_ion_series_plans(
             atomic_number, variantindex, colorbyion, iselement=ion_stage == "ALL"
         )
 
-        if plotkwargs.get("linestyle", "solid") != "None":
-            plotkwargs["dashes"] = dashes
-
         plans.append(
             SeriesPlan(
                 label=plotlabel,
                 dfseries=dfseries,
-                plotkwargs={"linewidth": linewidth, "color": color} | plotkwargs,
+                plotkwargs={"linewidth": linewidth, "color": color, "dashes": dashes},
                 seriesname=seriesname,
                 weightname=weightname,
             )
@@ -1555,7 +1546,6 @@ def get_series_plans(
     showlegend: bool,
     estimators: pl.LazyFrame,
     nounits: bool = False,
-    **plotkwargs: t.Any,
 ) -> list[SeriesPlan]:
     """Return the series of an estimator variable such as Te or TR."""
     estimatorschema = estimators.collect_schema()
@@ -1589,9 +1579,9 @@ def get_series_plans(
         yvalue=colexpr,
     )
 
+    plotkwargs: dict[str, t.Any] = {"linewidth": 1.5}
     if variablename in (dictcolors := {"Te": "red", "heating_gamma": "blue", "cooling_adiabatic": "blue"}):
-        plotkwargs.setdefault("color", dictcolors[variablename])
-    plotkwargs.setdefault("linewidth", 1.5)
+        plotkwargs["color"] = dictcolors[variablename]
 
     print(f"  Plotting {seriesname}")
     if weightvariable != seriesname:
@@ -1777,11 +1767,8 @@ def get_xlist(
         xmids = np.sqrt(xlower) * np.sqrt(xupper) if logscalex else (xlower + xupper) / 2
         # the function gets only the interior edges. Thus a value at an outer edge goes into the first or the last bin
         xbinindex = get_bin_index_expr(pl.col("xvalue"), xbinedges[1:-1], right_closed=True) + 1
-        estimators = (
-            estimators
-            .with_columns(xbinindex=xbinindex)
-            .filter(pl.col("xbinindex").is_between(0, len(xmids) - 1, closed="both"))
-            .with_columns(xvalue_binned=pl.lit(pl.Series(xmids)).gather(pl.col("xbinindex")))
+        estimators = estimators.with_columns(xbinindex=xbinindex).with_columns(
+            xvalue_binned=pl.lit(pl.Series(xmids)).gather(pl.col("xbinindex"))
         )
         if args.histogram and xmax > xmin:
             print_detail(f"--histogram draws each of the {args.xbins} bins from its lower edge to its upper edge")
@@ -1904,7 +1891,6 @@ def get_subplot_plans(
     fullrangeestimators: pl.LazyFrame,
     args: argparse.Namespace,
     exctemperaturecolumn: str | None,
-    **plotkwargs: t.Any,
 ) -> tuple[list[SeriesPlan], SubplotSettings]:
     """Return the series of a subplot of the ARTIS estimators before the collection, and the settings of its axes.
 
@@ -1964,12 +1950,7 @@ def get_subplot_plans(
             showlegend = seriescount > 1 or len(variablename) > 35 or not sameylabel
             settings["showlegend"] = showlegend
             plans += get_series_plans(
-                settings=settings,
-                variable=plotitem,
-                showlegend=showlegend,
-                estimators=estimators,
-                nounits=sameylabel,
-                **plotkwargs,
+                settings=settings, variable=plotitem, showlegend=showlegend, estimators=estimators, nounits=sameylabel
             )
             if showlegend and sameylabel:
                 settings["ylabel"] = ylabels[0]
@@ -1980,14 +1961,14 @@ def get_subplot_plans(
             if seriestype in {"initabundances", "initmasses"}:
                 assert isinstance(params, list)
                 plans += get_init_abundance_plans(
-                    settings=settings, specieslist=params, estimators=estimators, seriestype=seriestype, **plotkwargs
+                    settings=settings, specieslist=params, estimators=estimators, seriestype=seriestype
                 )
 
             elif seriestype == "levelpopulation" or seriestype.startswith("levelpopulation_"):
                 plans += get_levelpop_plans(settings, seriestype, params, timestepslist, mgilist, modelpath, estimators)
 
             elif seriestype == "averageionisation":
-                plans += get_average_ionisation_plans(settings, params, estimators, **plotkwargs)
+                plans += get_average_ionisation_plans(settings, params, estimators)
 
             elif seriestype == "averageexcitation":
                 assert exctemperaturecolumn is not None, "a plot list with averageexcitation has a column of T_exc"
@@ -2000,7 +1981,6 @@ def get_subplot_plans(
                     modelpath,
                     exctemperaturecolumn,
                     colorbyion=args.colorbyion,
-                    **plotkwargs,
                 )
 
             else:
@@ -2020,7 +2000,6 @@ def get_subplot_plans(
                     modelpath=modelpath,
                     poptype=poptype,
                     args=args,
-                    **plotkwargs,
                 )
 
     return plans, settings
@@ -2534,7 +2513,7 @@ def is_quantity_per_unit_mass(variablename: str) -> bool:
     return variablename.startswith("init_X_") or variablename in {"Ye", "init_Ye", "init_q"}
 
 
-def get_image_panels(plotlist: list[list[t.Any]], estimatorcolumns: Collection[str], poptype: str) -> list[ImagePanel]:
+def get_image_panels(plotlist: list[list[t.Any]], estimatorcolumns: pl.Schema, poptype: str) -> list[ImagePanel]:
     """Return one panel for each variable and each ion of the plot list.
 
     The directives yscale=, ymin=, and ymax= of a subplot apply to the colour scale of its panels, and
@@ -2639,12 +2618,11 @@ def get_shell_image_point_radii_cmps(modelmeta: dict[str, t.Any]) -> "npt.NDArra
 
 
 def get_shell_values_on_rz_grid(
-    estimators: pl.LazyFrame, panels: Sequence[ImagePanel], modelmeta: dict[str, t.Any], timesteps: Collection[int]
+    estimators: pl.LazyFrame, panels: Sequence[ImagePanel], modelmeta: dict[str, t.Any]
 ) -> "list[npt.NDArray[np.float64]]":
     """Return the grid of values of each panel for a 1D model, which gives each point the value of its shell."""
     shellquery = (
         estimators
-        .filter(pl.col("timestep").is_in(list(timesteps)))
         .group_by("modelgridindex")
         .agg(pl.col("vel_r_min").first(), pl.col("vel_r_max").first(), *get_panel_means(panels))
         .sort("vel_r_min")
@@ -2671,7 +2649,6 @@ def get_spherical_image_values(
     modelmeta: dict[str, t.Any],
     sliceaxis: str | None,
     slicevelocity_cmps: float,
-    timesteps: Collection[int],
 ) -> "tuple[list[npt.NDArray[np.float64]], tuple[str, str]]":
     """Return the grid of values of each panel for a model with spherical edges, and the two plot axes.
 
@@ -2688,13 +2665,7 @@ def get_spherical_image_values(
     ringcount = (len(modelmeta["vel_r_edges_kmps"]) - 1) * (len(modelmeta["costheta_edges"]) - 1)
     # the points of an image with no sliceaxis are in the first cell of phi, thus their cell index is a ring index
     imagecell = pl.col("modelgridindex") % ringcount if sliceaxis is None else pl.col("modelgridindex")
-    dfcells = (
-        estimators
-        .filter(pl.col("timestep").is_in(list(timesteps)))
-        .group_by(imagecell.alias("imagecell"))
-        .agg(get_panel_means(panels))
-        .collect()
-    )
+    dfcells = estimators.group_by(imagecell.alias("imagecell")).agg(get_panel_means(panels)).collect()
     print(
         f"  The image has {cellindices.shape[1]} x {cellindices.shape[0]} points with equal steps. Each point takes"
         f" the value of the cell that holds it, from {dfcells.height} cells or rings of cells with estimators. A cell"
@@ -2770,7 +2741,6 @@ def get_image_values(
     panels: Sequence[ImagePanel],
     modelmeta: dict[str, t.Any],
     sliceaxis: str | None,
-    timesteps: Collection[int],
     slicevelocity_cmps: float = 0.0,
 ) -> "tuple[list[npt.NDArray[np.float64]], tuple[str, str]]":
     """Return the grid of values of each panel, and the two plot axes.
@@ -2791,9 +2761,9 @@ def get_image_values(
     the sliceaxis.
     """
     if get_model_coordinates(modelmeta) in SPHERICAL_EDGE_COORDINATES:
-        return get_spherical_image_values(estimators, panels, modelmeta, sliceaxis, slicevelocity_cmps, timesteps)
+        return get_spherical_image_values(estimators, panels, modelmeta, sliceaxis, slicevelocity_cmps)
     if modelmeta["dimensions"] == 1:
-        return get_shell_values_on_rz_grid(estimators, panels, modelmeta, timesteps), ("rcyl", "z")
+        return get_shell_values_on_rz_grid(estimators, panels, modelmeta), ("rcyl", "z")
 
     # the image of a mirrored model has the rows of both halves, and the rows with z < 0 copy the rows of their mirror
     # cells
@@ -2806,7 +2776,6 @@ def get_image_values(
 
     cellquery = (
         estimators
-        .filter(pl.col("timestep").is_in(list(timesteps)))
         .with_columns(cellindex1=cellindex1, cellindex2=get_image_layer_index_expr(plotaxis2, modelmeta))
         # a cell in a corner of the cube lies outside the largest cylinder
         .filter(pl.col("cellindex1") < ncells1)
@@ -2938,7 +2907,7 @@ def get_image_figure_data(
     )
     panels = [panel._replace(colexpr=pl.col(f"panelvalue{index}")) for index, panel in enumerate(panels)]
     grids, (plotaxis1, plotaxis2) = get_image_values(
-        estimators, panels, modelmeta, args.sliceaxis, timestepslist, args.slicevelocity_cmps
+        estimators, panels, modelmeta, args.sliceaxis, args.slicevelocity_cmps
     )
     isplane = plotaxis1 != "rcyl"
 
@@ -3608,9 +3577,6 @@ def select_cells_along_axis(args: argparse.Namespace, modelpath: Path) -> None:
     The selection functions of slice1dfromconein3dmodel read these axis names from the arguments.
     """
     resolve_slice_axis(args)
-    otheraxes = [axisname for axisname in "xyz" if axisname != args.sliceaxis]
-    args.other_axis1, args.other_axis2 = otheraxes[0], otheraxes[1]
-
     args.modelgridindex = get_cells_along_axis(modelpath, args)
 
 
@@ -3660,7 +3626,7 @@ def get_default_plotlist() -> list[t.Any]:
     ]
 
 
-def resolve_plotlist(args: argparse.Namespace, estimatorcolumns: Collection[str], modelpath: Path) -> list[list[t.Any]]:
+def resolve_plotlist(args: argparse.Namespace, estimatorcolumns: pl.Schema, modelpath: Path) -> list[list[t.Any]]:
     """Return the plot items of each subplot, with the aliases resolved and the directives at the end.
 
     The default list names particular elements and the NLTE populations, thus a model that holds no such data loses
@@ -3695,18 +3661,15 @@ def prepare_snapshot(
         if args.xmax is not None:
             args.xmax *= km_to_cm / C_cm_per_s
 
-    if args.readonlymgi or args.slice is not None:
-        estimators = estimators.filter(pl.col("modelgridindex").is_in(args.modelgridindex or []))
-
     panels: list[ImagePanel] = []
     if args.projection is not None:
         require_cartesian3d_model(
             modelmeta, "--projection needs", "Give --dimensionreduce 2 for the average around the z axis"
         )
     if args.dimensionreduce == 2:
-        panels = get_image_panels(plotlist, estimators.collect_schema().names(), args.poptype)
-        # a selector names no root column, e.g. pl.col("^heating_.*$"), thus the columns of the model resolve it
         estimatorschema = estimators.collect_schema()
+        panels = get_image_panels(plotlist, estimatorschema, args.poptype)
+        # a selector names no root column, e.g. pl.col("^heating_.*$"), thus the columns of the model resolve it
         panelcolumns = {
             name
             for panel in panels
@@ -3844,17 +3807,7 @@ def require_artis_folder(modelpath: Path, lastitems: Sequence[str] = ()) -> None
     if path_is_codecomparison(modelpath) or folder_is_artis_model(modelpath):
         return
 
-    # a user often runs the command one level above the model folders, thus name the folders that are near
-    nearby = artis_subfolders(modelpath)
-    helptext = (
-        f"Name one of these subfolders after the variables: {', '.join(nearby)}"
-        if nearby
-        else (
-            "An ARTIS model folder holds input.txt. Name one after the variables, e.g."
-            " `artistools plotestimators Te mymodel`"
-        )
-    )
-
+    helptext = get_model_folder_hint(modelpath, "artistools plotestimators Te mymodel")
     if modelpath == Path():
         if folderhint := next((hint for item in lastitems if (hint := get_missing_folder_hint(item))), ""):
             helptext = f"{folderhint} {helptext}"

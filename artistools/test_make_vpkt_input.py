@@ -1,6 +1,5 @@
 import dataclasses as dc
 import itertools
-import re
 import typing as t
 from pathlib import Path
 
@@ -81,8 +80,6 @@ def test_make_vpkt_input_rejects_inconsistent_file() -> None:
     # a file ARTIS would reject still loads, so it can be repaired, but reports the problem
     badcostheta = at.misc.parse_vpkt_input(contents.replace("1 0 -1", "1 0 -2", 1))
     assert "outside [-1, 1]" in str(at.make_vpkt_input.fatal_config_error(badcostheta))
-    with pytest.raises(ValueError, match="outside"):
-        at.make_vpkt_input.format_vpkt_input(badcostheta)
 
 
 def test_make_vpkt_input_matches_artis_token_reader() -> None:
@@ -256,15 +253,19 @@ def test_make_vpkt_input_interactive_clears_list() -> None:
         ),
     ],
 )
-def test_make_vpkt_input_refuses_each_fatal_setting_of_artis(changes: dict[str, t.Any], reason: str) -> None:
+def test_make_vpkt_input_refuses_each_fatal_setting_of_artis(
+    changes: dict[str, t.Any], reason: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     """Each setting that read_vpktparameterfile() in vpkt.cc stops on must give an error, not a file.
 
     The command wrote a vpkt.txt with such a setting, and ARTIS then stopped at the start of the run.
     """
     config = dc.replace(at.misc.modelinfo.VpktConfig(), **changes)
-    assert reason in str(at.make_vpkt_input.fatal_config_error(config))
-    with pytest.raises(ValueError, match=re.escape(reason)):
-        at.make_vpkt_input.format_vpkt_input(config)
+    outputfile = tmp_path / "vpkt.txt"
+    with pytest.raises(SystemExit):
+        at.make_vpkt_input.write_valid_config(config, outputfile)
+    assert reason in capsys.readouterr().err
+    assert not outputfile.exists()
 
 
 @pytest.mark.parametrize(

@@ -140,6 +140,36 @@ def test_spencerfano_level_pops_sample_excitation_at_midpoints() -> None:
     assert xs[1] > 0.0
 
 
+def test_spencerfano_lower_level_pops_follow_artis(capsys: pytest.CaptureFixture[str]) -> None:
+    """The levels of the superlevel share its population, and a file with a missing level gives a clear error."""
+    T_exc = 5000.0
+    dflevels = pl.DataFrame({"levelindex": [0, 1, 2, 3], "energy_ev": [0.0, 1.0, 2.0, 2.5], "g": [1.0, 3.0, 5.0, 7.0]})
+    dfnltepops = pl.DataFrame({
+        "modelgridindex": [0, 0, 0],
+        "Z": [26, 26, 26],
+        "ion_stage": [2, 2, 2],
+        "level": [0, 1, -1],
+        "n_NLTE": [10.0, 4.0, 2.0],
+    })
+    artiscell = at.nonthermal.spencerfano.ArtisCellData(
+        topionstages={},
+        dfnltepops=dfnltepops,
+        T_exc=T_exc,
+        maxnlevelslower=3,
+        maxnlevelsupper=4,
+        use_km1993_auger=False,
+        max_auger_electrons=0,
+    )
+    levelpops = at.nonthermal.spencerfano.get_artis_lower_level_pops(artiscell, dflevels, 26, 2)
+    boltzmannfactor = 7.0 / 5.0 * math.exp(-0.5 / at.constants.K_B_ev_per_K / T_exc)
+    assert levelpops == pytest.approx({0: 10.0, 1: 4.0, 2: 2.0 / (1.0 + boltzmannfactor)})
+
+    damagedcell = artiscell._replace(dfnltepops=dfnltepops.with_columns(level=pl.Series([0, 2, -1])))
+    with pytest.raises(SystemExit):
+        at.nonthermal.spencerfano.get_artis_lower_level_pops(damagedcell, dflevels, 26, 2)
+    assert "no population for these levels of Fe II, but they hold a higher level: 1" in capsys.readouterr().err
+
+
 def test_spencerfano_ostat_takes_a_changing_ion_list(tmp_path: Path) -> None:
     """A -vary x_e sweep changes the list of ions from one step to the next, thus -ostat gives a column to each ion.
 

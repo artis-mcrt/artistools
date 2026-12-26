@@ -17,7 +17,6 @@ from matplotlib import gridspec
 from matplotlib.image import AxesImage
 
 from artistools.atomic import get_elsymbolslist
-from artistools.constants import C_cm_per_s
 from artistools.constants import day_to_s
 from artistools.constants import km_to_cm
 from artistools.inputmodel.core import add_derived_cols_to_modeldata
@@ -43,18 +42,14 @@ from artistools.misc import resolve_outputfile
 from artistools.misc import resolve_positional_modelpath
 from artistools.misc import resolve_slice_axis
 from artistools.misc import SPHERICAL_EDGE_COORDINATES
+from artistools.plottools import KMPS_PER_VELOCITYUNIT
 from artistools.plottools import save_figure
 
 type AxisType = t.Literal["x", "y", "z", "r", "rcyl"]
 
 
 def get_2d_slice_through_3d_model(
-    dfmodel: pl.DataFrame,
-    sliceaxis: AxisType,
-    modelmeta: dict[str, t.Any] | None = None,
-    plotaxis1: AxisType | None = None,
-    plotaxis2: AxisType | None = None,
-    positive_axis: bool = True,
+    dfmodel: pl.DataFrame, sliceaxis: AxisType, positive_axis: bool = True
 ) -> pl.DataFrame:
     """Return the cells of a 3D model in the layer along sliceaxis that touches the origin on the given side.
 
@@ -62,12 +57,7 @@ def get_2d_slice_through_3d_model(
     """
     sliceposition = get_middle_layer_lower_edge(dfmodel, sliceaxis, positive=positive_axis)
 
-    slicedf = dfmodel.filter(pl.col(f"pos_{sliceaxis}_min") == sliceposition)
-
-    if modelmeta is not None and plotaxis1 is not None and plotaxis2 is not None:
-        assert slicedf.height == modelmeta[f"ncoordgrid{plotaxis1}"] * modelmeta[f"ncoordgrid{plotaxis2}"]
-
-    return slicedf
+    return dfmodel.filter(pl.col(f"pos_{sliceaxis}_min") == sliceposition)
 
 
 def get_point_slice_through_spherical_model(
@@ -164,7 +154,7 @@ def plot_slice_modelcolumn(
         (dfmodelslice[colname] * dfmodelslice["rho"]) if colname.startswith("X_") else dfmodelslice[colname]
     ).to_numpy()
 
-    unitfactor = 1.0 / {"c": C_cm_per_s, "kmps": km_to_cm}[args.velocityunitplot]
+    unitfactor = 1.0 / (KMPS_PER_VELOCITYUNIT[args.velocityunitplot] * km_to_cm)
     t_model_s = modelmeta["t_model_init_days"] * day_to_s
 
     if dfmodelslice["rho"].null_count() > 0:
@@ -388,12 +378,7 @@ def plot_2d_initial_abundances(modelpath: Path | str, args: argparse.Namespace) 
         print(f"Plotting slice through {sliceaxis}=0, plotting {plotaxis1} vs {plotaxis2}")
 
         df2dslice = get_2d_slice_through_3d_model(
-            dfmodel=dfmodel,
-            modelmeta=modelmeta,
-            sliceaxis=sliceaxis,
-            plotaxis1=plotaxis1,
-            plotaxis2=plotaxis2,
-            positive_axis=args.positive_axis,
+            dfmodel=dfmodel, sliceaxis=sliceaxis, positive_axis=args.positive_axis
         )
     else:
         df2dslice, modelmeta = get_full_grid_of_cylindrical_model(dfmodel, modelmeta)
@@ -523,7 +508,7 @@ def make_3d_plot(modelpath: Path, args: argparse.Namespace) -> None:
 
     grid = round(len(model["rho"]) ** (1.0 / 3.0))
     surfacearr = np.asarray(model[coloursurfaceby], dtype=float)
-    vmax /= {"c": C_cm_per_s, "kmps": km_to_cm}[args.velocityunitplot]
+    vmax /= KMPS_PER_VELOCITYUNIT[args.velocityunitplot] * km_to_cm
     # cells are ordered with x varying fastest, i.e. Fortran order on (nx, ny, nz)
     surfacecolorscale = surfacearr.reshape((grid, grid, grid), order="F")
     # the value of a cell is at the centre of the cell. A contour goes between the points of the mesh, thus a point at
@@ -757,4 +742,5 @@ def get_2D_slice_through_3d_model(  # ruff:ignore[non-lowercase-function-name]
     positive_axis: bool = True,
 ) -> pl.DataFrame:
     """Return the result of get_2d_slice_through_3d_model, the new name of this function."""
-    return get_2d_slice_through_3d_model(dfmodel, sliceaxis, modelmeta, plotaxis1, plotaxis2, positive_axis)
+    del modelmeta, plotaxis1, plotaxis2
+    return get_2d_slice_through_3d_model(dfmodel, sliceaxis, positive_axis)

@@ -405,19 +405,27 @@ def test_nltepops_timedayslist_plots_only_the_listed_timesteps(tmp_path: Path) -
     assert plotted_timesteps == [5, 91]
 
 
-def test_nltepops_subplot_blocks_do_not_overlap() -> None:
-    """Each cell must own its own block of subplots, one for each ion stage.
+def test_nltepops_subplots_of_two_cells_do_not_overlap(tmp_path: Path) -> None:
+    """Each cell must draw on its own subplots, one for each ion stage, in the order of the cells.
 
     A block that started at the index of the cell drew over the block of the cell in front of it, and
     it left the last block empty.
     """
-    for ncells in (1, 2, 5):
-        for nionstages in (1, 3, 8):
-            blocks = [at.nltepops.plotnltepops.get_subplot_block(index, nionstages) for index in range(ncells)]
-            covered = [axindex for first, last in blocks for axindex in range(first, last + 1)]
+    dfcell = at.nltepops.read_nltepops(modelpath, timestep=40)
+    dfcells = pl.concat([dfcell.with_columns(modelgridindex=pl.lit(mgi, pl.Int32)) for mgi in (0, 1)])
+    with (
+        mock.patch.object(at.nltepops.plotnltepops, "read_nltepops", return_value=dfcells),
+        mock.patch.object(at.nltepops.plotnltepops, "get_cell_velocities_kmps", return_value=[4000.0, 5000.0]),
+        mock.patch.object(at.nltepops.plotnltepops, "get_npts_model", return_value=2),
+        mock.patch.object(at.nltepops.plotnltepops, "read_estimators", return_value={}),
+        mock.patch.object(at.nltepops.plotnltepops, "make_ionsubplot", return_value=None) as mockplot,
+    ):
+        at.nltepops.plot(argsraw=[], modelpath=modelpath, outputfile=tmp_path, modelgridindex=[0, 1], timestep=40)
 
-            # make_singletimestep_plot builds this many subplots
-            assert covered == list(range(ncells * nionstages)), (ncells, nionstages)
+    axesofcalls = [callargs.args[0] for callargs in mockplot.call_args_list]
+    assert len(axesofcalls) > 2
+    # the axes of the figure are in the order from the top to the bottom
+    assert axesofcalls == axesofcalls[0].figure.axes
 
 
 def test_plotnltepops_reads_the_folder_after_the_elements(tmp_path: Path) -> None:

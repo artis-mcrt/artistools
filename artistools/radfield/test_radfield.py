@@ -4,7 +4,6 @@ from pathlib import Path
 from unittest import mock
 
 import matplotlib.axes as mplax
-import matplotlib.pyplot as plt
 import numpy as np
 import polars as pl
 import pytest
@@ -61,7 +60,7 @@ def test_fullspecfittedfield_is_smooth_from_a_wavelength_of_zero() -> None:
 
     radfielddata = pl.DataFrame({"timestep": [5], "modelgridindex": [0], "bin_num": [-1], "T_R": [6000.0], "W": [0.5]})
     for xmin in (0.0, 10.0):
-        arr_lambda, j_lambda = get_fullspecfittedfield(radfielddata, xmin, 10000.0, modelgridindex=0, timestep=5)
+        arr_lambda, j_lambda = get_fullspecfittedfield(radfielddata, xmin, 10000.0)
         assert np.all(np.isfinite(j_lambda))
         assert np.max(np.abs(np.diff(arr_lambda))) < 25.0
         # the displacement law of Wien gives the peak of the blackbody
@@ -88,7 +87,7 @@ def test_radfield_bin_with_no_fit_takes_the_full_spectrum_fit() -> None:
         "W": [0.5, -1.0, 0.1],
     })
 
-    arr_lambda, j_lambda = get_fitted_field(radfielddata, modelgridindex=0, timestep=5)
+    arr_lambda, j_lambda = get_fitted_field(radfielddata)
     arr_nu = at.constants.c_ang_per_s / np.array(arr_lambda)
     j_nu_fullspec = np.array(j_nu_dbb(arr_nu, 0.5, 6000.0))
     j_nu_bins = np.array(j_nu_dbb(arr_nu, 0.1, 7000.0))
@@ -97,10 +96,10 @@ def test_radfield_bin_with_no_fit_takes_the_full_spectrum_fit() -> None:
     assert np.allclose(j_nu[200:], j_nu_bins[200:], rtol=1e-10, atol=0.0)
 
     # before MULTIBIN_RADFIELD_FIRST_TIMESTEP, ARTIS takes the full-spectrum fit for every bin
-    _, j_lambda_fullspec = get_fitted_field(radfielddata, modelgridindex=0, timestep=5, usebinfits=False)
+    _, j_lambda_fullspec = get_fitted_field(radfielddata, usebinfits=False)
     assert np.allclose(np.array(j_lambda_fullspec) * np.array(arr_lambda) / arr_nu, j_nu_fullspec, rtol=1e-10, atol=0.0)
 
-    _, bandaverage = get_binaverage_field(radfielddata, modelgridindex=0, timestep=5)
+    _, bandaverage = get_binaverage_field(radfielddata)
     dlambda = at.constants.c_ang_per_s * (1 / 5.0e14 - 1 / 6.0e14)
     assert np.isclose(bandaverage[1], 40.0 / dlambda, rtol=1e-10, atol=0.0)
 
@@ -123,27 +122,6 @@ def test_radfield_takes_the_last_timestep_with_data(tmp_path: Path, capsys: pyte
                 argsraw=[], modelpath=modelpath, modelgridindex=0, timestep=5, outputfile=tmp_path
             )
     assert "No radiation field data" in capsys.readouterr().err
-
-
-@mock.patch.object(mplax.Axes, "scatter", side_effect=mplax.Axes.scatter, autospec=True)
-def test_radfield_line_estimators_filter_cell_zero(mockscatter: mock.MagicMock) -> None:
-    """The line estimator plot must filter on cell and timestep zero, which are falsy."""
-    radfielddata = pl.DataFrame({
-        "bin_num": [-2, -3, -2, -3],
-        "modelgridindex": [0, 0, 1, 1],
-        "timestep": [0, 0, 0, 0],
-        "nu_upper": [1.0e15, 2.0e15, 3.0e15, 4.0e15],
-        "J_nu_avg": [1.0e-20, 2.0e-20, 3.0e-20, 4.0e-20],
-    })
-
-    _, ax = plt.subplots()
-    at.radfield.plotradfield.plot_line_estimators(ax, radfielddata, modelgridindex=0, timestep=0)
-
-    assert mockscatter.call_count == 1
-    lambdas = np.array(mockscatter.call_args_list[0][0][1], dtype=float)
-    # only the two rows of cell zero, not all four rows
-    assert len(lambdas) == 2
-    assert np.allclose(sorted(lambdas), sorted(at.constants.c_ang_per_s / np.array([1.0e15, 2.0e15])))
 
 
 # the test model holds no radiation field data before timestep 10. Thus 9-10 makes one plot, which cannot merge

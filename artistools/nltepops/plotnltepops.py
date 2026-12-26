@@ -21,11 +21,12 @@ from artistools.atomic import get_atomic_number
 from artistools.atomic import get_elsymbol
 from artistools.atomic import get_elsymbolslist
 from artistools.atomic import get_ionstring
-from artistools.atomic import get_kept_level_counts
+from artistools.atomic import get_keptlevelcount_of_element
 from artistools.atomic import get_levels
 from artistools.constants import km_to_cm
 from artistools.estimators import read_estimators
 from artistools.inputmodel import add_derived_cols_to_modeldata
+from artistools.inputmodel import get_cell_velocities_kmps
 from artistools.inputmodel import get_mgi_of_velocity_kms
 from artistools.inputmodel import scan_modeldata
 from artistools.misc import addarg_axislimits
@@ -52,7 +53,6 @@ from artistools.misc import get_time_range
 from artistools.misc import get_timestep_of_timedays
 from artistools.misc import get_timestep_time
 from artistools.misc import is_in_range
-from artistools.misc import normalize_path_list
 from artistools.misc import output_data
 from artistools.misc import parse_cli_args
 from artistools.misc import print_warning
@@ -434,19 +434,6 @@ def plot_reference_populations(
     return "n_NLTE", drawnseries
 
 
-def get_keptlevelcount_of_element(modelpath: Path) -> dict[int, int | None]:
-    """Return the count of levels that ARTIS keeps for each element.
-
-    The dict holds no element if the model has no compositiondata.txt. The superlevel holds no level above the kept
-    levels.
-    """
-    try:
-        return get_kept_level_counts(modelpath)
-    except FileNotFoundError:
-        print_warning(f"{modelpath} holds no compositiondata.txt, thus each superlevel holds all the levels above it")
-        return {}
-
-
 def make_ionsubplot(
     ax: mplax.Axes,
     modelpath: Path,
@@ -460,6 +447,7 @@ def make_ionsubplot(
     modelgridindex: int,
     timestep: int,
     args: argparse.Namespace,
+    keptlevelcount_of_element: Mapping[int, int | None],
     lastsubplot: bool,
 ) -> pl.DataFrame | None:
     """Plot the level populations of one ion, in one cell, at one timestep.
@@ -497,7 +485,7 @@ def make_ionsubplot(
         lte_columns,
         noprint=False,
         maxlevel=args.maxlevel,
-        keptlevelcount_of_element=get_keptlevelcount_of_element(modelpath),
+        keptlevelcount_of_element=keptlevelcount_of_element,
     )
     # the population of the whole ion, before -maxlevel hides levels
     ionpopulation_alllevels = float(dfpopthision["n_NLTE"].sum())
@@ -667,7 +655,7 @@ def get_levelnames_of_ion(modelpath: Path | str, ions: Sequence[tuple[int, int]]
 
 
 def make_plot_populations_with_time_or_velocity(
-    modelpaths: Sequence[Path | str], atomic_number: int, args: argparse.Namespace
+    modelpath: Path | str, atomic_number: int, args: argparse.Namespace
 ) -> bool:
     """Plot how the chosen level populations of the ion stages of one element vary with time or velocity.
 
@@ -675,7 +663,7 @@ def make_plot_populations_with_time_or_velocity(
     Return False and save no figure if no series has a point.
     """
     ions = [(atomic_number, int(ion_stage)) for ion_stage in args.ion_stages]
-    levelnames_of_ion = get_levelnames_of_ion(modelpaths[0], ions)
+    levelnames_of_ion = get_levelnames_of_ion(modelpath, ions)
 
     if args.timedayslist:
         rows = len(args.timedayslist)
@@ -683,7 +671,7 @@ def make_plot_populations_with_time_or_velocity(
         args.subplots = True
     else:
         rows = 1
-        timedayslist = [get_timestep_time(modelpaths[0], ts) for ts in range(args.timestepmin, args.timestepmax + 1)]
+        timedayslist = [get_timestep_time(modelpath, ts) for ts in range(args.timestepmin, args.timestepmax + 1)]
         args.subplots = False
 
     if args.x == "time":
@@ -704,7 +692,7 @@ def make_plot_populations_with_time_or_velocity(
         tablesofaxis.append((
             axis,
             plot_populations_with_time_or_velocity(
-                axis, modelpaths, timedays, args.levels, levelnames_of_ion, args=args, showtime=showtime
+                axis, modelpath, timedays, args.levels, levelnames_of_ion, args=args, showtime=showtime
             ),
         ))
 
@@ -756,7 +744,7 @@ def get_level_label(levelnames: Sequence[str], ionlevel: int) -> str:
 
 def plot_populations_with_time_or_velocity(
     ax: mplax.Axes,
-    modelpaths: Sequence[Path | str],
+    modelpath: Path | str,
     timedays: float,
     ionlevels: Sequence[int],
     levelnames_of_ion: Mapping[tuple[int, int], Sequence[str]],
@@ -778,55 +766,49 @@ def plot_populations_with_time_or_velocity(
         assert modelgridindex is not None
         modelgridindex_list = [modelgridindex] * len(timesteps)
     else:
-        # vel_r_mid is the mid-point radial velocity of a cell in a model of any dimension, in cm/s
-        dfmodel, modelmeta = scan_modeldata(modelpaths[0])
-        modeldata = add_derived_cols_to_modeldata(dfmodel, modelmeta).select("vel_r_mid").collect()
-        velocity = modeldata["vel_r_mid"] / km_to_cm
+        velocity = get_cell_velocities_kmps(modelpath)
         modelgridindex_list = args.modelgridindex or list(range(len(velocity)))
 
-        timesteps = [get_timestep_of_timedays(modelpaths[0], timedays)] * len(modelgridindex_list)
+        timesteps = [get_timestep_of_timedays(modelpath, timedays)] * len(modelgridindex_list)
 
-    markers = ["o", "x", "^", "s", "8"]
-    for modelnumber, modelpath in enumerate(modelpaths):
-        # the loop changes only the cell or only the timestep, thus one read with that filter supplies the whole loop
-        dfpop_all = (
-            read_nltepops(modelpath, modelgridindex=modelgridindex_list[0])
-            if args.x == "time"
-            else read_nltepops(modelpath, timestep=timesteps[0])
-        )
-        for (Z, ion_stage), levelnames in levelnames_of_ion.items():
-            populations = get_level_populations(dfpop_all, Z, ion_stage, timesteps, modelgridindex_list, ionlevels)
-            ionlabel = f"{get_ionstring(Z, ion_stage)} " if len(levelnames_of_ion) > 1 else ""
-            if not populations:
-                print_warning(
-                    f"{modelpath} holds no NLTE population of the selected levels of {get_ionstring(Z, ion_stage)} in"
-                    f" the cells {format_range_list(modelgridindex_list)} at the timesteps"
-                    f" {format_range_list(timesteps)}"
-                )
-            timelabel = f" at {timedays:.2f}d" if showtime else ""
-            for ionlevel in ionlevels:
-                dfseries = plot_level_population(
-                    ax,
-                    modelpath,
-                    populations,
-                    ionlevel,
-                    velocity,
-                    marker=markers[modelnumber],
-                    label=f"{ionlabel}{get_level_label(levelnames, ionlevel)}{timelabel}",
-                    makestable=makestable,
-                )
-                if makestable:
-                    seriestables.append(
-                        dfseries.select(
-                            # two models can have one name, thus the path names the model of each row
-                            pl.lit(get_model_name(modelpath)).alias("model"),
-                            pl.lit(str(modelpath)).alias("modelpath"),
-                            pl.lit(get_ionstring(Z, ion_stage)).alias("ion"),
-                            pl.lit(ionlevel, dtype=pl.Int64).alias("level"),
-                            pl.lit(get_level_label(levelnames, ionlevel)).alias("levelname"),
-                            pl.all(),
-                        )
+    # the loop changes only the cell or only the timestep, thus one read with that filter supplies the whole loop
+    dfpop_all = (
+        read_nltepops(modelpath, modelgridindex=modelgridindex_list[0])
+        if args.x == "time"
+        else read_nltepops(modelpath, timestep=timesteps[0])
+    )
+    for (Z, ion_stage), levelnames in levelnames_of_ion.items():
+        populations = get_level_populations(dfpop_all, Z, ion_stage, timesteps, modelgridindex_list, ionlevels)
+        ionlabel = f"{get_ionstring(Z, ion_stage)} " if len(levelnames_of_ion) > 1 else ""
+        if not populations:
+            print_warning(
+                f"{modelpath} holds no NLTE population of the selected levels of {get_ionstring(Z, ion_stage)} in"
+                f" the cells {format_range_list(modelgridindex_list)} at the timesteps"
+                f" {format_range_list(timesteps)}"
+            )
+        timelabel = f" at {timedays:.2f}d" if showtime else ""
+        for ionlevel in ionlevels:
+            dfseries = plot_level_population(
+                ax,
+                modelpath,
+                populations,
+                ionlevel,
+                velocity,
+                marker="o",
+                label=f"{ionlabel}{get_level_label(levelnames, ionlevel)}{timelabel}",
+                makestable=makestable,
+            )
+            if makestable:
+                seriestables.append(
+                    dfseries.select(
+                        pl.lit(get_model_name(modelpath)).alias("model"),
+                        pl.lit(str(modelpath)).alias("modelpath"),
+                        pl.lit(get_ionstring(Z, ion_stage)).alias("ion"),
+                        pl.lit(ionlevel, dtype=pl.Int64).alias("level"),
+                        pl.lit(get_level_label(levelnames, ionlevel)).alias("levelname"),
+                        pl.all(),
                     )
+                )
 
     return seriestables
 
@@ -917,17 +899,6 @@ def plot_level_population(
     })
 
 
-def get_subplot_block(mgilistindex: int, nionstages: int) -> tuple[int, int]:
-    """Return the first and the last subplot index of one cell.
-
-    Each cell owns one subplot for each ion stage, thus its block starts after the blocks of the cells
-    in front of it. A block that started at the index of the cell drew over the block before it.
-    """
-    firstindex = mgilistindex * nionstages
-
-    return firstindex, firstindex + nionstages - 1
-
-
 def make_singletimestep_plot(
     modelpath: Path,
     atomic_number: int,
@@ -1001,16 +972,8 @@ def make_singletimestep_plot(
 
     # invariant to the cell loop, so read the estimators and the model once instead of once per cell
     estimators = read_estimators(modelpath, timestep=timestep, modelgridindex=list(mgilist))
-    lzmodeldata, modelmeta = scan_modeldata(modelpath)
-    lzmodeldata = add_derived_cols_to_modeldata(lzmodeldata, modelmeta=modelmeta)
-    velocity_kmps_of_mgi = {
-        mgi: vel_r_mid / km_to_cm
-        for mgi, vel_r_mid in lzmodeldata
-        .filter(pl.col("modelgridindex").is_in(mgilist))
-        .select(["modelgridindex", "vel_r_mid"])
-        .collect()
-        .iter_rows()
-    }
+    velocities_kmps = get_cell_velocities_kmps(modelpath)
+    keptlevelcount_of_element = get_keptlevelcount_of_element(modelpath)
 
     elsymbol = get_elsymbol(atomic_number)
     # the lowest panel that the loop draws shows the configuration names, and a cell without data draws no panel
@@ -1019,7 +982,8 @@ def make_singletimestep_plot(
 
     subplottables: list[pl.DataFrame] = []
     for mgilistindex, modelgridindex in enumerate(mgilist):
-        mgifirstaxindex, mgilastaxindex = get_subplot_block(mgilistindex, len(ion_stage_list))
+        # each cell has one subplot for each ion stage
+        axesofcell = axes[mgilistindex * len(ion_stage_list) :][: len(ion_stage_list)]
 
         print(
             f"Plotting NLTE pops for {modelname} modelgridindex {modelgridindex}, timestep {timestep} (t={time_days}d)"
@@ -1050,12 +1014,12 @@ def make_singletimestep_plot(
         subplot_title = modelname
         if len(subplot_title) > 10:
             subplot_title += "\n"
-        subplot_title += f" {velocity_kmps_of_mgi[modelgridindex]:.0f} km/s at {time_days:.2f}d"
+        subplot_title += f" {velocities_kmps[modelgridindex]:.0f} km/s at {time_days:.2f}d"
         subplot_title += rf" (Te={T_e:.0f} K, nne={nne:.1e} cm$^{{-3}}$, T$_R$={T_R:.0f} K, W={W:.1e})"
 
-        set_plot_title(axes[mgifirstaxindex], subplot_title, args)
+        set_plot_title(axesofcell[0], subplot_title, args)
 
-        for ax, ion_stage in zip(axes[mgifirstaxindex : mgilastaxindex + 1], ion_stage_list, strict=False):
+        for ax, ion_stage in zip(axesofcell, ion_stage_list, strict=True):
             lastsubplot = modelgridindex == lastmgi_withdata and ion_stage == ion_stage_list[-1]
             subplottable = make_ionsubplot(
                 ax,
@@ -1070,6 +1034,7 @@ def make_singletimestep_plot(
                 modelgridindex,
                 timestep,
                 args,
+                keptlevelcount_of_element=keptlevelcount_of_element,
                 lastsubplot=lastsubplot,
             )
             if subplottable is not None:
@@ -1243,8 +1208,6 @@ def resolve_plot_args(args: argparse.Namespace) -> list[int]:
         )
 
     if args.x in {"time", "velocity"}:
-        args.modelpath = normalize_path_list(args.modelpath)
-
         if not args.ion_stages:
             exit_with_error("No ion stage was given", "Give an ion stage with --ion-stages, e.g. --ion-stages 2")
 

@@ -41,6 +41,18 @@ if t.TYPE_CHECKING:
 modelpath = at.get_path("testdata") / "testmodel"
 modelpath_classic_3d = at.get_path("testdata") / "test-classicmode_3d"
 
+
+@dc.dataclass(frozen=True)
+class PlotNumber:
+    """The values of a queue of a test: a number, and the parts that each viewer has."""
+
+    number: int = 0
+    figwidthscale: float = 1.0
+    dpi: int | None = None
+    ymin: str = ""
+    ymax: str = ""
+
+
 type MakeViewer = Callable[[str, list[str]], t.Any]
 
 
@@ -230,22 +242,19 @@ def test_short_limits_keep_a_narrow_range() -> None:
 
 def test_select_y_handler_gives_a_reason_for_no_change() -> None:
     """A Shift-drag that cannot change the y range must give the reason, and a panel below the first frame is quiet."""
-    messages: list[str] = []
-    limits: list[tuple[str, str]] = []
-    showsvalues = [True]
-
-    def set_limits(low: str, high: str) -> None:
-        limits.append((low, high))
-
-    on_select_y = viewersections.make_select_y_handler(lambda: showsvalues[0], set_limits, messages.append)
-    on_select_y(0, 1.0041e-13, 1.0049e-13)
-    assert limits == [("1.0041e-13", "1.0049e-13")]
+    values = PlotNumber()
+    queue = mock.Mock(drawnvalues=values)
+    queue.viewer.values = values
+    on_select_y = viewersections.make_select_y_handler(queue)
     on_select_y(1, 1.0, 2.0)
-    assert len(limits) == 1
-    assert not messages
-    showsvalues[0] = False
+    queue.apply.assert_not_called()
+    queue.show_error.assert_not_called()
+    on_select_y(0, 1.0041e-13, 1.0049e-13)
+    queue.apply.assert_called_once_with(PlotNumber(ymin="1.0041e-13", ymax="1.0049e-13"))
+    queue.drawnvalues = None
     on_select_y(0, 1.0, 2.0)
-    assert messages == [viewersections.WAIT_FOR_PLOT_MESSAGE]
+    queue.show_error.assert_called_once_with(viewersections.WAIT_FOR_PLOT_MESSAGE)
+    queue.apply.assert_called_once()
 
 
 def test_session_keeps_a_label_that_names_a_folder(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -462,20 +471,17 @@ def test_viewer_save_waits_for_the_task_in_progress(tmp_path: Path) -> None:
     parser.add_argument("--dpi", type=int, default=250)
     commandmain = mock.Mock()
     statusbar = mock.Mock()
-    queue = mock.Mock(task=None, run_task=mock.Mock(return_value=True))
+    command = viewermenus.ViewerCommand("plotspectra", commandmain, parser, str)
+    queue = mock.Mock(task=None, run_task=mock.Mock(return_value=True), statusbar=statusbar)
     filename = str(tmp_path / "plot.png")
     with mock.patch("PySide6.QtWidgets.QFileDialog.getSaveFileName", return_value=(filename, "")) as mockdialog:
-        viewermenus.save_figure_of_command(
-            mock.Mock(), queue, statusbar, commandmain, "plotspectra", [], parser, ("png", 250)
-        )
+        viewermenus.save_figure_of_command(mock.Mock(), queue, command, [], ("png", 250))
         commandmain.assert_not_called()
         queue.run_task.assert_called_once()
 
         # a task in progress, e.g. Reload Data, gives a message and no file dialog
         queue.task = mock.Mock()
-        viewermenus.save_figure_of_command(
-            mock.Mock(), queue, statusbar, commandmain, "plotspectra", [], parser, ("png", 250)
-        )
+        viewermenus.save_figure_of_command(mock.Mock(), queue, command, [], ("png", 250))
     mockdialog.assert_called_once()
     statusbar.message.setText.assert_called_with("A different task is in progress. Save the figure after it")
 
@@ -598,10 +604,10 @@ def test_viewer_queue_moves_a_clamped_control_back() -> None:
     pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
     from PySide6 import QtCore
 
-    viewer = mock.Mock(values=5)
+    viewer = mock.Mock(values=PlotNumber(5))
     showvalues = mock.Mock()
     queue = viewerwindow.DrawQueue(QtCore.QObject(), viewer, mock.Mock(), showvalues, mock.Mock(), render=mock.Mock())
-    queue.apply(5)
+    queue.apply(PlotNumber(5))
     showvalues.assert_called_once_with()
     assert queue.requestedvalues is None, "unchanged values must draw no plot"
     queue.close()
@@ -615,29 +621,29 @@ def test_viewer_undo_reverts_a_drag_in_one_step_and_skips_a_rejected_change() ->
     pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
     from PySide6 import QtCore
 
-    viewer = mock.Mock(values=1)
+    viewer = mock.Mock(values=PlotNumber(1))
     queue = viewerwindow.DrawQueue(QtCore.QObject(), viewer, mock.Mock(), mock.Mock(), mock.Mock(), render=mock.Mock())
     # the test needs no plot, and a timer of a plot that stays in the process crashed a later test of this worker
     with mock.patch.object(queue, "redraw"):
         # a drag gives a new value at each movement of the mouse
-        for values in (2, 3, 4):
-            queue.apply(values)
+        for number in (2, 3, 4):
+            queue.apply(PlotNumber(number))
         # the user stops for a time that is longer than the merge time
         queue.lastchangetime -= 10.0 * viewercore.UNDO_MERGE_SECONDS
-        queue.apply(5)
+        queue.apply(PlotNumber(5))
         # the command rejected 5, thus the viewer kept the values of the last plot
-        viewer.values = 4
+        viewer.values = PlotNumber(4)
 
         queue.undo()
-        assert viewer.values == 1
+        assert viewer.values == PlotNumber(1)
         queue.redo()
-        assert viewer.values == 4
+        assert viewer.values == PlotNumber(4)
         queue.undo()
-        queue.apply(7)
+        queue.apply(PlotNumber(7))
         assert not queue.can_redo(), "a new change must remove the steps of Redo"
-        queue.apply(8, undoable=False)
+        queue.apply(PlotNumber(8), undoable=False)
         queue.undo()
-        assert viewer.values == 1, "a change of the window, e.g. a step of Play, must give no step of Undo"
+        assert viewer.values == PlotNumber(1), "a change of the window, e.g. a step of Play, must give no step of Undo"
     queue.close()
 
 
@@ -650,58 +656,44 @@ def test_viewer_cancel_keeps_the_history_of_the_plot_on_the_screen() -> None:
     pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
     from PySide6 import QtCore
 
-    viewer = mock.Mock(values=1, warning="")
+    viewer = mock.Mock(values=PlotNumber(1), warning="")
     queue = viewerwindow.DrawQueue(QtCore.QObject(), viewer, mock.Mock(), mock.Mock(), mock.Mock(), render=mock.Mock())
     with mock.patch.object(queue, "redraw"), mock.patch.object(viewerwindow, "set_plot_busy"):
-        queue.apply(2)
+        queue.apply(PlotNumber(2))
         # the plot of 2 is on the screen, then Undo asks for a plot of 1, which waits
-        queue.drawnvalues = 2
+        queue.drawnvalues = PlotNumber(2)
         queue.undo()
-        assert viewer.values == 1
-        queue.requestedvalues = 1
+        assert viewer.values == PlotNumber(1)
+        queue.requestedvalues = PlotNumber(1)
         queue.cancel()
-        assert viewer.values == 2
+        assert viewer.values == PlotNumber(2)
         assert queue.can_undo()
         assert not queue.can_redo()
         queue.undo()
-        assert viewer.values == 1
+        assert viewer.values == PlotNumber(1)
     queue.close()
 
 
 def test_viewer_undo_ignores_the_parts_that_the_window_sets() -> None:
     """A step of Undo that differs only in a part that the window sets, e.g. the width of the figure, is no step.
 
-    keep_on_undo gives such a part its current value. Undo compared the entries before it applied keep_on_undo.
+    Undo gives such a part its current value, but it compared the entries before that.
     Thus a resize of the window after a rejected change enabled Undo, and Undo only drew the same plot again.
     """
     pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
     from PySide6 import QtCore
 
-    @dc.dataclass(frozen=True, kw_only=True)
-    class Values:
-        time: int
-        figwidthscale: float
-        dpi: int | None = None
-
-    viewer = mock.Mock(values=Values(time=1, figwidthscale=1.0))
-    queue = viewerwindow.DrawQueue[Values](
-        QtCore.QObject(),
-        viewer,
-        mock.Mock(),
-        mock.Mock(),
-        mock.Mock(),
-        render=mock.Mock(),
-        keep_on_undo=viewercore.keep_figwidthscale,
-    )
+    viewer = mock.Mock(values=PlotNumber(1))
+    queue = viewerwindow.DrawQueue(QtCore.QObject(), viewer, mock.Mock(), mock.Mock(), mock.Mock(), render=mock.Mock())
     with mock.patch.object(queue, "redraw") as mockredraw:
-        queue.apply(Values(time=2, figwidthscale=1.0))
+        queue.apply(PlotNumber(2))
         # the command rejected the change, thus the viewer kept the values of the plot
-        viewer.values = Values(time=1, figwidthscale=1.0)
-        queue.apply(Values(time=1, figwidthscale=1.3), undoable=False)
+        viewer.values = PlotNumber(1)
+        queue.apply(PlotNumber(1, figwidthscale=1.3), undoable=False)
         assert not queue.can_undo()
         mockredraw.reset_mock()
         queue.undo()
-        assert viewer.values == Values(time=1, figwidthscale=1.3)
+        assert viewer.values == PlotNumber(1, figwidthscale=1.3)
         mockredraw.assert_not_called()
     queue.close()
 
@@ -715,13 +707,13 @@ def test_viewer_rejection_marks_the_field_of_its_own_plot(qtapp: "QtCore.QCoreAp
     """
     from PySide6 import QtCore
 
-    def render(values: int) -> Callable[[], str | None]:
+    def render(values: PlotNumber) -> Callable[[], str | None]:
         time.sleep(0.2)
-        return lambda: f"rejected {values}" if values >= 2 else None
+        return lambda: f"rejected {values.number}" if values.number >= 2 else None
 
     fields = [mock.Mock(name=f"field{index}") for index in range(4)]
     deletedfield = fields[3]
-    viewer = mock.Mock(values=0, warning="")
+    viewer = mock.Mock(values=PlotNumber(0), warning="")
     showvalues = mock.Mock()
     queue = viewerwindow.DrawQueue(QtCore.QObject(), viewer, mock.Mock(), showvalues, mock.Mock(), render=render)
 
@@ -736,17 +728,17 @@ def test_viewer_rejection_marks_the_field_of_its_own_plot(qtapp: "QtCore.QCoreAp
         mock.patch.object(viewerwindow, "set_plot_busy"),
         mock.patch.object(viewerwindow, "show_plot_banner"),
     ):
-        queue.apply(1)
+        queue.apply(PlotNumber(1))
         qtapp.processEvents()
         # the plot of 1 is in progress, and the command accepts it. The command rejects the next change
-        queue.apply(2)
+        queue.apply(PlotNumber(2))
         wait_until(qtapp, lambda: queue_is_idle(queue))
         mockmark.assert_called_once_with(fields[1], "rejected 2")
-        queue.apply(3)
+        queue.apply(PlotNumber(3))
         wait_until(qtapp, lambda: queue_is_idle(queue))
         assert mockmark.call_args == mock.call(fields[2], "rejected 3")
         showvalues.reset_mock()
-        queue.apply(4)
+        queue.apply(PlotNumber(4))
         wait_until(qtapp, lambda: queue_is_idle(queue))
         assert mockmark.call_count == 2, "a field that Qt deleted must get no mark"
         assert showvalues.called, "the window must show the values of the plot after a rejection"
@@ -812,33 +804,33 @@ def test_viewer_cancel_discards_the_plot_in_progress(qtapp: "QtCore.QCoreApplica
 
     shown: list[int] = []
 
-    def render(values: int) -> "Callable[[], str | None]":
+    def render(values: PlotNumber) -> "Callable[[], str | None]":
         time.sleep(0.3)
 
         def show() -> str | None:
-            shown.append(values)
+            shown.append(values.number)
             return None
 
         return show
 
-    viewer = mock.Mock(values=0, warning="")
+    viewer = mock.Mock(values=PlotNumber(0), warning="")
     queue = viewerwindow.DrawQueue(QtCore.QObject(), viewer, mock.Mock(), mock.Mock(), mock.Mock(), render=render)
 
-    queue.apply(1)
+    queue.apply(PlotNumber(1))
     qtapp.processEvents()
     assert queue.is_busy()
     queue.cancel()
-    assert viewer.values == 0, "the controls must show the values of the plot on the screen"
+    assert viewer.values == PlotNumber(0), "the controls must show the values of the plot on the screen"
     assert not queue.is_busy()
     wait_until(qtapp, lambda: queue_is_idle(queue))
     assert not shown, "the discarded plot must not replace the plot on the screen"
-    queue.apply(2)
+    queue.apply(PlotNumber(2))
     qtapp.processEvents()
     queue.cancel()
-    queue.apply(3)
+    queue.apply(PlotNumber(3))
     wait_until(qtapp, lambda: queue_is_idle(queue))
     assert shown == [3]
-    assert queue.drawnvalues == viewer.values == 3
+    assert queue.drawnvalues == viewer.values == PlotNumber(3)
     queue.close()
 
 
@@ -855,40 +847,40 @@ def test_viewer_queue_draws_in_a_worker_thread(qtapp: "QtCore.QCoreApplication")
     # the plot waits until the test releases it. A limit of the wall time failed on a busy machine
     releaseplot = threading.Event()
 
-    def render(values: int) -> Callable[[], str | None]:
+    def render(values: PlotNumber) -> Callable[[], str | None]:
         renderthreads.append(threading.current_thread().name)
-        rendered.append(values)
+        rendered.append(values.number)
         assert releaseplot.wait(timeout=10.0), "the test did not release the plot"
 
         def show() -> str | None:
             showthreads.append(threading.current_thread().name)
-            return "rejected" if values < 0 else None
+            return "rejected" if values.number < 0 else None
 
         return show
 
-    viewer = mock.Mock(values=0)
+    viewer = mock.Mock(values=PlotNumber(0))
     afterdraw = mock.Mock()
     queue = viewerwindow.DrawQueue(QtCore.QObject(), viewer, mock.Mock(), mock.Mock(), afterdraw, render=render)
 
-    queue.apply(1)
+    queue.apply(PlotNumber(1))
     wait_until(qtapp, lambda: rendered == [1])
     # the plot of 1 waits for the release, thus the window thread runs these changes while the plot is in progress
-    queue.apply(2)
-    queue.apply(3)
+    queue.apply(PlotNumber(2))
+    queue.apply(PlotNumber(3))
     qtapp.processEvents()
     assert rendered == [1], "a change during a plot must wait for the end of that plot"
-    assert viewer.values == 3, "the window must show the values of a change at once"
+    assert viewer.values == PlotNumber(3), "the window must show the values of a change at once"
     releaseplot.set()
     wait_until(qtapp, lambda: queue_is_idle(queue))
     assert rendered == [1, 3]
     assert "MainThread" not in renderthreads
     assert showthreads == ["MainThread", "MainThread"]
-    assert viewer.values == queue.drawnvalues == 3
+    assert viewer.values == queue.drawnvalues == PlotNumber(3)
 
     # a rejection keeps the values of the last plot
-    queue.apply(-1)
+    queue.apply(PlotNumber(-1))
     wait_until(qtapp, lambda: queue_is_idle(queue))
-    assert viewer.values == queue.drawnvalues == 3
+    assert viewer.values == queue.drawnvalues == PlotNumber(3)
     afterdraw.assert_called_with("rejected")
     queue.close()
 
@@ -990,15 +982,14 @@ def test_viewer_save_gives_the_resolution_of_the_command(tmp_path: Path) -> None
     parser.add_argument("--dpi", type=int, default=250)
     parser.add_argument("--figscale", type=float, default=1.0)
 
-    queue = mock.Mock(task=None, run_task=run_task_at_once)
+    command = viewermenus.ViewerCommand("plotspectra", commandmain, parser, str)
     statusbar = mock.Mock()
+    queue = mock.Mock(task=None, run_task=run_task_at_once, statusbar=statusbar)
     for suffix in ("png", "pdf"):
         filename = str(tmp_path / "plot")
 
         with mock.patch("PySide6.QtWidgets.QFileDialog.getSaveFileName", return_value=(filename, "")):
-            viewermenus.save_figure_of_command(
-                mock.Mock(), queue, statusbar, commandmain, "plotspectra", ["--xmin", "5"], parser, (suffix, dpi)
-            )
+            viewermenus.save_figure_of_command(mock.Mock(), queue, command, ["--xmin", "5"], (suffix, dpi))
         # a name with no suffix takes the suffix of the selected format
         assert savedtokens[-1] == ["--xmin", "5", "--dpi", "300", "-o", f"{filename}.{suffix}"]
         statusbar.message.setText.assert_called_with(f"Saved {filename}.{suffix}")
@@ -1052,12 +1043,9 @@ def test_viewer_saves_a_command_that_makes_the_figure_again(
         with mock.patch("PySide6.QtWidgets.QFileDialog.getSaveFileName", return_value=(str(figurepath), "")):
             viewermenus.save_figure_of_command(
                 mock.Mock(),
-                mock.Mock(task=None, run_task=run_task),
-                statusbar,
-                plotspectra.main,
-                "plotspectra",
+                mock.Mock(task=None, run_task=run_task, statusbar=statusbar),
+                viewermenus.ViewerCommand("plotspectra", plotspectra.main, viewer.parser, str),
                 viewer.get_plot_tokens(),
-                viewer.parser,
                 ("png", 60),
                 withcommand=withcommand,
             )
@@ -1104,12 +1092,11 @@ def test_viewer_copy_gives_the_file_of_the_selected_format() -> None:
         commands.append(list(argsraw))
         Path(argsraw[-1]).write_text("<svg/>", encoding="utf-8")
 
-    queue = mock.Mock(run_task=run_task_at_once)
+    command = viewermenus.ViewerCommand("plotspectra", commandmain, parser, str)
     statusbar = mock.Mock()
+    queue = mock.Mock(run_task=run_task_at_once, statusbar=statusbar)
     with mock.patch.object(viewermenus, "put_file_on_clipboard", return_value=None) as mockclipboard:
-        viewermenus.copy_figure_of_command(
-            queue, statusbar, commandmain, parser, ["--xmin", "5", "--dpi", "300"], ("svg", 150)
-        )
+        viewermenus.copy_figure_of_command(queue, command, ["--xmin", "5", "--dpi", "300"], ("svg", 150))
     assert commands[0][:4] == ["--xmin", "5", "--dpi", "150"]
     assert commands[0][-1].endswith("figure.svg")
     mockclipboard.assert_called_once_with(b"<svg/>", "svg")
@@ -1134,8 +1121,8 @@ def test_viewer_queue_runs_a_task_between_plots(qtapp: "QtCore.QCoreApplication"
 
     events: list[str] = []
 
-    def render(values: int) -> Callable[[], str | None]:
-        events.append(f"plot {values}")
+    def render(values: PlotNumber) -> Callable[[], str | None]:
+        events.append(f"plot {values.number}")
         time.sleep(0.05)
         return lambda: None
 
@@ -1146,13 +1133,13 @@ def test_viewer_queue_runs_a_task_between_plots(qtapp: "QtCore.QCoreApplication"
 
     statusbar = mock.Mock()
     ondone = mock.Mock()
-    viewer = mock.Mock(values=0, warning="")
+    viewer = mock.Mock(values=PlotNumber(0), warning="")
     queue = viewerwindow.DrawQueue(QtCore.QObject(), viewer, statusbar, mock.Mock(), mock.Mock(), render=render)
-    queue.apply(1)
+    queue.apply(PlotNumber(1))
     qtapp.processEvents()
     assert queue.run_task(task, "Reload in progress...", ondone)
     assert not queue.run_task(task, "Reload in progress...", ondone), "a second task must wait for the first"
-    queue.apply(2)
+    queue.apply(PlotNumber(2))
     wait_until(qtapp, lambda: queue_is_idle(queue))
     assert events == ["plot 1", "task", "plot 2"]
     ondone.assert_called_once_with(None)
@@ -1648,19 +1635,19 @@ def test_viewer_queue_draws_the_waiting_values_after_an_error_of_the_controls(qt
     firstplotcanend = threading.Event()
     rendered: list[int] = []
 
-    def render(values: int) -> Callable[[], str | None]:
-        rendered.append(values)
+    def render(values: PlotNumber) -> Callable[[], str | None]:
+        rendered.append(values.number)
         firstplotcanend.wait(10.0)
         return lambda: None
 
-    viewer = mock.Mock(values=0, warning="")
+    viewer = mock.Mock(values=PlotNumber(0), warning="")
     showvalues = mock.Mock()
     queue = viewerwindow.DrawQueue(QtCore.QObject(), viewer, mock.Mock(), showvalues, mock.Mock(), render=render)
 
     with mock.patch.object(viewerwindow, "set_plot_busy"), mock.patch.object(viewerwindow, "show_plot_banner"):
-        queue.apply(1)
+        queue.apply(PlotNumber(1))
         wait_until(qtapp, lambda: queue.rendering is not None)
-        queue.apply(2)
+        queue.apply(PlotNumber(2))
         # the queue reads the signal of the new values during the plot, as in a window
         qtapp.processEvents()
         queue.rendertimer.stop()
@@ -1688,22 +1675,22 @@ def test_viewer_queue_polls_a_task_that_after_draw_starts(qtapp: "QtCore.QCoreAp
     ondone = mock.Mock()
     rendered: list[int] = []
 
-    def render(values: int) -> Callable[[], str | None]:
-        rendered.append(values)
+    def render(values: PlotNumber) -> Callable[[], str | None]:
+        rendered.append(values.number)
         return lambda: None
 
     def after_draw(_message: str | None) -> None:
         if not ondone.called and queue.task is None:
             queue.run_task(lambda: None, "Task in progress...", ondone)
 
-    viewer = mock.Mock(values=0, warning="")
+    viewer = mock.Mock(values=PlotNumber(0), warning="")
     queue = viewerwindow.DrawQueue(QtCore.QObject(), viewer, mock.Mock(), mock.Mock(), after_draw, render=render)
 
     with mock.patch.object(viewerwindow, "set_plot_busy"), mock.patch.object(viewerwindow, "show_plot_banner"):
-        queue.apply(1)
+        queue.apply(PlotNumber(1))
         wait_until(qtapp, lambda: queue_is_idle(queue))
         ondone.assert_called_once_with(None)
-        queue.apply(2)
+        queue.apply(PlotNumber(2))
         wait_until(qtapp, lambda: queue_is_idle(queue))
     assert rendered == [1, 2]
     queue.close()
@@ -1797,18 +1784,18 @@ def test_viewer_cancel_keeps_the_status_of_a_task() -> None:
     from PySide6 import QtCore
 
     statusbar = mock.Mock()
-    viewer = mock.Mock(values=0, warning="")
+    viewer = mock.Mock(values=PlotNumber(0), warning="")
     queue = viewerwindow.DrawQueue(QtCore.QObject(), viewer, statusbar, mock.Mock(), mock.Mock(), render=mock.Mock())
     with mock.patch.object(viewerwindow, "set_plot_busy") as mockbusy:
         queue.task = lambda: None
         # a change of the user during the task waits for the end of the task
-        queue.requestedvalues = 1
+        queue.requestedvalues = PlotNumber(1)
         queue.cancel()
         assert queue.requestedvalues is None
         mockbusy.assert_not_called()
         assert mock.call("Plot cancelled") not in statusbar.drawtime.setText.call_args_list
         queue.task = None
-        queue.requestedvalues = 1
+        queue.requestedvalues = PlotNumber(1)
         queue.cancel()
         mockbusy.assert_called_once()
         statusbar.drawtime.setText.assert_called_with("Plot cancelled")

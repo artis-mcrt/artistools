@@ -1757,6 +1757,14 @@ class StatusBar(t.NamedTuple):
     helpbutton: "QtWidgets.QToolButton"
 
 
+def add_tooltip_item(box: "QtWidgets.QComboBox", text: str, tooltip: str, data: object = None) -> None:
+    """Add an item with a tooltip and optional data at the end of a combo box."""
+    from PySide6 import QtCore
+
+    box.addItem(text, data)
+    box.setItemData(box.count() - 1, tooltip, QtCore.Qt.ItemDataRole.ToolTipRole)
+
+
 def get_message_colours() -> tuple[str, str]:
     """Return the colour of an error and of a warning for the current appearance.
 

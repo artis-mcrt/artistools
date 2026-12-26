@@ -402,9 +402,7 @@ def sum_line_luminosities_of_cells(
         .group_by("timeindex", maintain_order=True)
         .agg(pl.col("luminosity").sum())
     )
-    lumdata = np.zeros(dftimes.height, dtype=float)
-    lumdata[dftimeluminosity["timeindex"].to_numpy()] = dftimeluminosity["luminosity"].to_numpy()
-    return lumdata
+    return dftimeluminosity["luminosity"].to_numpy()
 
 
 def sum_line_luminosities(
@@ -464,18 +462,15 @@ def sum_line_luminosities(
     if not (nocelldata := emptycells.filter(pl.col("emptycellcount") >= len(shell_volumes_at_1s))).is_empty():
         raise_no_population_error(*nocelldata.select("timestep", "level").row(0))
 
-    # a cumulative sum adds the terms in the order of the lines and the cells, as a loop does
     dfluminosity = (
         dfcells
         .filter(hasdata)
         .with_columns(luminosity=pl.col("delta_ergs") * pl.col("A") * pl.col("n_NLTE") * pl.col("effective_volume"))
         .group_by("timeindex", maintain_order=True)
-        .agg(pl.col("luminosity").cum_sum().last())
+        .agg(pl.col("luminosity").sum())
     )
 
-    lumdata = np.zeros(dftimes.height, dtype=float)
-    lumdata[dfluminosity["timeindex"].to_numpy()] = dfluminosity["luminosity"].to_numpy()
-    return lumdata
+    return dfluminosity["luminosity"].to_numpy()
 
 
 def get_closelines(
@@ -757,7 +752,7 @@ def make_luminosity_ratio_plot(args: argparse.Namespace) -> None:
         dfcomparisons.append(get_comparison_table("Maguire et al. (2018)", m18_tdays.tolist(), arr_fratio.tolist()))
 
     axis.set_xlabel(r"Time [days]")
-    set_legend(axis, args, loc="upper right", frameon=False, handlelength=1, ncol=2, numpoints=1)
+    set_legend(axis, args, loc="upper right", frameon=False, handlelength=1, ncols=2, numpoints=1)
 
     # the x axis of this plot is a time in days, thus -xmin and -xmax give a range of days. This call
     # follows the fixed limits above, thus a limit that the user gave replaces the fixed limit
@@ -986,10 +981,7 @@ def make_emitting_regions_plot(args: argparse.Namespace) -> None:
     --print-data and --write-data give one row for each packet in each figure. Each row holds the log10nne and the Te of
     the cell that emitted the packet. The points of each reference curve have the feature "reference".
     """
-    refdatafilenames: list[str] = [] if args.norefdata else ["floers_te_nne.json"]
-    refdatalabels = ["Flörs+2020"]
-    refdatacolors = ["0.0", "C1", "C2", "C4"]
-    refdata = [read_te_nne_refdata(refdatafilename) for refdatafilename in refdatafilenames]
+    refdata = None if args.norefdata else read_te_nne_refdata("floers_te_nne.json")
 
     # the flux plot takes the same mid times, e.g. the logarithmic mid time of a timestep of the model
     times_days: list[float] = get_timebins(args.modelpath[0], args.timebins_tstart, args.timebins_tend)[2].tolist()
@@ -1027,14 +1019,15 @@ def make_emitting_regions_plot(args: argparse.Namespace) -> None:
         dfpoints: list[pl.DataFrame] = []
         # the table has one row for each packet, which a large model has millions of, thus only a data output makes it
         makestable = args.print_data or args.write_data
-        for refdataindex, (refdatakeys, refdatatimes, refdatapoints) in enumerate(refdata):
+        if refdata is not None:
+            refdatakeys, refdatatimes, refdatapoints = refdata
             timeindex = int(np.abs(refdatatimes - tmid).argmin())
             timeindexb = int(np.abs(refdatatimes - tmid - 50).argmin())
-            drawncurves = [(timeindex, refdatacolors[refdataindex])]
+            drawncurves = [(timeindex, "0.0")]
             if timeindexb != timeindex:
                 drawncurves.append((timeindexb, "0.4"))
             for drawnindex, colour in drawncurves:
-                reflabel = f"{refdatalabels[refdataindex]} +{refdatakeys[drawnindex]}d"
+                reflabel = f"Flörs+2020 +{refdatakeys[drawnindex]}d"
                 axis.plot(
                     refdatapoints[drawnindex]["ne"],
                     refdatapoints[drawnindex]["temp"],

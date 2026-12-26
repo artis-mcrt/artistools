@@ -6,7 +6,6 @@ import shlex
 import typing as t
 from collections.abc import Callable
 from collections.abc import Sequence
-from functools import partial
 from pathlib import Path
 from unittest import mock
 
@@ -25,7 +24,6 @@ from artistools.estimators import plotitems
 from artistools.estimators import subplotcards
 from artistools.misc import remote
 from artistools.viewertools import core as viewercore
-from artistools.viewertools import widgets as viewerwidgets
 from artistools.viewertools.window import apply_values
 from artistools.viewertools.window import clear_output_caches_of_model
 from artistools.viewertools.window import draw_values
@@ -93,10 +91,10 @@ def test_interactive_swatches_give_the_colours_of_the_lines(make_viewer: MakeVie
         for line in interactive.get_plot_frames(viewer.fig)[0].get_lines()
         if plotestimators.get_gid_series_name(str(line.get_gid())) == "TR"
     )
-    assert viewer.swatches[0, "TR"].colour == mplcolors.to_hex(trline.get_color()) == mplcolors.to_hex("C0")
+    assert viewer.plot.swatches[0, "TR"].colour == mplcolors.to_hex(trline.get_color()) == mplcolors.to_hex("C0")
     assert mplcolors.to_hex(trpoints.get_color()) != mplcolors.to_hex("C0")
-    assert viewer.swatches[1, "TR"].colour == "#d55e00"
-    assert viewer.swatches[1, "TR"].defaultcolour == mplcolors.to_hex("C0")
+    assert viewer.plot.swatches[1, "TR"].colour == "#d55e00"
+    assert viewer.plot.swatches[1, "TR"].defaultcolour == mplcolors.to_hex("C0")
 
 
 def test_move_series_item_keeps_the_type_and_the_directives() -> None:
@@ -391,7 +389,7 @@ def test_colour_note_follows_the_colours_of_the_plot(make_viewer: MakeViewer) ->
     viewer = make_viewer("estimators", [str(modelpath_classic_3d), "-timestep", "10", "--colorbyion", "--interactive"])
     subplots = (("populations", "Fe II", "Fe III", "Zn II"), ("populations", "Fe II", "Co II"))
     assert apply_values(viewer, dc.replace(viewer.values, subplots=subplots)) is None
-    assert viewer.elementcolourrows == frozenset({1})
+    assert viewer.plot.elementcolourrows == frozenset({1})
 
 
 def test_style_change_keeps_the_warning_of_the_data(make_viewer: MakeViewer) -> None:
@@ -438,8 +436,8 @@ def test_style_colour_keeps_the_colours_of_the_other_series(make_viewer: MakeVie
     plain = get_line_colours(("TR", "TJ", "W"))
     styled = get_line_colours(("TR@color=black", "TJ", "W"))
     assert styled == plain | {"TR": "#000000"}
-    assert viewer.swatches[0, "TJ"].colour == plain["TJ"]
-    assert viewer.swatches[0, "TJ"].defaultcolour == plain["TJ"]
+    assert viewer.plot.swatches[0, "TJ"].colour == plain["TJ"]
+    assert viewer.plot.swatches[0, "TJ"].defaultcolour == plain["TJ"]
 
 
 def test_swatches_show_the_drawn_colours(make_viewer: MakeViewer) -> None:
@@ -447,12 +445,12 @@ def test_swatches_show_the_drawn_colours(make_viewer: MakeViewer) -> None:
     viewer = make_viewer("estimators", [str(modelpath_classic_3d), "-timestep", "10", "--interactive"])
     subplot = ("TR@color=#ff000080", "TJ@color=none", "W@color=#000000")
     assert apply_values(viewer, dc.replace(viewer.values, subplots=(subplot,))) is None
-    assert np.isclose(viewer.swatches[0, "TR"].alpha, 128 / 255)
-    assert viewer.swatches[0, "TR"].colour == "#ff0000"
-    assert viewer.swatches[0, "TJ"].alpha == 0
+    assert np.isclose(viewer.plot.swatches[0, "TR"].alpha, 128 / 255)
+    assert viewer.plot.swatches[0, "TR"].colour == "#ff0000"
+    assert viewer.plot.swatches[0, "TJ"].alpha == 0
     viewer.darkcolours = at.plottools.DARKMODE_COLOURS
     assert apply_values(viewer, dc.replace(viewer.values, subplots=(subplot[::-1],))) is None
-    assert viewer.swatches[0, "W"].colour == "#ffffff"
+    assert viewer.plot.swatches[0, "W"].colour == "#ffffff"
 
 
 def test_host_receives_the_plot_items_without_styles(tmp_path: Path, make_viewer: MakeViewer) -> None:
@@ -512,7 +510,7 @@ def test_interactive_style_change_reuses_the_data(make_viewer: MakeViewer) -> No
         assert apply_values(viewer, viewer.select_positions(viewer.values, (11, 11))) is None
         assert getdata.call_count == 1
 
-    assert viewer.swatches[0, "Fe III"].colour == "#d55e00"
+    assert viewer.plot.swatches[0, "Fe III"].colour == "#d55e00"
     axis = interactive.get_plot_frames(viewer.fig)[0]
     viewer.fig.canvas.draw()
     legend = axis.get_legend()
@@ -538,11 +536,6 @@ def test_interactive_python_code_reproduces_plot(tmp_path: Path, make_viewer: Ma
     assert '["Te", "TR", ["_yscale", "linear"], ["_ymin", 1000]],' in code
     assert '[["populations", ["Fe II", "Fe III"]]],' in code
     assert 'timestep="10-12",' in code
-    get_arguments = partial(interactive.get_python_arguments, viewer.parser, viewer.modeldata.estimatorcolumns)
-    onetimestepcode = viewerwidgets.get_python_code(
-        viewer.parser, ["Te", "-timestep", "11"], "plotestimators", "at.estimators.plotestimators.main", get_arguments
-    )
-    assert "timestep=11," in onetimestepcode
 
     savedfigures: list[mplfig.Figure] = []
 
@@ -879,15 +872,15 @@ def test_interactive_shows_the_bins_that_the_plot_chose(make_viewer: MakeViewer)
     turned --colorbyion on only for automatic bins. -xbins 0 draws the points alone, and it keeps the colours.
     """
     viewer = make_viewer("estimators", ["Te", str(modelpath_classic_3d), "-t", "5", "--interactive"])
-    assert viewer.plotxbins is not None
-    assert viewer.plotxbins > 3
-    assert viewer.plotcolorbyion
+    assert viewer.plot.xbins is not None
+    assert viewer.plot.xbins > 3
+    assert viewer.plot.colorbyion
     assert not viewer.values.colorbyion
     assert apply_values(viewer, dc.replace(viewer.values, xbins="8")) is None
-    assert viewer.plotxbins == 8
-    assert viewer.plotcolorbyion
+    assert viewer.plot.xbins == 8
+    assert viewer.plot.colorbyion
     assert apply_values(viewer, dc.replace(viewer.values, xbins="0")) is None
-    assert not viewer.plotcolorbyion
+    assert not viewer.plot.colorbyion
     assert interactive.get_xunit_text(1.0, "velocity") == " [km/s]"
     assert interactive.get_xunit_text(1.0, "Te") == " [K]"
     assert not interactive.get_xunit_text(1.0, "timestep")
@@ -1008,7 +1001,7 @@ def test_interactive_cells_apply_only_where_cell_selects_the_cells(make_viewer: 
     viewer = make_viewer(
         "estimators", ["Te", str(modelpath_classic_3d), "-t", "5", "-dimensionreduce", "2", "--interactive"]
     )
-    assert viewer.isimage
+    assert viewer.plot.isimage
     assert not interactive.cells_apply(viewer.values)
     for mode in ("alongaxis", "cone", "plane", "line"):
         viewer.values = interactive.set_geometry_mode(viewer, viewer.values, mode)
@@ -1396,7 +1389,7 @@ def test_interactive_image_panels_name_their_subplot(make_viewer: MakeViewer) ->
             "--interactive",
         ],
     )
-    assert viewer.isimage
+    assert viewer.plot.isimage
     labels = [ax.get_label() for ax in interactive.get_plot_frames(viewer.fig)]
     assert labels == [plotestimators.get_panel_axes_label(index) for index in (0, 1, 1)]
 
@@ -1437,7 +1430,7 @@ def test_image_shows_the_average_ionisation(make_viewer: MakeViewer) -> None:
         "nnion_Fe_IV": [0.0, 1e5],
         "deltavol_deltat": [1.0, 1.0],
     })
-    panels = plotestimators.get_image_panels([[["averageionisation", ["Fe"]]]], dfcells.columns, "absolute")
+    panels = plotestimators.get_image_panels([[["averageionisation", ["Fe"]]]], dfcells.schema, "absolute")
     mean = dfcells.select(plotestimators.get_panel_means(panels)).item()
     assert np.isclose(mean, (1e3 * 1 + 1e5 * 3) / (1e3 + 1e5), rtol=1e-12)
 

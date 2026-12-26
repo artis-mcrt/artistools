@@ -156,273 +156,11 @@ if t.TYPE_CHECKING:
     from matplotlib.backend_bases import RendererBase
     from mpl_toolkits.axes_grid1 import Divider
 
-# colorcet.glasbey_category20
-glasbey_category20: t.Final = (
-    (0.121569, 0.466667, 0.705882),
-    (1.0, 0.498039, 0.054902),
-    (0.172549, 0.627451, 0.172549),
-    (0.839216, 0.152941, 0.156863),
-    (0.580392, 0.403922, 0.741176),
-    (0.54902, 0.337255, 0.294118),
-    (0.890196, 0.466667, 0.760784),
-    (0.498039, 0.498039, 0.498039),
-    (0.737255, 0.741176, 0.133333),
-    (0.090196, 0.745098, 0.811765),
-    (0.227451, 0.003922, 0.513725),
-    (0.0, 0.262745, 0.003922),
-    (0.058824, 1.0, 0.662745),
-    (0.368627, 0.0, 0.25098),
-    (0.737255, 0.737255, 1.0),
-    (0.847059, 0.686275, 0.635294),
-    (0.721569, 0.0, 0.501961),
-    (0.0, 0.305882, 0.32549),
-    (0.419608, 0.396078, 0.0),
-    (0.490196, 0.007843, 0.0),
-    (0.380392, 0.14902, 1.0),
-    (1.0, 1.0, 0.603922),
-    (0.341176, 0.286275, 0.392157),
-    (0.54902, 0.721569, 0.580392),
-    (0.580392, 0.988235, 1.0),
-    (0.007843, 0.509804, 0.407843),
-    (0.568627, 1.0, 0.0),
-    (0.513725, 0.0, 0.627451),
-    (0.678431, 0.537255, 0.266667),
-    (0.356863, 0.203922, 0.0),
-    (1.0, 0.752941, 0.952941),
-    (1.0, 0.435294, 0.462745),
-    (0.47451, 0.54902, 1.0),
-    (0.866667, 0.0, 1.0),
-    (0.317647, 0.337255, 0.27451),
-    (0.0, 0.270588, 0.541176),
-    (1.0, 0.74902, 0.376471),
-    (1.0, 0.003922, 0.552941),
-    (0.745098, 0.788235, 0.811765),
-    (0.686275, 0.596078, 0.709804),
-    (0.717647, 0.341176, 0.0),
-    (0.007843, 0.439216, 0.0),
-    (0.803922, 0.533333, 1.0),
-    (0.113725, 0.839216, 0.27451),
-    (0.752941, 0.92549, 0.768627),
-    (0.478431, 0.596078, 0.709804),
-    (0.647059, 0.376471, 0.537255),
-    (0.435294, 0.537255, 0.341176),
-    (0.741176, 0.490196, 0.462745),
-    (0.545098, 0.160784, 0.270588),
-    (0.0, 0.678431, 1.0),
-    (0.560784, 0.831373, 1.0),
-    (0.294118, 0.427451, 0.466667),
-    (0.0, 0.831373, 0.694118),
-    (0.576471, 0.0, 0.952941),
-    (0.545098, 0.584314, 0.0),
-    (0.364706, 0.360784, 0.623529),
-    (0.996078, 0.87451, 0.733333),
-    (0.0, 0.576471, 0.623529),
-    (1.0, 0.862745, 0.0),
-    (0.0, 0.670588, 0.47451),
-    (0.321569, 0.0, 0.407843),
-    (0.0, 0.0, 0.572549),
-    (0.043137, 0.364706, 0.243137),
-    (0.65098, 0.890196, 0.462745),
-    (0.384314, 0.231373, 0.254902),
-    (0.776471, 0.780392, 0.541176),
-    (1.0, 0.619608, 0.713725),
-    (0.807843, 0.313725, 0.423529),
-    (1.0, 0.027451, 0.839216),
-    (0.545098, 0.227451, 0.019608),
-    (0.498039, 0.243137, 0.443137),
-    (1.0, 0.286275, 0.007843),
-    (0.376471, 0.172549, 0.65098),
-    (0.109804, 0.0, 1.0),
-    (0.905882, 0.87451, 1.0),
-    (0.666667, 0.231373, 0.686275),
-    (0.85098, 0.611765, 0.0),
-    (0.639216, 0.639216, 0.623529),
-    (0.247059, 0.415686, 1.0),
-    (0.27451, 0.286275, 0.05098),
-    (0.482353, 0.411765, 0.521569),
-    (0.423529, 0.596078, 0.552941),
-    (1.0, 0.603922, 0.458824),
-    (0.517647, 0.360784, 1.0),
-    (0.486275, 0.423529, 0.27451),
-    (0.505882, 0.717647, 0.333333),
-    (0.741176, 0.0, 0.290196),
-    (0.992157, 0.580392, 1.0),
-    (0.364706, 0.0, 0.094118),
-    (0.541176, 0.819608, 0.819608),
-    (0.615686, 0.552941, 0.827451),
-    (0.854902, 0.427451, 0.262745),
-    (0.545098, 0.345098, 0.0),
-    (0.235294, 0.317647, 0.415686),
-    (0.298039, 0.423529, 0.231373),
-    (0.933333, 0.815686, 0.847059),
-    (0.811765, 0.933333, 1.0),
-    (0.666667, 0.082353, 0.0),
-    (0.87451, 1.0, 0.309804),
-    (1.0, 0.168627, 0.341176),
-    (0.819608, 0.286275, 0.619608),
-    (0.439216, 0.490196, 0.721569),
-    (0.352941, 0.501961, 0.0),
-    (0.0, 0.898039, 0.992157),
-    (0.466667, 0.294118, 0.584314),
-    (0.407843, 0.835294, 0.54902),
-    (0.243137, 0.227451, 0.447059),
-    (0.67451, 0.254902, 0.247059),
-    (0.839216, 0.635294, 0.4),
-    (0.756863, 0.411765, 0.807843),
-    (0.415686, 0.34902, 0.368627),
-    (0.533333, 0.67451, 0.929412),
-    (0.627451, 0.65098, 0.415686),
-    (0.823529, 0.666667, 0.901961),
-    (0.533333, 0.0, 0.388235),
-    (0.0, 0.992157, 0.858824),
-    (0.407843, 0.156863, 0.098039),
-    (0.705882, 0.258824, 1.0),
-    (0.054902, 0.34902, 0.772549),
-    (0.090196, 0.529412, 0.262745),
-    (0.568627, 0.827451, 0.0),
-    (0.807843, 0.47451, 0.0),
-    (0.976471, 0.352941, 1.0),
-    (0.356863, 0.454902, 0.4),
-    (0.556863, 0.682353, 0.701961),
-    (0.611765, 0.490196, 0.54902),
-    (0.27451, 0.0, 0.776471),
-    (0.423529, 0.305882, 0.180392),
-    (0.65098, 0.427451, 0.27451),
-    (0.619608, 0.537255, 0.45098),
-    (0.658824, 0.686275, 0.792157),
-    (0.807843, 0.552941, 0.654902),
-    (0.0, 0.996078, 0.392157),
-    (0.572549, 0.47451, 0.0),
-    (1.0, 0.388235, 0.631373),
-    (0.960784, 1.0, 0.847059),
-    (0.003922, 0.54902, 0.945098),
-    (0.078431, 0.67451, 0.627451),
-    (0.356863, 0.180392, 0.352941),
-    (0.537255, 0.52549, 0.619608),
-    (0.815686, 0.8, 0.733333),
-    (0.831373, 0.686275, 0.772549),
-    (0.858824, 0.866667, 0.427451),
-    (0.815686, 1.0, 0.956863),
-    (0.0, 0.396078, 0.52549),
-    (0.0, 0.411765, 0.388235),
-    (0.658824, 0.254902, 0.407843),
-    (0.176471, 0.592157, 0.772549),
-    (0.662745, 0.454902, 1.0),
-    (0.152941, 0.733333, 0.368627),
-    (0.345098, 0.717647, 0.0),
-    (0.796078, 1.0, 0.654902),
-    (0.643137, 0.478431, 0.670588),
-    (1.0, 0.741176, 0.580392),
-    (0.537255, 0.886275, 0.756863),
-    (0.058824, 0.788235, 1.0),
-    (0.835294, 0.0, 0.772549),
-    (0.388235, 0.427451, 0.541176),
-    (0.411765, 0.521569, 0.560784),
-    (0.294118, 0.305882, 0.32549),
-    (0.670588, 0.376471, 0.407843),
-    (0.478431, 0.713725, 0.835294),
-    (0.172549, 0.352941, 0.090196),
-    (0.603922, 0.0, 0.145098),
-    (0.745098, 0.819608, 0.952941),
-    (0.541176, 0.435294, 0.407843),
-    (0.415686, 0.647059, 0.419608),
-    (0.52549, 0.329412, 0.407843),
-    (0.682353, 0.803922, 0.729412),
-    (0.533333, 0.6, 0.498039),
-    (0.796078, 0.862745, 0.0),
-    (0.607843, 0.015686, 0.568627),
-    (0.921569, 0.737255, 0.105882),
-    (0.921569, 0.611765, 0.823529),
-    (0.439216, 0.0, 0.435294),
-    (0.694118, 0.631373, 0.196078),
-    (0.792157, 0.423529, 0.576471),
-    (0.254902, 0.27451, 0.643137),
-    (0.898039, 0.54902, 0.541176),
-    (0.835294, 0.270588, 0.0),
-    (0.780392, 0.545098, 0.796078),
-    (0.717647, 0.588235, 0.592157),
-    (0.831373, 0.12549, 0.462745),
-    (0.447059, 0.294118, 0.8),
-    (0.407843, 0.305882, 0.0),
-    (0.407843, 0.133333, 0.219608),
-    (0.219608, 0.337255, 0.309804),
-    (0.435294, 0.733333, 0.670588),
-    (0.52549, 0.227451, 0.192157),
-    (0.647059, 0.827451, 0.596078),
-    (0.72549, 0.686275, 0.560784),
-    (0.847059, 0.894118, 0.87451),
-    (0.670588, 0.0, 0.878431),
-    (0.796078, 0.756863, 0.858824),
-    (1.0, 0.87451, 0.54902),
-    (0.890196, 0.32549, 0.301961),
-    (0.4, 0.411765, 0.435294),
-    (1.0, 0.0, 0.109804),
-    (0.32549, 0.176471, 0.45098),
-    (0.305882, 0.568627, 0.423529),
-    (0.658824, 0.427451, 0.066667),
-    (1.0, 0.623529, 0.14902),
-    (0.372549, 0.639216, 0.690196),
-    (0.784314, 0.521569, 0.341176),
-    (0.572549, 0.34902, 0.596078),
-    (0.639216, 0.631373, 1.0),
-    (0.996078, 0.729412, 0.729412),
-    (0.145098, 0.164706, 0.533333),
-    (0.858824, 0.901961, 0.658824),
-    (0.592157, 0.94902, 0.654902),
-    (0.403922, 0.580392, 0.839216),
-    (0.729412, 0.356863, 0.25098),
-    (0.227451, 0.364706, 0.572549),
-    (0.211765, 0.309804, 0.184314),
-    (0.152941, 0.486275, 0.588235),
-    (0.541176, 0.584314, 0.607843),
-    (0.815686, 0.705882, 0.341176),
-    (0.0, 0.278431, 0.392157),
-    (0.372549, 0.364706, 0.184314),
-    (0.556863, 0.556863, 0.254902),
-    (0.678431, 0.247059, 0.07451),
-    (0.415686, 0.588235, 0.235294),
-    (0.631373, 0.239216, 0.521569),
-    (0.74902, 0.717647, 0.729412),
-    (0.67451, 0.776471, 0.403922),
-    (0.396078, 0.411765, 0.811765),
-    (0.572549, 0.690196, 0.0),
-    (0.172549, 0.890196, 0.854902),
-    (0.003922, 0.435294, 0.211765),
-    (1.0, 0.47451, 0.32549),
-    (0.258824, 0.505882, 0.498039),
-    (0.309804, 0.913725, 0.0),
-    (0.6, 0.329412, 0.156863),
-    (0.364706, 0.039216, 0.0),
-    (0.639216, 0.0, 0.345098),
-    (0.047059, 0.533333, 0.0),
-    (0.352941, 0.513725, 0.654902),
-    (1.0, 0.92549, 0.984314),
-    (0.294118, 0.411765, 0.003922),
-    (0.533333, 0.462745, 0.831373),
-    (0.901961, 0.780392, 1.0),
-    (0.647059, 1.0, 0.854902),
-    (0.847059, 0.435294, 0.470588),
-    (0.87451, 0.007843, 0.294118),
-    (0.415686, 0.407843, 0.360784),
-    (0.470588, 0.419608, 0.635294),
-    (0.494118, 0.501961, 0.403922),
-    (0.352941, 0.278431, 0.52549),
-    (0.0, 0.0, 0.792157),
-    (0.486275, 0.0, 0.168627),
-    (0.592157, 1.0, 0.447059),
-    (0.713725, 0.890196, 0.882353),
-    (0.862745, 0.32549, 0.788235),
-    (0.466667, 0.470588, 0.203922),
-    (0.345098, 0.745098, 0.556863),
-)
-
 
 def remove_greys(palette: Sequence["mplt.ColorType"]) -> list["mplt.ColorType"]:
     """Return the colours of palette that are not grey, i.e. those whose red, green and blue differ."""
     return [color for color in palette if len(set(mplcolors.to_rgb(color))) > 1]
 
-
-glasbey_category20_nogreys: t.Final = tuple(remove_greys(glasbey_category20))
 
 # the plot colours of the reference data series, in the order that the code uses them
 refseries_colors: t.Final = ("0.0", "0.4", "0.6", "0.7")
@@ -601,7 +339,13 @@ def apply_frame_position(ax: mplax.Axes, renderer: t.Any) -> None:
 
 
 def set_legend(
-    ax: mplax.Axes, args: argparse.Namespace, *, keeptop: bool = False, keepbottom: bool = False, **legendkwargs: t.Any
+    ax: mplax.Axes,
+    args: argparse.Namespace,
+    *,
+    ncols: int | None = None,
+    keeptop: bool = False,
+    keepbottom: bool = False,
+    **legendkwargs: t.Any,
 ) -> "mpllegend.Legend | None":
     """Draw the legend of the axes and return it. Return None when -nolegend was given or no series has a label.
 
@@ -610,23 +354,14 @@ def set_legend(
     The legend does not cover the data. At each draw, LegendRoom moves the top or the bottom of the y axis to give
     the legend room. A limit that the user gave stays: --ymax and --ymin of args, or keeptop and keepbottom.
 
-    --legendcols of args gives the number of columns. Without it, a caller can give ncol. With neither, or with an ncol
-    of None, a long legend takes more columns, thus it does not push the data into a small part of the frame.
+    --legendcols of args gives the number of columns. Without it, a caller can give ncols. With
+    neither, a long legend takes more columns, thus it does not push the data into a small part of the frame.
 
     --legend-above of args puts the legend on the top edge of the frame, outside the data area. The legend then
     takes no room from the y axis, and a caller that gives loc does not move it.
     """
     if getattr(args, "nolegend", False):
         return None
-
-    for columnkey in ("ncol", "ncols"):
-        if columnkey in legendkwargs and legendkwargs[columnkey] is None:
-            del legendkwargs[columnkey]
-
-    if (legendcols := getattr(args, "legendcols", None)) is not None:
-        legendkwargs["ncols"] = legendcols
-        legendkwargs.pop("ncol", None)
-    fitcolumns = "ncol" not in legendkwargs and "ncols" not in legendkwargs
 
     legendkwargs.setdefault("labelcolor", "linecolor")
 
@@ -648,8 +383,7 @@ def set_legend(
         return None
 
     isbest = legendkwargs.get("loc", plt.rcParams["legend.loc"]) in {"best", 0}
-    if fitcolumns:
-        legendkwargs["ncols"] = get_fitted_legend_columns(ax, legendkwargs)
+    legendkwargs["ncols"] = getattr(args, "legendcols", None) or ncols or get_fitted_legend_columns(ax, legendkwargs)
     legend = ax.legend(**legendkwargs)
     fig = ax.get_figure(root=True)
     # a legend above the frame covers no data, thus it needs no room
@@ -984,6 +718,12 @@ def read_mpl_style() -> dict[str, t.Any]:
     """Read the bundled matplotlibrc one time and return its settings."""
     rcparams = mpl.rc_params_from_file(get_path("artistools_dir") / "matplotlibrc", use_default_template=False)
     return dict(rcparams.items())
+
+
+def get_style_colors() -> list[str]:
+    """Return the colour cycle of the bundled matplotlibrc: the palette glasbey_category20 of colorcet with no greys."""
+    colors: list[str] = read_mpl_style()["axes.prop_cycle"].by_key()["color"]
+    return colors
 
 
 def set_mpl_style() -> None:
@@ -2077,18 +1817,13 @@ def make_colorbar_viewingangles_colormap() -> t.Any:
     return scaledmap
 
 
-def get_viewinganglecolor_for_colorbar(
-    angle: int, scaledmap: t.Any, plotkwargs: dict[str, t.Any], args: argparse.Namespace
-) -> int:
-    """Set plotkwargs["color"] from the direction bin's cos(theta) or phi, and return the colour index."""
-    nphibins = get_viewingdirection_phibincount()
-    costheta_index, phi_index = divmod(angle, nphibins)
+def get_dirbin_colour(dirbin: int, scaledmap: t.Any, args: argparse.Namespace) -> tuple[float, float, float, float]:
+    """Return the colour of a direction bin on the colour bar of cos(theta) or phi."""
+    costheta_index, phi_index = divmod(dirbin, get_viewingdirection_phibincount())
     # the colour bar ticks ascend with phi, thus the colour index must be the rank and not the bin
     colorindex = get_phibin_rank_ascending(phi_index) if args.colorbarphi else costheta_index
-
-    plotkwargs["color"] = scaledmap.to_rgba(colorindex)
-
-    return colorindex
+    colour: tuple[float, float, float, float] = scaledmap.to_rgba(colorindex)
+    return colour
 
 
 def make_colorbar_viewingangles(
@@ -2108,22 +1843,15 @@ def make_colorbar_viewingangles(
     ticklocs = list(np.linspace(0, nbins - 1, num=nbins + 1, dtype=float))
     assert len(ticklabels) == len(ticklocs), f"{len(ticklabels)} labels for {len(ticklocs)} ticks of {nbins} bins"
 
-    # colorbar takes a flat sequence of axes, thus flatten the grid that subplots() gives
-    axeslist = iter_axes(ax)
-    targetfig = fig if fig is not None else axeslist[0].get_figure()
+    targetfig = fig if fig is not None else iter_axes(ax)[0].get_figure()
     assert isinstance(targetfig, mplfig.Figure)
-    if any(axis.get_axes_locator() is not None for axis in targetfig.axes):
-        # a frame that a Divider places takes back the space that colorbar steals, thus the
-        # colorbar gets its own axes on a grown page
-        cax = add_cax_for_fixed_frames(targetfig, horizontal=fig is not None)
-        cbar = targetfig.colorbar(scaledmap, cax=cax, orientation="horizontal" if fig is not None else "vertical")
-        if fig is not None:
-            cbar.ax.xaxis.set_ticks_position("top")
-            cbar.ax.xaxis.set_label_position("top")
-    elif fig:
-        cbar = fig.colorbar(scaledmap, orientation="horizontal", location="top", pad=0.10, ax=axeslist, shrink=0.95)
-    else:
-        cbar = targetfig.colorbar(scaledmap, ax=axeslist)
+    # a frame that a Divider places takes back the space that colorbar steals, thus the colorbar gets its own axes on a
+    # grown page
+    cax = add_cax_for_fixed_frames(targetfig, horizontal=fig is not None)
+    cbar = targetfig.colorbar(scaledmap, cax=cax, orientation="horizontal" if fig is not None else "vertical")
+    if fig is not None:
+        cbar.ax.xaxis.set_ticks_position("top")
+        cbar.ax.xaxis.set_label_position("top")
     cbar.set_label(label, rotation=0)
     cbar.locator = mplticker.FixedLocator(ticklocs)
     cbar.formatter = mplticker.FixedFormatter(ticklabels)

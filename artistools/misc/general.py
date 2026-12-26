@@ -362,17 +362,6 @@ def trim_or_pad(requiredlength: int, *listoflistin: t.Any) -> Sequence[Sequence[
     ]
 
 
-def flatten_list(listin: list[t.Any]) -> list[t.Any]:
-    """Flatten a list of lists."""
-    listout = []
-    for elem in listin:
-        if isinstance(elem, list):
-            listout.extend(elem)
-        else:
-            listout.append(elem)
-    return listout
-
-
 def get_filterfunc(args: argparse.Namespace) -> "Callable[[npt.ArrayLike], npt.NDArray[np.float64]] | None":
     """Return the filter function that the command-line arguments select, or None.
 

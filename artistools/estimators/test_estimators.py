@@ -9,7 +9,6 @@ import shutil
 import sys
 import typing as t
 from collections.abc import Callable
-from collections.abc import Collection
 from collections.abc import Sequence
 from pathlib import Path
 from unittest import mock
@@ -39,7 +38,7 @@ from artistools.estimators.core import get_batch_textsource_state
 from artistools.estimators.core import get_estimator_batch_states
 from artistools.estimators.core import get_parts_schema
 from artistools.estimators.core import get_rankbatch_parquetpath
-from artistools.estimators.core import get_textsource_mtimes
+from artistools.estimators.core import get_rankfile_stats
 from artistools.estimators.core import get_variable
 from artistools.estimators.core import MAXSPECIES_LISTED
 from artistools.estimators.core import PREFIX_GROUPS
@@ -72,6 +71,8 @@ modelpath = at.get_path("testdata") / "testmodel"
 modelpath_classic_3d = at.get_path("testdata") / "test-classicmode_3d"
 outputpath = at.get_path("testoutput")
 
+type ReadRankEstimators = Callable[[Path, int, int], pl.DataFrame]
+
 PLOTLIST_FULL: t.Final = (
     [["initabundances", ["Fe", "Ni_stable", "Ni_56"]]],
     ["nne"],
@@ -99,6 +100,11 @@ PLOTLIST_IONS: t.Final = (
     ["heating_dep", "heating_coll", "heating_bf", "heating_ff", ["_yscale", "linear"]],
     ["cooling_adiabatic", "cooling_coll", "cooling_fb", "cooling_ff", ["_yscale", "linear"]],
 )
+
+
+def make_float_schema(columns: Sequence[str]) -> pl.Schema:
+    """Return a schema of estimator columns that all hold floats."""
+    return pl.Schema(dict.fromkeys(columns, pl.Float64()))
 
 
 @mock.patch.object(mplax.Axes, "plot", side_effect=mplax.Axes.plot, autospec=True)
@@ -891,12 +897,12 @@ def test_estimator_timeevolution(mockplot: mock.MagicMock, tmp_path: Path) -> No
     assert (tmp_path / "plotestimators_cell00000.pdf").is_file()
 
 
-def test_estimparse_xz_high_preset(tmp_path: Path) -> None:
+def test_estimparse_xz_high_preset(tmp_path: Path, read_rank_estimators: ReadRankEstimators) -> None:
     """An estimator file compressed with xz -9 declares a 64 MiB dictionary and must still be readable."""
     with lzma.open(tmp_path / "estimators_0000.out.xz", "wt", preset=9) as f:
         f.write("timestep 0 modelgridindex 0 TR 2000 Te 3000 W 1 TJ 2000 nne 1.0e5\n\n")
 
-    dfest = at.rustext.estimparse(tmp_path, 0, 0)
+    dfest = read_rank_estimators(tmp_path, 0, 0)
     assert dfest["Te"].to_list() == pytest.approx([3000.0])
 
 
@@ -908,7 +914,13 @@ def test_estimparse_xz_high_preset(tmp_path: Path) -> None:
         ("populations Z=26 1: 1.0e39 2: 2.0", "nnion_Fe_I"),
     ],
 )
-def test_estimparse_stores_infinity_for_a_value_above_the_f32_range(tmp_path: Path, line: str, column: str) -> None:
+def test_estimparse_stores_infinity_for_a_value_above_the_f32_range(
+    tmp_path: Path,
+    line: str,
+    column: str,
+    read_rank_estimators: ReadRankEstimators,
+    read_allranks_estimators: Callable[[Path], pl.DataFrame],
+) -> None:
     """A value that f32 cannot hold gives infinity and a warning that names the file and the line.
 
     ARTIS can write such a value, e.g. the photoionisation correction ratio of a cell whose analytic rate is subnormal
@@ -921,8 +933,8 @@ def test_estimparse_stores_infinity_for_a_value_above_the_f32_range(tmp_path: Pa
     (tmp_path / "estimators_allranks.out").write_text(text, encoding="utf-8")
 
     for filename, parse in (
-        ("estimators_0000.out", lambda: at.rustext.estimparse(tmp_path, 0, 0)),
-        ("estimators_allranks.out", lambda: at.rustext.estimparse_allranks(tmp_path / "estimators_allranks.out")),
+        ("estimators_0000.out", lambda: read_rank_estimators(tmp_path, 0, 0)),
+        ("estimators_allranks.out", lambda: read_allranks_estimators(tmp_path / "estimators_allranks.out")),
     ):
         with pytest.warns(RuntimeWarning, match=rf"{filename}:{linenum}: the file holds 1 values above the range"):
             dfestimators = parse()
@@ -930,8 +942,8 @@ def test_estimparse_stores_infinity_for_a_value_above_the_f32_range(tmp_path: Pa
         assert np.isclose(dfestimators["Te"].item(), 3000.0)
 
 
-def test_estimparse() -> None:
-    pldf = at.rustext.estimparse(modelpath, 0, 0)
+def test_estimparse(read_rank_estimators: ReadRankEstimators) -> None:
+    pldf = read_rank_estimators(modelpath, 0, 0)
     assert pldf.height == 100
     assert {"timestep", "modelgridindex", "TR", "Te", "nne", "nnion_Fe_II", "heating_ff"} <= set(pldf.columns)
     # an f32 cannot hold every cell number of a large 3D grid, e.g. 26999999 becomes 27000000
@@ -950,9 +962,9 @@ def test_estimparse() -> None:
     assert firstcell["Alpha_R_Fe_II"] == pytest.approx(1.821e-07 / 71393.3, rel=1e-4, abs=0.0)
 
 
-def test_estimparse_missing_file() -> None:
+def test_estimparse_missing_file(read_rank_estimators: ReadRankEstimators) -> None:
     with pytest.raises(OSError, match="no estimator file found for rank 999"):
-        at.rustext.estimparse(modelpath, 999, 999)
+        read_rank_estimators(modelpath, 999, 999)
 
 
 @pytest.fixture
@@ -986,9 +998,7 @@ def batched_by_one(ranks: Sequence[int], _batchsize: int, *, strict: bool) -> li
     return [(rank,) for rank in ranks]
 
 
-def get_ranks_of_two_cells(
-    modelfolder: Path, modelgridindex: Sequence[int] | None = None, **_kwargs: t.Any
-) -> Sequence[int]:
+def get_ranks_of_two_cells(modelfolder: Path, modelgridindex: Sequence[int] | None = None) -> Sequence[int]:
     """Return the ranks of a model that gives cell 0 to rank 0 and cell 1 to rank 1."""
     assert (modelfolder / "input.txt").is_file()
     return (0, 1) if modelgridindex is None else modelgridindex
@@ -1002,7 +1012,11 @@ def write_batch_cache(dfbatch: pl.DataFrame, cachefile: Path, textsource_mtime: 
 
 
 def test_estimparse_allranks_keeps_the_order_over_frames_and_parts(
-    tmp_path: Path, celltexts: list[str], write_zstd_frames: Callable[[Path, Sequence[str]], None]
+    tmp_path: Path,
+    celltexts: list[str],
+    write_zstd_frames: Callable[[Path, Sequence[str]], None],
+    read_rank_estimators: ReadRankEstimators,
+    read_allranks_estimators: Callable[[Path], pl.DataFrame],
 ) -> None:
     """The reader of the file of all ranks gives the rows in the order of the file.
 
@@ -1016,8 +1030,8 @@ def test_estimparse_allranks_keeps_the_order_over_frames_and_parts(
     allranksfile = tmp_path / "estimators_allranks.out.zst"
     write_zstd_frames(allranksfile, ["".join(copytexts[:50]), "".join(copytexts[50:51]), "".join(copytexts[51:])])
 
-    dfallranks = at.rustext.estimparse_allranks(allranksfile)
-    dfrank0 = at.rustext.estimparse(modelpath, 0, 0)
+    dfallranks = read_allranks_estimators(allranksfile)
+    dfrank0 = read_rank_estimators(modelpath, 0, 0)
     assert dfallranks.height == ncopies * dfrank0.height
     assert dfallranks["modelgridindex"].to_list() == [
         copyindex for copyindex in range(ncopies) for _ in range(dfrank0.height)
@@ -1035,7 +1049,7 @@ def test_estimparse_allranks_keeps_the_order_over_frames_and_parts(
     linecount = sum(copytext.count("\n") for copytext in copytexts)
     write_zstd_frames(allranksfile, ["".join(copytexts), "populations Z=26  1: notanumber\n\n"])
     with pytest.raises(Exception, match=f"estimators_allranks.out.zst:{linecount + 1}: could not parse"):
-        at.rustext.estimparse_allranks(allranksfile)
+        read_allranks_estimators(allranksfile)
 
 
 def test_newer_rank_files_win_over_a_stale_file_of_all_ranks(
@@ -1115,7 +1129,11 @@ def get_rank_copies(celltexts: list[str], ncopies: int, with_gamma_r: range) -> 
 
 
 def test_readers_give_zero_for_a_quantity_that_a_rank_or_a_part_lacks(
-    tmp_path: Path, celltexts: list[str], write_zstd_frames: Callable[[Path, Sequence[str]], None]
+    tmp_path: Path,
+    celltexts: list[str],
+    write_zstd_frames: Callable[[Path, Sequence[str]], None],
+    read_rank_estimators: ReadRankEstimators,
+    read_allranks_estimators: Callable[[Path], pl.DataFrame],
 ) -> None:
     """A cell that writes no line of a quantity gets zero, also when a whole file of a rank or a part lacks the line.
 
@@ -1125,7 +1143,7 @@ def test_readers_give_zero_for_a_quantity_that_a_rank_or_a_part_lacks(
     # A rank can omit gamma_R if its cells contain no iron.
     for rank, text in enumerate(get_rank_copies(celltexts, 2, with_gamma_r=range(1))):
         (tmp_path / f"estimators_{rank:04d}.out").write_text(text, encoding="utf-8")
-    dfranks = at.rustext.estimparse(tmp_path, 0, 1)
+    dfranks = read_rank_estimators(tmp_path, 0, 1)
     assert dfranks["gamma_R_Fe_II"].null_count() == 0
     assert dfranks.filter(pl.col("modelgridindex") == 1)["gamma_R_Fe_II"].to_list() == [0.0] * len(celltexts)
 
@@ -1137,14 +1155,17 @@ def test_readers_give_zero_for_a_quantity_that_a_rank_or_a_part_lacks(
     assert sum(len(copytext) for copytext in copytexts) > 17 * 1024 * 1024
     allranksfile = tmp_path / "estimators_allranks.out.zst"
     write_zstd_frames(allranksfile, copytexts)
-    dfallranks = at.rustext.estimparse_allranks(allranksfile)
+    dfallranks = read_allranks_estimators(allranksfile)
     assert dfallranks.height == ncopies * len(celltexts)
     assert dfallranks["gamma_R_Fe_II"].null_count() == 0
     assert dfallranks.filter(pl.col("modelgridindex") >= 20)["gamma_R_Fe_II"].unique().to_list() == [0.0]
 
 
 def test_conversion_in_batches_gives_the_table_of_one_read(
-    tmp_path: Path, celltexts: list[str], write_zstd_frames: Callable[[Path, Sequence[str]], None]
+    tmp_path: Path,
+    celltexts: list[str],
+    write_zstd_frames: Callable[[Path, Sequence[str]], None],
+    read_allranks_estimators: Callable[[Path], pl.DataFrame],
 ) -> None:
     """A conversion writes each text batch to parts, thus the memory never holds the full table of a large model.
 
@@ -1175,7 +1196,7 @@ def test_conversion_in_batches_gives_the_table_of_one_read(
     schema = get_parts_schema(timestepparts)
     sort_timestep_parts(timestepparts, schema)
     dfbatches = scan_timestep_parts(timestepparts, schema).collect()
-    dfoneread = at.rustext.estimparse_allranks(allranksfile)
+    dfoneread = read_allranks_estimators(allranksfile)
     assert dfbatches.height == dfoneread.height == sum(batchheights)
     assert dfbatches["gamma_R_Fe_II"].null_count() == 0
     pltest.assert_frame_equal(
@@ -1307,7 +1328,9 @@ def test_a_compression_of_the_text_keeps_the_cache(
 
 
 def test_a_partly_archived_model_rebuilds_only_its_stale_batches(
-    tmp_path: Path, copy_model_inputs: Callable[[Path, Path, Sequence[str]], None]
+    tmp_path: Path,
+    copy_model_inputs: Callable[[Path, Path, Sequence[str]], None],
+    read_rank_estimators: ReadRankEstimators,
 ) -> None:
     """An earlier artistools version made a cache for each batch of ranks, and some files of ranks are gone.
 
@@ -1315,7 +1338,7 @@ def test_a_partly_archived_model_rebuilds_only_its_stale_batches(
     batch, and the batch without its files keeps its cache.
     """
     copy_model_inputs(modelpath, tmp_path, ["estimators_0000.out"])
-    dfrank0 = at.rustext.estimparse(tmp_path, 0, 0)
+    dfrank0 = read_rank_estimators(tmp_path, 0, 0)
     # the text of rank 0 is newer than its cache. The text of rank 1 is archived, but its cache is current
     os.utime(tmp_path / "estimators_0000.out", (5000.0, 5000.0))
     for batchindex, dfbatch in enumerate((dfrank0, dfrank0.with_columns(modelgridindex=pl.lit(1, pl.Int32)))):
@@ -1334,7 +1357,9 @@ def test_a_partly_archived_model_rebuilds_only_its_stale_batches(
 
 
 def test_current_batch_caches_stay_and_a_stale_one_makes_the_cache_of_all_ranks(
-    tmp_path: Path, copy_model_inputs: Callable[[Path, Path, Sequence[str]], None]
+    tmp_path: Path,
+    copy_model_inputs: Callable[[Path, Path, Sequence[str]], None],
+    read_rank_estimators: ReadRankEstimators,
 ) -> None:
     """An earlier artistools version made one cache for each batch of ranks.
 
@@ -1345,7 +1370,7 @@ def test_current_batch_caches_stay_and_a_stale_one_makes_the_cache_of_all_ranks(
     rankfile = tmp_path / "estimators_0000.out"
     os.utime(rankfile, (1000.0, 1000.0))
     batchcache = tmp_path / "estimbatch00_0000_0000.out.parquet.tmp"
-    dfbatch = at.rustext.estimparse(tmp_path, 0, 0)
+    dfbatch = read_rank_estimators(tmp_path, 0, 0)
     write_batch_cache(dfbatch, batchcache, 1000.0)
     allrankscache = tmp_path / "estimators_allranks.out.parquet"
 
@@ -1368,6 +1393,7 @@ def test_an_older_file_of_all_ranks_keeps_the_newer_batch_caches(
     get_cell_texts: Callable[[str], list[str]],
     write_zstd_frames: Callable[[Path, Sequence[str]], None],
     copy_model_inputs: Callable[[Path, Path, Sequence[str]], None],
+    read_rank_estimators: ReadRankEstimators,
 ) -> None:
     """The user removed the files of the ranks, and the folder keeps the batch caches and an older file of all ranks.
 
@@ -1377,7 +1403,7 @@ def test_an_older_file_of_all_ranks_keeps_the_newer_batch_caches(
     """
     copy_model_inputs(modelpath, tmp_path, ["estimators_0000.out"])
     rankfile = tmp_path / "estimators_0000.out"
-    dfbatch = at.rustext.estimparse(tmp_path, 0, 0)
+    dfbatch = read_rank_estimators(tmp_path, 0, 0)
     batchcaches = []
     for rank, dfcache in enumerate((pl.DataFrame(), dfbatch.clear(), dfbatch)):
         batchcaches.append(tmp_path / f"estimbatch{rank:02d}_{rank:04d}_{rank:04d}.out.parquet.tmp")
@@ -1420,6 +1446,7 @@ def test_an_older_file_of_all_ranks_does_not_remove_the_newer_batch_caches(
     get_cell_texts: Callable[[str], list[str]],
     write_zstd_frames: Callable[[Path, Sequence[str]], None],
     copy_model_inputs: Callable[[Path, Path, Sequence[str]], None],
+    read_rank_estimators: ReadRankEstimators,
 ) -> None:
     """A batch that the scan needs has no cache, thus the scan reads the older file of all ranks.
 
@@ -1429,7 +1456,7 @@ def test_an_older_file_of_all_ranks_does_not_remove_the_newer_batch_caches(
     """
     copy_model_inputs(modelpath, tmp_path, ["estimators_0000.out"])
     rankfile = tmp_path / "estimators_0000.out"
-    dfbatch = at.rustext.estimparse(tmp_path, 0, 0)
+    dfbatch = read_rank_estimators(tmp_path, 0, 0)
     damagedcache = tmp_path / "estimbatch01_0100_0199.out.parquet"
     damagedcache.write_bytes(b"damaged")
     batchcaches = []
@@ -1464,6 +1491,7 @@ def test_batch_caches_win_only_if_each_one_is_newer(
     celltexts: list[str],
     write_zstd_frames: Callable[[Path, Sequence[str]], None],
     copy_model_inputs: Callable[[Path, Path, Sequence[str]], None],
+    read_rank_estimators: ReadRankEstimators,
 ) -> None:
     """The file of all ranks holds timesteps 0 to 4, and a batch cache holds 0 to 2 (older) or 0 to 6 (newer).
 
@@ -1485,7 +1513,7 @@ def test_batch_caches_win_only_if_each_one_is_newer(
         ntimesteps = 7 if cachetime > 1000.0 else 3
         rankfile.write_text("".join(relabel_cell(text, rank) for text in celltexts[:ntimesteps]), encoding="utf-8")
         cachefile = jobfolder / f"estimbatch{rank:02d}_{rank:04d}_{rank:04d}.out.parquet"
-        write_batch_cache(at.rustext.estimparse(jobfolder, rank, rank), cachefile, cachetime)
+        write_batch_cache(read_rank_estimators(jobfolder, rank, rank), cachefile, cachetime)
         rankfile.unlink()
     allranksfile = jobfolder / "estimators_allranks.out.zst"
     write_zstd_frames(allranksfile, [relabel_cell(text, rank) for text in celltexts[:5] for rank in ranks])
@@ -1512,6 +1540,7 @@ def test_older_files_of_the_ranks_do_not_remove_a_newer_batch_cache(
     tmp_path: Path,
     get_cell_texts: Callable[[str], list[str]],
     copy_model_inputs: Callable[[Path, Path, Sequence[str]], None],
+    read_rank_estimators: ReadRankEstimators,
 ) -> None:
     """A user can put an older copy of the files of the ranks beside a newer batch cache.
 
@@ -1519,7 +1548,7 @@ def test_older_files_of_the_ranks_do_not_remove_a_newer_batch_cache(
     """
     copy_model_inputs(modelpath, tmp_path, ["estimators_0000.out"])
     rankfile = tmp_path / "estimators_0000.out"
-    dfbatch = at.rustext.estimparse(tmp_path, 0, 0)
+    dfbatch = read_rank_estimators(tmp_path, 0, 0)
     batchcache = tmp_path / "estimbatch00_0000_0000.out.parquet"
     write_batch_cache(dfbatch, batchcache, 5000.0)
     rankfile.write_text("".join(get_cell_texts(rankfile.read_text(encoding="utf-8"))[:3]), encoding="utf-8")
@@ -1594,6 +1623,7 @@ def test_each_scan_takes_the_same_text_of_a_job_folder_with_an_older_file_of_all
     celltexts: list[str],
     write_zstd_frames: Callable[[Path, Sequence[str]], None],
     copy_model_inputs: Callable[[Path, Path, Sequence[str]], None],
+    read_rank_estimators: ReadRankEstimators,
 ) -> None:
     """The job folder has an older file of all ranks and a newer batch cache, and the batch of rank 0 has no cache.
 
@@ -1606,7 +1636,7 @@ def test_each_scan_takes_the_same_text_of_a_job_folder_with_an_older_file_of_all
     jobfolder.mkdir()
     rankfile = jobfolder / "estimators_0001.out"
     rankfile.write_text("".join(relabel_cell(celltext, 1) for celltext in celltexts[:2]), encoding="utf-8")
-    dfbatch = at.rustext.estimparse(jobfolder, 1, 1).with_columns(Te=pl.lit(9000.0, pl.Float32))
+    dfbatch = read_rank_estimators(jobfolder, 1, 1).with_columns(Te=pl.lit(9000.0, pl.Float32))
     rankfile.unlink()
     write_batch_cache(dfbatch, jobfolder / "estimbatch01_0001_0001.out.parquet", 5000.0)
     allranksfile = jobfolder / "estimators_allranks.out.zst"
@@ -1772,7 +1802,10 @@ def test_first_scan_of_a_timestep_reads_the_run_folder_of_the_restart(
 
 
 def test_a_column_of_a_dropped_timestep_stays_in_the_cache(
-    tmp_path: Path, celltexts: list[str], copy_model_inputs: Callable[[Path, Path, Sequence[str]], None]
+    tmp_path: Path,
+    celltexts: list[str],
+    copy_model_inputs: Callable[[Path, Path, Sequence[str]], None],
+    read_allranks_estimators: Callable[[Path], pl.DataFrame],
 ) -> None:
     """A column that only the incomplete last timestep writes stays in the cache with nulls.
 
@@ -1791,7 +1824,7 @@ def test_a_column_of_a_dropped_timestep_stays_in_the_cache(
     for textbatchindex, text in enumerate((completetext, lasttext)):
         textfile = tmp_path / f"textbatch{textbatchindex}.out"
         textfile.write_text(text, encoding="utf-8")
-        textbatches.append(at.rustext.estimparse_allranks(textfile))
+        textbatches.append(read_allranks_estimators(textfile))
         textfile.unlink()
 
     def parse_in_two_textbatches(
@@ -1866,7 +1899,10 @@ def test_a_write_after_the_read_makes_the_cache_stale(
 
 
 def test_estimparse_allranks_drops_a_cell_that_a_cut_frame_ends_inside(
-    tmp_path: Path, celltexts: list[str], write_zstd_frames: Callable[[Path, Sequence[str]], None]
+    tmp_path: Path,
+    celltexts: list[str],
+    write_zstd_frames: Callable[[Path, Sequence[str]], None],
+    read_allranks_estimators: Callable[[Path], pl.DataFrame],
 ) -> None:
     """A job that stops during the write of the file of all ranks can leave a text that ends inside a cell.
 
@@ -1883,13 +1919,13 @@ def test_estimparse_allranks_drops_a_cell_that_a_cut_frame_ends_inside(
     lastframestart = allranksfile.stat().st_size
     write_zstd_frames(allranksfile, ["", *ranktexts])
     completebytes = allranksfile.read_bytes()
-    dfcomplete = at.rustext.estimparse_allranks(allranksfile)
+    dfcomplete = read_allranks_estimators(allranksfile)
     assert dfcomplete.height == 600
 
     # the cut points lie in each block of the frame of the last rank
     for cutbyte in range(lastframestart + 1, len(completebytes), (len(completebytes) - lastframestart) // 7):
         allranksfile.write_bytes(completebytes[:cutbyte])
-        dfcut = at.rustext.estimparse_allranks(allranksfile)
+        dfcut = read_allranks_estimators(allranksfile)
         assert dfcut.height >= 300
         pltest.assert_frame_equal(dfcut, dfcomplete.head(dfcut.height).select(dfcut.columns), abs_tol=0.0)
 
@@ -1899,7 +1935,7 @@ def test_estimparse_allranks_drops_a_cell_that_a_cut_frame_ends_inside(
     plainfile.write_text(
         completetext[: completetext.rindex("populations")] + "populations        Z=26  1: 1.2", encoding="utf-8"
     )
-    dfplain = at.rustext.estimparse_allranks(plainfile)
+    dfplain = read_allranks_estimators(plainfile)
     pltest.assert_frame_equal(dfplain, dfcomplete.head(599).select(dfplain.columns), abs_tol=0.0)
 
 
@@ -1941,7 +1977,9 @@ def test_scan_gives_no_warning_of_a_cut_text_for_a_text_of_empty_cells(
 
 
 def test_scan_of_kept_batch_caches_reads_the_new_cache_after_their_removal(
-    tmp_path: Path, copy_model_inputs: Callable[[Path, Path, Sequence[str]], None]
+    tmp_path: Path,
+    copy_model_inputs: Callable[[Path, Path, Sequence[str]], None],
+    read_rank_estimators: ReadRankEstimators,
 ) -> None:
     """A window keeps the batch caches of an earlier artistools version, and a different process can remove them.
 
@@ -1952,7 +1990,7 @@ def test_scan_of_kept_batch_caches_reads_the_new_cache_after_their_removal(
     rankfile = tmp_path / "estimators_0000.out"
     os.utime(rankfile, (1000.0, 1000.0))
     batchcachefile = tmp_path / "estimbatch00_0000_0000.out.parquet.tmp"
-    dfbatch = at.rustext.estimparse(tmp_path, 0, 0)
+    dfbatch = read_rank_estimators(tmp_path, 0, 0)
     write_batch_cache(dfbatch, batchcachefile, 1000.0)
     keptcaches = convert_estimator_batch_caches(
         tmp_path, get_estimator_batch_states(tmp_path, None, None), verbose=False
@@ -1991,11 +2029,10 @@ def write_model_of_two_cells(folder: Path, nprocs: int) -> None:
 @pytest.mark.parametrize("cachetype", ["allranks", "batch"])
 @pytest.mark.parametrize("textstate", ["complete", "partial", "partial_with_older_combined", "older_combined"])
 def test_a_restart_with_fewer_ranks_keeps_the_earlier_estimators(
-    tmp_path: Path, celltexts: list[str], cachetype: str, textstate: str
+    tmp_path: Path, celltexts: list[str], cachetype: str, textstate: str, read_rank_estimators: ReadRankEstimators
 ) -> None:
     """A restart with one rank must keep the estimators of both ranks of the earlier job."""
     from artistools.cache import main as cachemain
-    from artistools.estimators.core import CACHEVERSION
     from artistools.estimators.core import convert_selected_estimator_batches
 
     write_model_of_two_cells(tmp_path, nprocs=1)
@@ -2006,7 +2043,7 @@ def test_a_restart_with_fewer_ranks_keeps_the_earlier_estimators(
         rankfile = job / f"estimators_{rank:04d}.out"
         rankfile.write_text(relabel_cell(celltexts[0], rank), encoding="utf-8")
         os.utime(rankfile, (1000.0, 1000.0))
-    expected = at.rustext.estimparse(job, 0, 1)
+    expected = read_rank_estimators(job, 0, 1)
     metadata = {"cacheversion": str(CACHEVERSION), "textsource_mtime": "1000.0", "textsource": "rank files"}
     if cachetype == "allranks":
         cache = job / "estimators_allranks.out.parquet"
@@ -2037,9 +2074,10 @@ def test_a_restart_with_fewer_ranks_keeps_the_earlier_estimators(
         assert cache.read_bytes() == before
 
 
-def test_a_cell_selection_reads_its_batch_before_a_restart(tmp_path: Path, celltexts: list[str]) -> None:
+def test_a_cell_selection_reads_its_batch_before_a_restart(
+    tmp_path: Path, celltexts: list[str], read_rank_estimators: ReadRankEstimators
+) -> None:
     """Check that the reader finds the cell of rank 1 after a restart with only rank 0."""
-    from artistools.estimators.core import CACHEVERSION
     from artistools.estimators.core import convert_selected_estimator_batches
 
     write_model_of_two_cells(tmp_path, nprocs=1)
@@ -2050,7 +2088,7 @@ def test_a_cell_selection_reads_its_batch_before_a_restart(tmp_path: Path, cellt
         textfile = job / f"estimators_{rank:04d}.out"
         textfile.write_text(relabel_cell(celltexts[0], rank), encoding="utf-8")
         at.misc.write_parquet_atomic(
-            at.rustext.estimparse(job, rank, rank),
+            read_rank_estimators(job, rank, rank),
             job / f"estimbatch{rank:02d}_{rank:04d}_{rank:04d}.out.parquet",
             metadata={"cacheversion": str(CACHEVERSION), "textsource_mtime": "1000.0"},
         )
@@ -2239,7 +2277,9 @@ def test_conversion_drops_an_incomplete_timestep_of_a_job_of_one_timestep(
 
 
 def test_scan_gives_zero_only_for_a_null_that_means_zero(
-    tmp_path: Path, copy_model_inputs: Callable[[Path, Path, Sequence[str]], None]
+    tmp_path: Path,
+    copy_model_inputs: Callable[[Path, Path, Sequence[str]], None],
+    read_rank_estimators: ReadRankEstimators,
 ) -> None:
     """A batch cache of an earlier artistools version can hold a null for a quantity that a whole rank lacks.
 
@@ -2251,8 +2291,7 @@ def test_scan_gives_zero_only_for_a_null_that_means_zero(
     os.utime(tmp_path / "estimators_0000.out", (1000.0, 1000.0))
     nullcolumns = ("nnion_Fe_II", "gamma_R_Fe_II", "nnelement_Fe", "nniso_Ni56", "Te")
     dfbatch = (
-        at.rustext
-        .estimparse(tmp_path, 0, 0)
+        read_rank_estimators(tmp_path, 0, 0)
         .with_columns(nniso_Ni56=pl.lit(1.0, dtype=pl.Float32))
         .with_columns(pl.when(pl.col("timestep") == 0).then(None).otherwise(pl.col(nullcolumns)).name.keep())
     )
@@ -2321,14 +2360,16 @@ def test_scan_estimators_reads_the_file_of_all_ranks(
         ("populations    Z=26  1: 1.0  1: 2.0", "a column was given two values for one cell"),
     ],
 )
-def test_estimparse_malformed_line(tmp_path: Path, badline: str, errormessage: str) -> None:
+def test_estimparse_malformed_line(
+    tmp_path: Path, badline: str, errormessage: str, read_rank_estimators: ReadRankEstimators
+) -> None:
     """Check that bad estimator data gives a Python exception with the file and the line, and not a Rust panic."""
     (tmp_path / "estimators_0000.out").write_text(
         f"timestep 0 modelgridindex 0 TR 2000 Te 2000 W 1 TJ 2000 nne 71393.3\n{badline}\n\n"
     )
 
     with pytest.raises(Exception, match=f"estimators_0000.out:2: {re.escape(errormessage)}"):
-        at.rustext.estimparse(tmp_path, 0, 0)
+        read_rank_estimators(tmp_path, 0, 0)
 
 
 def test_add_derived_estimator_columns_preserves_nulls() -> None:
@@ -2359,7 +2400,7 @@ def test_add_derived_estimator_columns_preserves_nulls() -> None:
     assert dfout["nne"].to_list() == [None, 1.0e8]
 
 
-def test_estimparse_rejects_missing_nne(tmp_path: Path) -> None:
+def test_estimparse_rejects_missing_nne(tmp_path: Path, read_rank_estimators: ReadRankEstimators) -> None:
     """A '*nne' estimator must not be divided by another cell's electron density.
 
     The nne column is only as long as the current row once this cell has set it, so a cell header without nne has
@@ -2374,10 +2415,10 @@ def test_estimparse_rejects_missing_nne(tmp_path: Path) -> None:
     )
 
     with pytest.raises(Exception, match="nne is not set for this cell"):
-        at.rustext.estimparse(tmp_path, 0, 0)
+        read_rank_estimators(tmp_path, 0, 0)
 
 
-def test_estimparse_divides_by_own_cell_nne(tmp_path: Path) -> None:
+def test_estimparse_divides_by_own_cell_nne(tmp_path: Path, read_rank_estimators: ReadRankEstimators) -> None:
     """Each cell's '*nne' estimator is divided by that same cell's electron density."""
     (tmp_path / "estimators_0000.out").write_text(
         "timestep 0 modelgridindex 0 TR 2000 Te 2000 W 1 TJ 2000 nne 1.0e5\n"
@@ -2387,7 +2428,7 @@ def test_estimparse_divides_by_own_cell_nne(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
-    dfest = at.rustext.estimparse(tmp_path, 0, 0).sort("modelgridindex")
+    dfest = read_rank_estimators(tmp_path, 0, 0).sort("modelgridindex")
 
     assert dfest["nne"].to_list() == pytest.approx([1.0e5, 4.0e5])
     assert dfest["Alpha_R_Fe_II"].to_list() == pytest.approx([2.0, 2.0])
@@ -2566,7 +2607,7 @@ def test_averageexcitation_plotitem_needs_nlte_files(tmp_path: Path) -> None:
     The command then said that the model did not hold the element, although the model held Fe.
     """
     plotitem = [["averageexcitation", ["Fe II"]]]
-    estimatorcolumns = ["timestep", "modelgridindex", "Te", "nnelement_Fe"]
+    estimatorcolumns = make_float_schema(["timestep", "modelgridindex", "Te", "nnelement_Fe"])
 
     assert plotestimators.get_default_plotitem_skip_reason(plotitem, estimatorcolumns, modelpath) is None
     assert plotestimators.get_default_plotitem_skip_reason(plotitem, estimatorcolumns, tmp_path) == (
@@ -2654,20 +2695,23 @@ def test_one_rewritten_rank_file_makes_its_batch_stale(tmp_path: Path) -> None:
     for rank in range(3):
         (tmp_path / f"estimators_{rank:04d}.out").write_text("timestep 0\n")
 
-    mtimes = get_textsource_mtimes(tmp_path)
-    assert sorted(mtimes.keys()) == [0, 1, 2]
+    rankfile_stats = get_rankfile_stats(tmp_path)
+    assert sorted(rankfile_stats) == [0, 1, 2]
 
-    newest = max(mtimes.values())
+    newest = max(filestat.mtime for filestat in rankfile_stats.values())
     os.utime(tmp_path / "estimators_0002.out", (newest + 100.0, newest + 100.0))
-    mtimes = get_textsource_mtimes(tmp_path)
+    rankfile_stats = get_rankfile_stats(tmp_path)
 
-    assert get_batch_textsource_state(mtimes, 0, 2) == (newest + 100.0, True)
+    assert get_batch_textsource_state(rankfile_stats, 0, 2) == (newest + 100.0, True)
     # a batch that does not hold the rewritten rank keeps its own time
-    assert get_batch_textsource_state(mtimes, 0, 1) == (max(mtimes[0], mtimes[1]), True)
+    assert get_batch_textsource_state(rankfile_stats, 0, 1) == (
+        max(rankfile_stats[0].mtime, rankfile_stats[1].mtime),
+        True,
+    )
     # a batch with no text file gives no time, and it is incomplete
-    assert get_batch_textsource_state(mtimes, 5, 9) == (None, False)
+    assert get_batch_textsource_state(rankfile_stats, 5, 9) == (None, False)
     # a batch that holds only some of its ranks is incomplete
-    assert get_batch_textsource_state(mtimes, 0, 3) == (newest + 100.0, False)
+    assert get_batch_textsource_state(rankfile_stats, 0, 3) == (newest + 100.0, False)
 
 
 def test_a_link_to_an_absent_rank_file_keeps_the_cache(
@@ -2694,18 +2738,20 @@ def test_the_stamp_reads_the_file_that_the_parser_reads(tmp_path: Path) -> None:
     bakfile.write_text("timestep 0\n")
     os.utime(bakfile, (outfile.stat().st_mtime + 100.0, outfile.stat().st_mtime + 100.0))
 
-    assert get_textsource_mtimes(tmp_path) == {0: outfile.stat().st_mtime}
+    assert {rank: filestat.mtime for rank, filestat in get_rankfile_stats(tmp_path).items()} == {
+        0: outfile.stat().st_mtime
+    }
 
     # a compressed file counts only when the plain name is absent, in the order of the parser
     gzfile = tmp_path / "estimators_0001.out.gz"
     gzfile.write_bytes(b"")
-    assert get_textsource_mtimes(tmp_path)[1] == gzfile.stat().st_mtime
+    assert get_rankfile_stats(tmp_path)[1].mtime == gzfile.stat().st_mtime
 
     # the plain name of the same rank takes the place of the compressed file, even when it is older
     plainfile = tmp_path / "estimators_0001.out"
     plainfile.write_text("timestep 0\n")
     os.utime(gzfile, (plainfile.stat().st_mtime + 100.0, plainfile.stat().st_mtime + 100.0))
-    assert get_textsource_mtimes(tmp_path)[1] == plainfile.stat().st_mtime
+    assert get_rankfile_stats(tmp_path)[1].mtime == plainfile.stat().st_mtime
 
 
 def test_scan_estimators_filters_codecomparison(tmp_path: Path, toy_codecomparison_model: str) -> None:
@@ -3259,7 +3305,6 @@ def test_classic_restart_with_an_offset_reads_both_folders(
     modelpath = build_classic_restart_model(tmp_path, copy_model_inputs, secondfolderfirsttimestep=2)
 
     estimators = read_classic_estimators(modelpath)
-    assert estimators is not None
     # the classic indices 0 and 1 are cells 14 and 15, the first two cells of model.txt with matter
     assert sorted(estimators) == [(0, 14), (0, 15), (2, 14), (2, 15)]
 
@@ -3335,7 +3380,6 @@ def test_classic_estimators_read_a_real_model() -> None:
     folder.
     """
     estimators = read_classic_estimators(CLASSIC1DPATH)
-    assert estimators is not None
 
     timesteps = {timestep for timestep, _ in estimators}
     cells = {cell for _, cell in estimators}
@@ -3382,7 +3426,7 @@ def test_classic_job_folder_with_no_log_gives_one_warning(tmp_path: Path, capsys
     """The warning about the first timestep names the job folder, thus it does not repeat for each rank file."""
     model = copy_classic_1d_model(tmp_path / "model", lambda rows: rows)
     (model / "32086771.slurm" / "output_0-0.txt").unlink()
-    assert read_classic_estimators(model) is not None
+    read_classic_estimators(model)
     assert capsys.readouterr().err.count("No first timestep found") == 1
 
 
@@ -3398,7 +3442,6 @@ def test_classic_rows_of_a_force_lte_build_give_no_rates(tmp_path: Path) -> None
     ltemodel = copy_classic_1d_model(tmp_path / "model", lambda rows: [[*row[: 6 + nions], row[-1]] for row in rows])
     estimators = read_classic_estimators(ltemodel)
 
-    assert estimators is not None
     assert estimators.keys() == fullestimators.keys()
     ltecell, fullcell = estimators[10, 1], fullestimators[10, 1]
     assert not any(key.startswith(("heating_", "cooling_")) for key in ltecell)
@@ -3419,7 +3462,6 @@ def test_classic_cut_last_row_is_left_out(tmp_path: Path, capsys: pytest.Capture
     cutmodel = copy_classic_1d_model(tmp_path / "cut", lambda rows: [*rows[:-1], rows[-1][:-2]])
     estimators = read_classic_estimators(cutmodel)
 
-    assert estimators is not None
     assert estimators == {key: value for key, value in fullestimators.items() if key[0] != lasttimestep}
     assert "the reader skips it" in capsys.readouterr().err
 
@@ -3977,13 +4019,13 @@ def test_image_values_leave_out_a_nan_and_take_an_empty_frame() -> None:
         "deltavol_deltat": [1.0, 3.0, 1.0, 3.0, 1.0],
         "Te": [1000.0, 2000.0, float("nan"), 4000.0, 3000.0],
     })
-    (grid,), plotaxes = plotestimators.get_image_values(estimators, panels, modelmeta, None, [5, 6])
+    (grid,), plotaxes = plotestimators.get_image_values(estimators, panels, modelmeta, None)
     assert plotaxes == ("rcyl", "z")
     assert np.allclose(grid, [[1000.0, 2000.0], [3000.0, 4000.0]])
 
     estimators1d = estimators.with_columns(vel_r_min=pl.lit(0.0), vel_r_max=pl.lit(vmax_cmps))
     (emptygrid,) = plotestimators.get_shell_values_on_rz_grid(
-        estimators1d, panels, {"vmax_cmps": vmax_cmps, "npts_model": 1}, [999]
+        estimators1d.filter(pl.col("timestep") == 999), panels, {"vmax_cmps": vmax_cmps, "npts_model": 1}
     )
     assert np.isnan(emptygrid).all()
 
@@ -4367,7 +4409,7 @@ def test_analytic_deposition_channels_come_from_the_options_of_the_run(tmp_path:
         mock.patch.object(deposition, "scan_estimators", return_value=dfmixed),
         mock.patch.object(deposition, "get_configured_analytic_channels", return_value=["spfission", "alpha"]),
     ):
-        dfrates = deposition.get_deposition_rates(tmp_path, timesteps=[0], channels=["alpha"])
+        dfrates, _ = deposition.get_deposition_rates(tmp_path, timesteps=[0], channels=["alpha"])
     assert dfrates["timestep"].to_list() == [0]
     assert np.isclose(dfrates["dep_ev_per_s_per_cm3"].item(), 7.1e-10 / at.constants.EV_to_erg, rtol=1e-12)
 
@@ -4398,7 +4440,7 @@ def test_deposition_rates_from_the_estimator_files(
         "volume_prevtimestep"
     ].item()
 
-    dftable = at.estimators.deposition.get_deposition_rates(modeldir, timesteps=[54])
+    dftable, _ = at.estimators.deposition.get_deposition_rates(modeldir, timesteps=[54])
 
     assert dftable["timestep"].to_list() == [54]
     assert np.isclose(
@@ -4488,7 +4530,7 @@ def test_deposition_ye_range_needs_a_model_with_ye(
     lines = [line for line in outfile.read_text(encoding="utf-8").splitlines() if not line.startswith("# ")]
     assert lines[0].endswith("in 1 of 1 cells with matter, with an init_Ye of 0.25 to 0.35")
     assert float(lines[3].split()[3]) == pytest.approx(
-        at.estimators.deposition.get_deposition_rates(modeldir, [54])["dep_ev_per_s_per_ion"].item(), rel=1e-3
+        at.estimators.deposition.get_deposition_rates(modeldir, [54])[0]["dep_ev_per_s_per_ion"].item(), rel=1e-3
     )
     assert "1 of 1 cells with matter (100.0%) have an init_Ye of 0.25 to 0.35" in capsys.readouterr().out
 
@@ -4510,8 +4552,8 @@ def test_deposition_ye_range_drops_a_cell_of_a_model(
     """
     modeldir = make_model_with_deposition(tmp_path, copy_model_inputs, cellye=[0.15, 0.35])
 
-    dfbothcells = at.estimators.deposition.get_deposition_rates(modeldir, [54])
-    dflowye = at.estimators.deposition.get_deposition_rates(modeldir, [54], yerange=(0.1, 0.2))
+    dfbothcells, _ = at.estimators.deposition.get_deposition_rates(modeldir, [54])
+    dflowye, _ = at.estimators.deposition.get_deposition_rates(modeldir, [54], yerange=(0.1, 0.2))
 
     assert at.estimators.deposition.check_ye_range(modeldir, (0.1, 0.2)) == (1, 2)
     assert at.estimators.deposition.check_ye_range(modeldir, (0.1, 0.4)) == (2, 2)
@@ -4526,7 +4568,7 @@ def test_deposition_ye_range_drops_a_cell_of_a_model(
 
     # a range that holds every cell must give the rates of every cell
     pltest.assert_frame_equal(
-        at.estimators.deposition.get_deposition_rates(modeldir, [54], yerange=(0.1, 0.4)), dfbothcells, abs_tol=0.0
+        at.estimators.deposition.get_deposition_rates(modeldir, [54], yerange=(0.1, 0.4))[0], dfbothcells, abs_tol=0.0
     )
 
 
@@ -4585,7 +4627,7 @@ def test_deposition_writes_a_table(
     # the table gives four digits, thus the value in the file has less precision
     assert np.isclose(
         values[3],
-        at.estimators.deposition.get_deposition_rates(modeldir, [54])["dep_ev_per_s_per_ion"].item(),
+        at.estimators.deposition.get_deposition_rates(modeldir, [54])[0]["dep_ev_per_s_per_ion"].item(),
         rtol=1e-3,
     )
 
@@ -4895,7 +4937,7 @@ def test_a_batch_that_keeps_only_rank_zero_keeps_its_cache(tmp_path: Path) -> No
         os.utime(textfile, (mtime, mtime))
 
     parquetfilepath = get_rankbatch_parquetpath(tmp_path, [0, 1, 2], 0)
-    stamp, complete = get_batch_textsource_state(get_textsource_mtimes(tmp_path), 0, 2)
+    stamp, complete = get_batch_textsource_state(get_rankfile_stats(tmp_path), 0, 2)
     assert complete
     at.misc.write_parquet_atomic(
         pl.DataFrame({"timestep": [0]}),
@@ -4908,13 +4950,13 @@ def test_a_batch_that_keeps_only_rank_zero_keeps_its_cache(tmp_path: Path) -> No
     (tmp_path / "estimators_0001.out").unlink()
     (tmp_path / "estimators_0002.out").unlink()
 
-    mtime_partial, complete_partial = get_batch_textsource_state(get_textsource_mtimes(tmp_path), 0, 2)
+    mtime_partial, complete_partial = get_batch_textsource_state(get_rankfile_stats(tmp_path), 0, 2)
     assert (mtime_partial, complete_partial) == (1000.0, False)
     assert rankbatch_parquet_is_current(parquetfilepath, mtime_partial, textsource_complete=complete_partial)
 
     # a rewrite of the file that remains still proves that the cache is stale
     os.utime(tmp_path / "estimators_0000.out", (1400.0, 1400.0))
-    mtime_rewritten, complete_rewritten = get_batch_textsource_state(get_textsource_mtimes(tmp_path), 0, 2)
+    mtime_rewritten, complete_rewritten = get_batch_textsource_state(get_rankfile_stats(tmp_path), 0, 2)
 
     assert "after the cache stamp" in str(
         rankbatch_parquet_staleness(
@@ -4929,7 +4971,7 @@ def test_plot_argument_takes_a_grouped_series_type() -> None:
     Only the keyword API took the grouped form. Thus "-plot populations Fe II" gave the error that
     'populations' is not an estimator variable, and the CLI reached no such plot.
     """
-    estimatorcolumns = ["Te", "TR", "nne", "nnion_Fe_II", "nnelement_Fe", "gammaestimator_Fe_II"]
+    estimatorcolumns = make_float_schema(["Te", "TR", "nne", "nnion_Fe_II", "nnelement_Fe", "gammaestimator_Fe_II"])
 
     # a type with its own function of series plans
     assert plotitems.normalise_plotitems(["populations", "Fe I", "Fe II"], estimatorcolumns) == [
@@ -4973,7 +5015,7 @@ def test_plot_argument_takes_ions_of_a_variable_that_is_also_a_total() -> None:
     "-plot cooling_coll 'Fe II'" gave the error that 'Fe II' is not an estimator variable, because
     the test for an ion series rejected every name that is a column.
     """
-    estimatorcolumns = [
+    estimatorcolumns = make_float_schema([
         "Te",
         "nne",
         "cooling_coll",
@@ -4982,7 +5024,7 @@ def test_plot_argument_takes_ions_of_a_variable_that_is_also_a_total() -> None:
         "nnion_Fe_II",
         "vel_r_mid",
         "vel_r_mid_kmps",
-    ]
+    ])
 
     assert plotitems.normalise_plotitems(["cooling_coll", "Fe II", "Fe III"], estimatorcolumns) == [
         ["cooling_coll", ["Fe II", "Fe III"]]
@@ -5005,7 +5047,7 @@ def test_viewer_reads_the_type_of_a_subplot_as_the_command_does(capsys: pytest.C
 
     An alias such as n_e is a variable and not an ion.
     """
-    estimatorcolumns = ["Te", "nne", "nnion_Fe_II"]
+    estimatorcolumns = make_float_schema(["Te", "nne", "nnion_Fe_II"])
 
     assert plotitems.get_subplot_seriestype(("Fe II", "te"), estimatorcolumns) == "populations"
     with pytest.raises(SystemExit):
@@ -5510,7 +5552,7 @@ def test_projection_is_the_mean_of_each_line_of_cells() -> None:
         "deltavol_deltat": [1.0, 3.0, 1.0],
         "Te": [1000.0, 5000.0, 7000.0],
     })
-    (grid,), plotaxes = plotestimators.get_image_values(estimators, panels, modelmeta, "z", [5])
+    (grid,), plotaxes = plotestimators.get_image_values(estimators, panels, modelmeta, "z")
     assert plotaxes == ("x", "y")
     # the grid holds [y layer][x layer]
     assert np.isclose(grid[1, 0], (1000.0 * 1.0 + 5000.0 * 3.0) / 4.0, rtol=1e-12)
@@ -5581,7 +5623,7 @@ def test_image_of_a_spherical_model_gives_each_point_the_value_of_its_cell(tmp_p
 
     # the index of a cell is i_r + 2 * (i_costheta + 3 * i_phi), and each of these points is in the outer shell
     # (i_r = 1)
-    (gridxy,), plotaxes = plotestimators.get_image_values(estimators, panels, modelmeta, "z", [5], 0.0)
+    (gridxy,), plotaxes = plotestimators.get_image_values(estimators, panels, modelmeta, "z")
     assert plotaxes == ("x", "y")
     assert gridxy.shape == (400, 400)
     # the grid holds [second axis][first axis]. The plane z = 0 is in the polar cell 1
@@ -5596,7 +5638,7 @@ def test_image_of_a_spherical_model_gives_each_point_the_value_of_its_cell(tmp_p
     # a corner of the image is outside the sphere
     assert np.isnan(gridxy[0, 0])
 
-    (gridyz,), plotaxes = plotestimators.get_image_values(estimators, panels, modelmeta, "x", [5], 0.0)
+    (gridyz,), plotaxes = plotestimators.get_image_values(estimators, panels, modelmeta, "x")
     assert plotaxes == ("y", "z")
     # +z with a small positive y: the polar cell is 2, and phi = pi / 2 is in the azimuthal cell 1
     assert np.isclose(
@@ -5607,7 +5649,7 @@ def test_image_of_a_spherical_model_gives_each_point_the_value_of_its_cell(tmp_p
         gridyz[get_point_index(1.0e7, 400), get_point_index(-1.5e9, 400)], 1000.0 + 1 + 2 * (1 + 3 * 3), rtol=1e-12
     )
 
-    (gridrz,), plotaxes = plotestimators.get_image_values(estimators, panels, modelmeta, None, [5])
+    (gridrz,), plotaxes = plotestimators.get_image_values(estimators, panels, modelmeta, None)
     assert plotaxes == ("rcyl", "z")
     assert gridrz.shape == (400, 200)
     # the ring of the outer shell at the lowest values of cos(theta) (-z is the polar cell 0) holds four cells in phi
@@ -5658,12 +5700,12 @@ def test_slice_of_a_spherical_model_on_cell_edges_takes_the_cells_on_the_positiv
         return int((velocity_cmps + vmax_cmps) / (2.0 * vmax_cmps / 400))
 
     # on x = 0, the +x side is phi in [0, pi / 2) for y > 0 and phi in [3 pi / 2, 2 pi) for y < 0
-    (gridyz,), _ = plotestimators.get_image_values(estimators, panels, modelmeta, "x", [5], 0.0)
+    (gridyz,), _ = plotestimators.get_image_values(estimators, panels, modelmeta, "x")
     for y_cmps, index_phi in ((1.5e9, 0), (-1.5e9, 3)):
         te = gridyz[get_point_index(1.0e7), get_point_index(y_cmps)]
         assert np.isclose(te, get_te_of_cell(1, index_phi), rtol=1e-12, atol=0.0), y_cmps
     # on z = 0, the +z side is the polar cell 1
-    (gridxy,), _ = plotestimators.get_image_values(estimators, panels, modelmeta, "z", [5], 0.0)
+    (gridxy,), _ = plotestimators.get_image_values(estimators, panels, modelmeta, "z")
     assert np.isclose(
         gridxy[get_point_index(1.0e7), get_point_index(1.5e9)], get_te_of_cell(1, 0), rtol=1e-12, atol=0.0
     )
@@ -5688,8 +5730,7 @@ def test_image_of_a_mass_fraction_takes_the_mass_weight_of_the_line_plot() -> No
         "init_q": [1.0e17, 5.0e17],
         "Te": [1000.0, 3000.0],
     })
-    columns = estimators.collect_schema().names()
-    panels = plotestimators.get_image_panels([["init_X_Fe", "init_q", "Te"]], columns, "absolute")
+    panels = plotestimators.get_image_panels([["init_X_Fe", "init_q", "Te"]], estimators.collect_schema(), "absolute")
     massfraction, energyrelease, temperature = (
         estimators.select(plotestimators.get_panel_means(panels)).collect().row(0)
     )
@@ -5919,7 +5960,7 @@ def test_ion_fraction_of_a_bin_is_the_ratio_of_its_totals() -> None:
     assert np.isclose(get_bin_value("populations", "absolute", columns), 1.0, rtol=1e-9)
 
     panels = at.estimators.plotestimators.get_image_panels(
-        [[["populations", ["Fe II"]]]], [*columns, "deltavol_deltat"], "elpop"
+        [[["populations", ["Fe II"]]]], make_float_schema([*columns, "deltavol_deltat"]), "elpop"
     )
     weightexpr = panels[0].weightexpr
     assert weightexpr is not None
@@ -6105,7 +6146,6 @@ def test_classic_restart_after_a_stop_in_the_update_of_the_grid(
     (tmp_path / "job1" / "estimators_0000.out").write_text(get_classic_rows(9000.0, [(0, 1), (0, 1), (0, 1)]))
 
     estimators = read_classic_estimators(modelpath)
-    assert estimators is not None
     # the classic indices 0 and 1 are cells 14 and 15, the first two cells of model.txt with matter
     assert sorted(estimators) == [(timestep, mgi) for timestep in range(4) for mgi in (14, 15)]
     assert np.isclose(estimators[1, 14]["Te"], 4000.0)
@@ -6142,7 +6182,6 @@ def test_classic_job_that_does_not_continue_the_earlier_job_is_refused(
             read_classic_estimators(model)
         return
     estimators = read_classic_estimators(model)
-    assert estimators is not None
     # the classic index 0 is cell 14, the first cell of model.txt with matter
     temperatures = [estimators[timestep, 14]["Te"] for timestep in range(4)]
     assert temperatures == pytest.approx([4000.0, 4000.0, 9000.0, 9000.0])
@@ -6338,7 +6377,17 @@ def test_default_plotitem_keeps_estimator_columns_named_like_elements() -> None:
     """Te and W are estimator names as well as element symbols, so a real column must win over the element reading."""
     from artistools.estimators.plotestimators import get_default_plotitem_skip_reason
 
-    estimatorcolumns = ["timestep", "modelgridindex", "Te", "TR", "W", "nne", "rho", "nnelement_Fe", "nnion_Fe_II"]
+    estimatorcolumns = make_float_schema([
+        "timestep",
+        "modelgridindex",
+        "Te",
+        "TR",
+        "W",
+        "nne",
+        "rho",
+        "nnelement_Fe",
+        "nnion_Fe_II",
+    ])
 
     for plotitem in (["Te"], ["W"], ["TR"], ["rho"], ["nne"], [["averageionisation", ["Fe"]]]):
         assert get_default_plotitem_skip_reason(plotitem, estimatorcolumns, modelpath) is None, plotitem
@@ -6364,7 +6413,15 @@ def test_default_plotlist_leaves_out_an_element_with_no_ions_and_an_absent_varia
     A kilonova model with Sr and no ions of Sr kept averageionisation Sr, and the command stopped. A model with no TR
     kept TR, and the command stopped because TR was not an estimator variable.
     """
-    estimatorcolumns = ["timestep", "modelgridindex", "Te", "rho", "nnelement_Sr", "nnelement_Fe", "nnion_Fe_II"]
+    estimatorcolumns = make_float_schema([
+        "timestep",
+        "modelgridindex",
+        "Te",
+        "rho",
+        "nnelement_Sr",
+        "nnelement_Fe",
+        "nnion_Fe_II",
+    ])
     plotlist, skippedplotlist = plotestimators.get_model_default_plotlist(estimatorcolumns, modelpath)
 
     assert plotlist == [["rho", ["_yscale", "log"]], [["averageexcitation", ["Fe II", "Fe III"]]]]
@@ -6404,7 +6461,7 @@ def test_plot_item_gives_a_polars_expression(
             get_plotestimators_figure(["--timedays", "300", "--plot", baditem, str(modelpath)], tmp_path / "e.pdf")
 
 
-def get_expression_fault(expression: str, columns: Collection[str]) -> str:
+def get_expression_fault(expression: str, columns: pl.Schema) -> str:
     """Return the text of the problem of an expression that the check must refuse."""
     problem = plotitems.get_expression_problem(expression, columns)
     assert problem is not None, expression
@@ -6432,19 +6489,19 @@ def test_plot_item_gives_a_sql_expression(
     assert np.isclose(np.asarray(lines[1].get_ydata())[0], 5.776620000000001, rtol=1e-6)
 
     # polars names this expression after the literal, and the column gives the weight
-    doubled = plotitems.parse_expression_item("=2 * init_X_Fe56", ["init_X_Fe56"])
-    assert plotitems.get_series_variables(doubled, ["init_X_Fe56"])[2] == "init_X_Fe56"
+    doubled = plotitems.parse_expression_item("=2 * init_X_Fe56", make_float_schema(["init_X_Fe56"]))
+    assert plotitems.get_series_variables(doubled, make_float_schema(["init_X_Fe56"]))[2] == "init_X_Fe56"
 
     with pytest.raises(SystemExit):
         get_plotestimators_figure(["--timedays", "300", "--plot", "=Te ^ 2", str(modelpath)], tmp_path / "e.pdf")
 
     # the filter keeps each sample value, and the check finds the method filter() in the text of the expression
     filterkeepsamples = 'pl.col("Te").filter(pl.col("Te").is_between(-10, 10).fill_null(True))'
-    assert "with filter()" in get_expression_fault(filterkeepsamples, ["Te"])
+    assert "with filter()" in get_expression_fault(filterkeepsamples, make_float_schema(["Te"]))
 
     # the map holds each sample value, thus only the values of the model give the error of replace_strict
     replacemissing = 'pl.col("Te").replace_strict([-3.0, -2.0, -1.0, 0.0, 1.0, 2.0, 3.0], [1.0] * 7)'
-    assert plotitems.get_expression_problem(replacemissing, ["Te"]) is None
+    assert plotitems.get_expression_problem(replacemissing, make_float_schema(["Te"])) is None
     xtokenlists: list[list[str]] = [[], ["-x", "time"]]
     for xtokens in xtokenlists:
         with pytest.raises(SystemExit):
@@ -6464,7 +6521,7 @@ def test_expression_selector_takes_the_columns_of_the_model() -> None:
 
     The check rejected pl.sum_horizontal(pl.col("^heating_.*$")) as more than one column.
     """
-    columns = ["Te", "heating_coll", "heating_dep", "init_X_Fe56", "init_X_Ni56"]
+    columns = make_float_schema(["Te", "heating_coll", "heating_dep", "init_X_Fe56", "init_X_Ni56"])
     heatingsum = 'pl.sum_horizontal(pl.col("^heating_.*$"))'
     assert plotitems.get_expression_problem(heatingsum, columns) is None
     assert plotitems.get_series_variables(plotitems.parse_expression_item(heatingsum, columns), columns) == (
@@ -6502,24 +6559,22 @@ def test_expression_gives_numbers_in_a_subplot_of_variables() -> None:
     pl.lit("x") passed the check, and then the plot stopped in polars. An expression in a subplot of ions broke the
     grouping of the subplot, thus the command read "populations" as a variable.
     """
-    columns = ["Te", "nnion_Fe_II"]
+    columns = make_float_schema(["Te", "nnion_Fe_II"])
     assert "values of the type String" in get_expression_fault('pl.lit("x")', columns)
     # a boolean gives 0 and 1
     assert plotitems.get_expression_problem("=Te > 1000", columns) is None
 
-    # the schema of the estimators gives the types, thus a str method on a float column gives a problem. With the
-    # names alone, each column takes the type Float64, and the check leaves the type to the plot
+    # the schema of the estimators gives the types, thus a str method on a float column gives a problem
     schema = pl.Schema({"Te": pl.Float32, "timestep": pl.Int32})
     uppercase = 'pl.col("Te").str.to_uppercase()'
     assert "does not suit the types" in get_expression_fault(uppercase, schema)
     assert plotitems.get_expression_problem('pl.col("timestep") & 1', schema) is None
-    assert plotitems.get_expression_problem('pl.col("timestep") & 1', ["Te", "timestep"]) is None
 
     # a series takes one value for each row, or one value for all the rows, thus a filter changes the series
     assert "changes the number of rows" in get_expression_fault('pl.col("Te").filter(pl.col("Te") > 0)', columns)
     # each sample column has a different shift of the values, thus a comparison of two columns changes the rows
     crossfilter = 'pl.col("Te").filter((pl.col("Te") >= pl.col("TR")).fill_null(True))'
-    assert "changes the number of rows" in get_expression_fault(crossfilter, ["Te", "TR"])
+    assert "changes the number of rows" in get_expression_fault(crossfilter, make_float_schema(["Te", "TR"]))
     # head(n) gives n rows, thus a sample of exactly n rows does not show the change
     assert "changes the number of rows" in get_expression_fault('pl.col("Te").head(23)', columns)
     assert plotitems.get_expression_problem('pl.col("Te") - pl.col("Te").mean()', columns) is None
@@ -6574,7 +6629,7 @@ def test_window_runs_no_python_text_of_an_expression() -> None:
 
     The check of the window ran the text after each pause in the typing, thus a side effect ran on the client.
     """
-    columns = ["Te"]
+    columns = make_float_schema(["Te"])
     # the text reads a file that does not exist, thus only a run of the text gives an error
     assert plotitems.get_typed_item_problem('(pl.read_csv("/no/such/file.csv"), pl.col("Te"))[1]', columns) is None
     syntaxresult = plotitems.get_typed_item_problem('pl.col("Te"', columns)
@@ -6584,7 +6639,7 @@ def test_window_runs_no_python_text_of_an_expression() -> None:
 
 def test_typed_item_problem_names_the_fault_of_an_expression() -> None:
     """The window shows the problem of an expression before it adds the item, and the command finds other problems."""
-    columns = ["Te", "TR"]
+    columns = make_float_schema(["Te", "TR"])
     for item in ("=Te - TR", "=Te@color=C3", 'pl.col("Te") / 1e4', '- pl.col("Te")', "Te", "nonsense"):
         assert plotitems.get_typed_item_problem(item, columns) is None, item
 
@@ -6674,7 +6729,7 @@ def test_default_plotlist_keeps_an_expression_subplot() -> None:
         (pl.col("heating_coll") - pl.col("cooling_coll")).alias("collisional heating - cooling"),
         ["_yscale", "linear"],
     ]
-    estimatorcolumns = ["timestep", "modelgridindex", "TR", "heating_coll", "cooling_coll"]
+    estimatorcolumns = make_float_schema(["timestep", "modelgridindex", "TR", "heating_coll", "cooling_coll"])
     with mock.patch.object(plotestimators, "get_default_plotlist", return_value=[expressionsubplot, ["TR"]]):
         plotlist, skippedplotlist = plotestimators.get_model_default_plotlist(estimatorcolumns, modelpath)
 
@@ -6689,7 +6744,7 @@ def test_default_plotlist_skips_an_expression_with_an_absent_column() -> None:
     """
     textsubplot = ['pl.col("heating_coll") - pl.col("cooling_coll")', ["_yscale", "linear"]]
     exprsubplot = [pl.col("heating_coll") - pl.col("cooling_coll")]
-    estimatorcolumns = ["timestep", "modelgridindex", "TR", "heating_coll"]
+    estimatorcolumns = make_float_schema(["timestep", "modelgridindex", "TR", "heating_coll"])
     # a selector names no root column, thus only the check of the expression finds that it matches no column. The
     # command gives the schema of the estimators, and the types make the error of the empty sum certain
     selectorsubplot = ['pl.sum_horizontal(pl.col("^cooling_.*$"))']
@@ -6710,7 +6765,7 @@ def test_expression_series_keeps_the_weight_of_its_first_column() -> None:
 
     The text replaced the name of the column, thus pl.col("init_X_Fe56") took the cell volume as the weight.
     """
-    estimatorcolumns = ["init_X_Fe56", "Te"]
+    estimatorcolumns = make_float_schema(["init_X_Fe56", "Te"])
     massfraction = plotitems.parse_expression_item('pl.col("init_X_Fe56")', estimatorcolumns)
     assert plotitems.get_series_variables(massfraction, estimatorcolumns) == (
         'pl.col("init_X_Fe56")',
@@ -6738,10 +6793,10 @@ def test_averageexcitation_spreads_the_superlevel_over_the_kept_levels(monkeypat
     """The superlevel holds the levels that ARTIS keeps, thus a level above nlevelsmax takes no part."""
     keptlevelcount = 80
 
-    def get_kept_level_counts_of_fe(_modelpath: Path | str) -> dict[int, int | None]:
+    def get_keptlevelcount_of_fe(_modelpath: Path | str) -> dict[int, int | None]:
         return {26: keptlevelcount}
 
-    monkeypatch.setattr(at.estimators.core, "get_kept_level_counts", get_kept_level_counts_of_fe)
+    monkeypatch.setattr(at.estimators.core, "get_keptlevelcount_of_element", get_keptlevelcount_of_fe)
 
     Texc = 20000.0
     levelcount = 21
@@ -6783,11 +6838,11 @@ def patch_ion_levels(monkeypatch: pytest.MonkeyPatch, energies_ev: Sequence[floa
     def get_ion_levels(_modelpath: Path, _atomic_number: int, _ion_stage: int) -> pl.DataFrame:
         return pl.DataFrame({"levelindex": range(len(energies_ev)), "energy_ev": energies_ev, "g": g})
 
-    def get_kept_level_counts(_modelpath: Path | str) -> dict[int, int | None]:
+    def get_keptlevelcount_of_element(_modelpath: Path | str) -> dict[int, int | None]:
         return {26: None}
 
     monkeypatch.setattr(at.estimators.core, "get_ion_levels", get_ion_levels)
-    monkeypatch.setattr(at.estimators.core, "get_kept_level_counts", get_kept_level_counts)
+    monkeypatch.setattr(at.estimators.core, "get_keptlevelcount_of_element", get_keptlevelcount_of_element)
 
 
 @pytest.mark.parametrize("excitationusestj", [None, "false", "true"])
@@ -6946,7 +7001,7 @@ def test_image_mean_takes_the_finite_values_alone(weight: float) -> None:
         "Te": [3.0, float("inf"), float("-inf"), float("nan"), None, float("inf"), float("nan"), None],
         "deltavol_deltat": [weight] * 8,
     })
-    panels = plotestimators.get_image_panels([["Te"]], estimators.collect_schema().names(), "absolute")
+    panels = plotestimators.get_image_panels([["Te"]], estimators.collect_schema(), "absolute")
     means = estimators.group_by("pixel").agg(plotestimators.get_panel_means(panels)).sort("pixel").collect()
     drawn = plotestimators.get_drawn_image_values(means["panel0"].to_numpy(), logscale=False)
     assert np.ma.getmaskarray(drawn).tolist() == [False, True]
@@ -6966,6 +7021,7 @@ def test_dirbin_on_the_host_of_a_remote_model_reads_no_model_again() -> None:
         costhetamin=None,
         costhetamax=None,
         modelpath="nohost:/no/model",
+        average_over_theta_angle=False,
     )
     estimators = pl.LazyFrame({
         "modelgridindex": [0, 1],

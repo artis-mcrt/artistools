@@ -119,6 +119,7 @@ from artistools.misc.dirbins import get_viewingdirectionbincount as get_viewingd
 from artistools.misc.dirbins import print_theta_phi_definitions as print_theta_phi_definitions
 from artistools.misc.dirbins import split_multitable_dataframe as split_multitable_dataframe
 from artistools.misc.dirbins import warn_direction_bin_noise as warn_direction_bin_noise
+from artistools.misc.fileio import COMPRESSED_EXTENSION_PATTERN as COMPRESSED_EXTENSION_PATTERN
 from artistools.misc.fileio import COMPRESSED_EXTENSIONS as COMPRESSED_EXTENSIONS
 from artistools.misc.fileio import drop_trailing_null_column as drop_trailing_null_column
 from artistools.misc.fileio import find_sn3d_input_file as find_sn3d_input_file
@@ -150,7 +151,6 @@ from artistools.misc.fileio import write_file_atomic as write_file_atomic
 from artistools.misc.fileio import write_text_file_atomic as write_text_file_atomic
 from artistools.misc.fileio import write_zstd_lines as write_zstd_lines
 from artistools.misc.fileio import zopen as zopen
-from artistools.misc.fileio import zopenpl as zopenpl
 from artistools.misc.general import call_in_child_process as call_in_child_process
 from artistools.misc.general import contiguous_runs as contiguous_runs
 from artistools.misc.general import df_filter_minmax_bracketed as df_filter_minmax_bracketed
@@ -256,7 +256,6 @@ from artistools.misc.seriesstyles import SERIES_DEFAULT as SERIES_DEFAULT
 from artistools.misc.seriesstyles import SERIES_STYLE_KEYS as SERIES_STYLE_KEYS
 from artistools.misc.timesteps import apply_time_range_args as apply_time_range_args
 from artistools.misc.timesteps import check_time_range_is_valid as check_time_range_is_valid
-from artistools.misc.timesteps import get_bad_timestep_message as get_bad_timestep_message
 from artistools.misc.timesteps import get_deposition as get_deposition
 from artistools.misc.timesteps import get_escaped_arrivalrange as get_escaped_arrivalrange
 from artistools.misc.timesteps import get_selected_timestep as get_selected_timestep
@@ -269,6 +268,7 @@ from artistools.misc.timesteps import get_timestep_times as get_timestep_times
 from artistools.misc.timesteps import get_timesteps as get_timesteps
 from artistools.misc.timesteps import match_closest_time as match_closest_time
 from artistools.misc.timesteps import parse_timedays_range as parse_timedays_range
+from artistools.misc.timesteps import parse_timesteps as parse_timesteps
 from artistools.misc.timesteps import scan_deposition as scan_deposition
 from artistools.misc.timesteps import scan_timesteps as scan_timesteps
 from artistools.misc.units import AUTO_VELOCITYUNIT_C_MIN_ON_C as AUTO_VELOCITYUNIT_C_MIN_ON_C

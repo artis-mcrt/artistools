@@ -32,7 +32,6 @@ from artistools.inputmodel.core import scan_modeldata
 from artistools.inputmodel.core import with_cell_ids_from_zero
 from artistools.inputmodel.core import with_ye_of_column_or_yefile
 from artistools.inputmodel.core import with_ye_of_yefile
-from artistools.inputmodel.downscale2dgrid import get_downscale_2d_outputfolder
 from artistools.inputmodel.downscale2dgrid import make_downscaled_2d_grid
 from artistools.inputmodel.downscale3dgrid import get_downscale_outputfolder
 from artistools.inputmodel.downscale3dgrid import make_downscaled_3d_grid
@@ -40,9 +39,9 @@ from artistools.inputmodel.energyinputfiles import ENERGY_FILE_NAMES
 from artistools.inputmodel.energyinputfiles import make_energy_files
 from artistools.inputmodel.modelfromhydro import get_griddata_output_file_names
 from artistools.inputmodel.modelfromhydro import makemodelfromgriddata
-from artistools.inputmodel.rprocess_from_trajectory import delete_gridparticlecontributions
 from artistools.inputmodel.rprocess_from_trajectory import get_gridparticlecontributions_or_none
 from artistools.inputmodel.rprocess_from_trajectory import save_gridparticlecontributions
+from artistools.inputmodel.rprocess_from_trajectory import save_or_delete_gridparticlecontributions
 from artistools.misc import addarg_darkmode
 from artistools.misc import addarg_force
 from artistools.misc import addarg_modelpath
@@ -309,11 +308,15 @@ def get_model_output_folders(args: argparse.Namespace, modelpath_given: bool) ->
             exit_with_error(f"Give one model path with {flag}", "Run the command one time for each model path")
     if args.downscale2dgrid:
         return {
-            "downscale2dgrid": [get_downscale_2d_outputfolder(args.modelpath[0], args.outputgridsize, args.outputfile)]
+            "downscale2dgrid": [
+                get_downscale_outputfolder(args.modelpath[0], args.outputgridsize, args.outputfile, "_2d")
+            ]
         }
     if args.downscale3dgrid:
         return {
-            "downscale3dgrid": [get_downscale_outputfolder(args.modelpath[0], args.outputgridsize, args.outputfile)]
+            "downscale3dgrid": [
+                get_downscale_outputfolder(args.modelpath[0], args.outputgridsize, args.outputfile, "^3")
+            ]
         }
 
     outputfolders: dict[str, list[Path]] = {}
@@ -382,11 +385,9 @@ def make_cylindrical_slice(
     """Make a cylindrical model from one central half-plane of a 3D Cartesian model."""
     require_cartesian3d_model(modelmeta, "A cylindrical slice needs", "Give a 3D Cartesian model")
 
+    # argparse does not check a keyword argument of main, and a bad radius axis can then give an incorrect model
     if sliceaxis not in {"x", "y", "z"} or radialaxis not in {"+x", "+y", "+z", "-x", "-y", "-z"}:
         msg = "A cylindrical slice needs a Cartesian slice axis and a signed Cartesian radius axis"
-        raise ValueError(msg)
-    if sliceaxis == radialaxis[1:]:
-        msg = "The slice axis and the cylindrical radius axis must be different"
         raise ValueError(msg)
 
     ncoordgrid = int(modelmeta["ncoordgridx"])
@@ -559,10 +560,7 @@ def reduce_model_dimensions(
         dfelabundances=dfelabundances_out,
         deletecellidfiles=True,
     )
-    if dfgridcontributions_out is not None:
-        save_gridparticlecontributions(dfgridcontributions_out, outdir / "gridcontributions.txt")
-    else:
-        delete_gridparticlecontributions(outdir)
+    save_or_delete_gridparticlecontributions(dfgridcontributions_out, outdir)
 
 
 def require_downscale_as_the_only_action(args: argparse.Namespace) -> None:

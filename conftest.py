@@ -125,6 +125,36 @@ def read_data_file() -> "Callable[[Path | io.StringIO], pl.DataFrame]":
 
 
 @pytest.fixture
+def read_rank_estimators() -> "Callable[[Path, int, int], pl.DataFrame]":
+    """Return a function that reads the estimator files of a range of ranks in one text batch."""
+    import sys
+
+    from artistools.rustext import estimparse_textbatches
+
+    def read_rank_estimators(folderpath: Path, rankmin: int, rankmax: int) -> "pl.DataFrame":
+        textbatches: list[pl.DataFrame] = []
+        estimparse_textbatches(folderpath, rankmin, rankmax, sys.maxsize, textbatches.append)
+        return textbatches[0]
+
+    return read_rank_estimators
+
+
+@pytest.fixture
+def read_allranks_estimators() -> "Callable[[Path], pl.DataFrame]":
+    """Return a function that reads the estimator file of all ranks in one text batch."""
+    import sys
+
+    from artistools.rustext import estimparse_allranks_textbatches
+
+    def read_allranks_estimators(filepath: Path) -> "pl.DataFrame":
+        textbatches: list[pl.DataFrame] = []
+        estimparse_allranks_textbatches(filepath, sys.maxsize, textbatches.append)
+        return textbatches[0]
+
+    return read_allranks_estimators
+
+
+@pytest.fixture
 def copy_model_inputs() -> "Callable[[Path, Path, Sequence[str]], None]":
     """Return a function that copies the input files and the extra files of a model folder to a folder.
 

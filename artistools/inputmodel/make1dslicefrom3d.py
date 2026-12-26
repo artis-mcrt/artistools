@@ -54,7 +54,13 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     # the earlier name of -o
     parser.add_argument("-outputfolder", dest="outputfile", type=output_path_from_text, help=argparse.SUPPRESS)
 
-    parser.add_argument("-opdf", action="store", dest="pdfoutputfile", help="Path/filename for PDF plot")
+    parser.add_argument(
+        "-opdf",
+        action="store",
+        dest="pdfoutputfile",
+        help="Path/filename for PDF plot. --show and --open also make the plot (default: 1dslice.pdf in the output"
+        " folder)",
+    )
     addarg_force(parser)
 
 
@@ -70,11 +76,12 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
 
     slice_abundance_file(args.modelpath, args.outputfile, dict3dcellidto1dcellid)
 
-    if args.pdfoutputfile:
-        make_plot(xlist, ylists, args.pdfoutputfile, args)
+    plotfile = args.pdfoutputfile or Path(args.outputfile, "1dslice.pdf")
+    if args.pdfoutputfile or args.show or args.open:
+        make_plot(xlist, ylists, plotfile, args)
 
     dfplotted = pl.DataFrame({"vel_r_max_kmps": xlist, "rho": ylists[0], "X_Ni56": ylists[1], "X_Co56": ylists[2]})
-    output_data(args, {"": dfplotted}, args.pdfoutputfile or Path(args.outputfile, "1dslice.pdf"))
+    output_data(args, {"": dfplotted}, plotfile)
 
 
 def slice_3dmodel(
@@ -155,7 +162,9 @@ def slice_abundance_file(
     save_initelemabundances(dfelabundances, outpath=outputfolder)
 
 
-def make_plot(xlist: list[float], ylists: list[list[float]], pdfoutputfile: str, args: argparse.Namespace) -> None:
+def make_plot(
+    xlist: list[float], ylists: list[list[float]], pdfoutputfile: Path | str, args: argparse.Namespace
+) -> None:
     """Plot density and the Ni56 and Co56 mass fractions of the slice against velocity, and save it as a PDF."""
     fig, axesgrid = make_frame_figure()
     axis = axesgrid[0][0]

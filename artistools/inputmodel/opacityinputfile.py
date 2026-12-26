@@ -23,6 +23,14 @@ from artistools.misc import print_saved
 from artistools.misc import require_action
 
 
+def write_counted_table(filepath: Path, dftable: pl.DataFrame) -> None:
+    """Write the count of the rows and then the rows, which is the format of the input files of sn3d for the cells."""
+    with filepath.open("w", encoding="utf-8") as fout:
+        fout.write(f"{dftable.height}\n")
+        dftable.write_csv(fout, separator="\t", include_header=False, float_precision=10)
+    print_saved(filepath)
+
+
 def opacity_by_ye(outputfilepath: Path | str, griddata: pl.DataFrame) -> None:
     """Opacities from Table 1 Tanaka 2020."""
     print("Getting opacity kappa from Ye")
@@ -49,25 +57,18 @@ def opacity_by_ye(outputfilepath: Path | str, griddata: pl.DataFrame) -> None:
         .otherwise(0.96)
     )
 
-    with Path(outputfilepath, "opacity.txt").open("w", encoding="utf-8") as fopacity:
-        fopacity.write(f"{griddata.height}\n")
-        griddata.select("inputcellid", "opacity").write_csv(
-            fopacity, separator="\t", include_header=False, float_precision=10
-        )
+    write_counted_table(Path(outputfilepath, "opacity.txt"), griddata.select("inputcellid", "opacity"))
 
 
 def write_ye_file(outputfilepath: Path | str, griddata: pl.DataFrame) -> None:
     """Write the per-cell electron fraction to Ye.txt in the given folder."""
     assert griddata.schema["inputcellid"].is_integer()
 
-    with Path(outputfilepath, "Ye.txt").open("w", encoding="utf-8") as fYe:
-        fYe.write(f"{griddata.height}\n")
-        # ARTIS needs a number in every field, thus write a missing and a NaN electron fraction as zero
-        griddata.select("inputcellid", pl.col("Ye").cast(pl.Float64).fill_null(0.0).fill_nan(0.0)).write_csv(
-            fYe, separator="\t", include_header=False, float_precision=10
-        )
-
-    print_saved(Path(outputfilepath, "Ye.txt"))
+    # ARTIS needs a number in every field, thus write a missing and a NaN electron fraction as zero
+    write_counted_table(
+        Path(outputfilepath, "Ye.txt"),
+        griddata.select("inputcellid", pl.col("Ye").cast(pl.Float64).fill_null(0.0).fill_nan(0.0)),
+    )
 
 
 def all_cells_same_opacity(outputfolder: str | Path, ngrid: int, kappa: float = 0.1) -> None:

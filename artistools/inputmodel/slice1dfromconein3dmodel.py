@@ -250,20 +250,15 @@ def make_1d_profile(args: argparse.Namespace, logprint: Callable[..., None]) -> 
         # radius values will be greater than the max radius of the axis the cone is centred on
         r_max = modelmeta["wid_init"] * (modelmeta["ncoordgrid"] / 2)
 
-        if args.coneshellsequalvolume:
-            logprint("Spacing shells in 1D model so they have equal volume")
-            V_total = (4 / 3) * np.pi * r_max**3
-            cone1d_bins: list[float] = []
-            for i in range(N_shells):
-                r_inner = 0 if i == 0 else cone1d_bins[i - 1]
-                r_outer = ((3 * V_total) / (4 * np.pi * N_shells) + r_inner**3) ** (1 / 3)
-                cone1d_bins.append(r_outer)
-            cone1d_bins.insert(0, 0.0)
-        else:
-            shell_spacing_power = args.coneshellspacingexponent
-            logprint(f"Spacing shells in 1D model so they are equally spaced on a radius^{shell_spacing_power} grid")
-            cone_radius_spacing = np.linspace(0, r_max**shell_spacing_power, N_shells + 1)
-            cone1d_bins = list(np.power(cone_radius_spacing, (1 / shell_spacing_power)))
+        # equal steps in radius^3 give shells of equal volume
+        shell_spacing_power = 3.0 if args.coneshellsequalvolume else args.coneshellspacingexponent
+        equalvolumetext = ", thus they have equal volume" if shell_spacing_power == 3.0 else ""
+        logprint(
+            f"Spacing shells in 1D model so they are equally spaced on a radius^{shell_spacing_power} grid"
+            f"{equalvolumetext}"
+        )
+        cone_radius_spacing = np.linspace(0, r_max**shell_spacing_power, N_shells + 1)
+        cone1d_bins = list(np.power(cone_radius_spacing, (1 / shell_spacing_power)))
         # the element columns of a version 2 model already hold the mass of its otherstable columns
         speciescols = [
             colname for colname in cone.columns if colname.startswith("X_") and not colname.endswith(OTHERSTABLE_SUFFIX)
@@ -390,10 +385,6 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
     resolve_slice_axis(args)
 
     print(f"Making model from slice around {args.axis} axis")
-
-    axes = ["x", "y", "z"]
-    args.other_axis1 = next(ax for ax in axes if ax != args.sliceaxis)
-    args.other_axis2 = next(ax for ax in axes if ax not in {args.sliceaxis, args.other_axis1})
 
     logprint = savetologfile(outputfolderpath=Path(args.outputfile), logfilename="make1dmodellog.txt")
 

@@ -490,7 +490,6 @@ def generate_band_lightcurve_data(
     ])
     times_spectra = list(zip((time for _, time in selectedtimes), spectra, strict=True))
 
-    filterdir = Path(get_path("artistools_dir"), "data/filters/")
     filters_dict: dict[str, list[tuple[float, float]]] = {}
 
     # the virtual packet spectra cover the wavelength range of vpkt.txt, which can be much less than the range of
@@ -519,9 +518,7 @@ def generate_band_lightcurve_data(
             continue
 
         bandpoints = filters_dict.setdefault(filter_name, [])
-        zeropointenergyflux, _, wavefilter, transmission, wavefilter_min, wavefilter_max = get_filter_data(
-            filterdir, filter_name
-        )
+        zeropointenergyflux, _, wavefilter, transmission, wavefilter_min, wavefilter_max = get_filter_data(filter_name)
         transmittedwavelengths = wavefilter[transmission > 0.0]
         if spectrumrange is not None and (
             transmittedwavelengths.min() < spectrumrange[0] or transmittedwavelengths.max() > spectrumrange[1]
@@ -566,11 +563,10 @@ def print_band_integration_method(filternames: Iterable[str]) -> None:
 
     A command calls this function one time. generate_band_lightcurve_data runs one time for each direction bin.
     """
-    filterdir = Path(get_path("artistools_dir"), "data/filters/")
     for filter_name in filternames:
         if filter_name == "bol":
             continue
-        _, _, _, _, wavefilter_min, wavefilter_max = get_filter_data(filterdir, filter_name)
+        _, _, _, _, wavefilter_min, wavefilter_max = get_filter_data(filter_name)
         print_detail(
             f"{filter_name} band: the trapezoid rule integrates f_lambda times the transmission from"
             f" {wavefilter_min:.0f} to {wavefilter_max:.0f} Å, inside the range of the spectrum. The integration grid"
@@ -611,7 +607,7 @@ def get_bolometric_luminosities(
 
 @lru_cache(maxsize=32)
 def get_filter_data(
-    filterdir: Path | str, filter_name: str
+    filter_name: str,
 ) -> tuple[float, float, npt.NDArray[np.floating], npt.NDArray[np.floating], float, float]:
     """Return the zero point, the reference wavelength, the transmission curve, and its wavelength range of a filter.
 
@@ -619,7 +615,9 @@ def get_filter_data(
     holds the zero point in energy flux (erg/cm^2/s). The third line holds the reference wavelength in Angstroms.
     The lines after the fourth hold the wavelength and the transmission.
     """
-    with Path(filterdir, f"{filter_name}.txt").open("r", encoding="utf-8") as filter_metadata:
+    with Path(get_path("artistools_dir"), "data/filters", f"{filter_name}.txt").open(
+        "r", encoding="utf-8"
+    ) as filter_metadata:
         line_in_filter_metadata = filter_metadata.readlines()
 
     zeropointenergyflux = float(line_in_filter_metadata[0])
@@ -711,14 +709,13 @@ def get_colour_delta_mag(
     return plot_times, colour_delta_mag
 
 
-def read_hesma_lightcurve_file(hesma_modelpath: Path | str) -> pl.DataFrame:
-    """Read a HESMA model light curve, taking the column names from a leading comment line if there is one."""
-    return read_wsv(hesma_modelpath, comment_prefix="#", header_from_comment=True)
+def read_hesma_lightcurve(hesmamodel: Path | str) -> pl.DataFrame:
+    """Return the HESMA model light curve of a path or of a file name in the data/hesma folder.
 
-
-def read_hesma_lightcurve(hesmamodel: str) -> pl.DataFrame:
-    """Return the HESMA model light curve of a path or of a file name in the data/hesma folder."""
-    return read_hesma_lightcurve_file(require_reference_data_file(hesmamodel, "data/hesma", "HESMA model light curve"))
+    The column names come from the first comment line if the file has one.
+    """
+    hesmafile = require_reference_data_file(hesmamodel, "data/hesma", "HESMA model light curve")
+    return read_wsv(hesmafile, comment_prefix="#", header_from_comment=True)
 
 
 def luminosity_distance(H0: float, Om0: float, z: float) -> float:

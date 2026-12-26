@@ -166,9 +166,9 @@ def get_button_colours() -> tuple[tuple[str, ...], tuple[str, ...]]:
     """Return the two rows of colour buttons of the popup: C0 to C7 of the plot style, then SAFE_COLOURS."""
     import matplotlib.colors as mplcolors
 
-    from artistools.plottools import read_mpl_style
+    from artistools.plottools import get_style_colors
 
-    cyclecolours = read_mpl_style()["axes.prop_cycle"].by_key()["color"][: len(SAFE_COLOURS)]
+    cyclecolours = get_style_colors()[: len(SAFE_COLOURS)]
     return tuple(mplcolors.to_hex(colour) for colour in cyclecolours), SAFE_COLOURS
 
 
@@ -1095,12 +1095,6 @@ def add_series_list(
         oldpaths = actions.get_paths()
         order = [other for other in range(len(oldpaths)) if other != index]
         paths = [oldpaths[other] for other in order]
-        # the time controls read the timesteps of a model, thus the plot needs an ARTIS model
-        if not any(is_model_path(other) for other in paths):
-            actions.show_error(
-                "The plot needs one ARTIS model at least. Add a different model before you remove this one"
-            )
-            return
         apply_paths(paths, order)
 
     def copy_path(path: str) -> None:

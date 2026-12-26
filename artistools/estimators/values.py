@@ -15,6 +15,7 @@ import polars as pl
 from artistools.atomic import get_elsymbolset
 from artistools.constants import km_to_cm
 from artistools.estimators.core import ELEMENT_GROUP_Z_RANGES
+from artistools.estimators.core import get_model_folder_hint
 from artistools.estimators.core import get_units
 from artistools.estimators.core import scan_estimators
 from artistools.inputmodel import add_derived_cols_to_modeldata
@@ -30,7 +31,6 @@ from artistools.misc import addarg_timedays
 from artistools.misc import addarg_timeminmax
 from artistools.misc import addarg_timestep
 from artistools.misc import addarg_verbose
-from artistools.misc import artis_subfolders
 from artistools.misc import CellDirectionRange
 from artistools.misc import exit_with_error
 from artistools.misc import folder_is_artis_model
@@ -281,15 +281,12 @@ def require_model_folder(modelpath: Path) -> None:
     if path_is_codecomparison(modelpath) or folder_is_artis_model(modelpath):
         return
 
-    nearby = artis_subfolders(modelpath)
-    helptext = (
-        f"Name one of these subfolders after the variables: {', '.join(nearby)}"
-        if nearby
-        else "A model folder holds input.txt. Name one after the variables, e.g. `artistools values Te -t 300 mymodel`"
-    )
     # the full path names the working folder, which is the default. resolve() would add that folder to a remote path
     folder = modelpath if is_remote_path(modelpath) else modelpath.resolve()
-    exit_with_error(f"'{folder}' is not an ARTIS model folder", helptext)
+    exit_with_error(
+        f"'{folder}' is not an ARTIS model folder",
+        get_model_folder_hint(modelpath, "artistools values Te -t 300 mymodel"),
+    )
 
 
 def addargs(parser: argparse.ArgumentParser) -> None:

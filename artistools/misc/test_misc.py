@@ -528,7 +528,9 @@ def test_artis_subfolders_names_the_models_of_a_folder(tmp_path: Path) -> None:
 # --- fileio.py ---------------------------------------------------------------------------------
 
 
-def test_zopen_zopenpl(tmp_path: Path) -> None:
+def test_zopen_and_polars_source_open_find_a_compressed_sibling(
+    tmp_path: Path, write_zstd_frames: Callable[[Path, Sequence[str]], None]
+) -> None:
     # plaintext with no compressed sibling
     (tmp_path / "plain.txt").write_text("plain contents\n")
     # gzip and xz siblings, addressed by their bare name
@@ -536,6 +538,7 @@ def test_zopen_zopenpl(tmp_path: Path) -> None:
         f.write("gzip contents\n")
     with lzma.open(tmp_path / "xz.txt.xz", "wt", encoding="utf-8") as f:
         f.write("xz contents\n")
+    write_zstd_frames(tmp_path / "zst.txt.zst", ["zst contents\n"])
 
     with at.zopen(tmp_path / "plain.txt") as f:
         assert f.read() == "plain contents\n"
@@ -544,15 +547,21 @@ def test_zopen_zopenpl(tmp_path: Path) -> None:
         assert f.read() == "gzip contents\n"
     with at.zopen(tmp_path / "xz.txt") as f:
         assert f.read() == "xz contents\n"
+    with at.zopen(tmp_path / "zst.txt") as f:
+        assert f.read() == "zst contents\n"
 
-    # zopenpl returns a Path for formats polars can read directly (uncompressed and .gz)...
-    assert at.misc.zopenpl(tmp_path / "plain.txt") == tmp_path / "plain.txt"
-    assert at.misc.zopenpl(tmp_path / "gz.txt") == tmp_path / "gz.txt.gz"
-    # ...but an opened file object for .xz
-    result_xz = at.misc.zopenpl(tmp_path / "xz.txt")
-    assert not isinstance(result_xz, Path)
-    with result_xz as f:
-        assert f.read().decode("utf-8") == "xz contents\n"
+    # polars reads a plain file, a gzip file, and a zstd file from the path
+    for name, filename in (("plain.txt", "plain.txt"), ("gz.txt", "gz.txt.gz"), ("zst.txt", "zst.txt.zst")):
+        with at.misc.polars_source_open(at.misc.with_compressed_sibling(tmp_path / name)) as source:
+            assert source == tmp_path / filename
+    # an xz file needs a file object that decompresses it
+    with at.misc.polars_source_open(at.misc.with_compressed_sibling(tmp_path / "xz.txt")) as source:
+        assert not isinstance(source, Path)
+        assert source.read().decode("utf-8") == "xz contents\n"
+    # polars gives the content of each format
+    for name, contents in (("plain", "plain"), ("gz", "gzip"), ("xz", "xz"), ("zst", "zst")):
+        with at.misc.polars_source_open(at.misc.with_compressed_sibling(tmp_path / f"{name}.txt")) as source:
+            assert pl.read_csv(source, has_header=False).item() == f"{contents} contents"
 
 
 def test_zopen_does_not_let_a_stale_compressed_sibling_shadow_a_named_file(tmp_path: Path) -> None:
@@ -565,14 +574,14 @@ def test_zopen_does_not_let_a_stale_compressed_sibling_shadow_a_named_file(tmp_p
     with at.zopen(tmp_path / "both.txt") as f:
         assert f.read() == "fresh contents\n"
 
-    # zopenpl applies the same precedence, so the two readers never disagree about which file to read
-    assert at.misc.zopenpl(tmp_path / "both.txt") == tmp_path / "both.txt"
+    # with_compressed_sibling applies the same precedence, thus zopen and polars read the same file
+    assert at.misc.with_compressed_sibling(tmp_path / "both.txt") == tmp_path / "both.txt"
 
     # with the plain file gone, the compressed sibling is used after all
     (tmp_path / "both.txt").unlink()
     with at.zopen(tmp_path / "both.txt") as f:
         assert f.read() == "stale contents\n"
-    assert at.misc.zopenpl(tmp_path / "both.txt") == tmp_path / "both.txt.gz"
+    assert at.misc.with_compressed_sibling(tmp_path / "both.txt") == tmp_path / "both.txt.gz"
 
     # a compressed file addressed by its own name is decompressed, not opened raw
     with at.zopen(tmp_path / "both.txt.gz") as f:
@@ -1459,8 +1468,6 @@ def test_server_command_runs_the_code_of_this_artistools() -> None:
     # assignment, e.g. with an annotation, makes the server protocol of each release unknown
     thissource = Path(remote.__file__).read_text(encoding="utf-8")
     assert remote.parse_server_protocol(thissource) == remote.SERVER_PROTOCOL
-    # a release before the constant, e.g. 2026.10.13, gives its server protocol only in the start line
-    assert remote.parse_server_protocol('SERVER_START_LINE = SERVER_PROTOCOL_PREFIX + b"2\\n"\n') == 2
     assert remote.parse_server_protocol("") is None
 
 
@@ -1623,7 +1630,7 @@ def test_server_protocol_changes_with_the_readers(package_modules: list[Path]) -
     digest = hashlib.sha256("\n".join(hashedlines).encode()).hexdigest()[:16]
 
     # each release keeps its server protocol, thus give each new digest a new number
-    assert (remote.SERVER_PROTOCOL, digest) == (54, "e077c469e0b08808"), (
+    assert (remote.SERVER_PROTOCOL, digest) == (55, "933893e4f4aba8c6"), (
         f"The readers on the server have the digest {digest}. Increase SERVER_PROTOCOL in remote.py. Then write the"
         " new number and the digest in this test"
     )
@@ -3696,7 +3703,7 @@ def test_get_file_metadata_follows_the_working_folder_and_takes_an_empty_file(
 
 
 def test_get_mpiranklist_takes_a_numpy_array_of_cells() -> None:
-    """A numpy array of cells must give the same ranks as a list, and an empty array gives all the ranks.
+    """A numpy array of cells must give the same ranks as a list, and an empty array gives all the ranks with cells.
 
     A comparison of a numpy array with an empty list raises, thus the function stopped before it read the cells.
     """

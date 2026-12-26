@@ -20,14 +20,12 @@ from artistools.atomic import get_ion_tuple
 from artistools.atomic import get_ionstring
 from artistools.atomic import get_levels
 from artistools.constants import EV_to_erg
-from artistools.constants import K_B_ev_per_K
-from artistools.constants import km_to_cm
 from artistools.estimators import get_deposition_channels
 from artistools.estimators import read_estimators
-from artistools.inputmodel import add_derived_cols_to_modeldata
+from artistools.inputmodel import get_cell_velocities_kmps
 from artistools.inputmodel import get_mgi_of_velocity_kms
-from artistools.inputmodel import scan_modeldata
 from artistools.lines import get_opacity_atomic_data
+from artistools.lines.linecontributions import get_nlte_ion_populations
 from artistools.misc import addarg_darkmode
 from artistools.misc import addarg_data_output
 from artistools.misc import addarg_legend
@@ -308,7 +306,7 @@ class PlasmaConditions(t.NamedTuple):
     nne: float
     T_e: float
     deposition_density_ev: float
-    ionpopdict: dict[tuple[int, int] | int, float]
+    ionpopdict: dict[tuple[int, int], float]
     artiscell: ArtisCellData | None
 
 
@@ -335,9 +333,6 @@ def get_artis_conditions(args: argparse.Namespace, modelpath: Path) -> PlasmaCon
     """
     args.timestep = get_selected_timestep(modelpath, args.timestep, args.timedays)
 
-    dfmodel, modelmeta = scan_modeldata(modelpath)
-    # vel_r_mid is the mid-point radial velocity of a cell in a model of any dimension, in cm/s
-    modeldata = add_derived_cols_to_modeldata(dfmodel, modelmeta).select("vel_r_mid").collect()
     if args.velocity_kmps is not None:
         args.modelgridindex = get_mgi_of_velocity_kms(modelpath, args.velocity_kmps)
     else:
@@ -364,7 +359,7 @@ def get_artis_conditions(args: argparse.Namespace, modelpath: Path) -> PlasmaCon
 
     nntot = estim["nntot"]
 
-    velocity_kmps = modeldata["vel_r_mid"][args.modelgridindex] / km_to_cm
+    velocity_kmps = get_cell_velocities_kmps(modelpath)[args.modelgridindex]
     args.timedays = get_timestep_time(modelpath, args.timestep)
     print(f"Timestep {args.timestep} cell {args.modelgridindex} (v={velocity_kmps:.1f} km/s at {args.timedays:.1f}d)")
 
@@ -374,8 +369,10 @@ def get_artis_conditions(args: argparse.Namespace, modelpath: Path) -> PlasmaCon
         " its Spencer-Fano solution of the cell (nonthermal.cc)"
     )
 
-    ionpopdict: dict[tuple[int, int] | int, float] = {
-        get_ion_tuple(k): v for k, v in estim.items() if k.startswith(("nnion_", "nnelement_"))
+    ionpopdict: dict[tuple[int, int], float] = {
+        ion: value
+        for column, value in estim.items()
+        if column.startswith("nnion_") and isinstance(ion := get_ion_tuple(column), tuple)
     }
     return PlasmaConditions(
         nntot=nntot,
@@ -392,7 +389,7 @@ def get_artis_cell_data(
     timestep: int,
     modelgridindex: int,
     estim: Mapping[str, t.Any],
-    ionpopdict: Mapping[tuple[int, int] | int, float],
+    ionpopdict: Mapping[tuple[int, int], float],
 ) -> ArtisCellData:
     """Return the data that the solver needs to repeat the Spencer-Fano solution of ARTIS for a cell.
 
@@ -400,9 +397,8 @@ def get_artis_cell_data(
     compositiondata.txt can hold a different list from the run.
     """
     topionstages: dict[int, int] = {}
-    for key in ionpopdict:
-        if isinstance(key, tuple):
-            topionstages[key[0]] = max(key[1], topionstages.get(key[0], key[1]))
+    for Z, ion_stage in ionpopdict:
+        topionstages[Z] = max(ion_stage, topionstages.get(Z, ion_stage))
     print(
         "  ARTIS does not ionise the top ion of each element (nonthermal.cc): "
         + ", ".join(starmap(get_ionstring, sorted(topionstages.items())))
@@ -515,9 +511,7 @@ def get_element_conditions(args: argparse.Namespace, step: int, stepcount: int) 
     # assumed values, because an element with no model gives none
     nntot, T_e, deposition_density_ev = 1.0, 3000.0, 5.0e3
     x_e = x_e_of_sweep_step(args.x_e, compelement_atomicnumber, step, stepcount) if args.vary == "x_e" else args.x_e
-    ionpopdict: dict[tuple[int, int] | int, float] = dict(
-        ionpops_for_electronfraction(compelement_atomicnumber, x_e, nntot)
-    )
+    ionpopdict = ionpops_for_electronfraction(compelement_atomicnumber, x_e, nntot)
 
     print(
         f"  The command assumes n_tot = {nntot:g} cm^-3, T_e = {T_e:g} K, and a deposition rate of"
@@ -670,32 +664,16 @@ def get_artis_lower_level_pops(
     if dfion.is_empty():
         return None
 
-    nltepops = dict(zip(dfion["level"].to_list(), dfion["n_NLTE"].to_list(), strict=True))
-    # nlte_*.out gives the superlevel the level number -1, after the NLTE levels
-    lastnltelevel = max(level for level in nltepops if level >= 0)
-    energies_ev = dflevels["energy_ev"].to_numpy()
-    statweights = dflevels["g"].to_numpy()
-
-    def get_boltzmann_factor(level: int, reflevel: int) -> float:
-        return float(
-            statweights[level]
-            / statweights[reflevel]
-            * np.exp(-(energies_ev[level] - energies_ev[reflevel]) / K_B_ev_per_K / artiscell.T_exc)
+    levels = dflevels.select("energy_ev", "g", level="levelindex")
+    dfcell = dfion.select(pl.col("modelgridindex").first(), T_exc=artiscell.T_exc)
+    dfpops = get_nlte_ion_populations(dfcell, levels, levels.head(artiscell.maxnlevelslower), dfion)
+    if missinglevels := dfpops.filter(pl.col("population").is_null())["level"].to_list():
+        exit_with_error(
+            f"The nlte_*.out files hold no population for these levels of {get_ionstring(Z, ion_stage)}, but they hold"
+            f" a higher level: {', '.join(map(str, missinglevels))}",
+            "Examine the nlte_*.out files, because ARTIS writes each level up to the highest NLTE level",
         )
-
-    superlevelstart = lastnltelevel + 1
-    superlevelpartfunc = sum(
-        get_boltzmann_factor(level, superlevelstart) for level in range(superlevelstart, len(energies_ev))
-    )
-    levelpops: dict[int, float] = {}
-    for level in range(min(artiscell.maxnlevelslower, len(energies_ev))):
-        if level in nltepops:
-            levelpops[level] = nltepops[level]
-        elif -1 in nltepops and superlevelpartfunc > 0.0:
-            levelpops[level] = nltepops[-1] * get_boltzmann_factor(level, superlevelstart) / superlevelpartfunc
-        else:
-            levelpops[level] = nltepops[0] * get_boltzmann_factor(level, 0)
-    return levelpops
+    return dict(dfpops.select("level", "population").iter_rows())
 
 
 def add_ion_excitation_with_level_pops(
@@ -830,10 +808,7 @@ def solve_step(
 
     # ARTIS does not include an ion with a population below MIN_ION_OVER_NNTOT times nntot (nonthermal.cc)
     ionfractionlimit = ARTIS_MIN_ION_OVER_NNTOT if conditions.artiscell is not None else 0.0
-    # keep only the populations of the ions, and not the populations of the elements or the total population
-    ions = sorted(
-        key for key in ionpopdict if isinstance(key, tuple) and ionpopdict[key] / conditions.nntot >= ionfractionlimit
-    )
+    ions = sorted(ion for ion, nnion in ionpopdict.items() if nnion / conditions.nntot >= ionfractionlimit)
 
     # an element composition has no ARTIS options, thus it has no Auger electrons, which is the default of the solver
     artiscell = conditions.artiscell

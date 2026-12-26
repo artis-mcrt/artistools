@@ -1017,6 +1017,10 @@ def test_make_cylindrical_slice_checks_the_grid_and_abundances() -> None:
 
     dfmodel, modelmeta = get_empty_3d_model(4, 1e9, 1.0)
     abundances = dfmodel.select("inputcellid").with_columns(X_Ni=pl.lit(0.1))
+    for sliceaxis, radialaxis in (("y", "zx"), ("y", "z"), ("w", "+x")):
+        with pytest.raises(ValueError, match="signed Cartesian radius axis"):
+            make_cylindrical_slice(dfmodel, modelmeta, abundances, None, sliceaxis, radialaxis)
+
     _, _, contributions, _ = make_cylindrical_slice(dfmodel, modelmeta, abundances, None, "x", "+y")
     assert contributions is None
 
@@ -2507,31 +2511,35 @@ def test_an_unreadable_model_cache_is_not_deleted(tmp_path: Path) -> None:
     assert parquetfilepath.is_file(), "the unreadable cache must stay for the identity-checked rewrite"
 
 
-def test_downscale_mass_fractions_matches_cell_loop() -> None:
+def test_downscale_weighted_mean_matches_cell_loop() -> None:
     """The reshape and sum must give the same result as a loop over the cells of each block."""
     from artistools.inputmodel.downscale3dgrid import downscale_cell_sums
-    from artistools.inputmodel.downscale3dgrid import downscale_mass_fractions
+    from artistools.inputmodel.downscale3dgrid import downscale_weighted_mean
 
     rng = np.random.default_rng(seed=3)
-    grid, merge, nabund = 6, 3, 4
+    grid, merge = 6, 3
     smallgrid = grid // merge
     rho = rng.uniform(0.0, 1.0, size=(grid, grid, grid))
     rho[:merge, :merge, :merge] = 0.0
-    massfracs = rng.uniform(0.0, 1.0, size=(grid, grid, grid, nabund))
+    massfrac = rng.uniform(0.0, 1.0, size=(grid, grid, grid))
+    massfrac[0, 0, 0] = np.nan
 
     rho_small_expected = np.zeros((smallgrid, smallgrid, smallgrid))
-    massfracs_small_expected = np.zeros((smallgrid, smallgrid, smallgrid, nabund))
+    massfrac_small_expected = np.zeros((smallgrid, smallgrid, smallgrid))
     for x, y, z in itertools.product(range(smallgrid), repeat=3):
         for xx, yy, zz in itertools.product(range(merge), repeat=3):
             rho_cell = rho[x * merge + xx, y * merge + yy, z * merge + zz]
             rho_small_expected[x, y, z] += rho_cell
-            massfracs_small_expected[x, y, z, :] += massfracs[x * merge + xx, y * merge + yy, z * merge + zz] * rho_cell
+            if rho_cell > 0:
+                massfrac_small_expected[x, y, z] += massfrac[x * merge + xx, y * merge + yy, z * merge + zz] * rho_cell
         if rho_small_expected[x, y, z] > 0:
-            massfracs_small_expected[x, y, z, :] /= rho_small_expected[x, y, z]
+            massfrac_small_expected[x, y, z] /= rho_small_expected[x, y, z]
 
     assert np.allclose(downscale_cell_sums(rho, merge), rho_small_expected, rtol=1e-12, atol=0.0)
-    assert np.allclose(downscale_mass_fractions(massfracs, rho, merge), massfracs_small_expected, rtol=1e-12, atol=0.0)
-    assert np.all(downscale_mass_fractions(massfracs, rho, merge)[0, 0, 0] == 0)
+    massfrac_small = downscale_weighted_mean(massfrac, rho, merge)
+    assert np.allclose(massfrac_small, massfrac_small_expected, rtol=1e-12, atol=0.0)
+    # a block with no mass gives 0, also if the mass fraction of an empty cell is NaN
+    assert massfrac_small[0, 0, 0] == 0
 
 
 def test_remap_mass_weighted_quantity_matches_cell_loop() -> None:
@@ -3138,7 +3146,13 @@ def test_dirbin_selects_the_cells_that_the_packet_binning_puts_in_the_bin(tmp_pa
     )
     dfbinned = get_packet_bins_of_cells(dfcells)
     for dirbin in (5, 34, 50, 59, 90, 93, 99):
-        args = argparse.Namespace(dirbin=dirbin, costhetamin=None, costhetamax=None, average_over_phi_angle=False)
+        args = argparse.Namespace(
+            dirbin=dirbin,
+            costhetamin=None,
+            costhetamax=None,
+            average_over_phi_angle=False,
+            average_over_theta_angle=False,
+        )
         directionrange = at.misc.get_cell_direction_range(args, quiet=True)
         assert directionrange is not None
         selected = dfcells.filter(get_cell_direction_selection(directionrange, dfcells.columns))["modelgridindex"]
@@ -3148,7 +3162,9 @@ def test_dirbin_selects_the_cells_that_the_packet_binning_puts_in_the_bin(tmp_pa
         if dirbin == 93:
             assert at.misc.format_cell_direction_range(directionrange) == "0.8 ≤ cos θ ≤ 1.0, 6π/5 < ϕ ≤ 7π/5"
 
-    args = argparse.Namespace(dirbin=90, costhetamin=None, costhetamax=None, average_over_phi_angle=True)
+    args = argparse.Namespace(
+        dirbin=90, costhetamin=None, costhetamax=None, average_over_phi_angle=True, average_over_theta_angle=False
+    )
     directionrange = at.misc.get_cell_direction_range(args, quiet=True)
     assert directionrange is not None
     assert directionrange.phibin is None
@@ -3156,13 +3172,17 @@ def test_dirbin_selects_the_cells_that_the_packet_binning_puts_in_the_bin(tmp_pa
     assert sorted(selected) == sorted(dfbinned.filter(pl.col("costhetabin") == 9)["modelgridindex"])
 
     write_2d_model(tmp_path, ncoordgridrcyl=4, ncoordgridz=6, vmax_cmps=1.0e9, t_model_days=1.0)
-    args = argparse.Namespace(dirbin=93, costhetamin=None, costhetamax=None, average_over_phi_angle=False)
+    args = argparse.Namespace(
+        dirbin=93, costhetamin=None, costhetamax=None, average_over_phi_angle=False, average_over_theta_angle=False
+    )
     directionrange = at.inputmodel.resolve_cell_direction_range(args, tmp_path, quiet=True)
     assert directionrange is not None
     assert directionrange.phibin is None
     assert at.misc.format_cell_direction_range(directionrange) == "0.8 ≤ cos θ ≤ 1.0"
     # a 2D model has no ϕ, thus a ϕ bin at each cos θ would select each cell
-    args = argparse.Namespace(dirbin=3, costhetamin=None, costhetamax=None, average_over_theta_angle=True)
+    args = argparse.Namespace(
+        dirbin=3, costhetamin=None, costhetamax=None, average_over_theta_angle=True, average_over_phi_angle=False
+    )
     with pytest.raises(SystemExit):
         at.inputmodel.resolve_cell_direction_range(args, tmp_path, quiet=True)
     directionrange = at.inputmodel.resolve_cell_direction_range(args, modelpath_3d, quiet=True)
@@ -3204,7 +3224,13 @@ def test_dirbin_puts_each_cell_of_an_odd_grid_in_one_bin() -> None:
 
         selectedbins: dict[int, list[int]] = {}
         for dirbin in range(at.misc.get_viewingdirectionbincount()):
-            args = argparse.Namespace(dirbin=dirbin, costhetamin=None, costhetamax=None, average_over_phi_angle=False)
+            args = argparse.Namespace(
+                dirbin=dirbin,
+                costhetamin=None,
+                costhetamax=None,
+                average_over_phi_angle=False,
+                average_over_theta_angle=False,
+            )
             directionrange = at.misc.get_cell_direction_range(args, quiet=True)
             assert directionrange is not None
             for cell in dfcells.filter(get_cell_direction_selection(directionrange, dfcells.columns))["modelgridindex"]:
@@ -3215,7 +3241,13 @@ def test_dirbin_puts_each_cell_of_an_odd_grid_in_one_bin() -> None:
         # --average-over-theta-angle selects the ϕ bin at each cos θ, e.g. the cells on the z axis are in ϕ bin 5
         selectedphibins: dict[int, list[int]] = {}
         for dirbin in range(at.misc.get_viewingdirection_phibincount()):
-            args = argparse.Namespace(dirbin=dirbin, costhetamin=None, costhetamax=None, average_over_theta_angle=True)
+            args = argparse.Namespace(
+                dirbin=dirbin,
+                costhetamin=None,
+                costhetamax=None,
+                average_over_theta_angle=True,
+                average_over_phi_angle=False,
+            )
             directionrange = at.misc.get_cell_direction_range(args, quiet=True)
             assert directionrange is not None
             for cell in dfcells.filter(get_cell_direction_selection(directionrange, dfcells.columns))["modelgridindex"]:
@@ -4132,7 +4164,7 @@ def test_get_2d_slice_takes_the_side_of_the_axis(ncoordgrid: int, positive_axis:
     dfmodel = dfmodel.collect()
     wid = modelmeta["wid_init_z"]
 
-    dfslice = get_2d_slice_through_3d_model(dfmodel, "z", modelmeta, "x", "y", positive_axis=positive_axis)
+    dfslice = get_2d_slice_through_3d_model(dfmodel, "z", positive_axis=positive_axis)
 
     assert dfslice.height == ncoordgrid**2
     assert dfslice["pos_z_min"].to_numpy() == pytest.approx(-modelmeta["vmax_cmps"] * day_to_s + expectedlayer * wid)
@@ -4950,6 +4982,98 @@ def test_make1dslicefrom3dmodel(tmp_path: Path) -> None:
     assert (tmp_path / "slice.pdf").is_file()
 
 
+def test_make1dslicefrom3dmodel_makes_the_plot_for_show(tmp_path: Path) -> None:
+    """--show with no -opdf made no plot and gave no message."""
+    from artistools.inputmodel import make1dslicefrom3d
+
+    with mock.patch("matplotlib.pyplot.show"):
+        make1dslicefrom3d.main(argsraw=[str(modelpath_3d), "-o", str(tmp_path / "slice"), "--show"])
+    assert (tmp_path / "slice" / "1dslice.pdf").is_file()
+
+
+def test_get_wollaeger_density_profile_expands_homologously(tmp_path: Path) -> None:
+    from artistools.inputmodel.rprocess_from_trajectory import get_wollaeger_density_profile
+
+    profilefile = tmp_path / "profile.txt"
+    profilefile.write_text("0.5 day\n1 3000. 8e-12\n2 6000. 1.6e-12\n", encoding="utf-8")
+    dfprofile = get_wollaeger_density_profile(profilefile, t_model_init_seconds=1.0 * day_to_s)
+    assert dfprofile["mgi"].to_list() == [1, 2]
+    assert dfprofile["vel_r_max_kmps"].to_list() == pytest.approx([3000.0, 6000.0])
+    assert dfprofile["rho"].to_list() == pytest.approx([1e-12, 2e-13])
+
+
+def test_cone_shells_of_equal_volume(tmp_path: Path) -> None:
+    """--coneshellsequalvolume gives shells whose volumes are equal."""
+    from artistools.inputmodel import slice1dfromconein3dmodel
+
+    slice1dfromconein3dmodel.main(
+        argsraw=[
+            str(modelpath_3d),
+            "--makefromcone",
+            "--coneshellsequalvolume",
+            "-nshells",
+            "3",
+            "-coneangle",
+            "120",
+            "-o",
+            str(tmp_path),
+        ]
+    )
+    dfmodel, _ = at.inputmodel.scan_modeldata(tmp_path / "model_1d.txt", printwarningsonly=True)
+    shelledges_cubed = np.concatenate([[0.0], dfmodel.select("vel_r_max_kmps").collect().to_series().to_numpy() ** 3])
+    np.testing.assert_allclose(np.diff(shelledges_cubed), shelledges_cubed[-1] / 3, rtol=1e-4)
+
+
+def test_gridcontributions_with_nan_stop_the_command() -> None:
+    """A NaN fraction would give the cell a wrong composition with no message."""
+    from artistools.inputmodel.rprocess_from_trajectory import filtermissinggridparticlecontributions
+
+    dfcontribs = pl.DataFrame({"particleid": [1, 2, 3], "cellindex": [1, 1, 2], "frac_of_cellmass": [0.25, 0.75, 1.0]})
+    dffiltered = filtermissinggridparticlecontributions(dfcontribs, missing_particleids=[1])
+    assert dffiltered["frac_of_cellmass"].to_list() == pytest.approx([0.0, 1.0, 1.0])
+    assert dffiltered["frac_of_cellmass_includemissing"].to_list() == pytest.approx([0.25, 0.75, 1.0])
+    with pytest.raises(ValueError, match="not a finite number"):
+        filtermissinggridparticlecontributions(
+            dfcontribs.with_columns(frac_of_cellmass=pl.Series([0.25, float("nan"), 1.0])), missing_particleids=[1]
+        )
+
+
+def test_read_cmfgen_hydro_data(tmp_path: Path) -> None:
+    """The reader gives the shells and the mass fractions in the order from vmin to vmax."""
+    from artistools.inputmodel.fromcmfgen.rd_cmfgen import rd_sn_hydro_data
+
+    def rows(values: Sequence[float]) -> str:
+        # CMFGEN writes 8 values in a row
+        lines = [values[first : first + 8] for first in range(0, len(values), 8)]
+        return "".join(" ".join(f"{value:.6E}" for value in line) + "\n" for line in lines)
+
+    nzones = 10
+    radii = [float(20 - index) for index in range(nzones)]
+    snapshot = tmp_path / "SN_HYDRO_DATA"
+    snapshot.write_text(
+        f"Number of data points: {nzones}\nNumber of mass fractions: 2\nNumber of isotopes: 3\n"
+        "Time(days) since explosion: 2.5\n"
+        f"Radius grid (10^10 cm)\n{rows(radii)}Temperature (10^4 K)\n{rows([1.0] * nzones)}"
+        f"Density (gm/cm^3)\n{rows([2.0] * nzones)}Atom density (/cm^3)\n{rows([3.0] * nzones)}"
+        f"Electron density (/cm^3)\n{rows([4.0] * nzones)}"
+        f"HYD mass fraction\n{nzones}*0.0\nNICK mass fraction\n{rows([0.01 * n for n in range(nzones)])}"
+        f"HYD 1 mass fraction\n{nzones}*0.0\n"
+        f"NICK 56 mass fraction\n{rows([0.004 * n for n in range(nzones)])}"
+        f"NICK 58 mass fraction\n{rows([0.006 * n for n in range(nzones)])}",
+        encoding="utf-8",
+    )
+    data = rd_sn_hydro_data(str(snapshot))
+    assert (data["nd"], data["time"], data["spec"]) == (nzones, 2.5, ["HYD", "NICK"])
+    assert data["iso"] == ["HYD", "NICK", "NICK"]
+    assert data["aiso"].tolist() == [1, 56, 58]
+    np.testing.assert_allclose(data["specfrac"][:, 1], [0.01 * n for n in reversed(range(nzones))])
+    np.testing.assert_allclose(data["isofrac"][:, 2], [0.006 * n for n in reversed(range(nzones))])
+    assert not data["specfrac"][:, 0].any()
+    # the edges of the shells are the first radius, the mid-points, and the last radius
+    edges = np.array([11.0, *(radius + 0.5 for radius in range(11, 20)), 20.0]) * 1e10
+    np.testing.assert_allclose(data["dmass"], np.diff(edges**3) * 4.0 / 3.0 * np.pi * 2.0)
+
+
 def test_makeartismodelfromsingletrajectory(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -5065,7 +5189,15 @@ def test_from_e2e_model_main(
         ]
     )
     lzreplaced, _ = at.inputmodel.scan_modeldata(tmp_path / "replaced", printwarningsonly=True)
-    assert lzreplaced.select(pl.col("rho").is_finite().all()).collect().item()
+    rhoreplaced = lzreplaced.select("rho").collect().to_series()
+    assert rhoreplaced.is_finite().all()
+
+    # a range of velocities that holds each cell gives the same factor as --globaldynscale
+    localfolder = tmp_path / "replacedlocal"
+    replaceargs = ["-replacedyn", str(tmp_path / "dyn3d"), "--localdynscale", "0", "1"]
+    at.inputmodel.from_e2e_model.main(argsraw=[*gridargs3d, *replaceargs, "-o", str(localfolder)])
+    lzreplacedlocal, _ = at.inputmodel.scan_modeldata(localfolder, printwarningsonly=True)
+    assert np.allclose(lzreplacedlocal.select("rho").collect().to_series(), rhoreplaced, rtol=1e-6, atol=0.0)
 
     # a model of format version 2 has the cell ids 0 to N - 1, and the joins then gave each cell the next cell
     at.inputmodel.makeartismodel.main(
@@ -7413,7 +7545,7 @@ def test_downscale_2d_mirror_and_empty_cells(tmp_path: Path) -> None:
         argsraw=[], modelpath=[source / "model.txt"], downscale2dgrid=True, outputgridsize=2
     )
     assert (source / "downscale_2_2d" / "model.txt.zst").is_file()
-    with pytest.raises(ValueError, match="mirror plane"):
+    with pytest.raises(ValueError, match="mirror symmetry"):
         at.inputmodel.makeartismodel.main(
             argsraw=[],
             modelpath=[source],

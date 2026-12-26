@@ -188,7 +188,7 @@ SPHERICAL_GRIDDAT_EDGE_KEYS = ("r_edges_geomunits", "costheta_edges", "phi_edges
 
 def read_spherical_griddat_file(
     pathtogriddata: str | Path, targetmodeltime_days: float | None = None
-) -> tuple[pl.DataFrame, float, float, float, dict[str, t.Any]]:
+) -> tuple[pl.DataFrame, float, dict[str, t.Any]]:
     """Read the grid_spherical.dat of a spherical map, and return the same values as read_griddat_file.
 
     The header gives the key coordinates, the extra time, and the cell edges in r, cos(theta), and phi. The cells have
@@ -301,13 +301,13 @@ def read_spherical_griddat_file(
     )
     print(f"Max tracers in a cell {griddata['tracercount'].max()}")
 
-    return griddata, t_model_days, t_mergertime_s, vmax, modelmeta
+    return griddata, t_mergertime_s, modelmeta
 
 
 def read_griddat_file(
     pathtogriddata: str | Path, targetmodeltime_days: float | None = None
-) -> tuple[pl.DataFrame, float, float, float, dict[str, t.Any]]:
-    """Read the grid file of a map, and return the cell data, the model and merger times, vmax, and the metadata.
+) -> tuple[pl.DataFrame, float, dict[str, t.Any]]:
+    """Read the grid file of a map, and return the cell data, the merger time [s], and the metadata.
 
     When targetmodeltime_days is given, the grid is expanded homologously to that time. A Cartesian map has the file
     grid.dat. A spherical map has the file grid_spherical.dat, and read_spherical_griddat_file reads it.
@@ -407,7 +407,7 @@ def read_griddat_file(
         "headercommentlines": [f"gridfolder: {Path(pathtogriddata).resolve().parts[-1]}"],
     }
 
-    return griddata, t_model_days, t_mergertime_s, vmax, modelmeta
+    return griddata, t_mergertime_s, modelmeta
 
 
 def add_mass_to_center(griddata: pl.DataFrame, modelmeta: dict[str, t.Any]) -> pl.DataFrame:
@@ -490,7 +490,7 @@ def makemodelfromgriddata(
     The grid file is grid.dat (Cartesian) or grid_spherical.dat. Without traj_root, the model has no abundances.
     subcells_per_axis is that of dimension_reduce_model, for a Cartesian map and dimensions = 2.
     """
-    dfmodel, t_model_days, t_mergertime_s, _vmax, modelmeta = read_griddat_file(
+    dfmodel, t_mergertime_s, modelmeta = read_griddat_file(
         pathtogriddata=gridfolderpath, targetmodeltime_days=targetmodeltime_days
     )
     if subcells_per_axis > 1 and (dimensions != 2 or get_model_coordinates(modelmeta) != "cartesian3d"):
@@ -547,7 +547,7 @@ def makemodelfromgriddata(
     if traj_root is not None:
         print(f"Nuclear network abundances from {traj_root} will be used")
         modelmeta["headercommentlines"].append(f"trajfolder: {Path(traj_root).resolve().parts[-1]}")
-        t_model_days_incpremerger = t_model_days + (t_mergertime_s / day_to_s)
+        t_model_days_incpremerger = modelmeta["t_model_init_days"] + (t_mergertime_s / day_to_s)
         assert dfgridcontributions is not None, (
             "gridcontributions.txt is required to set abundances from trajectories."
             " Run `artistools inputmodel maptogrid`"

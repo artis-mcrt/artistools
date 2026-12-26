@@ -23,6 +23,7 @@ from artistools.constants import geometric_time_to_s
 from artistools.constants import Msun_to_g
 from artistools.estimators import scan_estimators
 from artistools.inputmodel import add_derived_cols_to_modeldata
+from artistools.inputmodel import add_mapped_cell_masses
 from artistools.inputmodel import get_gridcontributions_folder
 from artistools.inputmodel import scan_modeldata
 from artistools.inputmodel.modelfromhydro import get_merger_time_geomunits
@@ -114,28 +115,7 @@ def get_abundance_correction_factors(
         else:
             ncoordgridx = int(ncoordgridx_text)
             print(f" The propagation grid has {ncoordgridx}^3 cells, from CUBOID_NCOORDGRID_X in artisoptions.h")
-        xmax_tmodel = modelmeta["vmax_cmps"] * modelmeta["t_model_init_days"] * day_to_s
-        wid_init = 2.0 * xmax_tmodel / ncoordgridx
-
-        dfpropcellcounts = pl.LazyFrame(
-            {
-                "modelgridindex": list(assoc_cells.keys()),
-                "n_assoc_cells": [len(cells) for cells in assoc_cells.values()],
-            },
-            schema={"modelgridindex": pl.Int32, "n_assoc_cells": pl.Int64},
-        )
-        lzdfmodel = (
-            lzdfmodel
-            .with_columns(pl.col("modelgridindex").cast(pl.Int32))
-            .join(dfpropcellcounts, on="modelgridindex", how="left", maintain_order="left")
-            .with_columns(pl.col("n_assoc_cells").fill_null(0))
-        )
-
-        # for spherical models, ARTIS mapping to a cubic grid introduces some errors in the cell volumes
-        # logrho is Float32, and the product can be more than the largest Float32 value before the density decreases it
-        lzdfmodel = lzdfmodel.with_columns(
-            mass_g_mapped=10 ** pl.col("logrho").cast(pl.Float64) * wid_init**3 * pl.col("n_assoc_cells")
-        )
+        lzdfmodel = add_mapped_cell_masses(lzdfmodel, modelmeta, assoc_cells, ncoordgridx)
         modelcolumns = lzdfmodel.collect_schema().names()
         # a selection from modelcolumns gives no duplicates, and it omits a nuclide that the model does not hold
         nucisocols = [
@@ -181,7 +161,7 @@ def get_mean_stable_masses_amu(modelpath: str | Path) -> dict[int, float] | None
     """
     try:
         compositiondata = get_composition_data(modelpath)
-    except (FileNotFoundError, ValueError):
+    except FileNotFoundError:
         return None
     return dict(zip(compositiondata["Z"].to_list(), compositiondata["mass"].to_list(), strict=True))
 
@@ -428,7 +408,7 @@ def plot_qdot(
                 get_series_table("ARTIS", channel, depdata["tmid_days"], depdata[artiscol], "qdot_erg_per_s_per_g")
             )
 
-    set_legend(axis, args, ncol=3)
+    set_legend(axis, args, ncols=3)
 
     axis.autoscale(enable=True, axis="both")
     axis.set_xmargin(0.02)

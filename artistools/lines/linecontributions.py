@@ -525,6 +525,35 @@ class CellLineInputs(t.NamedTuple):
     time_days: float
 
 
+def read_nlte_rows(modelpath: Path | str, timestep: int, modelgridindex: int | None = None) -> pl.DataFrame:
+    """Return one row for each cell and NLTE level of a timestep, for each cell or for the cell modelgridindex.
+
+    The frame is empty for a model with no NLTE files and for an LTE timestep. Each ion then takes its LTE populations.
+    """
+    dfempty = pl.DataFrame(schema=NLTEPOPS_SCHEMA)
+    if not has_nlte_populations(modelpath):
+        return dfempty
+    dfreadpops = read_nltepops(modelpath, timestep=timestep, modelgridindex=modelgridindex)
+    if not dfreadpops.is_empty():
+        return (
+            dfreadpops
+            .filter(pl.col("timestep") == timestep)
+            .select(NLTEPOPS_SCHEMA.names())
+            .unique(subset=["modelgridindex", "Z", "ion_stage", "level"], keep="first", maintain_order=True)
+        )
+    if timestep >= (numltetimesteps := get_num_lte_timesteps(Path(modelpath))):
+        celltext = "" if modelgridindex is None else f"cell {modelgridindex} at "
+        exit_with_error(
+            f"The model has NLTE populations, but the NLTE files hold no row for {celltext}timestep {timestep}",
+            "ARTIS writes the NLTE populations only for some timesteps. Give a different time",
+        )
+    print_detail(
+        f"Timestep {timestep} is an LTE timestep (input.txt gives {numltetimesteps} LTE timesteps). ARTIS"
+        " writes no NLTE populations for such a timestep (nltepop.cc), thus each ion takes its LTE populations"
+    )
+    return dfempty
+
+
 def get_cell_line_inputs(
     modelpath: Path | str,
     timestep: int,
@@ -560,27 +589,7 @@ def get_cell_line_inputs(
         )
     )
 
-    # a model with no NLTE files has no NLTE row for any ion, thus each ion takes its LTE populations
-    dfnltepops = pl.DataFrame(schema=NLTEPOPS_SCHEMA)
-    if has_nlte_populations(modelpath):
-        dfreadpops = read_nltepops(modelpath, timestep=timestep)
-        if not dfreadpops.is_empty():
-            dfnltepops = (
-                dfreadpops
-                .filter(pl.col("timestep") == timestep)
-                .select(NLTEPOPS_SCHEMA.names())
-                .unique(subset=["modelgridindex", "Z", "ion_stage", "level"], keep="first", maintain_order=True)
-            )
-        elif timestep < (numltetimesteps := get_num_lte_timesteps(Path(modelpath))):
-            print_detail(
-                f"Timestep {timestep} is an LTE timestep (input.txt gives {numltetimesteps} LTE timesteps). ARTIS"
-                " writes no NLTE populations for such a timestep (nltepop.cc), thus each ion takes its LTE populations"
-            )
-        else:
-            exit_with_error(
-                f"The model has NLTE populations, but the NLTE files hold no row for timestep {timestep}",
-                "ARTIS writes the NLTE populations only for some timesteps. Give a different time",
-            )
+    dfnltepops = read_nlte_rows(modelpath, timestep)
     warn_about_autoionising_levels(modelpath)
 
     nlteions = set(dfnltepops.select("Z", "ion_stage").unique().iter_rows())

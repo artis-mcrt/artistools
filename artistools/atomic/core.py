@@ -35,6 +35,7 @@ from artistools.misc import on_model_host
 from artistools.misc import polars_error_note
 from artistools.misc import polars_source
 from artistools.misc import polars_source_open
+from artistools.misc import print_warning
 from artistools.misc import raise_if_cut_line
 from artistools.misc import raise_if_no_final_line_end
 from artistools.misc import read_parquet_cache_metadata
@@ -740,6 +741,15 @@ def get_composition_data(filename: Path | str) -> pl.DataFrame:
         ],
         orient="row",
     )
+
+
+def get_keptlevelcount_of_element(modelpath: Path | str) -> dict[int, int | None]:
+    """Return the counts of get_kept_level_counts, or an empty dict and a warning for no compositiondata.txt."""
+    try:
+        return get_kept_level_counts(modelpath)
+    except FileNotFoundError:
+        print_warning(f"{modelpath} holds no compositiondata.txt, thus each superlevel holds all the levels above it")
+        return {}
 
 
 def get_kept_level_counts(modelpath: Path | str) -> dict[int, int | None]:

@@ -105,7 +105,6 @@ from artistools.viewertools.core import get_row_values
 from artistools.viewertools.core import get_stepped_range
 from artistools.viewertools.core import get_text_option_tokens
 from artistools.viewertools.core import join_command
-from artistools.viewertools.core import keep_figwidthscale
 from artistools.viewertools.core import make_parser
 from artistools.viewertools.core import OptionRows
 from artistools.viewertools.core import parse_viewer_tokens
@@ -285,18 +284,20 @@ class RenderedPlot(t.NamedTuple):
     colorbyion hold the values that the plot used.
     """
 
-    isimage: bool
-    xlimitscale: float
-    xbins: int | None
-    markers: bool
-    colorbyion: bool
-    swatches: "Mapping[tuple[int, str], SeriesSwatch]"
+    isimage: bool = False
+    # the axis of a model faster than 0.3c shows v/c for -x velocity, and -xmin then takes km/s
+    xlimitscale: float = 1.0
+    xbins: int | None = None
+    markers: bool = False
+    colorbyion: bool = False
+    # the line of each series, by the index of its subplot and its name
+    swatches: "Mapping[tuple[int, str], SeriesSwatch]" = MappingProxyType({})
     # the rows of the subplots whose ions take the colours of their elements with --colorbyion
-    elementcolourrows: frozenset[int]
+    elementcolourrows: frozenset[int] = frozenset()
     # the plot used the data of the last plot, thus it printed none of the warnings of the data
-    reuseddata: bool
-    # the data of the plot and its key, see get_data_key
-    keyeddata: "tuple[str, FiguresData]"
+    reuseddata: bool = False
+    # the data of the plot and its key, see get_data_key. Reload Data clears them
+    keyeddata: "tuple[str, FiguresData] | None" = None
 
 
 class SeriesSwatch(t.NamedTuple):
@@ -520,7 +521,7 @@ def reload_model_data(viewer: "EstimatorViewer", modeldata: ModelData) -> None:
     viewer.modeldata = modeldata
     viewer.listedcells.clear()
     # the model can hold new data, thus the next plot reads it
-    viewer.lastdata = None
+    viewer.plot = viewer.plot._replace(keyeddata=None)
     viewer.levelnames = None
     values = viewer.values
     alltimesteps = (values.first, values.last) == (oldvalidtimesteps[0], oldvalidtimesteps[-1])
@@ -859,26 +860,14 @@ class EstimatorViewer:
         self.fig = fig
         # a window can change the size of the figure, thus the size of the plot stays here
         self.figsize: tuple[float, float] = (0.0, 0.0)
-        self.isimage = False
-        # the axis of a model faster than 0.3c shows v/c for -x velocity, and -xmin then takes km/s
-        self.xlimitscale = 1.0
-        # the bins, the markers, and the colours that the last plot used, which the window shows beside the controls
-        self.plotxbins: int | None = None
-        self.plotmarkers = False
-        self.plotcolorbyion = False
+        # the last plot that the window showed. The worker thread reads its data
+        self.plot = RenderedPlot()
         # the last warning of the last plot, which the status bar shows
         self.warning = ""
         # the colours of the window in Dark Mode, which the window sets and the worker thread reads
         self.darkcolours: tuple[str, str] | None = None
-        # the line of each series in the last plot, by the index of its subplot and its name
-        self.swatches: Mapping[tuple[int, str], SeriesSwatch] = {}
-        # the data of the last plot that the window showed, and its key, see get_data_key. The worker thread reads it,
-        # and Reload Data clears it
-        self.lastdata: tuple[str, FiguresData] | None = None
         # the last warning of the plot that read the data, which a plot with the same data shows again
         self.datawarning = ""
-        # the rows of the subplots whose ions take the colours of their elements, see RenderedPlot
-        self.elementcolourrows: frozenset[int] = frozenset()
 
     def get_default_xvariable(self, otheroptions: OptionRows, *, timegiven: bool) -> str:
         """Return the x variable that plotestimators takes for a command with no -x, the time, and the options."""
@@ -1059,8 +1048,8 @@ class EstimatorViewer:
             givenx = plotargs.x
             # draw_plot changes the arguments, thus the key comes first
             datakey = get_data_key(plotargs)
-            lastdata = self.lastdata
-            figuresdata = lastdata[1] if lastdata is not None and lastdata[0] == datakey else None
+            keyeddata = self.plot.keyeddata
+            figuresdata = keyeddata[1] if keyeddata is not None and keyeddata[0] == datakey else None
             reuseddata = figuresdata is not None
             figuresdata = draw_plot(plotargs, fig, self.modeldata.batchcaches, figuresdata)
             figuredata = figuresdata[0][0]
@@ -1086,9 +1075,7 @@ class EstimatorViewer:
             )
 
         def keep(plot: RenderedPlot) -> None:
-            self.isimage, self.xlimitscale, self.plotxbins, self.plotmarkers, self.plotcolorbyion = plot[:5]
-            self.swatches, self.elementcolourrows = plot.swatches, plot.elementcolourrows
-            self.lastdata = plot.keyeddata
+            self.plot = plot
             if plot.reuseddata:
                 self.warning = self.warning or self.datawarning
             else:
@@ -1103,7 +1090,7 @@ class EstimatorViewer:
         the images has the shape of its content at --figwidthscale 1, and the window scales all the figure to the area.
         drawnfigwidthscale is the --figwidthscale of the figure that self.figsize gives.
         """
-        if self.isimage:
+        if self.plot.isimage:
             return 1.0
         # each column of subplots shows its own y labels, thus a column after the first adds the width of a label
         ncols = get_subplot_grid(len(self.values.subplots), get_subplots_per_row(self.values.otheroptions))[1]
@@ -1120,9 +1107,6 @@ def get_python_arguments(
     """
     resolve_positional_args(args)
     changed = get_changed_arguments(parser, args, skip={"plotitems", "plotlist"})
-    # -timestep reads text, because it also takes a range such as "10-12". main takes one timestep as an int
-    if isinstance(timestep := changed.get("timestep"), str) and timestep.isascii() and timestep.isdecimal():
-        changed["timestep"] = int(timestep)
     modelpath = {"modelpath": changed.pop("modelpath")} if "modelpath" in changed else {}
     plotlist = [get_python_plotitems(subplot, estimatorcolumns) for subplot in args.plotlist or []]
     return {**modelpath, **changed, **({"plotlist": plotlist} if plotlist else {})}
@@ -1143,7 +1127,7 @@ def get_nearest_cell(viewer: EstimatorViewer, xdata: float) -> int | None:
     """
     if viewer.values.x not in {"velocity", "beta"} or not (cells := viewer.get_listed_cells()):
         return None
-    axisisbeta = viewer.values.x == "beta" or viewer.xlimitscale != 1.0
+    axisisbeta = viewer.values.x == "beta" or viewer.plot.xlimitscale != 1.0
     velocity = xdata * (C_cm_per_s if axisisbeta else km_to_cm)
     velocities = np.array([viewer.modeldata.cellvelocities[cell] for cell in cells])
     return cells[int(np.argmin(np.abs(velocities - velocity)))]
@@ -1331,12 +1315,12 @@ def open_window(
     celledit = QtWidgets.QLineEdit()
     celledit.setFixedWidth(110)
     celledit.setPlaceholderText("e.g. 3 or 3-7")
-    celledit.setToolTip(helptexts.get("modelgridindex", ""))
+    celledit.setToolTip(helptexts["modelgridindex"])
     celllabel = QtWidgets.QLabel()
     cellnamelabel = QtWidgets.QLabel("--cell")
     axisbox = QtWidgets.QComboBox()
     axisbox.addItems(["+x", "-x", "+y", "-y", "+z", "-z"])
-    axisbox.setToolTip(helptexts.get("axis", ""))
+    axisbox.setToolTip(helptexts["axis"])
     coneanglelabel = QtWidgets.QLabel("Full angle:")
     coneanglebox = QtWidgets.QDoubleSpinBox()
     # the command takes a full angle above 180°, which selects more than one half of the model
@@ -1344,7 +1328,7 @@ def open_window(
     coneanglebox.setSuffix("°")
     coneanglebox.setDecimals(1)
     coneanglebox.setKeyboardTracking(False)
-    coneanglebox.setToolTip(helptexts.get("coneangle", ""))
+    coneanglebox.setToolTip(helptexts["coneangle"])
     planebox = QtWidgets.QComboBox()
     planebox.addItems(list(PLANE_OF_NORMAL.values()))
     planebox.setToolTip("The plane of the image")
@@ -1371,7 +1355,7 @@ def open_window(
     lineparameters = make_parameter_row([QtWidgets.QLabel("Line along:"), lineaxisbox])
     projectionaxisbox = QtWidgets.QComboBox()
     projectionaxisbox.addItems(["x", "y", "z"])
-    projectionaxisbox.setToolTip(helptexts.get("projection", ""))
+    projectionaxisbox.setToolTip(helptexts["projection"])
     projectionparameters = make_parameter_row([QtWidgets.QLabel("Mean along:"), projectionaxisbox])
     add_row(cellgrid, 0, [geometrybox])
     cellgrid.addWidget(cellnamelabel, 1, 0)
@@ -1394,7 +1378,7 @@ def open_window(
     xcompleter = make_search_completer(lambda text: search_variables(xnames, [text]), get_described_name, xbox)
     if (xlineedit := xbox.lineEdit()) is not None:
         xlineedit.setCompleter(xcompleter)
-    xbox.setToolTip(helptexts.get("x", ""))
+    xbox.setToolTip(helptexts["x"])
     xminedit, xmaxedit, xbinsedit = QtWidgets.QLineEdit(), QtWidgets.QLineEdit(), QtWidgets.QLineEdit()
     xminlabel, xmaxlabel = QtWidgets.QLabel("--xmin"), QtWidgets.QLabel("--xmax")
     # show_values adds the unit to the text, thus the tooltip gives the flag here
@@ -1411,14 +1395,14 @@ def open_window(
     # an empty field removes -xbins. QIntValidator gives the Intermediate state for an empty text, and the field
     # then sends no editingFinished signal
     xbinsedit.setValidator(QtGui.QRegularExpressionValidator(QtCore.QRegularExpression(r"(-?\d+)?"), xbinsedit))
-    xbinsedit.setToolTip(helptexts.get("xbins", ""))
+    xbinsedit.setToolTip(helptexts["xbins"])
     markerscheck = QtWidgets.QCheckBox("--markers")
     colorbyioncheck = QtWidgets.QCheckBox("--colorbyion")
     # show_values adds a note to the text of these checkboxes, thus the tooltip gives the flag here
-    markerscheck.setToolTip(f"{helptexts.get('markers', '')} (--markers)")
-    colorbyioncheck.setToolTip(f"{helptexts.get('colorbyion', '')} (--colorbyion)")
+    markerscheck.setToolTip(f"{helptexts['markers']} (--markers)")
+    colorbyioncheck.setToolTip(f"{helptexts['colorbyion']} (--colorbyion)")
     histogramcheck = QtWidgets.QCheckBox("--histogram")
-    histogramcheck.setToolTip(helptexts.get("histogram", ""))
+    histogramcheck.setToolTip(helptexts["histogram"])
     add_row(xgrid, 0, [QtWidgets.QLabel("-x"), xbox, QtWidgets.QLabel("--xbins"), xbinsedit])
     xscalebox = make_xscale_box(helptexts)
     add_row(xgrid, 1, [xminlabel, xminedit, xmaxlabel, xmaxedit, QtWidgets.QLabel("x scale:"), xscalebox])
@@ -1470,13 +1454,13 @@ def open_window(
         for flag in ("--notitle", "--nolegend", "--legendframe", "--legend-above", "--hidexlabel")
     }
     for flag, check in appearancechecks.items():
-        check.setToolTip(helptexts.get(actionsbyflag[flag].dest, ""))
+        check.setToolTip(helptexts[actionsbyflag[flag].dest])
     # a wide range and two decimals keep the value of the command, because a box rounds and clamps its value
     fontsizebox = QtWidgets.QDoubleSpinBox()
     fontsizebox.setRange(0.0, 100.0)
     fontsizebox.setDecimals(2)
     fontsizebox.setSpecialValueText("default")
-    fontsizebox.setToolTip(helptexts.get("labelfontsize", ""))
+    fontsizebox.setToolTip(helptexts["labelfontsize"])
     figscalebox, show_figscale = make_figscale_box(
         viewer.parser,
         helptexts,
@@ -1485,12 +1469,12 @@ def open_window(
     )
     subplotsperrowbox = QtWidgets.QSpinBox()
     subplotsperrowbox.setRange(1, 12)
-    subplotsperrowbox.setToolTip(helptexts.get("subplotsperrow", ""))
+    subplotsperrowbox.setToolTip(helptexts["subplotsperrow"])
     linewidthscalebox = QtWidgets.QDoubleSpinBox()
     linewidthscalebox.setRange(0.1, 10.0)
     linewidthscalebox.setSingleStep(0.25)
     linewidthscalebox.setDecimals(2)
-    linewidthscalebox.setToolTip(helptexts.get("linewidthscale", ""))
+    linewidthscalebox.setToolTip(helptexts["linewidthscale"])
     for box in (fontsizebox, subplotsperrowbox, linewidthscalebox):
         box.setKeyboardTracking(False)
     add_row(appearancegrid, 0, list(appearancechecks.values()))
@@ -1654,29 +1638,29 @@ def open_window(
             cellslider.setValue(listedcells.index(cell))
         celllabel.setText(viewer.get_cell_text())
         xbox.setCurrentText(values.x)
-        xunit = get_xunit_text(viewer.xlimitscale, values.x)
+        xunit = get_xunit_text(viewer.plot.xlimitscale, values.x)
         xminlabel.setText(f"{FLAG_LABELS['--xmin']}{xunit}:")
         xmaxlabel.setText(f"{FLAG_LABELS['--xmax']}{xunit}:")
-        axisisbeta = viewer.xlimitscale != 1.0
+        axisisbeta = viewer.plot.xlimitscale != 1.0
         unittip = " The axis shows v/c, and the option takes km/s." if axisisbeta else ""
         for edit, dest in ((xminedit, "xmin"), (xmaxedit, "xmax")):
-            edit.setToolTip(helptexts.get(dest, "") + zoomtip + unittip)
+            edit.setToolTip(helptexts[dest] + zoomtip + unittip)
         set_edit_text(xminedit, values.xmin)
         set_edit_text(xmaxedit, values.xmax)
         xscalebox.setCurrentIndex(1 if values.logscalex else 0)
         set_edit_text(xbinsedit, values.xbins)
         # the window hides the output of the plot. Thus the controls show the bins, the markers, and the colours
         # that the plot chose when the command gives no option
-        if viewer.isimage:
+        if viewer.plot.isimage:
             xbinsedit.setPlaceholderText("default")
         else:
-            xbinsedit.setPlaceholderText("auto: no bins" if viewer.plotxbins is None else f"auto: {viewer.plotxbins}")
+            xbinsedit.setPlaceholderText("auto: no bins" if viewer.plot.xbins is None else f"auto: {viewer.plot.xbins}")
         markerscheck.setChecked(values.markers)
-        markersnote = " (on for --xbins 0)" if viewer.plotmarkers and not values.markers else ""
+        markersnote = " (on for --xbins 0)" if viewer.plot.markers and not values.markers else ""
         markerscheck.setText(FLAG_LABELS["--markers"] + markersnote)
         colorbyioncheck.setChecked(values.colorbyion)
         histogramcheck.setChecked(values.histogram)
-        colorbyionnote = " (on for bins)" if viewer.plotcolorbyion and not values.colorbyion else ""
+        colorbyionnote = " (on for bins)" if viewer.plot.colorbyion and not values.colorbyion else ""
         colorbyioncheck.setText(FLAG_LABELS["--colorbyion"] + colorbyionnote)
         show_subplot_section()
         show_command_sections(
@@ -1690,9 +1674,7 @@ def open_window(
         fittimer.start()
         continue_play(message)
 
-    queue = DrawQueue(
-        window, viewer, statusbar, show_values, after_draw, render=viewer.render, keep_on_undo=keep_figwidthscale
-    )
+    queue = DrawQueue(window, viewer, statusbar, show_values, after_draw, render=viewer.render)
     apply, show_error = queue.apply, queue.show_error
 
     def on_time(position: int) -> None:
@@ -1885,7 +1867,7 @@ def open_window(
         )
 
     def get_frame_readout(event: t.Any, frame: "mplax.Axes") -> str:
-        if not viewer.isimage:
+        if not viewer.plot.isimage:
             return get_readout(frame, event.xdata)
         meshes = [collection for collection in frame.collections if collection.get_array() is not None]
         value = get_image_value(meshes[0].get_cursor_data(event)) if meshes else None
@@ -1896,13 +1878,15 @@ def open_window(
         if not plot_shows_values():
             show_error(WAIT_FOR_PLOT_MESSAGE)
         elif (
-            limits := read_selected_range(low * viewer.xlimitscale, high * viewer.xlimitscale, "x", show_error)
+            limits := read_selected_range(
+                low * viewer.plot.xlimitscale, high * viewer.plot.xlimitscale, "x", show_error
+            )
         ) is not None:
             apply(dc.replace(viewer.values, xmin=limits[0], xmax=limits[1]))
 
     def get_subplot_row(frameindex: int) -> int | None:
         """Return the row of the subplot of a frame of the plot, or None for a colour image."""
-        return frameindex if not viewer.isimage and frameindex < len(viewer.values.subplots) else None
+        return frameindex if not viewer.plot.isimage and frameindex < len(viewer.values.subplots) else None
 
     def on_select_y(frameindex: int, low: float, high: float) -> None:
         if (row := get_subplot_row(frameindex)) is None:
@@ -2088,7 +2072,7 @@ def open_window(
         on_select=on_select,
         on_reset=lambda: apply(dc.replace(viewer.values, xmin="", xmax="")),
         # a colour image has a velocity on each axis, and -xmin and -xmax take the velocity of the line plot
-        can_select=lambda: not viewer.isimage,
+        can_select=lambda: not viewer.plot.isimage,
         on_select_y=on_select_y,
         on_menu=on_menu,
         show_tag=make_readout_tag(canvas),
