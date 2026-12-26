@@ -29,7 +29,7 @@ count="$(printf '%s\n' "$copies" | grep -c . )"
 printf 'iCloud Drive conflict copies: %s files below artistools/ and tests/.\n' "$count"
 printf 'Examples:\n'
 printf '%s\n' "$copies" | head -3 | sed 's/^/  /'
-printf 'To delete them: find artistools tests \\( -name "__pycache__" -o -name ".*_cache" \\) -prune -o -type f -name "* [0-9].*" -print -delete\n'
+printf 'To delete them: find artistools tests \\( -name "__pycache__" -o -name ".*_cache" \\) -prune -o -type f -name "* [0-9].*" -exec rm {} +\n'
 printf 'Ask the user first, because the pattern can match a real file name.\n'
 
 exit 0

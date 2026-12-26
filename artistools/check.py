@@ -75,13 +75,13 @@ from artistools.misc import zopen
 
 STATUSES: t.Final = ("ok", "warning", "error", "not checked")
 
-# a fraction of the cells of a time step with Te at MINTEMP or MAXTEMP above this value gives a warning
+# a fraction of the cells of a timestep with Te at MINTEMP or MAXTEMP above this value gives a warning
 TEMPERATURE_LIMIT_FRACTION_MAX = 0.1
 
 # a ratio of the two Katz integrals outside this range gives a warning
 KATZ_RATIO_RANGE: t.Final = (0.8, 1.2)
 
-# a relative Monte Carlo noise of the luminosity of a time step above this value gives a warning
+# a relative Monte Carlo noise of the luminosity of a timestep above this value gives a warning
 PACKET_RELNOISE_MAX = 0.1
 
 # the input files that the readers need, and the readers of each one
@@ -155,7 +155,7 @@ def check_log_messages(modelpath: Path) -> tuple[str, str]:
 
 
 def check_temperature_limits(modelpath: Path) -> tuple[str, str]:
-    """Find the fraction of the cells with Te at MINTEMP or MAXTEMP at each time step, and return the status and detail.
+    """Find the fraction of the cells with Te at MINTEMP or MAXTEMP at each timestep, and return the status and detail.
 
     ARTIS sets Te to a limit when the solution goes past it, thus a cell at a limit has no physical temperature.
     """
@@ -206,9 +206,9 @@ def check_temperature_limits(modelpath: Path) -> tuple[str, str]:
         dftimesteps.select((pl.sum("atmintemp") + pl.sum("atmaxtemp")) / pl.sum("cellcount")).item()
     )
     detail = (
-        f"at the worst time step {worst['timestep']} ({worsttimedays:.2f} d), of the {worst['cellcount']} cells with"
-        f" Te, {' and '.join(limittexts)}; over all {dftimesteps.height} time steps, {100 * overallfraction:.1f}% of"
-        " the values of Te are at a limit, with an equal weight for each cell at each time step"
+        f"at the worst timestep {worst['timestep']} ({worsttimedays:.2f} d), of the {worst['cellcount']} cells with"
+        f" Te, {' and '.join(limittexts)}; over all {dftimesteps.height} timesteps, {100 * overallfraction:.1f}% of"
+        " the values of Te are at a limit, with an equal weight for each cell at each timestep"
     )
     if nonfinitecount:
         # ARTIS writes a finite Te for each cell with matter, thus a NaN or an infinity shows a fault of the run
@@ -224,51 +224,51 @@ def check_temperature_limits(modelpath: Path) -> tuple[str, str]:
             " other limits"
         )
         return "warning", detail
-    # one time step with each cell at a limit has no physical Te, also when the other time steps bring the mean down
+    # one timestep with each cell at a limit has no physical Te, also when the other timesteps bring the mean down
     isbad = worst["atlimitfraction"] > TEMPERATURE_LIMIT_FRACTION_MAX
     detail += (
-        f"; the status is a warning if more than {100 * TEMPERATURE_LIMIT_FRACTION_MAX:g}% of the cells of a time step"
+        f"; the status is a warning if more than {100 * TEMPERATURE_LIMIT_FRACTION_MAX:g}% of the cells of a timestep"
         " are at a limit"
     )
     return ("warning" if isbad else "ok"), detail
 
 
 def check_complete_timesteps(modelpath: Path) -> tuple[str, str]:
-    """Find the complete time steps from deposition.out, and return the status and the detail.
+    """Find the complete timesteps from deposition.out, and return the status and the detail.
 
-    ARTIS writes a row of deposition.out at the end of each time step, thus the last row gives the last complete time
-    step, as in get_escaped_arrivalrange.
+    ARTIS writes a row of deposition.out at the end of each timestep, thus the last row gives the last complete
+    timestep, as in get_escaped_arrivalrange.
     """
     try:
         dfdeposition = scan_deposition(modelpath).select("timestep").collect()
     except FileNotFoundError:
         return (
             "not checked",
-            "the model folder holds no deposition.out, thus a light curve plot takes each time step as complete",
+            "the model folder holds no deposition.out, thus a light curve plot takes each timestep as complete",
         )
 
     tmids = get_timestep_times(modelpath, loc="mid")
     lastcomplete = dfdeposition["timestep"].max() if not dfdeposition.is_empty() else -1
     assert isinstance(lastcomplete, int)
     completetext = (
-        f"deposition.out gives {lastcomplete + 1} of {len(tmids)} time steps as complete"
-        f" (the last row of deposition.out is the last complete time step)"
+        f"deposition.out gives {lastcomplete + 1} of {len(tmids)} timesteps as complete"
+        f" (the last row of deposition.out is the last complete timestep)"
     )
-    # a deposition.out of a different model or of an earlier input.txt can hold more time steps than the model
+    # a deposition.out of a different model or of an earlier input.txt can hold more timesteps than the model
     if lastcomplete >= len(tmids):
         return (
             "warning",
             (
-                f"deposition.out has a row for time step {lastcomplete}, and the model has the time steps 0 to"
+                f"deposition.out has a row for timestep {lastcomplete}, and the model has the timesteps 0 to"
                 f" {len(tmids) - 1}, thus deposition.out can belong to a different model or an earlier input.txt"
             ),
         )
-    # a bad restart or a merge of two files can leave out a row, and the time step of that row is then not complete
+    # a bad restart or a merge of two files can leave out a row, and the timestep of that row is then not complete
     if missingtimesteps := sorted(set(range(lastcomplete + 1)) - set(dfdeposition["timestep"].to_list())):
         return (
             "warning",
             (
-                f"{completetext}, but deposition.out has no row for the time steps"
+                f"{completetext}, but deposition.out has no row for the timesteps"
                 f" {format_range_list(missingtimesteps)}, thus their output can be partial"
             ),
         )
@@ -277,7 +277,7 @@ def check_complete_timesteps(modelpath: Path) -> tuple[str, str]:
     return (
         "warning",
         (
-            f"{completetext}; time steps {lastcomplete + 1} to {len(tmids) - 1} (from {tmids[lastcomplete + 1]:.2f} d)"
+            f"{completetext}; timesteps {lastcomplete + 1} to {len(tmids) - 1} (from {tmids[lastcomplete + 1]:.2f} d)"
             " are not complete, thus their output is partial or empty"
         ),
     )
@@ -415,7 +415,7 @@ def check_energy(modelpath: Path) -> tuple[str, str]:
     if DEPOSITIONCOLUMN not in dfdeposition.columns:
         return "not checked", f"deposition.out has no column {DEPOSITIONCOLUMN}"
     if dfdeposition.height < 2:
-        return "not checked", "deposition.out has fewer than two complete time steps"
+        return "not checked", "deposition.out has fewer than two complete timesteps"
 
     print_detail(
         f"Energy: Q is {DEPOSITIONCOLUMN} of deposition.out, the energy that the gamma rays and the particles deposit"
@@ -429,7 +429,7 @@ def check_energy(modelpath: Path) -> tuple[str, str]:
         float(value)
         for value in dfdeposition.select(pl.min("tmid_days").alias("tmin"), pl.max("tmid_days").alias("tmax")).row(0)
     )
-    # light_curve.out and deposition.out give the mid times of the time steps with a different number of digits
+    # light_curve.out and deposition.out give the mid times of the timesteps with a different number of digits
     dflightcurve = (
         scan_lightcurve(lightcurvefile)[-1]
         .filter(pl.col("time_days").is_between(tmindays * (1 - 1e-4), tmaxdays * (1 + 1e-4)))
@@ -461,7 +461,7 @@ def check_energy(modelpath: Path) -> tuple[str, str]:
     detail = (
         f"∫ t L dt = {lumintegral:.3e} erg s from light_curve.out and ∫ t Q dt = {depintegral:.3e} erg s from"
         f" {DEPOSITIONCOLUMN} of deposition.out, with the trapezoid rule over the mid times of {dfdeposition.height}"
-        f" complete time steps from {tmindays:.2f} to {tmaxdays:.2f} d, give the ratio L/Q = {ratio:.3f}"
+        f" complete timesteps from {tmindays:.2f} to {tmaxdays:.2f} d, give the ratio L/Q = {ratio:.3f}"
     )
     if lumomitted_days or depomitted_days:
         # a missing rate is not a zero, thus the integrals leave out its trapezoids, and the ratio can then be wrong
@@ -493,14 +493,14 @@ def check_packet_noise(modelpath: Path, frompackets: bool) -> tuple[str, str]:
         return "not checked", "give --frompackets to read the packets"
 
     print_detail(
-        "Packet noise: the relative noise of a time step is sqrt(Σ e²) / Σ e over the energies e of its escaped"
+        "Packet noise: the relative noise of a timestep is sqrt(Σ e²) / Σ e over the energies e of its escaped"
         " r-packets, for the angle average"
     )
-    # outside the valid range, the light of only a part of the ejecta arrives. Such a time step has few packets, and
+    # outside the valid range, the light of only a part of the ejecta arrives. Such a timestep has few packets, and
     # the commands that read packets do not use it
     _, validstart_days, validend_days = get_escaped_arrivalrange(modelpath)
     if validstart_days is None or validend_days is None:
-        return "not checked", "no arrival time has the light of all the ejecta, thus no time step is in the valid range"
+        return "not checked", "no arrival time has the light of all the ejecta, thus no timestep is in the valid range"
     dfalltimesteps = (
         scan_lightcurve_from_packets(modelpath)[-1]
         .filter(pl.col("time_days").is_between(validstart_days, validend_days))
@@ -508,13 +508,13 @@ def check_packet_noise(modelpath: Path, frompackets: bool) -> tuple[str, str]:
         .collect()
     )
     print_detail(
-        f"Packet noise: the check takes the {dfalltimesteps.height} time steps with a mid time in the valid range of"
+        f"Packet noise: the check takes the {dfalltimesteps.height} timesteps with a mid time in the valid range of"
         f" the arrival times, {validstart_days:.2f} to {validend_days:.2f} d"
     )
     dflightcurve = dfalltimesteps.filter(pl.col("relnoise").is_not_null())
     if dflightcurve.is_empty():
-        return "warning", "no time step in the valid range of the arrival times has an escaped r-packet"
-    # a time step with no escaped packet has no sampled luminosity and no noise, thus the check names it
+        return "warning", "no timestep in the valid range of the arrival times has an escaped r-packet"
+    # a timestep with no escaped packet has no sampled luminosity and no noise, thus the check names it
     nopackettimesteps = dfalltimesteps.filter(pl.col("relnoise").is_null())["timestep"].to_list()
 
     worst = dflightcurve.sort("relnoise", descending=True).row(0, named=True)
@@ -523,13 +523,13 @@ def check_packet_noise(modelpath: Path, frompackets: bool) -> tuple[str, str]:
     detail = (
         f"in the valid range of the arrival times ({validstart_days:.2f} to {validend_days:.2f} d), the largest"
         f" relative noise is {100 * worst['relnoise']:.1f}% at {worst['time_days']:.2f} d, with"
-        f" {worst['packetcount']} escaped packets. {noisycount} of {dflightcurve.height} time steps with packets are"
+        f" {worst['packetcount']} escaped packets. {noisycount} of {dflightcurve.height} timesteps with packets are"
         f" above {100 * PACKET_RELNOISE_MAX:g}%. The noise at the peak ({peak['time_days']:.2f} d) is"
         f" {100 * peak['relnoise']:.2f}%"
     )
     if nopackettimesteps:
         detail += (
-            f". Also, the time steps {format_range_list(nopackettimesteps)} have no escaped r-packet, thus their"
+            f". Also, the timesteps {format_range_list(nopackettimesteps)} have no escaped r-packet, thus their"
             " luminosity and their noise are not known"
         )
         return "warning", detail

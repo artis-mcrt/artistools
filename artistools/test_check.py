@@ -15,7 +15,7 @@ modelpath_classic_3d = at.get_path("testdata") / "test-classicmode_3d"
 
 
 def test_check_counts_the_cells_at_the_temperature_limits() -> None:
-    """The worst time step and the fraction over all time steps agree with a count of the estimators."""
+    """The worst timestep and the fraction over all timesteps agree with a count of the estimators."""
     from artistools.check import get_check_results
 
     dfresults = get_check_results(modelpath_classic_3d)
@@ -28,8 +28,8 @@ def test_check_counts_the_cells_at_the_temperature_limits() -> None:
     overallpercent = 100 * float(atlimit.to_numpy().mean())
     assert np.isclose(overallpercent, 54.6, atol=0.05)
     assert status == "warning"
-    assert "at the worst time step 0 (3.05 d), of the 695 cells with Te, 562 (80.9%) are at MINTEMP = 3500 K" in detail
-    assert f"over all 30 time steps, {overallpercent:.1f}% of the values of Te are at a limit" in detail
+    assert "at the worst timestep 0 (3.05 d), of the 695 cells with Te, 562 (80.9%) are at MINTEMP = 3500 K" in detail
+    assert f"over all 30 timesteps, {overallpercent:.1f}% of the values of Te are at a limit" in detail
 
 
 def test_check_gives_an_error_for_a_te_that_is_not_finite() -> None:
@@ -45,7 +45,7 @@ def test_check_gives_an_error_for_a_te_that_is_not_finite() -> None:
 
 
 def test_check_temperature_limits_warns_about_one_bad_timestep() -> None:
-    """The mean over 20 time steps was 5% for one time step with each cell at MINTEMP, thus the status was ok."""
+    """The mean over 20 timesteps was 5% for one timestep with each cell at MINTEMP, thus the status was ok."""
     from artistools.check import check_temperature_limits
 
     dfte = pl.LazyFrame({
@@ -58,7 +58,7 @@ def test_check_temperature_limits_warns_about_one_bad_timestep() -> None:
     ):
         status, detail = check_temperature_limits(modelpath_classic_3d)
     assert status == "warning"
-    assert "over all 20 time steps, 5.0% of the values of Te are at a limit" in detail
+    assert "over all 20 timesteps, 5.0% of the values of Te are at a limit" in detail
 
 
 def test_check_names_runs_of_other_builds_for_the_temperature_limits() -> None:
@@ -77,23 +77,23 @@ def test_check_names_runs_of_other_builds_for_the_temperature_limits() -> None:
 
 
 def test_check_complete_timesteps_finds_a_missing_row() -> None:
-    """The last row gave the last complete time step, thus a row that a bad restart left out gave the status ok."""
+    """The last row gave the last complete timestep, thus a row that a bad restart left out gave the status ok."""
     from artistools.check import check_complete_timesteps
 
     dfdeposition = pl.LazyFrame({"timestep": [0, 2]})
     with mock.patch("artistools.check.scan_deposition", return_value=dfdeposition):
         status, detail = check_complete_timesteps(modelpath_classic_3d)
     assert status == "warning"
-    assert "deposition.out has no row for the time steps 1" in detail
+    assert "deposition.out has no row for the timesteps 1" in detail
 
-    # each row through one time step past the model gave the status ok, and more complete time steps than the model
+    # each row through one timestep past the model gave the status ok, and more complete timesteps than the model
     ntimesteps = len(at.get_timestep_times(modelpath_classic_3d))
     with mock.patch(
         "artistools.check.scan_deposition", return_value=pl.LazyFrame({"timestep": list(range(ntimesteps + 1))})
     ):
         status, detail = check_complete_timesteps(modelpath_classic_3d)
     assert status == "warning"
-    assert f"deposition.out has a row for time step {ntimesteps}" in detail
+    assert f"deposition.out has a row for timestep {ntimesteps}" in detail
 
 
 def test_check_restarts_takes_the_number_of_ranks_from_the_rank_0_log(tmp_path: Path) -> None:
@@ -201,7 +201,7 @@ def test_check_reads_each_log_once_and_finds_the_restarts() -> None:
     assert "2 job folders with estimators or logs (job0, job1)" in detailofcheck["restarts"]
     assert "v2023.10-106-gfcb7e2c" in detailofcheck["restarts"]
     assert statusofcheck["complete time steps"] == "ok"
-    assert "30 of 30 time steps as complete" in detailofcheck["complete time steps"]
+    assert "30 of 30 timesteps as complete" in detailofcheck["complete time steps"]
     assert statusofcheck["packet noise"] == "not checked"
     assert detailofcheck["packet noise"] == "give --frompackets to read the packets"
 
@@ -298,7 +298,7 @@ def test_check_from_packets_gives_the_largest_noise(capsys: pytest.CaptureFixtur
 
 
 def test_check_packet_noise_names_a_timestep_with_no_escaped_packet() -> None:
-    """A time step with no escaped packet has a null noise, and the check left it out and gave the status ok."""
+    """A timestep with no escaped packet has a null noise, and the check left it out and gave the status ok."""
     from artistools.check import check_packet_noise
 
     # the valid range of the arrival times of the model is 3.50 to 6.66 d
@@ -312,13 +312,13 @@ def test_check_packet_noise_names_a_timestep_with_no_escaped_packet() -> None:
     with mock.patch("artistools.check.scan_lightcurve_from_packets", return_value={-1: dflightcurve}):
         status, detail = check_packet_noise(modelpath_classic_3d, frompackets=True)
     assert status == "warning"
-    assert "the time steps 1 have no escaped r-packet" in detail
+    assert "the timesteps 1 have no escaped r-packet" in detail
 
 
 def test_check_packet_noise_takes_only_the_valid_range_of_the_arrival_times() -> None:
-    """A time step outside the valid range has few packets, and the commands that read packets do not use it.
+    """A timestep outside the valid range has few packets, and the commands that read packets do not use it.
 
-    The check took each time step. Thus a large noise or no packet outside the valid range gave a warning and the exit
+    The check took each timestep. Thus a large noise or no packet outside the valid range gave a warning and the exit
     status 1.
     """
     from artistools.check import check_packet_noise
@@ -335,7 +335,7 @@ def test_check_packet_noise_takes_only_the_valid_range_of_the_arrival_times() ->
         status, detail = check_packet_noise(modelpath_classic_3d, frompackets=True)
     assert status == "ok", detail
     assert "relative noise is 1.0% at 4.00 d" in detail
-    assert "0 of 3 time steps with packets" in detail
+    assert "0 of 3 timesteps with packets" in detail
 
 
 def test_check_names_the_missing_input_files_and_the_leftover_files(tmp_path: Path) -> None:

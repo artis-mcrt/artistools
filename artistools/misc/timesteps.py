@@ -585,7 +585,10 @@ def get_timestep_time(modelpath: Path | str, timestep: int) -> float:
 @modelpath_cache(maxsize=16)
 @on_model_host
 def get_escaped_arrivalrange(modelpath: Path) -> tuple[int, float | int | None, float | int | None]:
-    """Return the time range for which the entire model can send light signals the observer."""
+    """Return the last computed timestep, and the time range in which light of the entire model reaches the observer.
+
+    The start and the end of the range are in days. They are None if no time has the light of the entire model.
+    """
     # artistools.inputmodel imports artistools.misc, thus this import runs at call time
     from artistools.inputmodel import scan_modeldata
 

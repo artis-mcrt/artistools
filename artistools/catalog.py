@@ -1,6 +1,6 @@
 """Make a table of the ARTIS models below a folder, with one row for each model.
 
-The table gives the cells, the time steps, the main physics options, the ARTIS version, and the peak of the
+The table gives the cells, the timesteps, the main physics options, the ARTIS version, and the peak of the
 bolometric light curve of each model. The command reads model.txt, timesteps.out or input.txt, artisoptions.h, the
 start of the first log of each job folder, and light_curve.out. It reads no packets, estimators, or spectra, thus a
 folder of many models takes a short time.
@@ -58,8 +58,8 @@ METHODLINES: t.Final = (
     "  modelfolder: the path of the model folder relative to the given folder. A model folder holds input.txt",
     "  cells_with_matter: the cells of model.txt with a density above zero",
     (
-        "  timesteps, tstart_days, tend_days: timesteps.out, or the logarithmic time steps of input.txt with no such"
-        " file. The run can stop before the last time step"
+        "  timesteps, tstart_days, tend_days: timesteps.out, or the logarithmic timesteps of input.txt with no such"
+        " file. The run can stop before the last timestep"
     ),
     (
         "  nlte: false if ION_NLEVELS_EXCITED_NLTE (LEVEL_IS_NLTE before June 2025) of artisoptions.h always returns 0"
@@ -74,7 +74,7 @@ METHODLINES: t.Final = (
     "  artis_version: the git version in the first log (output_0-0.txt) of the last job folder",
     (
         "  peak_lum_erg_per_s, peak_time_days: the largest point of light_curve.out, the average over all directions,"
-        " in the frame of the observer. There is no interpolation between the time steps"
+        " in the frame of the observer. There is no interpolation between the timesteps"
     ),
     (
         "  nan: the file is missing, a warning gives the reason, or artistools cannot read the option, e.g. a #define"
@@ -120,7 +120,7 @@ def get_cell_columns(modelfolder: Path) -> dict[str, t.Any]:
 
 
 def get_timestep_columns(modelfolder: Path) -> dict[str, t.Any]:
-    """Return the number of time steps, the start of the first time step, and the end of the last time step."""
+    """Return the number of timesteps, the start of the first timestep, and the end of the last timestep."""
     tstarts = get_timestep_times(modelfolder, loc="start")
     tends = get_timestep_times(modelfolder, loc="end")
     return {"timesteps": len(tstarts), "tstart_days": tstarts[0], "tend_days": tends[-1]}
@@ -186,7 +186,7 @@ def get_peak_columns(modelfolder: Path) -> dict[str, t.Any]:
 
 COLUMNPARTS: t.Final[tuple[tuple[str, Callable[[Path], dict[str, t.Any]]], ...]] = (
     ("the cells of model.txt", get_cell_columns),
-    ("the time steps", get_timestep_columns),
+    ("the timesteps", get_timestep_columns),
     ("the options of artisoptions.h", get_option_columns),
     ("the ARTIS version", get_version_columns),
     ("the peak of light_curve.out", get_peak_columns),

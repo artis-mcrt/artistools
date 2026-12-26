@@ -217,7 +217,7 @@ subcommandtree: CommandTree = {
         "catalog",
         helptext="Make a table of the ARTIS models below a folder, with one row for each model.",
         note=(
-            "The table gives the cells, the time steps, the main physics options, the ARTIS version, and the peak"
+            "The table gives the cells, the timesteps, the main physics options, the ARTIS version, and the peak"
             " luminosity. It reads no packets, estimators, or spectra."
         ),
         examples=((".", "the table of the models below the working folder"),),
