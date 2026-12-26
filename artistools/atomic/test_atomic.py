@@ -1,3 +1,5 @@
+import io
+import itertools
 import lzma
 import math
 import os
@@ -12,6 +14,9 @@ import polars.testing as pltest
 import pytest
 
 import artistools as at
+from artistools.atomic.core import get_levels_cached
+from artistools.atomic.core import parse_adata
+from artistools.atomic.core import parse_phixsdata
 from artistools.atomic.core import read_transitiondata
 from artistools.atomic.core import vacuum_to_air_angstroms
 from artistools.constants import angstroms_per_cm
@@ -53,10 +58,6 @@ def test_get_levels() -> None:
 )
 def test_parse_adata_keeps_each_word_of_a_level_name(leveltext: str, levelname: str) -> None:
     """The reader kept the first word alone, thus the 1110 levels of Sr I shared 346 names."""
-    import io
-
-    from artistools.atomic.core import parse_adata
-
     ((_, _, _, _, dflevels),) = parse_adata(io.StringIO(f"26 1 1 7.9\n    1  0.0    9.000  448{leveltext}\n"), {}, None)
     assert dflevels["levelname"].to_list() == [levelname]
 
@@ -64,10 +65,6 @@ def test_parse_adata_keeps_each_word_of_a_level_name(leveltext: str, levelname: 
 @pytest.mark.parametrize("ionlist", [None, [(26, 2)]])
 def test_parse_adata_skips_comments_between_levels(ionlist: list[tuple[int, int]] | None) -> None:
     """ARTIS skips an empty line and a comment line between two levels. The reader stopped, or lost the next ion."""
-    import io
-
-    from artistools.atomic.core import parse_adata
-
     text = "\n".join(
         f"26 {ion_stage} 2 7.9\n# a comment\n1 0.0 9.0 1 ground\n\n  # a comment\n2 1.5 7.0 1 first"
         for ion_stage in (1, 2)
@@ -84,9 +81,6 @@ def test_read_transitiondata_xz_high_preset(tmp_path: Path) -> None:
 
     A file of a few lines declares the same dictionary. A compression of the full 73 MB file took minutes.
     """
-    import itertools
-    import lzma
-
     # the first three transitions of Fe II, which start on line 141966 of the file of the test model
     with (modelpath / "transitiondata.txt").open(encoding="utf-8") as ftransitions:
         fe2lines = list(itertools.islice(ftransitions, 141965, 141968))
@@ -260,9 +254,6 @@ def test_level_numbers_that_start_at_zero(tmp_path: Path) -> None:
     The readers took the numbering from 1. Thus a zero-based transition gave the lower level -1, a single target
     level 0 of a photoionisation table started a list of targets, and adata.txt gave a bare AssertionError.
     """
-    from artistools.atomic.core import parse_adata
-    from artistools.atomic.core import parse_phixsdata
-
     transitionsfile = tmp_path / "transitiondata.txt"
     transitionsfile.write_text("26 1 2\n0 1 1.0 2.0 1\n0 2 1.0 2.0 1\n", encoding="utf-8")
     dftransitions = read_transitiondata(transitionsfile, firstlevelnumber=0)[26, 1]
@@ -313,8 +304,6 @@ def test_parse_phixsdata_multiple_targets(tmp_path: Path) -> None:
     phixsfile = tmp_path / "phixsdata_v2.txt"
     phixsfile.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
-    from artistools.atomic.core import parse_phixsdata
-
     phixsdict = parse_phixsdata(phixsfile)
 
     nptargetlist, phixstable = phixsdict[26, 2, 0]
@@ -332,8 +321,6 @@ def test_get_levels_photoionisation_level_alignment() -> None:
     the file's level number attached every level the cross-sections of the level above it, and left the highest
     level with none at all. Neither mismatch raises, so compare against the parsed file directly.
     """
-    from artistools.atomic.core import parse_phixsdata
-
     phixsdict = parse_phixsdata(modelpath / "phixsdata_v2.txt", ionlist=[(26, 1)])
     dflevels = at.atomic.get_levels(modelpath, ionlist=[(26, 1)], get_photoionisations=True)
     levels = dflevels.filter((pl.col("Z") == 26) & (pl.col("ion_stage") == 1)).item(0, "levels")
@@ -347,12 +334,13 @@ def test_get_levels_photoionisation_level_alignment() -> None:
         assert np.array_equal(levels.item(levelindex, "phixstargetlist"), nptargetlist)
 
 
-def write_atomic_files_of_two_ions(folder: Path, comments: bool) -> None:
+def write_atomic_files_of_two_ions(folder: Path, comments: bool, firstlevelnumber: int = 1) -> None:
     """Write small atomic data files, with or without the comment blocks that artisatomic writes before each ion."""
 
     def block(*commentlines: str) -> list[str]:
         return [f"# {line}" for line in commentlines] if comments else []
 
+    lower, upper = firstlevelnumber, firstlevelnumber + 1
     nphixspoints = 3
     adatalines: list[str] = []
     transitionlines: list[str] = []
@@ -361,25 +349,25 @@ def write_atomic_files_of_two_ions(folder: Path, comments: bool) -> None:
         adatalines += [
             *block(f"Z=26 Fe {ion_stage}", "handler: cmfgen", "Reading a file"),
             f"26 {ion_stage} 2 7.9",
-            "1 0.0 9.0 1 groundlevel",
-            "2 1.5 7.0 1 level_with_a_#_in_its_name",
+            f"{lower} 0.0 9.0 1 groundlevel",
+            f"{upper} 1.5 7.0 1 level_with_a_#_in_its_name",
             "",
         ]
         transitionlines += [
             *block("handler: cmfgen", "   # an indented comment"),
             f"26 {ion_stage} 1",
-            "1 2 1.5e+06 0.5 0",
+            f"{lower} {upper} 1.5e+06 0.5 0",
             "",
         ]
         phixslines += [
             *block("handler: cmfgen", "Writing 2 phixs tables"),
-            f"26 {ion_stage + 1} 1 {ion_stage} 1 7.9",
+            f"26 {ion_stage + 1} {lower} {ion_stage} {lower} 7.9",
             *["1.0"] * nphixspoints,
             # upper ion level -1 means the targets are listed on the following lines
-            f"26 {ion_stage + 1} -1 {ion_stage} 2 6.4",
+            f"26 {ion_stage + 1} -1 {ion_stage} {upper} 6.4",
             "2",
-            "1 0.75",
-            "2 0.25",
+            f"{lower} 0.75",
+            f"{upper} 0.25",
             *["2.0"] * nphixspoints,
         ]
 
@@ -397,8 +385,6 @@ def test_atomic_files_with_comment_lines(tmp_path: Path, ionlist: list[tuple[int
 
     With an ionlist, the readers step over the first ion by its line count, so its comment block must not count.
     """
-    from artistools.atomic.core import parse_phixsdata
-
     folders = {}
     for comments in (False, True):
         folders[comments] = tmp_path / f"comments_{comments}"
@@ -438,11 +424,7 @@ def test_atomic_files_with_comment_lines(tmp_path: Path, ionlist: list[tuple[int
 
 @pytest.mark.parametrize("bflistcontents", ["0\n", "", "0"])
 def test_scan_bflist_with_no_transitions(tmp_path: Path, bflistcontents: str) -> None:
-    """A model with no bound-free transitions must give an empty frame, not fail at a later collect().
-
-    pl.scan_csv is lazy, so an empty bflist.out used to surface as NoDataError from whichever
-    collect() consumed the frame, e.g. deep inside the packet query of a --frompackets spectrum.
-    """
+    """A model with no bound-free transitions must give an empty frame, and not fail at a later collect()."""
     shutil.copy(modelpath_classic_3d / "compositiondata.txt", tmp_path)
     (tmp_path / "bflist.out").write_text(bflistcontents, encoding="utf-8")
 
@@ -452,7 +434,7 @@ def test_scan_bflist_with_no_transitions(tmp_path: Path, bflistcontents: str) ->
 
 
 def test_scan_bflist_reads_transitions() -> None:
-    """The populated case must be unaffected by the empty-file handling."""
+    """The frame gives the element and the ion stage of each transition of the classic 3D model."""
     dfbflist = at.atomic.scan_bflist(modelpath_classic_3d).collect()
 
     assert len(dfbflist) == 10780
@@ -462,27 +444,17 @@ def test_scan_bflist_reads_transitions() -> None:
 
 
 def test_the_cached_photoionisation_arrays_refuse_a_write() -> None:
-    """A caller must not change the cross sections that the cache holds.
-
-    A clone of a frame shares the numpy array of an object column. A copy of those arrays takes 10 ms
-    for each call of this small model, against 0.05 ms for the call itself, thus the arrays carry the
-    read-only mark instead and such a write raises.
-    """
-    import numpy as np
-
+    """A caller must not change the photoionisation arrays that the cache holds."""
     dflevels = at.atomic.get_levels(modelpath, get_photoionisations=True)
     arrays = [
         value
         for dfions in dflevels["levels"]
         for colname in ("phixstargetlist", "phixstable")
-        if colname in dfions.columns
         for value in dfions[colname]
         if isinstance(value, np.ndarray) and value.size > 0
     ]
     assert arrays, "the test model must hold photoionisation arrays"
-
-    with pytest.raises(ValueError, match="read-only"):
-        arrays[0][0] = 0.0
+    assert not any(array.flags.writeable for array in arrays)
 
 
 def get_composition_z(folder: Path) -> int:
@@ -525,8 +497,6 @@ def test_get_ion_levels_shares_the_cache_entry_of_get_levels(tmp_path: Path) -> 
     A copy of the atomic data has a path that no other test reads. Thus no other test of the same worker can put
     the entry in the cache first, and the count of misses is exact.
     """
-    from artistools.atomic.core import get_levels_cached
-
     (tmp_path / "adata.txt.xz").symlink_to(modelpath / "adata.txt.xz")
     missesbefore = get_levels_cached.cache_info().misses
     dffe2 = at.atomic.get_ion_levels(tmp_path, 26, 2)
@@ -811,7 +781,7 @@ def test_scan_linelist_refuses_a_file_that_is_not_complete(
 
     with pytest.raises(ValueError, match=expectedmessage):
         at.atomic.scan_linelist(tmp_path)
-    assert not (tmp_path / "linelist.out.parquet.tmp").exists()
+    assert [path.name for path in tmp_path.iterdir()] == [filename]
 
 
 def test_scan_linelist_refuses_a_compressed_file_that_ends_inside_a_row(tmp_path: Path) -> None:
@@ -845,81 +815,22 @@ def test_scan_linelist_reads_a_folder_name_with_glob_characters(tmp_path: Path) 
         assert at.atomic.scan_linelist(tmp_path / "model[1]").collect().height == 3
 
 
-def make_zero_based_atomic_data(folder: Path, atomic_number: int, ion_stage: int) -> None:
-    """Write a copy of the atomic data of one ion of the test model, with level numbers that start at 0."""
-    import lzma
-
-    folder.mkdir()
-    adatalines = lzma.decompress((modelpath / "adata.txt.xz").read_bytes()).decode().splitlines()
-    for linenumber, line in enumerate(adatalines):
-        header = line.split()
-        if len(header) == 4 and header[:2] == [str(atomic_number), str(ion_stage)]:
-            levellines = adatalines[linenumber + 1 : linenumber + 1 + int(header[2])]
-            break
-    else:
-        pytest.fail(f"adata.txt of {modelpath} has no ion Z={atomic_number} ion_stage={ion_stage}")
-    (folder / "adata.txt").write_text(
-        "\n".join([
-            "# a comment line in front of the first ion",
-            line,
-            *(
-                f"{int(levelline.split(maxsplit=1)[0]) - 1} {levelline.split(maxsplit=1)[1]}"
-                for levelline in levellines
-            ),
-        ])
-        + "\n",
-        encoding="utf-8",
-    )
-
-    transitionlines: list[str] = []
-    with (modelpath / "transitiondata.txt").open(encoding="utf-8") as ftransitions:
-        for line in ftransitions:
-            header = line.split()
-            if len(header) == 3 and header[:2] == [str(atomic_number), str(ion_stage)]:
-                transitionlines.append(line)
-                for _ in range(int(header[2])):
-                    lower, upper, rest = next(ftransitions).split(maxsplit=2)
-                    transitionlines.append(f"{int(lower) - 1} {int(upper) - 1} {rest.rstrip()}\n")
-                break
-    (folder / "transitiondata.txt").write_text("".join(transitionlines), encoding="utf-8")
-
-    phixslines = iter(lzma.decompress((modelpath / "phixsdata_v2.txt.xz").read_bytes()).decode().splitlines())
-    nphixspoints = int(next(phixslines))
-    outlines = [str(nphixspoints), next(phixslines)]
-    for line in phixslines:
-        fields = line.split()
-        ntargets = 0
-        # a single target level and the lower level take the zero-based number. -1 marks a list of targets
-        if int(fields[2]) < 0:
-            ntargets = int(next(phixslines))
-        targetlines = [next(phixslines) for _ in range(ntargets)]
-        tablelines = [next(phixslines) for _ in range(nphixspoints)]
-        if (int(fields[0]), int(fields[3])) == (atomic_number, ion_stage):
-            upperlevel = int(fields[2]) - 1 if int(fields[2]) > 0 else -1
-            outlines.append(f"{fields[0]} {fields[1]} {upperlevel} {fields[3]} {int(fields[4]) - 1} {fields[5]}")
-            if ntargets:
-                outlines.append(str(ntargets))
-                outlines.extend(f"{int(target.split()[0]) - 1} {target.split()[1]}" for target in targetlines)
-            outlines.extend(tablelines)
-    (folder / "phixsdata_v2.txt").write_text("\n".join(outlines) + "\n", encoding="utf-8")
-
-
 def test_get_levels_of_atomic_data_numbered_from_zero(tmp_path: Path) -> None:
     """ARTIS takes the number of the first level from adata.txt, and it applies it to the other two files.
 
     get_levels took the numbering from 1 for each file, thus a zero-based copy gave the wrong level indices.
     """
-    ion = (27, 3)
-    make_zero_based_atomic_data(tmp_path / "zerobased", *ion)
-
-    assert at.atomic.core.get_first_level_number(tmp_path / "zerobased") == 0
-    assert at.atomic.core.get_first_level_number(modelpath) == 1
+    folders = (tmp_path / "zerobased", tmp_path / "onebased")
+    for firstlevelnumber, folder in enumerate(folders):
+        folder.mkdir()
+        write_atomic_files_of_two_ions(folder, comments=True, firstlevelnumber=firstlevelnumber)
+        assert at.atomic.core.get_first_level_number(folder) == firstlevelnumber
 
     zerobased, onebased = (
-        at.atomic.get_levels(folder, ionlist=[ion], get_transitions=True, get_photoionisations=True, quiet=True).row(
-            0, named=True
-        )
-        for folder in (tmp_path / "zerobased", modelpath)
+        at.atomic.get_levels(
+            folder, ionlist=[(26, 2)], get_transitions=True, get_photoionisations=True, quiet=True
+        ).row(0, named=True)
+        for folder in folders
     )
 
     levelcolumns = ["levelindex", "energy_ev", "g", "transition_count", "levelname"]
@@ -929,9 +840,7 @@ def test_get_levels_of_atomic_data_numbered_from_zero(tmp_path: Path) -> None:
 
     for column in ("phixstargetlist", "phixstable"):
         for zerovalue, onevalue in zip(zerobased["levels"][column], onebased["levels"][column], strict=True):
-            assert (zerovalue is None) == (onevalue is None)
-            if zerovalue is not None:
-                assert zerovalue.tolist() == onevalue.tolist()
+            assert zerovalue.tolist() == onevalue.tolist()
 
 
 def test_vacuum_to_air_angstroms_agrees_with_nist() -> None:
