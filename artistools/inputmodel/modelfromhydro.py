@@ -131,7 +131,9 @@ def get_merger_time_geomunits(pathtogriddata: Path) -> float:
     if mergertimefile.exists():
         with mergertimefile.open("rt", encoding="utf-8") as fmergertimefile:
             comments = fmergertimefile.readline()
-            assert comments.startswith("#")
+            if not comments.startswith("#"):
+                msg = f"The first line of {mergertimefile} must be a comment that starts with #, not {comments!r}"
+                raise ValueError(msg)
             mergertime_geomunits = float(fmergertimefile.readline())
             print(
                 f"Found simulation merger time to be {mergertime_geomunits}"
@@ -385,7 +387,8 @@ def read_griddat_file(
         xmax = -min_pos_x
 
     ncoordgridx = round(len(griddata) ** (1.0 / 3.0))
-    assert ncoordgridx**3 == len(griddata)
+    if ncoordgridx**3 != len(griddata):
+        exit_with_error(f"grid.dat holds {len(griddata)} cells, but a Cartesian grid needs n x n x n cells")
     wid_init = 2 * xmax / ncoordgridx
     print(f"Grid model is {ncoordgridx} x {ncoordgridx} x {ncoordgridx} = {len(griddata)} cells")
     griddata = griddata.with_columns(mass_g=pl.col("rho") * wid_init**3)

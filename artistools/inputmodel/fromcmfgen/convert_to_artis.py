@@ -15,9 +15,12 @@ from artistools.atomic import get_elsymbol
 from artistools.constants import day_to_s
 from artistools.constants import km_to_cm
 from artistools.constants import Msun_to_g
+from artistools.inputmodel.core import MODEL_FILE_NAMES
+from artistools.inputmodel.core import require_no_ye_file_of_earlier_model
 from artistools.inputmodel.core import save_initelemabundances
 from artistools.inputmodel.core import save_modeldata
 from artistools.inputmodel.fromcmfgen.rd_cmfgen import rd_sn_hydro_data
+from artistools.inputmodel.rprocess_from_trajectory import delete_gridparticlecontributions
 from artistools.misc import addarg_force
 from artistools.misc import addarg_output
 from artistools.misc import confirm_overwrite
@@ -113,7 +116,9 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
     args = parse_cli_args(addargs, __doc__, args, argsraw, kwargs)
 
     outputpath = Path(args.outputfile)
-    confirm_overwrite([outputpath], ("model.txt", "abundances.txt"), force=args.force)
+    # the converter deletes the gridcontributions.txt of an earlier model, thus the prompt also names that file
+    confirm_overwrite([outputpath], MODEL_FILE_NAMES, force=args.force)
+    require_no_ye_file_of_earlier_model(outputpath, args.snapshot)
     outputpath.mkdir(parents=True, exist_ok=True)
 
     a: dict[str, t.Any] = rd_sn_hydro_data(args.snapshot)
@@ -162,3 +167,4 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
 
     save_modeldata(dfmodel, outpath=outputpath, t_model_init_days=a["time"], dimensions=1)
     save_initelemabundances(dfelabundances, outpath=outputpath)
+    delete_gridparticlecontributions(outputpath)

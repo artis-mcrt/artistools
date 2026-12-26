@@ -185,6 +185,19 @@ def test_trajectory_qdotintegral_is_zero_before_one_second(
         qdotintegral(6, tmp_path / "gap", nts_max=2, t_model_s=4.0)
     assert qdotintegral(6, tmp_path / "gap", nts_max=1, t_model_s=4.0) == pytest.approx(0.0)
 
+    write_trajectory_archive(
+        tmp_path / "negative",
+        6,
+        {
+            "energy_thermo.dat": (
+                "#count time/s Qdot\n     1  2.000000E+00  2.000000E+10\n     2  4.000000E+00  -1.000000E+10\n"
+            )
+        },
+        ".tar.xz",
+    )
+    with pytest.raises(ValueError, match="particle 6 has a Qdot value that is negative"):
+        qdotintegral(6, tmp_path / "negative", nts_max=2, t_model_s=4.0)
+
     # the last timestep has an abundance file and no row in energy_thermo.dat, thus the integral would stop early
     write_trajectory_archive(
         tmp_path / "short",
@@ -715,6 +728,37 @@ def test_make1dmodelfromcone(tmp_path: Path) -> None:
     assert 1 <= modelmeta["npts_model"] <= 4
     assert dfmodel.select(pl.col("logrho").max()).collect().item() > -90.0
     assert (tmp_path / "abundances_1d.txt.zst").is_file()
+
+
+def test_make1dmodelfromcone_takes_one_model_path(tmp_path: Path) -> None:
+    """The command ignored each model path after the first one."""
+    with pytest.raises(SystemExit):
+        at.inputmodel.slice1dfromconein3dmodel.main(argsraw=[str(modelpath_3d), str(tmp_path), "-o", str(tmp_path)])
+
+
+@pytest.mark.parametrize("makefromcone", [True, False])
+def test_make1dmodelfromcone_takes_an_element_symbol_of_three_letters(tmp_path: Path, makefromcone: bool) -> None:
+    """The length of the column name selected the elements, thus X_Uut stayed with the nuclides."""
+    lzdfmodel, modelmeta = get_empty_3d_model(ncoordgrid=4, vmax=1e9, t_model_init_days=1.0)
+    dfmodel = lzdfmodel.collect().with_columns(rho=pl.lit(1e-10), X_Fegroup=pl.lit(0.5))
+    at.inputmodel.save_modeldata(
+        dfmodel,
+        outpath=tmp_path / "model",
+        modelmeta=modelmeta,
+        dfelabundances=dfmodel.select("inputcellid", X_Fe=pl.lit(0.75), X_Uut=pl.lit(0.25)),
+    )
+    at.inputmodel.slice1dfromconein3dmodel.main(
+        argsraw=[],
+        modelpath=tmp_path / "model",
+        outputpath=tmp_path,
+        nshells=2,
+        coneangle=120,
+        makefromcone=makefromcone,
+    )
+    dfabundances = at.inputmodel.core.scan_abundance_file(tmp_path / "abundances_1d.txt.zst").collect()
+    assert dfabundances["X_Uut"].to_list() == pytest.approx([0.25, 0.25])
+    dfmodel1d = at.inputmodel.scan_modeldata(tmp_path / "model_1d.txt")[0].collect()
+    assert dfmodel1d["X_Fegroup"].to_list() == pytest.approx([0.5, 0.5])
 
 
 def test_make1dmodelfromcone_of_a_version_2_model_gives_the_mass_fractions_of_version_1(tmp_path: Path) -> None:
@@ -2106,7 +2150,7 @@ def test_scan_modeldata_2d_rejects_misplaced_cells(tmp_path: Path) -> None:
     # shift every cell by one and a half cell widths along z, which no cell centre can be
     modelfile = write_2d_model(tmp_path, ncoordgridrcyl, ncoordgridz, vmax_cmps, t_model_days, zshift=1.5 * wid_init_z)
 
-    with pytest.raises(AssertionError, match="pos_z_mid"):
+    with pytest.raises(ValueError, match="pos_z_mid"):
         at.inputmodel.scan_modeldata(modelfile)
 
 
@@ -2138,8 +2182,11 @@ def test_fromcmfgen_writes_named_columns(tmp_path: Path) -> None:
         "isofrac": np.array([[0.011, 0.022, 0.033, 0.044]] * nd),
     }
 
+    (tmp_path / "gridcontributions.txt").write_text(
+        "particleid cellindex frac_of_cellmass\n7 1 1.0\n", encoding="utf-8"
+    )
     with mock.patch.object(cmfgen, "rd_sn_hydro_data", return_value=snapshot):
-        cmfgen.main(argsraw=["-snapshot", "unused", "-o", str(tmp_path)])
+        cmfgen.main(argsraw=["-snapshot", "unused", "-o", str(tmp_path), "--force"])
 
     dfmodel, modelmeta = at.scan_modeldata(tmp_path)
     dfmodel = dfmodel.collect()
@@ -2161,6 +2208,12 @@ def test_fromcmfgen_writes_named_columns(tmp_path: Path) -> None:
     assert np.allclose(dfabund["X_Fe"].to_numpy(), 0.2, rtol=1e-4)
     # Ba is folded into X_Fegroup and gets no element column
     assert "X_Ba" not in dfabund.columns
+
+    # sn3d would read the Ye.txt of an earlier model for the new cells
+    assert not (tmp_path / "gridcontributions.txt").exists()
+    (tmp_path / "Ye.txt").write_text("3\n1 0.1\n2 0.1\n3 0.1\n", encoding="utf-8")
+    with mock.patch.object(cmfgen, "rd_sn_hydro_data", return_value=snapshot), pytest.raises(SystemExit):
+        cmfgen.main(argsraw=["-snapshot", "unused", "-o", str(tmp_path), "--force"])
 
 
 def test_energyfiles_plotrate_makes_the_output_folder(tmp_path: Path) -> None:
@@ -4370,18 +4423,20 @@ def test_add_mass_to_center_fills_a_sphere_symmetric_about_the_origin() -> None:
     np.testing.assert_array_equal(filled, centreradius < 0.1 * CLIGHT * t_model_days * day_to_s)
 
 
-def test_get_coarse_velocity_bins_cover_the_outermost_cell() -> None:
+@pytest.mark.parametrize(("nbins", "vmax_cmps"), [(None, 6.5e9), (5, 4.0e9)])
+def test_get_coarse_velocity_bins_cover_the_outermost_cell(nbins: int | None, vmax_cmps: float) -> None:
     """The last coarse bin ends above the largest mid-point velocity, thus the outer cells keep their mass.
 
     The number of bins was the integer part of the velocity range over the bin width. Thus the last bin ended
-    at or below the outermost cell, and get_binned_profile dropped that cell.
+    at or below the outermost cell, and get_binned_profile dropped that cell. The bins of -nbins ended at vmax, and the
+    corner cells of a 3D grid are beyond it.
     """
     from artistools.inputmodel.plotdensity import get_binned_profile
     from artistools.inputmodel.plotdensity import get_coarse_velocity_bins
 
     dfmodel = pl.DataFrame({"vel_r_mid": [1.0e9, 2.0e9, 4.0e9, 5.0e9, 6.5e9], "mass_g": [1.0, 1.0, 1.0, 1.0, 1.0]})
 
-    binedges = get_coarse_velocity_bins(dfmodel, nbins=None, vmax_cmps=6.5e9)
+    binedges = get_coarse_velocity_bins(dfmodel, nbins=nbins, vmax_cmps=vmax_cmps)
     assert binedges[-1] > 6.5e9
 
     _, binned_massvals, _ = get_binned_profile(dfmodel, binedges, plotye=False)
@@ -4602,6 +4657,62 @@ def test_scan_modeldata_rejects_a_model_with_missing_cells(tmp_path: Path, model
         at.inputmodel.scan_modeldata(tmp_path, printwarningsonly=True)
 
 
+@pytest.mark.parametrize(
+    ("modeltext", "match"),
+    [
+        ("9\n1.0\n1e9\n1 0 0 0 1e-10 1 0 0 0 0\n", "needs n x n x n cells, but the header gives 9 cells"),
+        ("2 2\n1.0\n1 0 0 1e-10 1 0 0 0 0\n", "must give vmax"),
+        ("1\n1.0\n1e9\n1 0 0 0 1e-10 1 0 0 0 0 0\n", "has 11 values, but a file with no column names needs 10 or 12"),
+        ("1\n1.0\n#inputcellid vel_r_max_kmps logrho\n1 1000 -10 0\n", "but the header gives 3 column names"),
+    ],
+)
+def test_scan_modeldata_names_the_fault_of_a_malformed_file(tmp_path: Path, modeltext: str, match: str) -> None:
+    """A wrong cell count or a wrong number of columns gave an AssertionError with no text."""
+    (tmp_path / "model.txt").write_text(modeltext, encoding="utf-8")
+    with pytest.raises(ValueError, match=match):
+        at.inputmodel.scan_modeldata(tmp_path)
+
+
+def test_model_from_a_map_names_the_fault_of_a_malformed_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A grid.dat that is not a cube and a tmerger.txt with no comment line gave an AssertionError with no text."""
+    (tmp_path / "test_info.dat").write_text("0 0 20000.0\n", encoding="utf-8")
+    (tmp_path / "tmerger.txt").write_text("# time of merger in geom units\n0.0\n", encoding="utf-8")
+    (tmp_path / "grid.dat").write_text(
+        "2\n0.0\n1000.0\ngridindex pos_x_min pos_y_min pos_z_min rho Ye tracercount\n"
+        "1 -1000 -1000 -1000 1e-10 0.1 1\n2 0 -1000 -1000 1e-10 0.1 1\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(SystemExit):
+        at.inputmodel.modelfromhydro.read_griddat_file(tmp_path)
+    assert "needs n x n x n cells" in capsys.readouterr().err
+
+    (tmp_path / "tmerger.txt").write_text("0.0\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="must be a comment"):
+        at.inputmodel.modelfromhydro.read_griddat_file(tmp_path)
+
+
+def test_trajectory_with_an_incomplete_abundance_file_stops_with_a_message(
+    tmp_path: Path, write_trajectory_archive: Callable[[Path, int, dict[str, str], str], Path]
+) -> None:
+    """Mass fractions that do not sum to 1 gave an AssertionError with no text."""
+    # He4 with a mass fraction of 0.5
+    text = f"  1  1.000000E+01   6.6E-06   2.9E-12   0.0E+00   6.3E-06\n{2:4d}{2:4d}{math.log10(0.5 / 4):13.5E}\n"
+    write_trajectory_archive(tmp_path, 6, {"tday_nz-plane": text, "nz-plane00001": text}, ".tar.xz")
+    with pytest.raises(ValueError, match=r"of particle 6 sum to 0\.5 and not to 1"):
+        at.inputmodel.rprocess_from_trajectory.get_trajectory_abund_q(6, tmp_path, t_model_s=10.0)
+
+
+def test_scan_modeldata_3d_reads_one_cell_with_no_header(tmp_path: Path) -> None:
+    """A model with one cell gave an index outside the table."""
+    xmax = 1e9 * day_to_s
+    (tmp_path / "model.txt").write_text(f"1\n1.0\n1e9\n1 {-xmax} {-xmax} {-xmax} 1e-10 1 0 0 0 0\n", encoding="utf-8")
+    dfmodel, modelmeta = at.inputmodel.scan_modeldata(tmp_path)
+    assert modelmeta["ncoordgridx"] == 1
+    assert dfmodel.select(cs.starts_with("pos_")).collect().row(0) == pytest.approx((-xmax,) * 3)
+
+
 @pytest.mark.parametrize("skippedline", ["# time of the snapshot [days]\n", "\n", "   # an indented comment\n"])
 def test_scan_modeldata_skips_a_comment_before_the_time(tmp_path: Path, skippedline: str) -> None:
     """sn3d skips a comment line and an empty line before the time of the model, thus the reader must also skip it."""
@@ -4779,6 +4890,13 @@ def test_describeinputmodel_empty_cell_and_cell_outside_the_model(capsys: pytest
         at.inputmodel.describeinputmodel.main(argsraw=[], modelpath=[modelpath], modelgridindex="5")
 
 
+def test_describeinputmodel_of_a_model_with_no_density(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """A model with no density stopped with a TypeError at the density range."""
+    (tmp_path / "model.txt").write_text("2\n1.0\n1 1000 -99 0 0 0 0 0\n2 2000 -99 0 0 0 0 0\n", encoding="utf-8")
+    at.inputmodel.describeinputmodel.main(argsraw=[str(tmp_path), "--noabund"])
+    assert "no cell with density" in capsys.readouterr().out
+
+
 @pytest.mark.parametrize(
     ("loweredges", "expectedcellcount"),
     [
@@ -4932,6 +5050,30 @@ def test_plotinitialcomposition_rejects_a_column_or_a_model_that_it_cannot_plot(
 
     with pytest.raises(ValueError, match="-vmax applies to 2D plots only"):
         at.inputmodel.plotinitialcomposition.main(argsraw=["--plot3d", "-vmax", "0.1"])
+
+
+def test_plotinitialcomposition_of_density_and_ye_needs_no_abundances(tmp_path: Path) -> None:
+    """A plot of rho or Ye stopped for a model with no abundances.txt."""
+    modelfolder = tmp_path / "model"
+    write_3d_model_with_ye_file(modelfolder, columnye=None)
+    at.firstexisting("abundances.txt", folder=modelfolder, tryzipped=True).unlink()
+    at.inputmodel.plotinitialcomposition.main(argsraw=["rho", "Ye", str(modelfolder), "-o", str(tmp_path)])
+    assert (tmp_path / "plotcomposition_rho,ye.pdf").is_file()
+
+
+def test_plotinitialcomposition_3d_plot_of_a_model_file_and_of_an_absent_species(tmp_path: Path) -> None:
+    """The default image was below model.txt, and a species with no mass gave an error of polars or numpy."""
+    pytest.importorskip("pyvista")
+    modelfolder = tmp_path / "model"
+    write_3d_model_with_ye_file(modelfolder, columnye=None)
+    imagepaths = {modelfolder: modelfolder / "3Dplot.png", modelfolder / "model.txt": Path("3Dplot.png")}
+    with mock.patch("pyvista.Plotter") as mockplotter:
+        for path, imagepath in imagepaths.items():
+            at.inputmodel.plotinitialcomposition.main(argsraw=["rho", str(path), "--plot3d"])
+            assert mockplotter.return_value.show.call_args.kwargs["screenshot"] == imagepath
+        for species, match in (("Cr48", "X_Cr48 is zero in every cell"), ("Xyz", "holds no column X_Xyz to plot")):
+            with pytest.raises(ValueError, match=match):
+                at.inputmodel.plotinitialcomposition.main(argsraw=[species, str(modelfolder), "--plot3d"])
 
 
 def test_shen2018_nitrogen_in_lower_case_is_no_neutron() -> None:
@@ -5198,6 +5340,30 @@ def test_closest_network_timesteps_agree_with_a_filter_of_each_time(trajectory_c
     ]
     assert get_closest_network_timesteps(trajectory_copy, 114511, times[:1], cond="lessorequal") == [None]
     assert get_closest_network_timesteps(trajectory_copy, 114511, times[-1:], cond="greaterorequal") == [None]
+
+
+def test_plotdensity_plotye_reads_the_ye_file_and_warns_with_no_ye(
+    tmp_path: Path, read_data_file: Callable[[Path], pl.DataFrame], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A model with a Ye.txt and no column Ye gave an empty Ye panel with no message."""
+    modelfolder = tmp_path / "model"
+    write_3d_model_with_ye_file(modelfolder, columnye=None)
+    argsraw = [str(modelfolder), "--plotye", "--write-data", "-o", str(tmp_path / "ye.pdf")]
+    at.inputmodel.plotdensity.main(argsraw=argsraw)
+    yevalues = read_data_file(tmp_path / "ye_massprofile.txt")["Ye"].cast(pl.Float64).drop_nans()
+    assert yevalues.min() == pytest.approx(0.2)
+    assert "no electron fraction" not in capsys.readouterr().err
+
+    (modelfolder / "Ye.txt").unlink()
+    at.inputmodel.plotdensity.main(argsraw=argsraw)
+    assert "gives no electron fraction" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("nbins", ["0", "-5"])
+def test_plotdensity_nbins_needs_a_positive_count(tmp_path: Path, nbins: str) -> None:
+    """A negative count gave an IndexError, and 0 selected the automatic bins with no message."""
+    with pytest.raises(SystemExit):
+        at.inputmodel.plotdensity.main(argsraw=[str(modelpath), "-nbins", nbins, "-o", str(tmp_path)])
 
 
 def test_plotdensity_table_keeps_two_models_of_one_label_apart(
@@ -5747,6 +5913,18 @@ def test_from_e2e_model_checks_the_perturbation_only_for_a_grid_that_gets_it(tmp
             argsraw=[*cartesianargs, "--ncoordgrid", "2", "4", "8", "-o", str(tmp_path / "unequal")]
         )
     assert not list((tmp_path / "unequal").iterdir())
+
+
+@pytest.mark.parametrize("mergecells", ["0", "3", "4"])
+def test_from_e2e_model_checks_mergecells_before_the_map(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], mergecells: str
+) -> None:
+    """An unusable --mergecells value stopped the command only after the map of all the tracers."""
+    gridargs = ["--ncoordgrid", "5", "10", "-mergecells", mergecells]
+    with mock.patch("artistools.inputmodel.from_e2e_model.get_grid") as mockgrid, pytest.raises(SystemExit):
+        at.inputmodel.from_e2e_model.main(argsraw=["-npz", str(tmp_path / "model.npz"), *gridargs, "-o", str(tmp_path)])
+    mockgrid.assert_not_called()
+    assert f"--mergecells {mergecells} does not fit" in capsys.readouterr().err
 
 
 def get_random_spherical_model(coordinates: str) -> tuple[pl.DataFrame, dict[str, t.Any]]:
@@ -7384,6 +7562,26 @@ def test_downscale_2d_matches_element_abundances_by_cell_id(tmp_path: Path) -> N
         )
 
 
+def test_downscale_3d_matches_element_abundances_by_cell_id(tmp_path: Path) -> None:
+    """The downscale took the rows of abundances.txt in the order of the file, and it ignored the cell ids."""
+    source = write_downscale_source_models(tmp_path)["--downscale3dgrid"][0]
+    at.firstexisting("abundances.txt", folder=source, tryzipped=True).unlink()
+    rows = [f"{cellid} {int(cellid <= 32)}\n" for cellid in (*range(33, 65), *range(1, 33))]
+    (source / "abundances.txt").write_text("".join(rows), encoding="utf-8")
+    make_downscaled_3d_grid = at.inputmodel.downscale3dgrid.make_downscaled_3d_grid
+    with mock.patch.object(mplax.Axes, "imshow", side_effect=mplax.Axes.imshow, autospec=True) as mockimshow:
+        make_downscaled_3d_grid(source, outputgridsize=2, outputfolder=tmp_path / "small", plot=True)
+    abundances = at.inputmodel.scan_initelemabundances(tmp_path / "small").collect()
+    assert abundances["X_H"].to_list() == pytest.approx([1.0] * 4 + [0.0] * 4)
+    # the vertical axis of the diagnostic plot must increase upwards
+    assert [callargs.kwargs.get("origin") for callargs in mockimshow.call_args_list] == ["lower", "lower"]
+
+    rows[-1] = rows[-2]
+    (source / "abundances.txt").write_text("".join(rows), encoding="utf-8")
+    with pytest.raises(ValueError, match="must give one row for each cell"):
+        make_downscaled_3d_grid(source, outputgridsize=2, outputfolder=tmp_path / "invalid")
+
+
 def test_downscale_2d_ignores_missing_abundances_in_empty_cells(tmp_path: Path) -> None:
     source = tmp_path / "source"
     source.mkdir()
@@ -7796,6 +7994,44 @@ def test_spherical_map_gives_each_particle_the_cell_of_its_direction(tmp_path: P
     assert nearminusy["vel_y_mid"] < 0.0 < nearminusy["vel_x_mid"] < -nearminusy["vel_y_mid"]
     assert nearminusy["vel_z_mid"] > 0.0
     np.testing.assert_allclose(dfcells["mass_g"].to_numpy(), dfcells.item(0, "mass_g"), rtol=1e-6)
+
+
+def test_map_logs_count_the_particles_inside_the_grid_apart(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """The logs gave the pairs and the kernels of the particles outside the grid to the particles inside it."""
+    from artistools.inputmodel.maptogrid import maptogrid
+
+    lines = []
+    for particleid, x in enumerate((100.0, 700.0, 1000.0), start=1):
+        values = [0.0] * 31
+        values[0], values[1], values[2] = particleid, 200.0, x  # id, h, and x
+        values[14] = values[15] = values[17] = 1.0  # pmass, rho, and rho_rst
+        lines.append(" ".join(str(value) for value in values))
+    (tmp_path / "ejectasnapshot.dat").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    output = {}
+    for coordinates, ncoordgrid in (("cartesian3d", (20, 20, 20)), ("spherical3d", (10, 10, 20))):
+        maptogrid(
+            tmp_path / "ejectasnapshot.dat",
+            tmp_path,
+            ncoordgrid=ncoordgrid,
+            dtextra_seconds=0.0,
+            setgrid_fractionrmax=0.5,
+            modifysmoothinglength="none",
+            coordinates=coordinates,
+        )
+        output[coordinates] = capsys.readouterr().out
+
+    assert "with a kernel box that reaches the grid, out of 3 total" in output["cartesian3d"]
+    dfcontribs = at.inputmodel.rprocess_from_trajectory.get_gridparticlecontributions(tmp_path)
+    insidepaircount = dfcontribs.filter(pl.col("particleid") == 1).height
+    assert 0 < insidepaircount < dfcontribs.height
+    assert (
+        f"cell: {dfcontribs.height}. The particles inside the outer radius have {insidepaircount} of them"
+        in output["spherical3d"]
+    )
+    # the grid holds almost all of the kernel of the one particle inside it, and a small part of the other kernels
+    median = re.search(r"weights of a particle inside the outer radius: .*median ([\d.]+)", output["spherical3d"])
+    assert median is not None
+    assert float(median[1]) == pytest.approx(1.0, abs=0.1)
 
 
 def test_spherical_map_and_cartesian_map_give_the_same_shell_masses(

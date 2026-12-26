@@ -16,6 +16,7 @@ from artistools.constants import km_to_cm
 from artistools.constants import Msun_to_g
 from artistools.inputmodel.core import add_derived_cols_to_modeldata
 from artistools.inputmodel.core import scan_modeldata
+from artistools.inputmodel.core import with_ye_of_column_or_yefile
 from artistools.misc import addarg_axislimits
 from artistools.misc import addarg_darkmode
 from artistools.misc import addarg_data_output
@@ -33,6 +34,8 @@ from artistools.misc import is_in_range
 from artistools.misc import normalize_path_list
 from artistools.misc import output_data
 from artistools.misc import parse_cli_args
+from artistools.misc import positive_int_arg
+from artistools.misc import print_warning
 from artistools.misc import SPHERICAL_EDGE_COORDINATES
 from artistools.plottools import make_frame_figure
 from artistools.plottools import resolve_series_styles
@@ -59,9 +62,12 @@ def addargs(parser: argparse.ArgumentParser) -> None:
 
     parser.add_argument(
         "-nbins",
-        type=int,
+        type=positive_int_arg,
         default=None,
-        help="Use this number of fixed velocity bins from zero to the larger of the model vmax and --xmax",
+        help=(
+            "Use this number of fixed velocity bins from zero to the larger of the model vmax and --xmax. The cells"
+            " of a 2D or 3D model beyond that velocity get more bins of the same width"
+        ),
     )
 
     parser.add_argument("--plotye", action="store_true", help="Plot electron fraction versus velocity")
@@ -125,11 +131,14 @@ def get_binned_profile(
 def get_coarse_velocity_bins(dfmodel: pl.DataFrame, nbins: int | None, vmax_cmps: float) -> list[float]:
     """Return the upper velocities [cm/s] of the bins for the dM/dv profile.
 
-    vmax_cmps is the largest velocity of the plot. The fixed bins of --nbins fill that range. Bins that
-    reach the speed of light would put the model into the first few bins.
+    vmax_cmps is the largest velocity of the plot. The fixed bins of --nbins fill that range, and more bins of the same
+    width hold the cells beyond it. Bins that reach the speed of light would put the model into the first few bins.
     """
     if nbins:
-        return [(i + 1) * (vmax_cmps / nbins) for i in range(nbins)]
+        # the corner cells of a 2D or 3D model are beyond vmax, and each bin is open at its upper edge
+        binwidth = vmax_cmps / nbins
+        outermostbinindex = math.floor(dfmodel.select(pl.col("vel_r_mid").max()).item() / binwidth)
+        return [(i + 1) * binwidth for i in range(max(nbins, outermostbinindex + 1))]
 
     if "vel_r_max_kmps" in dfmodel.columns:
         # 1D spherical has a radial velocity specified
@@ -167,6 +176,8 @@ def plot_density_profiles(
     for color, label, modelpath in zip(args.color, args.label, args.modelpath, strict=True):
         print(f"Plotting {label}")
         lzdfmodel, modelmeta = scan_modeldata(modelpath)
+        if args.plotye:
+            lzdfmodel = with_ye_of_column_or_yefile(lzdfmodel, modelpath, modelmeta)
         lzdfmodel = add_derived_cols_to_modeldata(lzdfmodel, modelmeta=modelmeta)
 
         vmax_on_c = modelmeta["vmax_cmps"] / C_cm_per_s
@@ -186,6 +197,8 @@ def plot_density_profiles(
         else:
             vupperscoarse = get_coarse_velocity_bins(dfmodel, args.nbins, vmax_cmps)
         plotye = args.plotye and "Ye" in dfmodel.columns
+        if args.plotye and not plotye:
+            print_warning(f"The model in {modelpath} gives no electron fraction, thus the Ye panel has no curve of it")
         binned_xvals, binned_massvals, binned_yevals = get_binned_profile(dfmodel, vupperscoarse, plotye)
 
         # close the mass profile with a zero-valued step out to the edge of the plot

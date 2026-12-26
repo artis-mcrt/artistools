@@ -312,7 +312,9 @@ def scan_modelfile_text(
             try:
                 modelmeta["vmax_cmps"] = float(line.split("#", 1)[0])
             except ValueError:
-                assert modelmeta.get("dimensions", -1) != 2, "2D model should have a vmax line here"
+                if modelmeta.get("dimensions") == 2:
+                    msg = f"In {filename}, the line after the time of a 2D model must give vmax in cm/s, not {line!r}"
+                    raise ValueError(msg) from None
                 if "dimensions" not in modelmeta:
                     if not printwarningsonly:
                         print(f"  Detected 1D model file with {npts_model} radial zones")
@@ -325,7 +327,9 @@ def scan_modelfile_text(
                     modelmeta["dimensions"] = 3
                     # number of grid cell steps along an axis (currently the same for xyz)
                     ncoordgridx = ncoordgridy = ncoordgridz = round(npts_model ** (1.0 / 3.0))
-                    assert (ncoordgridx * ncoordgridy * ncoordgridz) == npts_model
+                    if ncoordgridx**3 != npts_model:
+                        msg = f"{filename}: a 3D model needs n x n x n cells, but the header gives {npts_model} cells"
+                        raise ValueError(msg)
                     modelmeta["ncoordgridx"] = ncoordgridx
                     modelmeta["ncoordgridy"] = ncoordgridy
                     modelmeta["ncoordgridz"] = ncoordgridz
@@ -388,7 +392,12 @@ def scan_modelfile_text(
             # one line per cell format
             ncols_line_odd = 0
 
-        assert len(columns) in {ncols_line_even + ncols_line_odd, ncols_line_even + ncols_line_odd + 2}
+        if len(columns) not in {ncols_line_even + ncols_line_odd, ncols_line_even + ncols_line_odd + 2}:
+            msg = (
+                f"{filename}: the first cell has {ncols_line_even + ncols_line_odd} values, but a file with no column"
+                f" names needs {len(columns) - 2} or {len(columns)}"
+            )
+            raise ValueError(msg)
         columns = columns[: ncols_line_even + ncols_line_odd]
 
     assert columns is not None
@@ -401,7 +410,12 @@ def scan_modelfile_text(
         if not printwarningsonly:
             print("  Model file format is two lines per cell")
         # columns split over two lines
-        assert (ncols_line_even + ncols_line_odd) == len(columns)
+        if ncols_line_even + ncols_line_odd != len(columns):
+            msg = (
+                f"{filename}: the first cell line has {ncols_line_even} values and the next line has {ncols_line_odd},"
+                f" but the header gives {len(columns)} column names"
+            )
+            raise ValueError(msg)
         onelinepercellformat = False
 
     dfmodelfast: pl.DataFrame | None = None
@@ -645,11 +659,11 @@ def scan_modelfile_text(
         # raise an error and do not assert, because the interpreter option -O removes an assert.
         # The model file comes from the user
         if maxoffby["rcyl_offby"] > wid_init_rcyl / 2.0 + rtol * maxoffby["rcyl_expected"]:
-            msg = f"pos_rcyl_mid is up to {maxoffby['rcyl_offby']:.3e} cm from the expected cell centre"
-            raise AssertionError(msg)
+            msg = f"{filename}: pos_rcyl_mid is up to {maxoffby['rcyl_offby']:.3e} cm from the expected cell centre"
+            raise ValueError(msg)
         if maxoffby["z_offby"] > wid_init_z / 2.0 + rtol * maxoffby["z_expected"]:
-            msg = f"pos_z_mid is up to {maxoffby['z_offby']:.3e} cm from the expected cell centre"
-            raise AssertionError(msg)
+            msg = f"{filename}: pos_z_mid is up to {maxoffby['z_offby']:.3e} cm from the expected cell centre"
+            raise ValueError(msg)
 
     elif modelmeta["dimensions"] == 3:
         wid_init_x = 2 * modelmeta["vmax_cmps"] * t_model_init_seconds / modelmeta["ncoordgridx"]
@@ -690,14 +704,18 @@ def scan_modelfile_text(
             )
 
             # the cells at these indices give each order of the axes and each place in the cell a different position
-            gridindices = np.array([
-                0,
-                ncoordgridx - 1,
-                ncoordgridx,
-                (ncoordgridx - 1) * (ncoordgridy - 1),
-                (ncoordgridx - 1) * ncoordgridy,
-                (ncoordgridx - 1) * (ncoordgridy - 1) * (ncoordgridz - 1),
-            ])
+            # the modulus keeps the index in the table of a model with one cell
+            gridindices = (
+                np.array([
+                    0,
+                    ncoordgridx - 1,
+                    ncoordgridx,
+                    (ncoordgridx - 1) * (ncoordgridy - 1),
+                    (ncoordgridx - 1) * ncoordgridy,
+                    (ncoordgridx - 1) * (ncoordgridy - 1) * (ncoordgridz - 1),
+                ])
+                % npts_model
+            )
             axisindices = {
                 "x": gridindices % ncoordgridx,
                 "y": (gridindices // ncoordgridx) % ncoordgridy,
@@ -728,14 +746,15 @@ def scan_modelfile_text(
                     atol=np.array([cellwidths[axis] * 0.05 for axis in axesorder]),
                 ).all()
             ]
-            if len(matchedorders) != 1:
+            if not matchedorders:
                 msg = (
                     f"{filename}: the cell positions agree with no order of the position columns. "
                     "Make vmax consistent with the cell positions."
                 )
                 raise ValueError(msg)
 
-            ((axesorder, place),) = matchedorders
+            # both orders of the axes give the same position to the cell of a model with one cell
+            axesorder, place = matchedorders[0]
             if not printwarningsonly:
                 placetext = "min corner" if place == "min" else "midpoint"
                 print(f"  model cell positions are consistent with {'-'.join(axesorder)} {placetext} columns")

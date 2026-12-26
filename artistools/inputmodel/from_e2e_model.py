@@ -1886,6 +1886,14 @@ def stop_at_unusable_options(args: argparse.Namespace) -> None:
                 f" {' '.join(str(count) for count in args.ncoordgrid)}",
                 "Give one value to --ncoordgrid, or remove --perturb3Dmodel",
             )
+    if args.mergecells is not None:
+        mergefactor = math.isqrt(max(args.mergecells, 0))
+        if mergefactor**2 != args.mergecells or not mergefactor or any(n % mergefactor for n in args.ncoordgrid):
+            exit_with_error(
+                f"--mergecells {args.mergecells} does not fit --ncoordgrid"
+                f" {' '.join(str(count) for count in args.ncoordgrid)}",
+                "Give a square number, e.g. 4, with a square root that divides each cell count",
+            )
     # an argparse type does not examine the number of a Python keyword, and a mass of 0 removes the dynamical ejecta
     if args.interpolrescale is not None and not 0.0 < args.interpolrescale < math.inf:
         exit_with_error(
@@ -1974,17 +1982,6 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
         )
 
         if args.mergecells is not None:
-            # bunch of checks to assure proper cell merging
-            assert isinstance(args.mergecells, int), "Number of cells to merge is not an integer!"
-            # check if the number is a square number
-            assert np.sqrt(args.mergecells).is_integer(), "Number of cells to merge is not a square number!"
-            # check if the current number of cells is a multiple of the cells to merge
-            assert (ngrid_z / np.sqrt(args.mergecells)).is_integer(), (
-                "Number of merged cells in z direction is no integer!"
-            )
-            assert (ngrid_rcyl / np.sqrt(args.mergecells)).is_integer(), (
-                "Number of merged cells in r direction is no integer!"
-            )
             dfmodel, dfelabundances, modelmeta, dfgridcontributions = merge_neighbour_cells(
                 dfmodel=dfmodel,
                 modelmeta=modelmeta,

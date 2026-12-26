@@ -160,12 +160,12 @@ def slice_abundance_file(
 
 
 def make_plot(xlist: list[float], ylists: list[list[float]], pdfoutputfile: str, args: argparse.Namespace) -> None:
-    """Plot density and the Ni56 and Co mass fractions of the slice against velocity, and save it as a PDF."""
+    """Plot density and the Ni56 and Co56 mass fractions of the slice against velocity, and save it as a PDF."""
     fig, axesgrid = make_frame_figure()
     axis = axesgrid[0][0]
     axis.set_xlabel(r"Velocity [km/s]")
     axis.set_ylabel(r"Density [g/cm$^3$] or mass fraction")
-    ylabels = [r"$\rho$", "fNi56", "fCo"]
+    ylabels = [r"$\rho$", "fNi56", "fCo56"]
     for ylist, ylabel in zip(ylists, ylabels, strict=False):
         axis.plot(xlist, ylist, linewidth=1.5, label=ylabel)
     axis.set_yscale("log", nonpositive="clip")

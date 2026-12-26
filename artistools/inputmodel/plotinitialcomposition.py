@@ -2,7 +2,6 @@
 
 import argparse
 import math
-import string
 import typing as t
 import warnings
 from collections.abc import Sequence
@@ -17,6 +16,7 @@ import polars.selectors as cs
 from matplotlib import gridspec
 from matplotlib.image import AxesImage
 
+from artistools.atomic import get_elsymbolslist
 from artistools.constants import C_cm_per_s
 from artistools.constants import day_to_s
 from artistools.constants import km_to_cm
@@ -280,6 +280,20 @@ def with_plotted_ye(lzdfmodel: pl.LazyFrame, modelpath: Path | str, modelmeta: d
     return lzdfmodel
 
 
+def has_element(plotvars: Sequence[str]) -> bool:
+    """Return True if a plotvar names an element, e.g. Sr, thus the plot needs the element abundances."""
+    return any(plotvar.removeprefix("X_").title() in get_elsymbolslist() for plotvar in plotvars)
+
+
+def get_plotted_column_names(plotvars: Sequence[str], modelcolumns: Sequence[str], modelpath: Path | str) -> list[str]:
+    """Return the model column of each plotvar, or stop for a plotvar that has no column in the model."""
+    colnames = [plotvar if plotvar in modelcolumns else f"X_{plotvar.title()}" for plotvar in plotvars]
+    if missingcolumns := [colname for colname in colnames if colname not in modelcolumns]:
+        msg = f"The model in {modelpath} holds no column {', '.join(missingcolumns)} to plot"
+        raise ValueError(msg)
+    return colnames
+
+
 def get_colorbar_label(colname: str, logcolorscale: bool) -> str:
     """Return the label of the colour bar of one panel, which names the quantity of that panel."""
     if colname == "rho":
@@ -339,9 +353,7 @@ def get_slice_table(
 
 def plot_2d_initial_abundances(modelpath: Path | str, args: argparse.Namespace) -> None:
     """Plot each of args.plotvars as a 2D slice through the model and save the figure."""
-    # if the species doesn't end in a number (isotope, e.g. Sr92) then we need to also get element abundances (e.g., Sr)
-    get_elemabundances = any(plotvar[-1] not in string.digits for plotvar in args.plotvars)
-    lzdfmodel, modelmeta = scan_modeldata(modelpath, get_elemabundances=get_elemabundances)
+    lzdfmodel, modelmeta = scan_modeldata(modelpath, get_elemabundances=has_element(args.plotvars))
     if modelmeta["dimensions"] not in {2, 3}:
         msg = f"plotinitialcomposition plots a 2D or a 3D model, but the model in {modelpath} is 1D"
         raise ValueError(msg)
@@ -349,11 +361,7 @@ def plot_2d_initial_abundances(modelpath: Path | str, args: argparse.Namespace) 
     if "Ye" in args.plotvars:
         lzdfmodel = with_plotted_ye(lzdfmodel, modelpath, modelmeta)
 
-    modelcolumns = lzdfmodel.collect_schema().names()
-    colnames = [plotvar if plotvar in modelcolumns else f"X_{plotvar.title()}" for plotvar in args.plotvars]
-    if missingcolumns := [colname for colname in colnames if colname not in modelcolumns]:
-        msg = f"The model in {modelpath} holds no column {', '.join(missingcolumns)} to plot"
-        raise ValueError(msg)
+    colnames = get_plotted_column_names(args.plotvars, lzdfmodel.collect_schema().names(), modelpath)
     # the plot reads the cell edges, which are derived columns in 2D. The other derived columns stay out of memory
     dfmodel = (
         add_derived_cols_to_modeldata(lzdfmodel, modelmeta=modelmeta)
@@ -505,17 +513,18 @@ def make_3d_plot(modelpath: Path, args: argparse.Namespace) -> None:
 
     # choose what surface will be coloured by
     plotvar = "rho" if "rho" in args.plotvars else "Ye" if "Ye" in args.plotvars else args.plotvars[0]
-    # an element such as Sr needs the element abundances, and an isotope such as Sr92 is a column of the model
-    plmodel, modelmeta = scan_modeldata(modelpath, get_elemabundances=plotvar[-1] not in string.digits)
+    plmodel, modelmeta = scan_modeldata(modelpath, get_elemabundances=has_element([plotvar]))
     # the plot puts the cells on a cube of x, y, and z
     require_cartesian3d_model(modelmeta, "--plot3d needs", "Remove --plot3d to plot a slice of the model")
-    # a column such as tracercount keeps its name, and an element or an isotope names its mass fraction, as in 2D
-    coloursurfaceby = plotvar if plotvar in {*plmodel.collect_schema().names(), "Ye"} else f"X_{plotvar.title()}"
+    if plotvar == "Ye":
+        plmodel = with_plotted_ye(plmodel, modelpath, modelmeta)
+    (coloursurfaceby,) = get_plotted_column_names([plotvar], plmodel.collect_schema().names(), modelpath)
     print(f"Colours set by {coloursurfaceby}")
     vmax = modelmeta["vmax_cmps"]
-    if coloursurfaceby == "Ye":
-        plmodel = with_plotted_ye(plmodel, modelpath, modelmeta)
-    model = plmodel.select(cs.by_name({"rho", coloursurfaceby}, require_all=False)).collect()
+    model = plmodel.select(cs.by_name({"rho", coloursurfaceby})).collect()
+    if (model[coloursurfaceby] == 0.0).all():
+        msg = f"{coloursurfaceby} is zero in every cell of the model in {modelpath}, thus it gives no surface"
+        raise ValueError(msg)
 
     # generate grid from data
     grid = round(len(model["rho"]) ** (1.0 / 3.0))
@@ -544,7 +553,8 @@ def make_3d_plot(modelpath: Path, args: argparse.Namespace) -> None:
         surfacepositions = args.surfaces3d  # expects an array of surface positions
 
     surf = mesh.contour(surfacepositions, scalars=coloursurfaceby)  # create isosurfaces
-    outfilename = resolve_outputfile(args.outputfile, "3Dplot.png") if args.outputfile else modelpath / "3Dplot.png"
+    # a model path can also name a file or a remote model, and the image then goes to the working folder
+    outfilename = resolve_outputfile(args.outputfile or (modelpath if modelpath.is_dir() else None), "3Dplot.png")
     if getattr(args, "print_data", False) or getattr(args, "write_data", False):
         output_data(
             args,

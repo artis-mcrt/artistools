@@ -108,6 +108,15 @@ def require_contribution_cells_in_model(
         raise ValueError(msg)
 
 
+def get_elemabundances_in_cell_order(modelpath: Path | str, dfmodel: pl.DataFrame) -> pl.DataFrame:
+    """Return the element abundances in the cell order of dfmodel, and stop if they do not give each cell one row."""
+    dfelemabund = scan_initelemabundances(modelpath=modelpath).sort("inputcellid").collect()
+    if not dfelemabund["inputcellid"].equals(dfmodel["inputcellid"]):
+        msg = f"The element abundances of {modelpath} must give one row for each cell of the model"
+        raise ValueError(msg)
+    return dfelemabund
+
+
 def get_downscale_parent_folder(modelpath: Path | str) -> Path:
     """Return the folder that holds the default output folder of a downscale.
 
@@ -170,7 +179,7 @@ def make_downscaled_3d_grid(
     massweightedcols = [col for col in ("Ye", "q") if col in modelcolnames]
     summedcols = [col for col in ("tracercount",) if col in modelcolnames]
     dfmodel = pldfmodel.select("inputcellid", "rho", cs.starts_with("X_"), *massweightedcols, *summedcols).collect()
-    dfelemabund = scan_initelemabundances(modelpath=modelpath).collect()
+    dfelemabund = get_elemabundances_in_cell_order(modelpath, dfmodel)
     dfgridcontributions = get_gridparticlecontributions_or_none(get_gridcontributions_folder(modelpath))
     if dfgridcontributions is not None:
         require_contribution_cells_in_model(dfgridcontributions, dfmodel, modelpath)
@@ -274,10 +283,10 @@ def make_downscaled_3d_grid(
         for ax, rhogrid, title in zip(
             axes, (rho, rho_small), ("Original resolution", "Downscaled resolution"), strict=True
         ):
-            im = ax.imshow(rhogrid[int(rhogrid.shape[0] / 2), :, :])
+            im = ax.imshow(rhogrid[int(rhogrid.shape[0] / 2), :, :], origin="lower")
             cbar = fig.colorbar(im, cax=make_axes_locatable(ax).append_axes("right", size="5%", pad=0.05))
-            ax.set_xlabel("Cell index")
-            ax.set_ylabel("Cell index")
+            ax.set_xlabel("Cell index of z")
+            ax.set_ylabel("Cell index of y")
             ax.set_title(title)
             cbar.set_label(r"$\rho$ (g/cm$^3$)")
 
