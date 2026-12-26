@@ -2104,7 +2104,7 @@ def get_line_labels(dflines: pl.DataFrame, lineindices: pl.Series, groupby: str,
         typecolumn, *[pl.lit(dflines[col]).gather(pl.col(typecolumn)).alias(col) for col in dflines.columns]
     )
     if groupby == "element":
-        return linedata.join(get_elsymbols_df().lazy(), on="atomic_number", how="left", maintain_order="left").select(
+        return linedata.join(get_elsymbols_df(), on="atomic_number", how="left", maintain_order="left").select(
             typecolumn, pl.col("elsymbol").alias(labelcolumn)
         )
 
