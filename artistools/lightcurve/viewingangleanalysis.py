@@ -896,7 +896,7 @@ def peakmag_risetime_declinerate_init(
                 exit_with_error(
                     f"The scatter plot needs the fits of the direction bins in {datafile}, and no such file exists",
                     "First run the command with --save-viewing-angle-peakmag-risetime-delta-m15-to-file and the same"
-                    " models, bands, and average options",
+                    " models, bands, average options, and --plotvspecpol observers",
                 )
     if args.filter:
         print_band_integration_method(args.filter)

@@ -195,6 +195,18 @@ def make_hesma_peakmag_dm15_dm40(
     """
     # plotlightcurves writes the file under this name, with a _ in place of each / of the band and of the model name
     viewinganglefilename = get_viewing_angle_data_filename(band, modelname)
+    # plotlightcurves --plotvspecpol writes the fits of the virtual observers to a separate file
+    observermodelname = f"{modelname}_vpkt"
+    observerfilename = get_viewing_angle_data_filename(band, observermodelname)
+    if (pathtofiles / observerfilename).is_file():
+        if (pathtofiles / viewinganglefilename).is_file():
+            print_warning(
+                f"{pathtofiles} also holds the fits of the virtual observers in {observerfilename}."
+                f" To read them, give {get_standard_flag('-modelname')} {observermodelname}"
+            )
+        else:
+            viewinganglefilename = observerfilename
+    print(f"Reading {pathtofiles / viewinganglefilename}")
     dfviewingangle = read_wsv(pathtofiles / viewinganglefilename, comment_prefix="#")
     columns = dfviewingangle.columns
 
