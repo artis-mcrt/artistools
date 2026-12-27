@@ -79,9 +79,6 @@ def average_direction_bins(
     """
     dirbincount = get_viewingdirectionbincount()
 
-    if overangle not in {"phi", "theta"}:
-        msg = "overangle must be 'phi' or 'theta'"
-        raise ValueError(msg)
     start_bin_range = get_dirbins(average_over_phi=overangle == "phi", average_over_theta=overangle == "theta")
 
     if missingbins := sorted(set(range(dirbincount)) - set(dirbindataframes)):
@@ -100,8 +97,6 @@ def average_direction_bins(
         )
         raise ValueError(msg)
 
-    # we will make a copy to ensure that we don't cause side effects from altering the original DataFrames
-    # that might be returned again later by an lru_cached function
     dirbindataframesout: dict[int, pl.LazyFrame] = {}
     commonfirstcolumn = get_common_first_column(
         dirbindataframes, dirbindataframes[0].lazy().collect_schema().names()[0]
@@ -233,9 +228,7 @@ def get_phibin_rank_ascending(phibin: int) -> int:
     scale or an axis that ascends with phi needs this rank and not the bin index. See get_phi_bins
     for the range of each bin.
     """
-    nphibins = get_viewingdirection_phibincount()
-    halfbins = nphibins // 2
-    return phibin - halfbins if phibin >= halfbins else nphibins - 1 - phibin
+    return get_viewingdirection_phibincount() - 1 - get_phi_bin_steps()[phibin]
 
 
 def get_phi_bin_steps() -> list[int]:
@@ -318,8 +311,7 @@ def get_costheta_bins(usedegrees: bool) -> tuple[tuple[float, ...], tuple[float,
     # the costheta bins are ordered by ascending cos θ from -1. to 1.,
     # which means that they are in descending order of theta from π to 0
     # i.e. costhetabins[0] is the θ=π or -Z axis direction
-    # np.arange gives -1.1e-16 in place of 0 at the middle edge, and the label then read "-0.0 ≤ cos θ". The rounded
-    # edge is -0.0, and the addition of 0.0 gives 0.0
+    # np.arange gives -1.1e-16 at the middle edge. The rounding gives -0.0, and the addition of 0.0 removes the sign
     costhetabins_lower = np.round(np.arange(-1.0, 1.0, 2.0 / ncosthetabins), 12) + 0.0
     costhetabins_upper = costhetabins_lower + 2.0 / ncosthetabins
     if usedegrees:
@@ -590,8 +582,8 @@ def get_cell_direction_range(args: argparse.Namespace, quiet: bool = False) -> C
     --dirbin uses the bins of ARTIS, thus each cell is in one bin. The range of --costhetamin and --costhetamax
     includes both edges. With quiet, the function does not log the range of --dirbin.
     """
-    averageoverphi = getattr(args, "average_over_phi_angle", False)
-    averageovertheta = getattr(args, "average_over_theta_angle", False)
+    averageoverphi = args.average_over_phi_angle
+    averageovertheta = args.average_over_theta_angle
     if args.dirbin is not None:
         if args.costhetamin is not None or args.costhetamax is not None:
             exit_with_error(
@@ -674,7 +666,7 @@ def warn_direction_bin_noise(source: str, *, average_over_phi: bool, average_ove
     A file of the direction bins, e.g. spec_res.out, gives no packet count. If the packets escape in all directions
     alike, a bin of the n bins holds 1/n of the packets, and its relative noise is sqrt(n) times that of the average.
     """
-    bincount = get_viewingdirection_costhetabincount() * get_viewingdirection_phibincount()
+    bincount = get_viewingdirectionbincount()
     if average_over_phi:
         bincount = get_viewingdirection_costhetabincount()
     elif average_over_theta:

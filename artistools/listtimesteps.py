@@ -16,7 +16,7 @@ from artistools.misc import get_model_logname
 from artistools.misc import get_timestep_of_timedays
 from artistools.misc import get_timestep_times
 from artistools.misc import parse_cli_args
-from artistools.misc import parse_timestep_list
+from artistools.misc import parse_timesteps
 from artistools.misc import print_product
 
 
@@ -72,7 +72,7 @@ def get_selected_timesteps(
     """
     if timedays is not None:
         return [get_timestep_of_timedays(modelpath, timedays)]
-    return None if timestep is None else parse_timestep_list(modelpath, timestep)
+    return None if timestep is None else parse_timesteps(modelpath, timestep)
 
 
 def print_timesteps(args: argparse.Namespace, timesteps: list[int] | None) -> None:

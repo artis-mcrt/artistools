@@ -1,11 +1,9 @@
 #!/bin/sh
 # PostToolUse hook: format and check each edited Python file.
 #
-# pyrefly runs only in CI (see .github/workflows/pytest.yml), thus a type error
-# stays hidden until a push. This hook gives the same result in under a second.
-# The hook examines the edited files. Run `pyrefly check` on the full tree before
-# a commit, because a change in one file can cause an error in a different file.
-# Claude Code and Codex both run this hook, see get-edited-files.sh.
+# This gives the errors of a file directly after the edit. verify-tree.sh checks the full tree at the stop, because a
+# change in one file can cause an error in a different file. Claude Code and Codex both run this hook, see
+# get-edited-files.sh.
 
 set -u
 
@@ -83,11 +81,6 @@ check_checkout() (
     [ -n "$filepaths" ] || exit 0
 
     cd "$projectdir" || exit 0
-
-    # the Stop hook reads this marker, thus the full tree check runs after a change. Two sessions can work in two
-    # checkouts, e.g. a worktree, thus the name of the marker holds a checksum of the folder of the checkout
-    checkoutid="$(printf '%s' "$projectdir" | cksum | cut -d ' ' -f 1)"
-    touch "${TMPDIR:-/tmp}/artistools-claude-pyedit-$(id -u)-$checkoutid" 2>/dev/null
 
     # the cwd can be in a different checkout at the stop, thus the Stop hook reads here the edited checkouts of the
     # session

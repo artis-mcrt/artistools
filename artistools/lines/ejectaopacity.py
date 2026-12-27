@@ -40,7 +40,7 @@ from artistools.misc import get_provenance_lines
 from artistools.misc import get_timestep_of_timedays
 from artistools.misc import get_timestep_time
 from artistools.misc import parse_cli_args
-from artistools.misc import parse_timestep_list
+from artistools.misc import parse_timesteps
 from artistools.misc import print_detail
 from artistools.misc import print_modelpath
 from artistools.misc import print_or_write_table
@@ -116,14 +116,12 @@ def get_selected_timesteps(
     --timestep reads the text of parse_range_list, in which "last" names the final timestep. Each time of --timedays
     selects the timestep that holds it.
     """
-    if timestep is not None and timedays is not None:
-        exit_with_error("Specify only one of --timestep and --timedays")
     if timedays is not None:
         return sorted({get_timestep_of_timedays(modelpath, item) for item in str(timedays).split(",")})
     if timestep is None:
         exit_with_error("The command has no time", "Give a time or a timestep, e.g. --timedays 5 or --timestep 30")
 
-    return parse_timestep_list(modelpath, timestep)
+    return parse_timesteps(modelpath, timestep)
 
 
 def get_bin_edges(
@@ -211,7 +209,7 @@ def get_binned_table(dfbinnedopacities: pl.DataFrame, lambda_bin_edges: Sequence
         lower.alias("lambda_angstroms_lower"),
         (lower + deltalambda).alias("lambda_angstroms_upper"),
         *(pl.col(column).alias(f"{column}_cm2_per_g") for column in get_opacity_columns(DEFAULT_TAUCAPS)),
-    ).select(get_binned_columns())
+    )
 
 
 def get_method_lines(temperaturecolumn: str, lambda_bin_edges: Sequence[float]) -> list[str]:

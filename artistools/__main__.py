@@ -27,13 +27,11 @@ def build_parser() -> argparse.ArgumentParser:
     from artistools.commands import VersionAction
     from artistools.misc import SuggestingArgumentParser
 
-    parserkwargs: dict[str, t.Any] = {
-        "formatter_class": CommandListFormatter,
-        "description": "Plotting and analysis tools for the ARTIS radiative transfer code.",
-        "epilog": get_epilog(),
-    }
-    # the subclass suggests a subcommand and a flag, on Python 3.13 and 3.14 alike
-    parser = SuggestingArgumentParser(**parserkwargs)
+    parser = SuggestingArgumentParser(
+        formatter_class=CommandListFormatter,
+        description="Plotting and analysis tools for the ARTIS radiative transfer code.",
+        epilog=get_epilog(),
+    )
     parser.add_argument("--version", "-V", action=VersionAction, help="Show the version of artistools and exit")
 
     addsubparsers(parser, subcommandtree)
@@ -72,10 +70,8 @@ def run_command(func: "Callable[..., None]", args: argparse.Namespace) -> None:
     # message that the dispatcher controls, thus the flush comes here
     sys.stdout.flush()
 
-    # a long run says how long it took, thus a wait was the data and not a fault. A quick run says
-    # nothing, and the line goes to the standard error beside the progress bars. --quiet takes it away,
-    # because it reports the progress and not a fault. A window of --show or --interactive waits for the
-    # user, thus the time of such a run is not the time of the data
+    # the line tells the user that a long wait was the data and not a fault. A window of --show or --interactive waits
+    # for the user, thus the time of such a run is not the time of the data
     elapsed = monotonic() - starttime
     waitsforuser = getattr(args, "show", False) or getattr(args, "interactive", False)
     if elapsed >= SLOW_COMMAND_SECONDS and not quiet and not waitsforuser:
@@ -97,7 +93,7 @@ def resolve_or_explain(
     return True
 
 
-def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None = None) -> None:
+def main(argsraw: Sequence[str] | None = None) -> None:
     """Parse and run an artistools subcommand."""
     import argcomplete
 
@@ -110,7 +106,7 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
     # a per-command console script such as plotartisestimators runs this same function. The name that
     # started it selects one subcommand, and that parser holds no other command. Every entry point then
     # reads --quiet, reports a bad argument without a traceback, and tests the time arguments the same way
-    scriptparser = build_script_parser(Path(sys.argv[0]).stem) if args is argsraw is None else None
+    scriptparser = build_script_parser(Path(sys.argv[0]).stem) if argsraw is None else None
     parser = scriptparser or build_parser()
 
     # the help hides a command such as server and each older spelling of a flag, thus tab completion does not offer it.
@@ -118,17 +114,16 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
     excluded = [*get_hidden_commands(), *get_older_flag_spellings(parser)] if "_ARGCOMPLETE" in os.environ else []
     argcomplete.autocomplete(parser, exclude=excluded)
 
-    if args is None:
-        args = parser.parse_args(separate_trailing_folders(argsraw))
-        # During a call from Python code, sys.argv holds a different command. Thus a command that shows its own
-        # command line, e.g. plotspectra --interactive, reads argsraw. The first word names the subcommand
-        if argsraw is not None:
-            args.dispatcherargsraw = list(argsraw)
-        # a data file records the command that made it
-        args.commandline = shlex.join([
-            "artistools" if scriptparser is None else Path(sys.argv[0]).name,
-            *(sys.argv[1:] if argsraw is None else argsraw),
-        ])
+    args = parser.parse_args(separate_trailing_folders(argsraw))
+    # During a call from Python code, sys.argv holds a different command. Thus a command that shows its own
+    # command line, e.g. plotspectra --interactive, reads argsraw. The first word names the subcommand
+    if argsraw is not None:
+        args.dispatcherargsraw = list(argsraw)
+    # a data file records the command that made it
+    args.commandline = shlex.join([
+        "artistools" if scriptparser is None else Path(sys.argv[0]).name,
+        *(sys.argv[1:] if argsraw is None else argsraw),
+    ])
 
     func = getattr(args, "func", None)
     if func is None:
@@ -173,9 +168,7 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
         # - a server that stopped;
         # - an optional package that does not import.
         # A different error of polars is usually a fault in artistools, thus it keeps its traceback.
-        # import_optional names the install command. An assert that carries no message is an internal check,
-        # thus say so rather than let the user read it as a mistake of their own, and name the variable that gives
-        # the full traceback
+        # import_optional names the install command
         from artistools.misc import print_error
 
         if detail := str(exc):

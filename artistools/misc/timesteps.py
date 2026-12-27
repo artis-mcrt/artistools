@@ -54,8 +54,6 @@ def scan_deposition(modelpath: Path) -> pl.LazyFrame:
         depfilepath = Path(modelpath)
         modelpath = Path(modelpath).parent
     else:
-        # read through firstexisting/zopen so that a compressed deposition.out is found like every other
-        # ARTIS output file, instead of being reported as missing
         depfilepath = firstexisting("deposition.out", folder=modelpath, tryzipped=True, search_subfolders=False)
 
     ts_mids = get_timestep_times(modelpath, loc="mid")
@@ -97,16 +95,12 @@ def scan_timesteps(modelpath: Path) -> pl.LazyFrame:
     # virtual path to code comparison workshop models
     if path_is_codecomparison(modelpath):
         # artistools.codecomparison imports artistools.misc, thus this import runs at call time
-        from artistools.codecomparison import get_timestep_times as cc_get_times
+        from artistools.codecomparison import read_timestep_times
 
+        tmids, tstarts, tends = read_timestep_times(modelpath)
         return (
             pl
-            .LazyFrame({
-                "tmid_days": cc_get_times(modelpath=modelpath, loc="mid"),
-                "tstart_days": cc_get_times(modelpath=modelpath, loc="start"),
-                "tend_days": cc_get_times(modelpath=modelpath, loc="end"),
-                "twidth_days": cc_get_times(modelpath=modelpath, loc="delta"),
-            })
+            .LazyFrame({"tmid_days": tmids, "tstart_days": tstarts, "tend_days": tends, "twidth_days": tends - tstarts})
             .with_row_index("timestep", offset=0)
             .with_columns(pl.col("timestep").cast(pl.Int32))
         )
@@ -231,16 +225,6 @@ def get_bad_timestep_message(modelpath: Path | str, timestep: int) -> str:
     )
 
 
-def parse_timestep_list(modelpath: Path | str, timestep: str | int) -> list[int]:
-    """Return the timesteps that --timestep names. Reject a timestep outside the model."""
-    lasttimestep = len(get_timestep_times(modelpath, loc="mid")) - 1
-    timesteps = parse_range_list(str(timestep), dictvars={"last": lasttimestep})
-    for selected in timesteps:
-        if not 0 <= selected <= lasttimestep:
-            raise ValueError(get_bad_timestep_message(modelpath, selected))
-    return timesteps
-
-
 def get_selected_timestep(
     modelpath: Path | str,
     timestep: str | int | None,
@@ -267,34 +251,51 @@ def get_selected_timestep(
 
 def check_time_range_is_valid(modelpath: Path, timemin: float, timemax: float, allow_invalid: bool) -> None:
     """Warn, or raise unless allow_invalid, when the times are outside the valid range of the arrival times."""
-    with contextlib.suppress(FileNotFoundError):
+    try:
         timesteplast, validrange_start_days, validrange_end_days = get_escaped_arrivalrange(modelpath)
-        problem_messages: list[str] = []
-        if validrange_start_days is validrange_end_days is None:
-            problem_messages.append("The model has no valid range of the arrival times")
-        if validrange_start_days is not None and timemin < validrange_start_days:
-            problem_messages.append(
-                f"timemin {timemin} days is before the start of the valid range at {validrange_start_days:.2f} days"
-            )
-        if validrange_end_days is not None and timemax > validrange_end_days:
-            problem_messages.append(
-                f"timemax {timemax} days is after the end of the valid range at {validrange_end_days:.2f} days"
-            )
+    except FileNotFoundError:
+        print_warning(
+            f"{get_model_logname(modelpath)} has no input.txt or no model.txt, thus the valid range of the arrival"
+            " times is not available"
+        )
+        return
 
-        if problem_messages and not allow_invalid:
-            lastend_days = get_timestep_times(modelpath, loc="end")[timesteplast]
-            if timemin > lastend_days:
-                # ARTIS wrote no output after the last timestep of the model, thus --plotinvalidpart gives no plot
-                problem_messages.append(
-                    f"ARTIS calculated the timesteps up to {timesteplast}, which ends at"
-                    f" {lastend_days:.2f} days. Thus the model has no output at this time"
-                )
-            else:
-                problem_messages.append("To override this error and plot anyway, run with --plotinvalidpart")
-            raise ValueError("\n".join(problem_messages))
+    problem_messages: list[str] = []
+    if validrange_start_days is validrange_end_days is None:
+        problem_messages.append("The model has no valid range of the arrival times")
+    if validrange_start_days is not None and timemin < validrange_start_days:
+        problem_messages.append(
+            f"timemin {timemin} days is before the start of the valid range at {validrange_start_days:.2f} days"
+        )
+    if validrange_end_days is not None and timemax > validrange_end_days:
+        problem_messages.append(
+            f"timemax {timemax} days is after the end of the valid range at {validrange_end_days:.2f} days"
+        )
 
-        for message in problem_messages:
-            print_warning(message)
+    if problem_messages and not allow_invalid:
+        lastend_days = get_timestep_times(modelpath, loc="end")[timesteplast]
+        if timemin > lastend_days:
+            # ARTIS wrote no output after the last timestep of the model, thus --plotinvalidpart gives no plot
+            problem_messages.append(
+                f"ARTIS calculated the timesteps up to {timesteplast}, which ends at"
+                f" {lastend_days:.2f} days. Thus the model has no output at this time"
+            )
+        else:
+            problem_messages.append("To override this error and plot anyway, run with --plotinvalidpart")
+        raise ValueError("\n".join(problem_messages))
+
+    for message in problem_messages:
+        print_warning(message)
+
+
+def parse_timesteps(modelpath: Path | str, timestep: str | int) -> list[int]:
+    """Return the timesteps that --timestep names, e.g. "3-5" or "last". A timestep outside the model gives an error."""
+    lasttimestep = len(get_timestep_times(modelpath, loc="mid")) - 1
+    timesteps = parse_range_list(str(timestep), dictvars={"last": lasttimestep})
+    if outsidetimesteps := [ts for ts in timesteps if not 0 <= ts <= lasttimestep]:
+        msg = get_bad_timestep_message(modelpath, outsidetimesteps[0])
+        raise ValueError(msg)
+    return timesteps
 
 
 def get_single_timestep(timestep: str | int | None, modelpath: Path | str) -> int | None:
@@ -306,17 +307,13 @@ def get_single_timestep(timestep: str | int | None, modelpath: Path | str) -> in
     if timestep is None:
         return None
 
-    lasttimestep = len(get_timestep_times(modelpath, loc="mid")) - 1
-    timesteps = parse_range_list(str(timestep), dictvars={"last": lasttimestep})
+    timesteps = parse_timesteps(modelpath, timestep)
     if len(timesteps) > 1:
         msg = (
             f"--timestep '{timestep}' names {len(timesteps)} timesteps, and this command plots one. "
             "Give one timestep, e.g. --ts 40 or --ts last"
         )
         raise ValueError(msg)
-
-    if not 0 <= timesteps[0] <= lasttimestep:
-        raise ValueError(get_bad_timestep_message(modelpath, timesteps[0]))
 
     return timesteps[0]
 
@@ -462,9 +459,7 @@ def get_time_range(
         # a keyword argument of the API gives an int, e.g. plot(timestep=11), and a command line gives
         # the string "11" or a range such as "10-20"
         timestep_range_str = str(timestep_range_str)
-        # a silent precedence hid the argument that the user gave and did not get, thus this refuses the
-        # combination. Only -timedays takes part. A caller assigns the timemin and timemax that this
-        # function returns back onto its own arguments, thus a second call would see its own output.
+        # a caller can assign the returned timemin and timemax to its own arguments, thus only -timedays takes part
         if timedays_range_str is not None:
             msg = "Specify only one of --timestep and --timedays"
             raise ValueError(msg)
@@ -477,8 +472,7 @@ def get_time_range(
         timestepmin = selectedtimesteps[0]
         timestepmax = selectedtimesteps[-1]
 
-        # a plot reads one range of timesteps. A list such as 4,9 gave the range 4 to 9, thus the
-        # plot held the timesteps between them as well
+        # a plot reads one range of timesteps, thus a list with a gap such as 4,9 is an error
         if selectedtimesteps != list(range(timestepmin, timestepmax + 1)):
             msg = (
                 f"The timestep selection {timestep_range_str} names no single range of timesteps. "
@@ -518,6 +512,7 @@ def get_time_range(
                 timemax = tends[timestepmax]
 
         assert timemin is not None
+        assert timemax is not None
 
         for timestep, tmid in enumerate(tmids):
             if tmid >= float(timemin):
@@ -531,9 +526,6 @@ def get_time_range(
         if timestepmin is None:
             msg = f"Time min {timemin} is greater than all timesteps ({tstarts[0]} to {tends[-1]})"
             raise ValueError(msg)
-
-        if timemax is None:
-            timemax = tends[-1]
 
         for timestep, tmid in enumerate(tmids):
             if tmid <= float(timemax):
@@ -603,7 +595,7 @@ def get_escaped_arrivalrange(modelpath: Path) -> tuple[int, float | int | None, 
     _, modelmeta = scan_modeldata(modelpath, printwarningsonly=True)
 
     # Both ends of the valid range take the corners of the escape surface, which is the outer edge of the propagation
-    # grid. The range starts when light from the origin at the first time reaches that surface
+    # grid. The range starts when the light that leaves the far side of that surface at the first time arrives
     escapevmax = get_escape_surface_radial_velocity_cmps(modelpath, modelmeta)
     validrange_start_days = get_timestep_times(modelpath, loc="start")[0] * (1 + escapevmax / C_cm_per_s)
 
@@ -633,8 +625,6 @@ def get_escaped_arrivalrange(modelpath: Path) -> tuple[int, float | int | None, 
     return nts_last, validrange_start_days, validrange_end_days
 
 
-# the names before the readers took the prefix scan_ or read_. Each alias keeps the old signature, thus a script
-# of a user still runs, and it gives a DeprecationWarning that names the new function
 @warnings.deprecated("get_deposition is deprecated. Use scan_deposition.")
 def get_deposition(modelpath: Path | str = ".") -> pl.LazyFrame:
     """Return the result of scan_deposition, the new name of this function."""

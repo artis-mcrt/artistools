@@ -96,10 +96,7 @@ class OpacityLines(t.NamedTuple):
 
 
 def format_taucap(taucap: float) -> str:
-    """Return the shortest text that gives the cap again, e.g. "1", "0.1", or "1234567".
-
-    The :g format keeps six significant digits, thus 1234567 and 1234568 gave one column name.
-    """
+    """Return the shortest text that gives the cap again, e.g. "1" or "1234567". The :g format keeps only six digits."""
     return repr(float(taucap)).removesuffix(".0")
 
 

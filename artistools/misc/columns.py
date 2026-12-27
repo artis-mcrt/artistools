@@ -151,16 +151,6 @@ COLUMN_FAMILIES: t.Final[tuple[tuple[str, str, str | None], ...]] = (
         "the isotropic-equivalent luminosity in the observer frame of a map pixel, the spectrum, or a velocity bin",
         "erg/s",
     ),
-    (
-        "luminosity_per_velocity_erg_per_s_per_kmps",
-        "the isotropic-equivalent luminosity of the packets of the velocity bin, divided by the width of the bin",
-        "erg/s/(km/s)",
-    ),
-    (
-        "luminosity_per_velocity_erg_per_s_per_c",
-        "the isotropic-equivalent luminosity of the packets of the velocity bin, divided by the width of the bin",
-        "erg/s/c",
-    ),
     ("emvelocityoverc", "the energy-weighted mean speed of the packets at their last interaction", "c"),
     ("emvelocityoverc_sigma", "the energy-weighted standard deviation of the speed at the last interaction", "c"),
     (
@@ -183,12 +173,70 @@ COLUMN_FAMILIES: t.Final[tuple[tuple[str, str, str | None], ...]] = (
         ),
         "erg/s/cm^3",
     ),
-    ("v_cyl_(min|max)_kmps", "the {0} edge of the bin of sqrt(v_x^2 + v_y^2) at the last interaction", "km/s"),
-    ("v_cyl_(min|max)_c", "the {0} edge of the bin of sqrt(v_x^2 + v_y^2) at the last interaction", "c"),
-    ("v_z_(min|max)_kmps", "the {0} edge of the bin of the z velocity at the last interaction", "km/s"),
-    ("v_z_(min|max)_c", "the {0} edge of the bin of the z velocity at the last interaction", "c"),
     ("pos_(x|y|z)_mid_cm", "the {0} coordinate of the centre of the cell at the time of the model snapshot", "cm"),
     ("(x|y|z)_cm", "the {0} coordinate of a point of the line of the direction bin", "cm"),
+    # the columns of a velocity, and the columns for each unit of velocity, in km/s and in units of c
+    *(
+        record
+        for token, unit, divisor in (("kmps", "km/s", "(km/s)"), ("c", "c", "c"))
+        for record in (
+            (
+                f"luminosity_per_velocity_erg_per_s_per_{token}",
+                (
+                    "the isotropic-equivalent luminosity of the packets of the velocity bin, divided by the width of"
+                    " the bin"
+                ),
+                f"erg/s/{divisor}",
+            ),
+            (
+                f"v_cyl_(min|max)_{token}",
+                "the {0} edge of the bin of sqrt(v_x^2 + v_y^2) at the last interaction",
+                unit,
+            ),
+            (f"v_z_(min|max)_{token}", "the {0} edge of the bin of the z velocity at the last interaction", unit),
+            (
+                f"velocity_{token}_at_tau_sobolev_max",
+                "the radial velocity of the cell with the maximum tau_sobolev",
+                unit,
+            ),
+            (
+                f"emission_per_velocity_erg_per_s_per_{token}",
+                "the emission of the cells in the velocity bin, divided by the width of the bin",
+                f"erg/s/{divisor}",
+            ),
+            (
+                f"emission_fraction_per_{token}",
+                (
+                    "the emission of the line in the velocity bin, divided by the width of the bin and by the"
+                    " emission in all the cells"
+                ),
+                f"{divisor}^-1",
+            ),
+            (
+                f"velocity_emission_q(25|50|75)_{token}",
+                "the radial velocity at the {0}% quantile of the emission of the line in the cells",
+                unit,
+            ),
+            (
+                f"velocity_median_tau_above_1_(min|max)_{token}",
+                "the {0}imum velocity of the velocity bins where the median tau_sobolev of the line is above 1",
+                unit,
+            ),
+            (
+                f"velocity_luminosity_q(25|50|75)_{token}",
+                (
+                    "the velocity (radial or line-of-sight, --velocitykind) of the last interaction or of the last"
+                    " thermal emission at the {0}% quantile of the packet energy of the group or the timestep"
+                ),
+                unit,
+            ),
+            (
+                f"velocity_luminosity_q50_(min|max)_{token}",
+                "the {0}imum median velocity of the timesteps of the series",
+                unit,
+            ),
+        )
+    ),
     # the model snapshot and the composition
     ("vel_(x|y|z|r|rcyl)_on_c", "the velocity coordinate {0} of the point (rcyl: the distance to the z axis)", "c"),
     ("vel_(x|y|z)_min_on_c", "the velocity coordinate {0} of the lower corner of the cell", "c"),
@@ -310,7 +358,6 @@ COLUMN_FAMILIES: t.Final[tuple[tuple[str, str, str | None], ...]] = (
     ),
     ("tau_sobolev", "the Sobolev optical depth of the line in the cell", ""),
     ("tau_sobolev_max", "the maximum Sobolev optical depth of the line in the cells", ""),
-    ("velocity_kmps_at_tau_sobolev_max", "the radial velocity of the cell with the maximum tau_sobolev", "km/s"),
     ("cellcount_tau_sobolev_above_1", "the number of cells where the line has a tau_sobolev above 1", ""),
     (
         "escape_probability",
@@ -338,32 +385,6 @@ COLUMN_FAMILIES: t.Final[tuple[tuple[str, str, str | None], ...]] = (
     ("velocity_kmps_emission_mean", "the mean radial velocity of the cells, with the emission as the weight", "km/s"),
     ("Te_emission_mean", "the mean electron temperature of the cells, with the emission as the weight", "K"),
     (
-        "emission_per_velocity_erg_per_s_per_kmps",
-        "the emission of the cells in the velocity bin, divided by the width of the bin",
-        "erg/s/(km/s)",
-    ),
-    (
-        "emission_per_velocity_erg_per_s_per_c",
-        "the emission of the cells in the velocity bin, divided by the width of the bin",
-        "erg/s/c",
-    ),
-    (
-        "emission_fraction_per_kmps",
-        (
-            "the emission of the line in the velocity bin, divided by the width of the bin and by the emission in all"
-            " the cells"
-        ),
-        "(km/s)^-1",
-    ),
-    (
-        "emission_fraction_per_c",
-        (
-            "the emission of the line in the velocity bin, divided by the width of the bin and by the emission in all"
-            " the cells"
-        ),
-        "c^-1",
-    ),
-    (
         "tau_sobolev_volume_mean",
         "the mean tau_sobolev of the cells in the velocity bin, with the volume as the weight",
         "",
@@ -381,27 +402,6 @@ COLUMN_FAMILIES: t.Final[tuple[tuple[str, str, str | None], ...]] = (
         ),
         "",
     ),
-    ("velocity_c_at_tau_sobolev_max", "the radial velocity of the cell with the maximum tau_sobolev", "c"),
-    (
-        "velocity_emission_q(25|50|75)_kmps",
-        "the radial velocity at the {0}% quantile of the emission of the line in the cells",
-        "km/s",
-    ),
-    (
-        "velocity_emission_q(25|50|75)_c",
-        "the radial velocity at the {0}% quantile of the emission of the line in the cells",
-        "c",
-    ),
-    (
-        "velocity_median_tau_above_1_(min|max)_kmps",
-        "the {0}imum velocity of the velocity bins where the median tau_sobolev of the line is above 1",
-        "km/s",
-    ),
-    (
-        "velocity_median_tau_above_1_(min|max)_c",
-        "the {0}imum velocity of the velocity bins where the median tau_sobolev of the line is above 1",
-        "c",
-    ),
     ("cellcount", "the number of cells of the row, e.g. of a velocity bin", ""),
     # the trough estimate of plotlinecontributions
     (
@@ -411,24 +411,6 @@ COLUMN_FAMILIES: t.Final[tuple[tuple[str, str, str | None], ...]] = (
     ),
     # the groups of plotlastpacketinteraction -groupby and the series of plotlastinteractionvelocity
     ("luminosity_fraction", "the luminosity of the group divided by the luminosity of all the groups", ""),
-    (
-        "velocity_luminosity_q(25|50|75)_kmps",
-        (
-            "the velocity (radial or line-of-sight, --velocitykind) of the last interaction or of the last thermal"
-            " emission at the {0}% quantile of the packet energy of the group or the timestep"
-        ),
-        "km/s",
-    ),
-    (
-        "velocity_luminosity_q(25|50|75)_c",
-        (
-            "the velocity (radial or line-of-sight, --velocitykind) of the last interaction or of the last thermal"
-            " emission at the {0}% quantile of the packet energy of the group or the timestep"
-        ),
-        "c",
-    ),
-    ("velocity_luminosity_q50_(min|max)_kmps", "the {0}imum median velocity of the timesteps of the series", "km/s"),
-    ("velocity_luminosity_q50_(min|max)_c", "the {0}imum median velocity of the timesteps of the series", "c"),
     (
         "luminosity_relative_error",
         "the relative Monte Carlo error sqrt(sum(e^2)) / sum(e) of the energies e of the packets of the row",
