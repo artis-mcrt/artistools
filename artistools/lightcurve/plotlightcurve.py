@@ -901,7 +901,7 @@ def draw_artis_lightcurve(
     assert isinstance(lctimemax, float)
 
     print_detail(f"Range of the light curve: {lctimemin:.2f} to {lctimemax:.2f} days")
-    # The light travel time limits the arrival times, but it has no effect on the decay times.
+    # the valid range applies to the arrival times. draw_plot gives a warning about the late end of the decay times
     validrange_start_days, validrange_end_days = (
         (-math.inf, math.inf) if args.use_pellet_decay_time else get_valid_range_days(modelpath)
     )
@@ -1121,6 +1121,12 @@ def draw_plot(
                 raise get_named_file_with_packets_error(
                     Path(modelpath).name, "--topnucs" if args.topnucs > 0 else "--frompackets"
                 )
+
+    if args.use_pellet_decay_time:
+        print_warning(
+            "The light curve against the decay time holds only the packets that escaped before the end of the"
+            " simulation. Many packets of the late decays did not escape, thus the luminosity near the end is too low"
+        )
 
     plottedsomething = False
     plotteddeposition = False

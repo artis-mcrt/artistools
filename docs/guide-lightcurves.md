@@ -104,7 +104,8 @@ artistools plotlightcurves --frompackets mymodel
 ```
 
 - `--use-pellet-decay-time` takes the time of the decay that made each packet, and not the arrival time at the
-  observer.
+  observer. The curve holds only the packets that escaped before the end of the simulation, thus its late end is too
+  low.
 - `--maxpacketfiles 100` reads only the first 100 packets files.
 
 ## The data and the figure file

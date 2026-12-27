@@ -798,10 +798,14 @@ def test_viewing_angle_plots_refuse_the_options_that_they_dropped(
         "Bband_m_phiaverage_viewing_angle_data.txt"
     )
     assert viewingangleanalysis.get_viewing_angle_data_filename("B", "m") == "Bband_m_viewing_angle_data.txt"
-    virtualargs = argparse.Namespace(average_over_phi_angle=False, average_over_theta_angle=False, plotvspecpol=[0])
-    assert viewingangleanalysis.get_viewing_angle_data_filename("B", "m", virtualargs) == (
-        "Bband_m_vpkt_viewing_angle_data.txt"
-    )
+    # the command fits the observers also with an average flag, thus their fits must not replace those of the average
+    for averageoverphi in (False, True):
+        virtualargs = argparse.Namespace(
+            average_over_phi_angle=averageoverphi, average_over_theta_angle=False, plotvspecpol=[0]
+        )
+        assert viewingangleanalysis.get_viewing_angle_data_filename("B", "m", virtualargs) == (
+            "Bband_m_vpkt_viewing_angle_data.txt"
+        )
 
 
 @mock.patch.object(mplax.Axes, "set_ylabel", side_effect=mplax.Axes.set_ylabel, autospec=True)
@@ -3208,9 +3212,9 @@ def test_virtual_observers_reject_gamma_packets() -> None:
 
 
 def test_pellet_decay_peak_can_precede_the_first_valid_arrival(
-    tmp_path: Path, read_data_file: Callable[[Path], pl.DataFrame]
+    tmp_path: Path, read_data_file: Callable[[Path], pl.DataFrame], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Check an early decay that the limits on the arrival time would remove."""
+    """Check an early decay that the limits on the arrival time would remove, and the warning about the late decays."""
     firstday = at.get_timestep_times(modelpath, loc="mid")[0]
     nprocs, packets = lightcurvecore.scan_packets(modelpath, packet_type="TYPE_ESCAPE", escape_type="TYPE_RPKT")
     decays = packets.with_columns(tdecay=pl.lit(firstday * day_to_s))
@@ -3223,6 +3227,7 @@ def test_pellet_decay_peak_can_precede_the_first_valid_arrival(
             write_data=True,
             outputfile=tmp_path / "decays.pdf",
         )
+    assert "the luminosity near the end is too low" in capsys.readouterr().err
     curve = read_data_file(tmp_path / "decays.txt")
     assert curve["time_days"][0] == pytest.approx(firstday)
     assert curve["packetcount"][0] == packets.select(pl.len()).collect().item() > 0
@@ -3599,6 +3604,14 @@ def test_viewing_angle_data_names_keep_two_models_of_one_name_apart(tmp_path: Pa
         sibling.mkdir(parents=True)
         (sibling / "plotlabel.txt").write_text("same label\n", encoding="utf-8")
     assert get_viewing_angle_data_names(siblings) == ["same label (a)", "same label (b)"]
+    # two different names can give one file name
+    with mock.patch.object(viewingangleanalysis, "get_model_name", side_effect=["Ni/Fe", "ni:Fe"]):
+        assert get_viewing_angle_data_names(siblings) == ["Ni/Fe (a)", "ni:Fe (b)"]
+    # two folder names can differ in the letter case alone, and some file systems then use one file
+    casefolders = [tmp_path / "a" / "Run", tmp_path / "b" / "run"]
+    for casefolder in casefolders:
+        casefolder.mkdir()
+    assert get_viewing_angle_data_names(casefolders) == ["Run (a)", "run (b)"]
 
     modelcopies = [tmp_path / name / modelpath_classic_3d.name for name in ("first", "second")]
     for modelcopy in modelcopies:

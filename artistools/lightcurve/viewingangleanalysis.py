@@ -175,47 +175,55 @@ def get_viewing_angle_data_names(modelpaths: Sequence[Path | str]) -> list[str]:
     """Return the name of each model in the names of its viewing angle data files.
 
     A model takes its model name. Two folders with one model name also take the last parts of their paths that differ,
-    e.g. "model (run1)", thus each model writes its own files. A later run with the same models then finds the same
-    files. Folders of one folder name leave that name out, and a plotlabel.txt can give one name to sibling folders.
+    e.g. "model (run1)", thus each model writes its own files. Two names that give one file name count as one name. A
+    later run with the same models then finds the same files. Folders of one folder name leave that name out, and a
+    plotlabel.txt can give one name to sibling folders.
     """
     modelnames = [get_model_name(modelpath) for modelpath in modelpaths]
     datanames = list(modelnames)
-    for modelname in set(modelnames):
-        indices = [index for index, name in enumerate(modelnames) if name == modelname]
+
+    def get_filekey(name: str) -> str:
+        # some file systems ignore the letter case, thus "Model" and "model" can be one file
+        return get_filename_part(name).casefold()
+
+    filekeys = [get_filekey(modelname) for modelname in modelnames]
+    for filekey in set(filekeys):
+        indices = [index for index, key in enumerate(filekeys) if key == filekey]
         folders = [resolve_modelpath(modelpaths[index]) for index in indices]
         # one folder given two times gives the same data two times, thus it needs no other name
         if len(set(folders)) < 2:
             continue
         # the folder name is the model name when the folders have no plotlabel.txt, thus it says nothing then
-        hasonefoldername = len({folder.name for folder in folders}) == 1
+        hasonefoldername = len({get_filekey(folder.name) for folder in folders}) == 1
         reversedparents = [(folder.parent if hasonefoldername else folder).parts[::-1] for folder in folders]
         depth = next(
             (
                 depth
                 for depth in range(1, max(len(parts) for parts in reversedparents) + 1)
-                if len({parts[:depth] for parts in reversedparents}) == len(set(folders))
+                if len({get_filekey("/".join(parts[:depth])) for parts in reversedparents}) == len(set(folders))
             ),
             max(len(parts) for parts in reversedparents),
         )
         for index, parts in zip(indices, reversedparents, strict=True):
-            datanames[index] = f"{modelname} ({'/'.join(parts[:depth][::-1])})"
+            datanames[index] = f"{modelnames[index]} ({'/'.join(parts[:depth][::-1])})"
     return datanames
 
 
 def get_viewing_angle_data_filename(band_name: str, modelname: str, args: argparse.Namespace | None = None) -> str:
     """Return the name of the file that holds the peak magnitudes of each direction bin of one band and one model.
 
-    The fits of an average over an angle get their own file. Thus they do not replace the fits of the direction bins,
-    which take a long time.
+    The fits of the virtual observers and the fits of an average over an angle each get their own file. Thus they do not
+    replace the fits of the direction bins, which take a long time.
     """
-    average = ""
-    if args is not None and args.average_over_phi_angle:
-        average = "_phiaverage"
+    directionkind = ""
+    # parse_directionbin_args selects the observers before the direction bins, and an average does not group observers
+    if args is not None and getattr(args, "plotvspecpol", None):
+        directionkind = "_vpkt"
+    elif args is not None and args.average_over_phi_angle:
+        directionkind = "_phiaverage"
     elif args is not None and args.average_over_theta_angle:
-        average = "_thetaaverage"
-    elif args is not None and getattr(args, "plotvspecpol", None):
-        average = "_vpkt"
-    return f"{get_filename_part(band_name)}band_{get_filename_part(modelname)}{average}_viewing_angle_data.txt"
+        directionkind = "_thetaaverage"
+    return f"{get_filename_part(band_name)}band_{get_filename_part(modelname)}{directionkind}_viewing_angle_data.txt"
 
 
 def write_fit_table(args: argparse.Namespace, dftable: pl.DataFrame, datafile: Path, outputformat: str | None) -> None:
