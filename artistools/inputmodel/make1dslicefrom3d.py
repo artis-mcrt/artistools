@@ -11,11 +11,13 @@ from artistools.constants import day_to_s
 from artistools.constants import km_to_cm
 from artistools.inputmodel.core import CELL_ID_FILE_NAMES
 from artistools.inputmodel.core import find_abundance_file
+from artistools.inputmodel.core import get_abundances_of_model_cells
 from artistools.inputmodel.core import get_model_file_path
 from artistools.inputmodel.core import get_sn3d_model_folder
 from artistools.inputmodel.core import LOGRHO_FROM_RHO
 from artistools.inputmodel.core import MODEL_FILE_NAMES
 from artistools.inputmodel.core import require_no_ye_file_of_earlier_model
+from artistools.inputmodel.core import require_valid_cell_densities
 from artistools.inputmodel.core import save_modeldata
 from artistools.inputmodel.core import scan_initelemabundances
 from artistools.inputmodel.core import scan_modeldata
@@ -126,6 +128,7 @@ def slice_3dmodel(inputfolder: Path | str, outputfolder: Path, chosenaxis: str, 
     check_slice_output_folder(inputfolder, outputfolder, force)
     dfmodel3d, modelmeta3d = scan_modeldata(inputfolder)
     require_cartesian3d_model(modelmeta3d, f"The slice of {inputfolder} needs", "Give a 3D Cartesian model")
+    require_valid_cell_densities(dfmodel3d, str(inputfolder))
     dfmodel3d = with_ye_of_column_or_yefile(dfmodel3d, inputfolder, modelmeta3d)
     t_model_s = modelmeta3d["t_model_init_days"] * day_to_s
     wid_init = modelmeta3d["wid_init"]
@@ -154,7 +157,7 @@ def slice_3dmodel(inputfolder: Path | str, outputfolder: Path, chosenaxis: str, 
     )
     dict3dcellidto1dcellid = {cellid3d: cellid1d for cellid1d, cellid3d in enumerate(dfslice["inputcellid"], start=1)}
     # A version 2 model holds the element abundances in model.txt. Read both tables before the first write.
-    dfelabundances = get_slice_abundances(inputfolder, dict3dcellidto1dcellid)
+    dfelabundances = get_slice_abundances(inputfolder, dfmodel3d, dict3dcellidto1dcellid)
     dfslice = dfslice.with_columns(
         (pl.lit(0.0).alias(col) for col in ("X_Ni56", "X_Co56") if col not in dfslice.columns),
         inputcellid=pl.int_range(1, pl.len() + 1, dtype=pl.Int32),
@@ -175,21 +178,18 @@ def slice_3dmodel(inputfolder: Path | str, outputfolder: Path, chosenaxis: str, 
     return dfslice.select("vel_r_max_kmps", "rho", "X_Ni56", "X_Co56")
 
 
-def get_slice_abundances(inputfolder: Path | str, dict3dcellidto1dcellid: dict[int, int]) -> pl.DataFrame:
+def get_slice_abundances(
+    inputfolder: Path | str, dfmodel3d: pl.LazyFrame, dict3dcellidto1dcellid: dict[int, int]
+) -> pl.DataFrame:
     """Return the element abundances of the slice with the cell numbers of the 1D model."""
     dfelabundances = (
-        scan_initelemabundances(inputfolder)
+        get_abundances_of_model_cells(scan_initelemabundances(inputfolder), dfmodel3d, inputfolder)
         .filter(pl.col("inputcellid").is_in(list(dict3dcellidto1dcellid)))
         .with_columns(pl.col("inputcellid").replace_strict(dict3dcellidto1dcellid, return_dtype=pl.Int32))
         .collect()
     )
-    # A duplicate cell can hide a missing cell if the check uses only the row count. save_initelemabundances writes
-    # 0.0 for a null value, thus a short line must also stop the command here.
-    if (
-        dfelabundances.height != len(dict3dcellidto1dcellid)
-        or dfelabundances["inputcellid"].n_unique() != dfelabundances.height
-        or dfelabundances.null_count().sum_horizontal().item() > 0
-    ):
+    # save_initelemabundances writes 0.0 for a null value, thus an unknown value must stop the command here
+    if dfelabundances.null_count().sum_horizontal().item() > 0:
         msg = (
             f"The slice of {inputfolder} needs one full line of mass fractions for each of its "
             f"{len(dict3dcellidto1dcellid)} cells"

@@ -18,6 +18,7 @@ from artistools.inputmodel.core import get_model_file_path
 from artistools.inputmodel.core import remap_gridcontributions
 from artistools.inputmodel.core import renormalise_composition
 from artistools.inputmodel.core import require_no_ye_file_of_earlier_model
+from artistools.inputmodel.core import require_valid_cell_densities
 from artistools.inputmodel.core import save_modeldata
 from artistools.inputmodel.core import scan_initelemabundances
 from artistools.inputmodel.core import scan_modeldata
@@ -176,6 +177,7 @@ def make_downscaled_3d_grid(
     # the Ye.txt of a model with no column Ye has the cells of the source model, thus the small model gets its values
     # in the column Ye of model.txt
     pldfmodel = with_ye_of_column_or_yefile(pldfmodel, modelpath, modelmeta)
+    require_valid_cell_densities(pldfmodel, str(modelpath))
     # save_modeldata also writes Ye, q, and tracercount, thus the downscaled model must keep them
     modelcolnames = pldfmodel.collect_schema().names()
     pldfmodel = with_zero_for_negative_massfracs(pldfmodel, "The downscaled model")

@@ -15,15 +15,16 @@ import polars.selectors as cs
 from artistools.constants import day_to_s
 from artistools.constants import km_to_cm
 from artistools.inputmodel.core import add_derived_cols_to_modeldata
-from artistools.inputmodel.core import clamped_nuclide_massfrac
 from artistools.inputmodel.core import get_middle_layer_lower_edge
 from artistools.inputmodel.core import LOGRHO_FROM_RHO
 from artistools.inputmodel.core import OTHERSTABLE_SUFFIX
+from artistools.inputmodel.core import require_valid_cell_densities
 from artistools.inputmodel.core import save_initelemabundances
 from artistools.inputmodel.core import save_modeldata
 from artistools.inputmodel.core import savetologfile
 from artistools.inputmodel.core import scan_modeldata
 from artistools.inputmodel.core import with_ye_of_column_or_yefile
+from artistools.inputmodel.core import with_zero_for_negative_massfracs
 from artistools.misc import addarg_force
 from artistools.misc import addarg_modelpath
 from artistools.misc import addarg_output
@@ -125,8 +126,7 @@ def get_cone_shells(
         .group_by("shellindex")
         .agg(
             # mass of each species in each 3D cell, summed over the cells
-            (clamped_nuclide_massfrac(cs.by_name(speciescols)) * pl.col("mass_g")).sum(),
-            (cs.by_name(massweightedcols) * pl.col("mass_g")).sum(),
+            (cs.by_name(*speciescols, *massweightedcols) * pl.col("mass_g")).sum(),
             cs.by_name("tracercount", require_all=False).sum(),
             cellcount=pl.len(),
             total_mass_g=pl.col("mass_g").sum(),
@@ -244,12 +244,14 @@ def make_1d_profile(args: argparse.Namespace, logprint: Callable[..., None]) -> 
     require_cartesian3d_model(
         modelmeta, "A 1D model from a cone or an axis needs", "Give --dimensionreduce 1 to makeartismodel"
     )
+    require_valid_cell_densities(pldfmodel, str(modelpath))
     pldfmodel = with_ye_of_column_or_yefile(pldfmodel, modelpath, modelmeta, logprint)
     args.t_model = modelmeta["t_model_init_days"]
     if args.makefromcone:
         logprint("From a cone")
         # the shells of the cone read the radius of the mid-point and the mass of each cell
         cone = make_cone(args, add_derived_cols_to_modeldata(pldfmodel, modelmeta=modelmeta), modelmeta, logprint)
+        cone = with_zero_for_negative_massfracs(cone.lazy(), "The 1D model of the cone").collect()
         N_shells = args.nshells
         # Max radius that still ensures a full shell as the cartesian grid means some
         # radius values will be greater than the max radius of the axis the cone is centred on

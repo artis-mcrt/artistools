@@ -1069,8 +1069,14 @@ def test_make_cylindrical_slice_checks_the_grid_and_abundances() -> None:
         abundances.filter(pl.col("inputcellid") != 11),
         abundances.filter(pl.col("inputcellid") == 15),
     ))
-    with pytest.raises(ValueError, match="one row of elemental abundances"):
+    with pytest.raises(ValueError, match="one row for each cell"):
         make_cylindrical_slice(dfmodel, modelmeta, duplicatedabundances, None, "x", "+y")
+
+    # sn3d ignores a row after the last cell
+    _, sliceabundances, _, _ = make_cylindrical_slice(
+        dfmodel, modelmeta, pl.concat((abundances, abundances.filter(pl.col("inputcellid") == 11))), None, "x", "+y"
+    )
+    assert sliceabundances["X_Ni"].to_list() == pytest.approx([0.1] * 8)
 
     oddmodel, oddmeta = get_empty_3d_model(3, 1e9, 1.0)
     with pytest.raises(ValueError, match="even number of cells"):
@@ -1874,13 +1880,13 @@ def test_slice_abundances_renumber_the_cells(tmp_path: Path) -> None:
         pl.DataFrame({"inputcellid": [1, 2, 3], "X_H": [0.001, 0.002, 0.003]}), outpath=inputfolder
     )
 
-    dfelabundances = get_slice_abundances(inputfolder, {1: 1, 3: 2})
+    dfelabundances = get_slice_abundances(inputfolder, pl.LazyFrame({"inputcellid": [1, 2, 3]}), {1: 1, 3: 2})
     assert dfelabundances["inputcellid"].to_list() == [1, 2]
     assert np.allclose(dfelabundances["X_H"], [0.001, 0.003], rtol=1e-6)
 
     # a cell of the slice that the input does not hold must stop the command
-    with pytest.raises(ValueError, match="full line of mass fractions"):
-        get_slice_abundances(inputfolder, {1: 1, 4: 2})
+    with pytest.raises(ValueError, match="one row for each cell"):
+        get_slice_abundances(inputfolder, pl.LazyFrame({"inputcellid": [1, 2, 4]}), {1: 1, 4: 2})
 
 
 @pytest.mark.parametrize(("ncoordgrid", "cellids3d"), [(3, [14, 15]), (4, [43, 44])])
@@ -1976,8 +1982,14 @@ def test_axis_slice_protects_the_abundances_in_a_subfolder(tmp_path: Path) -> No
     assert not list(datafolder.glob("model.txt*"))
 
 
-@pytest.mark.parametrize("rows", ["43 1.0\n", "43 1.0\n43 1.0\n"])
-def test_axis_slice_checks_the_abundances_before_the_first_write(tmp_path: Path, rows: str) -> None:
+@pytest.mark.parametrize(
+    ("rows", "message"),
+    [
+        ("43 1.0\n", "one row for each cell"),
+        ("".join(f"{i} {'nan' if i == 43 else 0.5} 0.5\n" for i in range(1, 65)), "full line of mass fractions"),
+    ],
+)
+def test_axis_slice_checks_the_abundances_before_the_first_write(tmp_path: Path, rows: str, message: str) -> None:
     """Check the cells of abundances.txt before the slice replaces the earlier model."""
     from artistools.inputmodel import make1dslicefrom3d
 
@@ -1987,7 +1999,7 @@ def test_axis_slice_checks_the_abundances_before_the_first_write(tmp_path: Path,
     outputfolder = tmp_path / "slice"
     outputfolder.mkdir()
     (outputfolder / "model.txt").write_text("old model", encoding="utf-8")
-    with pytest.raises(ValueError, match="full line of mass fractions"):
+    with pytest.raises(ValueError, match=message):
         make1dslicefrom3d.main(argsraw=[str(tmp_path), "-o", str(outputfolder), "--force"])
     assert (outputfolder / "model.txt").read_text(encoding="utf-8") == "old model"
 
@@ -2112,6 +2124,8 @@ def test_abundance_rows_after_the_last_cell_have_no_effect(tmp_path: Path, capsy
 
     The last extra row repeats a cell, and it must not replace or repeat the first row of that cell.
     """
+    from artistools.inputmodel import make1dslicefrom3d
+
     lzmodel, modelmeta = get_empty_3d_model(ncoordgrid=2, vmax=1e9, t_model_init_days=1.0)
     at.inputmodel.save_modeldata(lzmodel.with_columns(rho=pl.lit(1e-10)), outpath=tmp_path, modelmeta=modelmeta)
     rows = [*(f"{i} 0.25\n" for i in range(1, 9)), "9 1\n", "10 1\n", "1 1\n"]
@@ -2131,6 +2145,24 @@ def test_abundance_rows_after_the_last_cell_have_no_effect(tmp_path: Path, capsy
 
     output = at.inputmodel.downscale3dgrid.make_downscaled_3d_grid(tmp_path, outputgridsize=1)
     assert at.inputmodel.scan_initelemabundances(output).collect()["X_H"].to_list() == pytest.approx([0.25])
+
+    # the slice along the x axis holds cell 8 alone
+    (tmp_path / "abundances.txt").write_text("".join([*rows, "8 1\n"]), encoding="utf-8")
+    make1dslicefrom3d.main(argsraw=[str(tmp_path), "-o", str(tmp_path / "slice")])
+    slicefolder = tmp_path / "slice"
+    assert at.inputmodel.scan_initelemabundances(slicefolder).collect()["X_H"].to_list() == pytest.approx([0.25])
+
+
+def test_tardis_ignores_abundance_rows_after_the_last_shell(tmp_path: Path) -> None:
+    """The nuclear abundances stopped with an error of polars for an abundances.txt with one more row."""
+    modelfolder = tmp_path / "model"
+    modelfolder.mkdir()
+    (modelfolder / "model.txt").write_text("2\n1.0\n1 1000 -10 0 0 0 0 0\n2 2000 -10 0 0 0 0 0\n", encoding="utf-8")
+    (modelfolder / "abundances.txt").write_text("1 0.25\n2 0.25\n1 0.9\n", encoding="utf-8")
+    at.inputmodel.to_tardis.main(argsraw=[str(modelfolder), "-abundtype", "nuclear", "-o", str(tmp_path)])
+    csvtext = (tmp_path / "model.csvy").read_text(encoding="utf-8").split("---\n")[-1]
+    header, *_, lastrow = [line.split(",") for line in csvtext.splitlines()]
+    assert float(dict(zip(header, lastrow, strict=True))["H"]) == pytest.approx(0.25)
 
 
 def test_dimension_reduction_logs_the_mass_outside_the_output_grid(capsys: pytest.CaptureFixture[str]) -> None:
@@ -3716,6 +3748,7 @@ def map_grid_with_donor(
     dfdonorcontributions: pl.DataFrame | None = None,
     emptydonor: bool = False,
     donorcolswithoutdata: tuple[str, ...] = (),
+    extradonorabundancerow: str = "",
 ) -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame | None]:
     """Return the cells, the abundances, and the particle contributions of a 2x2x2 grid with a model of --replacedyn.
 
@@ -3723,7 +3756,8 @@ def map_grid_with_donor(
     fractions of 0.5. The model of --replacedyn holds He4 with 0.75, and its element abundances give O with 0.25. Each
     of its cells has the density of the grid, thus its weight in a cell is the bin state of the cell. If emptydonor is
     true, each of its cells is empty. dfdonorcontributions gives its gridcontributions.txt, with the cell ids of the
-    grid. Its model.txt does not hold the columns of donorcolswithoutdata.
+    grid. Its model.txt does not hold the columns of donorcolswithoutdata. Its abundances.txt ends with
+    extradonorabundancerow.
     """
     from artistools.constants import C_cm_per_s
     from artistools.inputmodel.from_e2e_model import map_to_artis
@@ -3752,6 +3786,12 @@ def map_grid_with_donor(
     )
     if dfdonorcontributions is not None:
         save_gridparticlecontributions(dfdonorcontributions, donorfolder)
+    if extradonorabundancerow:
+        compressedfile = donorfolder / "abundances.txt.zst"
+        with at.zopen(compressedfile) as fileobj:
+            abundancerows = fileobj.read()
+        compressedfile.unlink()
+        (donorfolder / "abundances.txt").write_text(f"{abundancerows}{extradonorabundancerow}\n", encoding="utf-8")
     if donorformatversion == 2:
         at.inputmodel.makeartismodel.main(
             argsraw=[], modelpath=[donorfolder], format_version=2, outputfile=tmp_path / "donor_v2"
@@ -3803,6 +3843,13 @@ def test_from_e2e_model_interpolation_keeps_the_elements_of_the_donor(tmp_path: 
     np.testing.assert_allclose(dfelabundances["X_Zn"], 0.5 * (1.0 - donorweight), rtol=1e-6)
     np.testing.assert_allclose(dfmodel["X_He4"], 0.75 * donorweight + 0.5 * (1.0 - donorweight), rtol=1e-6)
     np.testing.assert_allclose(dfmodel["X_Zn56"], 0.5 * (1.0 - donorweight), rtol=1e-6)
+
+
+def test_from_e2e_model_ignores_donor_abundance_rows_after_the_last_cell(tmp_path: Path) -> None:
+    """A row that repeats a cell of the model of --replacedyn gave the output two rows for that cell."""
+    _, dfelabundances, _ = map_grid_with_donor(tmp_path, 1, interpolate=True, extradonorabundancerow="8 0.9")
+    assert dfelabundances["inputcellid"].to_list() == list(range(1, 9))
+    np.testing.assert_allclose(dfelabundances["X_O"], 0.25 * np.array(DONOR_TEST_BIN_STATES), rtol=1e-6)
 
 
 @pytest.mark.parametrize("missingcols", [("q",), ("q", "Ye")])
@@ -4828,7 +4875,7 @@ def test_model_shells_need_positive_widths(tmp_path: Path, inner: int, outer: in
         at.inputmodel.scan_modeldata(tmp_path)
 
 
-def test_thin_shells_can_have_one_float32_velocity(tmp_path: Path) -> None:
+def test_thin_shells_can_have_one_float32_velocity(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     """sn3d compares the velocities as doubles, thus it accepts these two shells."""
     cellrows = "1 49999.999 -10 0 0 0 0 0\n2 50000.000 -10 0 0 0 0 0\n"
     (tmp_path / "model.txt").write_text(f"2\n1.0\n{cellrows}", encoding="utf-8")
@@ -4836,6 +4883,66 @@ def test_thin_shells_can_have_one_float32_velocity(tmp_path: Path) -> None:
     dfmodel, modelmeta = at.inputmodel.scan_modeldata(tmp_path)
     assert modelmeta["npts_model"] == 2
     assert dfmodel.collect_schema()["vel_r_max_kmps"] == pl.Float32
+
+    # a cache that the reader rejects gets a replacement, thus the first read below writes a valid cache
+    (tmp_path / "model.txt.parquet").write_bytes(b"not a cache")
+    at.inputmodel.scan_modeldata(tmp_path)
+    capsys.readouterr()
+    assert at.inputmodel.scan_modeldata(tmp_path)[1]["npts_model"] == 2
+    assert "Will regenerate" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("shells", "message"),
+    [
+        ({"logrho": [-10.0, math.nan]}, "Cell 2 has logrho = nan"),
+        ({"logrho": [-10.0, math.inf]}, "Cell 2 has logrho = inf"),
+        ({"logrho": [-10.0, None]}, "Cell 2 has logrho = None"),
+        ({"rho": [1e-10, math.nan], "logrho": [-10.0, -99.0]}, "Cell 2 has rho = nan"),
+        ({"vel_r_max_kmps": [2000.0, 1000.0]}, "strictly increasing order"),
+        # the writer gives two decimals, thus these two shells get one velocity
+        ({"vel_r_max_kmps": [1000.001, 1000.002]}, "strictly increasing order"),
+    ],
+)
+def test_save_modeldata_1d_stops_for_shells_that_the_reader_refuses(
+    tmp_path: Path, shells: dict[str, list[float | None]], message: str
+) -> None:
+    """The check must come before the write, thus the earlier model stays."""
+    values = {"inputcellid": [1, 2], "vel_r_max_kmps": [1000.0, 2000.0], "logrho": [-10.0, -10.0]}
+    at.inputmodel.save_modeldata(pl.DataFrame(values), outpath=tmp_path, dimensions=1, t_model_init_days=1.0)
+    oldmodel = (tmp_path / "model.txt.zst").read_bytes()
+    with pytest.raises(ValueError, match=message):
+        at.inputmodel.save_modeldata(
+            pl.DataFrame(values | shells), outpath=tmp_path, dimensions=1, t_model_init_days=1.0
+        )
+    assert (tmp_path / "model.txt.zst").read_bytes() == oldmodel
+
+
+@pytest.mark.parametrize("density", ["nan", "-5e-11"])
+def test_conversions_stop_for_an_invalid_density_in_the_source(tmp_path: Path, density: str) -> None:
+    """The logarithm changed a NaN density to an empty shell, and a mean hid a negative density."""
+    from artistools.inputmodel import make1dslicefrom3d
+
+    source = tmp_path / "source"
+    source.mkdir()
+    write_version_1_nickel_model(source, "1e-7")
+    modelfile = source / "model.txt"
+    lines = modelfile.read_text(encoding="utf-8").splitlines()
+    cellvalues = lines[-1].split()
+    cellvalues[4] = density
+    modelfile.write_text("\n".join([*lines[:-1], " ".join(cellvalues)]) + "\n", encoding="utf-8")
+    makemodel = at.inputmodel.makeartismodel.main
+    output = tmp_path / "output"
+    for command, flags in (
+        (makemodel, ["--dimensionreduce", "1"]),
+        (makemodel, ["--dimensionreduce", "0"]),
+        (makemodel, ["--downscale3dgrid", "-outputgridsize", "1"]),
+        (make1dslicefrom3d.main, ["--force"]),
+        (at.inputmodel.slice1dfromconein3dmodel.main, ["--nshells", "1", "--coneangle", "170", "--force"]),
+    ):
+        with pytest.raises(ValueError, match="number of cells with an invalid density is 1"):
+            command(argsraw=[*flags, "-o", str(output), str(source)])
+        assert not list(output.rglob("model*.txt*"))
 
 
 def test_cached_model_needs_positive_shell_widths(tmp_path: Path) -> None:
@@ -4918,6 +5025,19 @@ def test_model_from_a_map_names_the_fault_of_a_malformed_file(
     with pytest.raises(SystemExit):
         at.inputmodel.modelfromhydro.read_griddat_file(tmp_path)
     assert "needs n x n x n cells" in capsys.readouterr().err
+
+    # the command wrote Ye.txt and abundances.txt before the check of the density in save_modeldata
+    cellrows = "".join(
+        f"{i} {x} {y} {z} {-1e-20 if i == 8 else 1e-20} 0.1 1\n"
+        for i, (z, y, x) in enumerate(itertools.product((-1000, 0), repeat=3), start=1)
+    )
+    (tmp_path / "grid.dat").write_text(
+        f"8\n0.0\n1000.0\ngridindex pos_x_min pos_y_min pos_z_min rho Ye tracercount\n{cellrows}", encoding="utf-8"
+    )
+    outputfolder = tmp_path / "model"
+    with pytest.raises(ValueError, match="number of cells with an invalid density is 1"):
+        at.inputmodel.modelfromhydro.main(argsraw=["-gridfolderpath", str(tmp_path), "-o", str(outputfolder)])
+    assert not list(outputfolder.iterdir())
 
     (tmp_path / "tmerger.txt").write_text("0.0\n", encoding="utf-8")
     with pytest.raises(ValueError, match="must be a comment"):
@@ -7889,14 +8009,37 @@ def test_tardis_uses_zero_for_negative_nickel_fractions(nickel_model: Path) -> N
     np.testing.assert_allclose(fractions["Ni56"], [1e-7, 0.0] * 32, rtol=1e-6, atol=0.0)
 
 
-def test_cone_keeps_the_positive_nickel_fractions(nickel_model: Path) -> None:
-    from artistools.inputmodel.slice1dfromconein3dmodel import get_cone_shells
+@pytest.mark.parametrize("negativefraction", ["-5e-7", "-1e-3", "nan"])
+def test_cone_and_abundance_plot_use_zero_for_an_invalid_fraction(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], negativefraction: str
+) -> None:
+    """The result hides a NaN and a fraction that sn3d refuses, thus each command needs a warning."""
+    from artistools.inputmodel.plotinitialabundances import get_nuclide_massfractions
 
-    cells = at.scan_modeldata(nickel_model)[0].with_columns(
-        pos_r_mid=pl.lit(0.5), volume=pl.lit(1.0), mass_g=pl.lit(1.0), X_Fe=pl.lit(1.0)
+    write_version_1_nickel_model(tmp_path, negativefraction)
+
+    def has_warning() -> bool:
+        return "X_Ni56 (" in " ".join(capsys.readouterr().err.split())
+
+    fractions = get_nuclide_massfractions(tmp_path)
+    assert fractions.filter(nuclide="X_Ni56")["massfraction"].item() == pytest.approx(5e-8, rel=1e-6, abs=0.0)
+    assert has_warning() == (negativefraction != "-5e-7")
+
+    # a cone of 360 degrees holds the 8 cells
+    at.inputmodel.slice1dfromconein3dmodel.main(
+        argsraw=[str(tmp_path), "-o", str(tmp_path), "--nshells", "1", "--coneangle", "360"]
     )
-    shells = get_cone_shells(cells.collect(), [0.0, 1.0], ["X_Ni56", "X_Fe"], print)
-    assert shells[0]["X_Ni56"] == pytest.approx(5e-8, rel=1e-6, abs=0.0)
+    dfshells = at.inputmodel.scan_modeldata(tmp_path / "model_1d.txt")[0].collect()
+    assert dfshells["X_Ni56"].item() == pytest.approx(5e-8, rel=1e-6, abs=0.0)
+    assert has_warning() == (negativefraction != "-5e-7")
+
+
+def test_tardis_warns_about_an_invalid_fraction(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """The TARDIS file gets zero for a fraction that sn3d refuses."""
+    (tmp_path / "model.txt").write_text("2\n1\n1 1000 -10 0 -0.2 0 0 0\n2 2000 -10 0 0.1 0 0 0\n", encoding="utf-8")
+    (tmp_path / "abundances.txt").write_text("1 0.5\n2 0.5\n", encoding="utf-8")
+    at.inputmodel.to_tardis.main(argsraw=[str(tmp_path), "-abundtype", "nuclear", "-o", str(tmp_path)])
+    assert "The TARDIS file gets 0 for 1 values" in " ".join(capsys.readouterr().err.split())
 
 
 def downscale_2d_model(source: Path) -> Path:

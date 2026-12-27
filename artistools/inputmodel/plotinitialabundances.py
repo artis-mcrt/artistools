@@ -11,10 +11,10 @@ import polars.selectors as cs
 
 from artistools.atomic import get_elsymbols_df
 from artistools.inputmodel.core import add_derived_cols_to_modeldata
-from artistools.inputmodel.core import clamped_nuclide_massfrac
 from artistools.inputmodel.core import get_cell_selection
 from artistools.inputmodel.core import get_selection_labels
 from artistools.inputmodel.core import scan_modeldata
+from artistools.inputmodel.core import with_zero_for_negative_massfracs
 from artistools.misc import addarg_darkmode
 from artistools.misc import addarg_data_output
 from artistools.misc import addarg_figscale
@@ -52,6 +52,7 @@ def get_nuclide_massfractions(
         msg = f"{modelpath} has mirror symmetry in the plane z = 0, thus a polar angle range cannot select its cells"
         raise ValueError(msg)
 
+    dfmodel = with_zero_for_negative_massfracs(dfmodel, "The abundance plot")
     dfmodel = add_derived_cols_to_modeldata(dfmodel, modelmeta=modelmeta)
 
     # A weight of zero in place of a row filter prevents a copy of every nuclide column. One collect gives
@@ -59,9 +60,7 @@ def get_nuclide_massfractions(
     selected = get_cell_selection(vmin=vmin, vmax=vmax, thetamin=thetamin, thetamax=thetamax)
     weight = pl.when(selected).then(pl.col("mass_g")).otherwise(0.0)
     dfsums = dfmodel.select(
-        clamped_nuclide_massfrac(cs.matches(r"^X_[A-Z][a-z]?\d+$")).dot(weight),
-        mass_g=weight.sum(),
-        ncells=selected.sum(),
+        cs.matches(r"^X_[A-Z][a-z]?\d+$").dot(weight), mass_g=weight.sum(), ncells=selected.sum()
     ).collect()
 
     selection = ", ".join(get_selection_labels(vmin=vmin, vmax=vmax, thetamin=thetamin, thetamax=thetamax))

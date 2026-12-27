@@ -25,6 +25,7 @@ from artistools.constants import Msun_to_g as msol
 from artistools.inputmodel.core import add_derived_cols_to_modeldata
 from artistools.inputmodel.core import CELL_ID_FILE_NAMES
 from artistools.inputmodel.core import dimension_reduce_model
+from artistools.inputmodel.core import get_abundances_of_model_cells
 from artistools.inputmodel.core import get_gridcontributions_folder
 from artistools.inputmodel.core import MODEL_FILE_NAMES
 from artistools.inputmodel.core import OTHERSTABLE_SUFFIX
@@ -1177,9 +1178,9 @@ def map_to_artis(
             (pl.col("modelgridindex") + 1).cast(dyn_model.schema["inputcellid"]).alias("inputcellid"),
             dfmodel["bin_state"].alias("bin_state"),
         )
-        dyn_abunds = scan_initelemabundances(modelpath=Path(replacedyn)).with_columns(
-            pl.col("inputcellid") - firstdynid + 1
-        )
+        dyn_abunds = get_abundances_of_model_cells(
+            scan_initelemabundances(modelpath=Path(replacedyn)), lzdyn_model, replacedyn
+        ).with_columns(pl.col("inputcellid") - firstdynid + 1)
         # the cell ids of gridcontributions.txt are the ids of model.txt
         dyn_gridcontributions = (
             None

@@ -23,6 +23,7 @@ from artistools.inputmodel.core import dimension_reduce_model
 from artistools.inputmodel.core import get_written_format_version
 from artistools.inputmodel.core import IS_VALID_YE
 from artistools.inputmodel.core import MODEL_FILE_NAMES
+from artistools.inputmodel.core import require_valid_cell_densities
 from artistools.inputmodel.core import save_empty_abundance_file
 from artistools.inputmodel.core import save_initelemabundances
 from artistools.inputmodel.core import save_modeldata
@@ -549,6 +550,9 @@ def makemodelfromgriddata(
         )
         print(operationmsg)
         modelmeta["headercommentlines"].append(operationmsg)
+
+    # the function writes files before model.txt, thus an invalid density must stop it before the first write
+    require_valid_cell_densities(dfmodel.lazy(), str(gridfolderpath))
 
     if traj_root is not None:
         print(f"Nuclear network abundances from {traj_root} will be used")

@@ -14,6 +14,7 @@ from artistools.inputmodel.core import get_gridcontributions_folder
 from artistools.inputmodel.core import remap_gridcontributions
 from artistools.inputmodel.core import renormalise_composition
 from artistools.inputmodel.core import require_no_ye_file_of_earlier_model
+from artistools.inputmodel.core import require_valid_cell_densities
 from artistools.inputmodel.core import save_modeldata
 from artistools.inputmodel.core import scan_modeldata
 from artistools.inputmodel.core import with_ye_of_column_or_yefile
@@ -81,6 +82,7 @@ def make_downscaled_2d_grid(
         require_no_ye_file_of_earlier_model(outputfolder, modelpath)
 
     lzmodel = with_ye_of_column_or_yefile(lzmodel, modelpath, modelmeta)
+    require_valid_cell_densities(lzmodel, str(modelpath))
     colnames = lzmodel.collect_schema().names()
     weightedcols = [col for col in colnames if col.startswith("X_") or col in {"Ye", "q"}]
     sumcols = [col for col in ("tracercount",) if col in colnames]

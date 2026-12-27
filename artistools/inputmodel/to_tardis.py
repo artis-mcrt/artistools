@@ -13,10 +13,12 @@ from artistools.atomic import get_atomic_number
 from artistools.inputmodel.core import add_derived_cols_to_modeldata
 from artistools.inputmodel.core import clamped_nuclide_massfrac
 from artistools.inputmodel.core import customcolsortkey
+from artistools.inputmodel.core import get_abundances_of_model_cells
 from artistools.inputmodel.core import OTHERSTABLE_SUFFIX
 from artistools.inputmodel.core import scan_initelemabundances
 from artistools.inputmodel.core import scan_modeldata
 from artistools.inputmodel.core import with_otherstable_columns
+from artistools.inputmodel.core import with_zero_for_negative_massfracs
 from artistools.misc import addarg_force
 from artistools.misc import addarg_modelpath
 from artistools.misc import addarg_output
@@ -171,6 +173,7 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
         )
 
     t_model_init_days = modelmeta["t_model_init_days"]
+    pldfmodel = with_zero_for_negative_massfracs(pldfmodel, "The TARDIS file")
 
     dfmodel = (
         add_derived_cols_to_modeldata(pldfmodel, modelmeta=modelmeta)
@@ -180,7 +183,9 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
     nuclear = args.abundtype == "nuclear"
     # a model.txt of format version 2 has no abundances.txt. Its otherstable columns hold the remainder of each element
     dfelabundances = (
-        scan_initelemabundances(modelpath).collect() if nuclear and modelmeta.get("formatversion", 1) == 1 else None
+        get_abundances_of_model_cells(scan_initelemabundances(modelpath), dfmodel.lazy(), modelpath).collect()
+        if nuclear and modelmeta.get("formatversion", 1) == 1
+        else None
     )
     dfmassfracs = get_massfraction_columns(dfmodel, nuclear, args.maxatomicnumber or 0, dfelabundances)
 

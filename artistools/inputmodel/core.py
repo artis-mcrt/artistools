@@ -234,10 +234,17 @@ def with_position_names_of_sn3d(
     return dfmodel.rename({"pos_x_min": "pos_z_min", "pos_z_min": "pos_x_min"})
 
 
-def require_increasing_shell_velocities(dfmodel: pl.LazyFrame, filename: Path | str) -> None:
-    """Stop if the outer velocities of the shells of a 1D model are not finite, positive, and strictly increasing."""
+def require_increasing_shell_velocities(
+    dfmodel: pl.LazyFrame, filename: Path | str, *, allowequal: bool = False
+) -> None:
+    """Stop if the outer velocities of the shells of a 1D model are not finite, positive, and strictly increasing.
+
+    allowequal=True accepts equal velocities, because two thin shells can have one Float32 value in a cache.
+    """
     velocities = dfmodel.select("vel_r_max_kmps").collect().to_series().to_numpy()
-    if not (np.isfinite(velocities).all() and np.all(np.diff(velocities, prepend=0.0) > 0.0)):
+    widths = np.diff(velocities)
+    isincreasing = np.all(velocities[:1] > 0.0) and np.all(widths >= 0.0 if allowequal else widths > 0.0)
+    if not (np.isfinite(velocities).all() and isincreasing):
         msg = f"{filename} needs finite, positive vel_r_max_kmps values in strictly increasing order."
         raise ValueError(msg)
 
@@ -1411,7 +1418,7 @@ def scan_local_modeldata(
     def check_modelmeta(cached: pl.LazyFrame, metadata: dict[str, str]) -> None:
         meta = json.loads(metadata["modelmeta_json"])
         if meta["dimensions"] == 1 and meta.get("formatversion", 1) == 1:
-            require_increasing_shell_velocities(cached, textfilepath)
+            require_increasing_shell_velocities(cached, textfilepath, allowequal=True)
 
     dfmodel, metadata = get_text_source_cached(
         Path(textfilepath),
@@ -1945,17 +1952,25 @@ def get_columns_below_min_massfrac(dfmodel: pl.LazyFrame) -> list[str]:
 
 
 def require_valid_cell_densities(dfcells: pl.LazyFrame, source: str) -> None:
-    """Require a finite density of zero or more in each cell."""
-    rho = pl.col("rho").cast(pl.Float64)
-    valid = (rho.is_finite() & (rho >= 0.0)).fill_null(value=False)
-    invalid = dfcells.filter(~valid).select("inputcellid", "rho").collect()
-    if invalid.height:
-        msg = (
-            f"{source}. The number of cells with an invalid density is {invalid.height}."
-            f" Cell {invalid['inputcellid'].item(0)} has rho = {invalid['rho'].item(0)!r}."
-            " Each cell needs a finite density of zero or more"
-        )
-        raise ValueError(msg)
+    """Require a finite density of zero or more in each cell, from the columns rho and logrho that the cells have.
+
+    Use this function before a sum over cells or LOGRHO_FROM_RHO, because these hide an invalid density.
+    """
+    colnames = dfcells.collect_schema().names()
+    for densitycol, density in (("rho", pl.col("rho")), ("logrho", RHO_FROM_LOGRHO)):
+        if densitycol not in colnames:
+            continue
+        rho = density.cast(pl.Float64)
+        # RHO_FROM_LOGRHO gives 0 for a null, which is a density that is not known
+        valid = (pl.col(densitycol).is_not_null() & rho.is_finite() & (rho >= 0.0)).fill_null(value=False)
+        invalid = dfcells.filter(~valid).select("inputcellid", densitycol).collect()
+        if invalid.height:
+            msg = (
+                f"{source}. The number of cells with an invalid density is {invalid.height}."
+                f" Cell {invalid['inputcellid'].item(0)} has {densitycol} = {invalid[densitycol].item(0)!r}."
+                " Each cell needs a finite density of zero or more"
+            )
+            raise ValueError(msg)
 
 
 def raise_for_values_that_sn3d_refuses(dfcells: pl.LazyFrame, source: str) -> None:
@@ -2902,15 +2917,20 @@ def save_modeldata(
     if is1dversion1:
         # the writer of version 1 reads logrho alone, thus logrho must agree with a changed rho
         require_agreement_of_rho_and_logrho(dfmodel)
+        # the readers refuse shells with equal velocities, and the writer gives two decimals
+        writtenvelocities = [None if v is None else float(f"{v:.2f}") for v in dfmodel["vel_r_max_kmps"]]
+        require_increasing_shell_velocities(
+            pl.LazyFrame({"vel_r_max_kmps": writtenvelocities}, schema={"vel_r_max_kmps": pl.Float64}),
+            f"{outpath} gives each velocity with two decimals, and it",
+        )
     if formatversion == 2:
         dfmodel = dfmodel.sort("inputcellid")
         if coordinates not in SPHERICAL_EDGE_COORDINATES:
             modelmeta |= get_edges_of_position_columns(dfmodel, modelmeta)
         if coordinates == "spherical1d":
             dfmodel = with_rho_of_1d_model(dfmodel)
-    if not is1dversion1:
-        # Check rho before the writer gives zero or no line to each empty cell.
-        require_valid_cell_densities(dfmodel.lazy(), str(outpath))
+    # Check the density before the writer gives zero or no line to each empty cell.
+    require_valid_cell_densities(dfmodel.lazy(), str(outpath))
     if formatversion == 2:
         # The writer gives a line to each cell with density, and it gives a null or a NaN mass fraction as 0. The
         # reader applies the same checks to the file
@@ -3462,6 +3482,7 @@ def dimension_reduce_model(
     assert outputdimensions in {0, 1, 2}
 
     dfmodel = dfmodel.lazy()
+    require_valid_cell_densities(dfmodel, "The source model of the reduction")
     if dfelabundances is not None:
         # A missing cell changes the mass of a shell even when the shell still has other cells.
         dfelabundances = get_abundances_of_model_cells(dfelabundances.lazy(), dfmodel, "the model")
