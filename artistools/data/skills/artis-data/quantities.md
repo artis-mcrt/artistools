@@ -37,9 +37,6 @@ for each timestep and cell. SKILL.md gives the main columns. The other column fa
 - `Alpha_R_<ion>` (cm^3/s) and `Alpha_R*nne_<ion>` (s^-1): the coefficient and the rate of recombination, in an output
   of ARTIS until June 2022. See SKILL.md for the names that start with `AlphaR`.
 
-`artistools plotestimators --listvariables --print-data --quiet <modelpath>` gives a table of each column of a model,
-with its units and a description.
-
 To find the process that heats or cools the ejecta most, multiply each rate by `volume`, then add the values of all the
 cells. Do this for each process at the same timestep.
 
@@ -153,9 +150,6 @@ SKILL.md gives the light curves and `deposition.out`. Other readers:
 
 These options and commands describe a run:
 
-- `MINTEMP` and `MAXTEMP` (K), the lowest and the highest Te of `artisoptions.h`. ARTIS sets Te to a limit when no Te
-  between them gives the balance of heating and cooling, thus a Te at a limit is not a physical value. `artistools
-  check <modelpath>` counts the cells at each limit.
 - `artistools describe <modelpath>` gives the ARTIS version of each job folder and the physics options by topic.
   `--alloptions` gives each option of `artisoptions.h`. `at.misc.get_artis_options(modelpath)` gives them as a dict.
   With two model paths, `describe` gives each option that differs, under its newest name.

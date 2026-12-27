@@ -1,5 +1,3 @@
-use crate::estimators::estimparse;
-use crate::estimators::estimparse_allranks;
 use crate::estimators::estimparse_allranks_textbatches;
 use crate::estimators::estimparse_textbatches;
 use crate::estimators::estimtimesteps;
@@ -26,8 +24,6 @@ fn rustext(m: &Bound<'_, PyModule>) -> PyResult<()> {
             .num_threads(threadcount)
             .build_global();
     }
-    m.add_function(wrap_pyfunction!(estimparse, m)?)?;
-    m.add_function(wrap_pyfunction!(estimparse_allranks, m)?)?;
     m.add_function(wrap_pyfunction!(estimparse_allranks_textbatches, m)?)?;
     m.add_function(wrap_pyfunction!(estimparse_textbatches, m)?)?;
     m.add_function(wrap_pyfunction!(estimtimesteps, m)?)?;

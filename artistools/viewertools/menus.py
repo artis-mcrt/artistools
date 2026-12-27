@@ -33,6 +33,7 @@ from artistools.viewertools.core import standardise_flags
 from artistools.viewertools.sections import add_y_axis_actions
 from artistools.viewertools.widgets import add_row
 from artistools.viewertools.widgets import add_section
+from artistools.viewertools.widgets import add_tooltip_item
 from artistools.viewertools.widgets import copy_text
 from artistools.viewertools.widgets import get_menu_items
 from artistools.viewertools.widgets import get_menu_shortcut_texts
@@ -41,7 +42,6 @@ from artistools.viewertools.widgets import make_segmented_control
 from artistools.viewertools.widgets import set_symbol
 from artistools.viewertools.widgets import show_status_message
 from artistools.viewertools.widgets import show_status_note
-from artistools.viewertools.widgets import StatusBar
 
 if t.TYPE_CHECKING:
     from collections.abc import Callable
@@ -160,8 +160,7 @@ def add_menus(
         action = menus[menuname].addAction(text)
         action.setShortcut(keys)
         action.triggered.connect(allcallbacks[text])
-        # the role of an application item puts Settings… in the menu of the application on macOS with this text.
-        # The role of Preferences gave the old text "Preferences..."
+        # this role puts Settings… in the application menu of macOS and keeps the text. PreferencesRole changes the text
         if text == "Settings…":
             action.setMenuRole(QtGui.QAction.MenuRole.ApplicationSpecificRole)
         elif text == "About":
@@ -423,13 +422,18 @@ def get_dark_plot_colours() -> tuple[str, str] | None:
     return background.name(), palette.color(QtGui.QPalette.ColorRole.WindowText).name()
 
 
+class ViewerCommand(t.NamedTuple):
+    """The command of a viewer, and the function that gives the Python code of its plot."""
+
+    # the name of the subcommand, e.g. "plotspectra"
+    name: str
+    main: "Callable[..., None]"
+    parser: "SuggestingArgumentParser"
+    get_python_code: "Callable[[], str]"
+
+
 def copy_figure_of_command(
-    queue: "DrawQueue[t.Any]",
-    statusbar: StatusBar,
-    commandmain: "Callable[..., None]",
-    parser: "SuggestingArgumentParser",
-    plottokens: "Sequence[str]",
-    choice: tuple[str, int],
+    queue: "DrawQueue[t.Any]", command: ViewerCommand, plottokens: "Sequence[str]", choice: tuple[str, int]
 ) -> None:
     """Put the figure of the command on the clipboard, in the format and the resolution of choice.
 
@@ -437,16 +441,17 @@ def copy_figure_of_command(
     the command: the colours of --darkmode or the usual colours, also when the window shows the plot in Dark Mode. The
     worker thread runs the command, thus the window accepts input.
     """
+    statusbar = queue.statusbar
     suffix, dpi = choice
     files: list[bytes] = []
 
     def draw_file() -> str | None:
         import tempfile
 
-        tokens = [*remove_options(parser, plottokens, {"dpi"}), "--dpi", str(dpi)]
+        tokens = [*remove_options(command.parser, plottokens, {"dpi"}), "--dpi", str(dpi)]
         with tempfile.TemporaryDirectory() as folder:
             filepath = Path(folder) / f"figure.{suffix}"
-            commandmain(argsraw=[*tokens, "-o", str(filepath)])
+            command.main(argsraw=[*tokens, "-o", str(filepath)])
             if not filepath.is_file():
                 return f"The command wrote no {suffix.upper()} file"
             files.append(filepath.read_bytes())
@@ -629,9 +634,8 @@ def add_figure_section(
 
     _, grid = add_section(panellayout, "Figure")
     formatbox = QtWidgets.QComboBox()
-    for index, (suffix, tooltip) in enumerate(EXPORT_FORMATS):
-        formatbox.addItem(suffix.upper(), suffix)
-        formatbox.setItemData(index, tooltip, QtCore.Qt.ItemDataRole.ToolTipRole)
+    for suffix, tooltip in EXPORT_FORMATS:
+        add_tooltip_item(formatbox, suffix.upper(), tooltip, suffix)
     formatbox.setToolTip("The format of Copy Figure and Save Figure…")
     resolutionlabel = QtWidgets.QLabel("Resolution:")
     dpibox = QtWidgets.QSpinBox()
@@ -680,16 +684,6 @@ EXPORT_FORMATS: t.Final = (
     ("png", "An image with the resolution, e.g. for a slide"),
     ("svg", "A vector file, e.g. for a web page. A colour image in it takes the resolution"),
 )
-
-
-class ViewerCommand(t.NamedTuple):
-    """The command of a viewer, and the function that gives the Python code of its plot."""
-
-    # the name of the subcommand, e.g. "plotspectra"
-    name: str
-    main: "Callable[..., None]"
-    parser: "SuggestingArgumentParser"
-    get_python_code: "Callable[[], str]"
 
 
 def ask_output_filename(window: "QtWidgets.QWidget", title: str, commandname: str, suffix: str) -> str:
@@ -751,7 +745,6 @@ def export_animation(
         with tempfile.TemporaryDirectory() as folder:
             framepaths: list[Path] = []
             for index in range(framecount):
-                # the default -dpi suits a printed page, e.g. 600 dpi, and it gave frames larger than a screen
                 tokens = [*remove_options(command.parser, get_frametokens(index), {"dpi"}), "--dpi", str(ANIMATION_DPI)]
                 framepath = Path(folder) / f"frame{index:04d}.png"
                 command.main(argsraw=[*tokens, "-o", str(framepath)])
@@ -776,11 +769,8 @@ def export_animation(
 def save_figure_of_command(
     window: "QtWidgets.QWidget",
     queue: "DrawQueue[t.Any]",
-    statusbar: StatusBar,
-    commandmain: "Callable[..., None]",
-    commandname: str,
+    command: ViewerCommand,
     plottokens: "Sequence[str]",
-    parser: "SuggestingArgumentParser",
     choice: tuple[str, int],
     *,
     withcommand: bool = False,
@@ -796,12 +786,13 @@ def save_figure_of_command(
     The worker thread runs the command, as for Copy Figure. The command changes the rcParams of matplotlib, thus it
     must not run in the window thread while the worker thread draws a plot.
     """
+    statusbar = queue.statusbar
     if queue.task is not None:
         show_status_message(statusbar, "A different task is in progress. Save the figure after it", "")
         return
     suffix, dpi = choice
-    defaultdpi = parser.get_default("dpi")
-    filename = ask_output_filename(window, "Save the figure", commandname, suffix)
+    defaultdpi = command.parser.get_default("dpi")
+    filename = ask_output_filename(window, "Save the figure", command.name, suffix)
     if not filename:
         return
     figurepath, workingfolder = Path(filename), Path.cwd()
@@ -810,10 +801,10 @@ def save_figure_of_command(
     isbelowworkingfolder = figurepath.is_relative_to(workingfolder)
     outputfile = f"./{figurepath.relative_to(workingfolder)}" if isbelowworkingfolder else filename
     savetokens = [*plottokens, *([] if dpi == defaultdpi else ["--dpi", str(dpi)]), "-o", outputfile]
-    commandline = join_command(["artistools", commandname, *savetokens])
+    commandline = join_command(["artistools", command.name, *savetokens])
 
     def save() -> str | None:
-        commandmain(argsraw=savetokens)
+        command.main(argsraw=savetokens)
         return None
 
     commandpath = figurepath.with_suffix(".command.txt")
@@ -947,24 +938,16 @@ def add_window_actions[ValuesT: PlotValues](
         return get_figure_format(), viewer.values.dpi or defaultdpi
 
     def get_figure_tokens() -> list[str]:
-        # the Figure section gives the resolution, thus the arguments of the plot have no -dpi
+        # the Figure section gives the resolution, thus the arguments of the plot have no --dpi
         return viewer.get_plot_tokens(dc.replace(viewer.values, dpi=None))
 
     def on_copy_figure() -> None:
         tokens = get_figure_tokens()
-        copy_figure_of_command(queue, statusbar, command.main, command.parser, tokens, get_figure_choice())
+        copy_figure_of_command(queue, command, tokens, get_figure_choice())
 
     def on_save(*, withcommand: bool = False) -> None:
         save_figure_of_command(
-            window,
-            queue,
-            statusbar,
-            command.main,
-            command.name,
-            get_figure_tokens(),
-            command.parser,
-            get_figure_choice(),
-            withcommand=withcommand,
+            window, queue, command, get_figure_tokens(), get_figure_choice(), withcommand=withcommand
         )
 
     def on_save_with_command() -> None:

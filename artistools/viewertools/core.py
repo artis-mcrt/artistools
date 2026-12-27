@@ -18,10 +18,12 @@ from artistools.misc import addarg_quiet
 from artistools.misc import clear_at_reload
 from artistools.misc import exit_with_error
 from artistools.misc import firstexisting_or_none
+from artistools.misc import folder_holds_match
 from artistools.misc import get_artis_model_folders
 from artistools.misc import get_dirbin_definitions
 from artistools.misc import get_dirbins
 from artistools.misc import get_help_notes
+from artistools.misc import KeepGivenPaths
 from artistools.misc import LINESTYLE_ALIASES
 from artistools.misc import modelpath_cache
 from artistools.misc import parse_cli_args
@@ -31,6 +33,7 @@ from artistools.misc import print_error
 from artistools.misc import separate_trailing_folders
 from artistools.misc import SERIES_DEFAULT
 from artistools.misc import SERIES_STYLE_KEYS
+from artistools.misc import SuggestingArgumentParser
 from artistools.plottools import ExponentLabelFormatter
 from artistools.plottools import get_series_colors
 
@@ -43,8 +46,6 @@ if t.TYPE_CHECKING:
 
     import matplotlib.axes as mplax
 
-    from artistools.misc import SuggestingArgumentParser
-
 
 # each option of the table with its values, in the order of the command
 type OptionRows = tuple[tuple[str, tuple[str, ...]], ...]
@@ -56,14 +57,14 @@ REJECTED_MESSAGE: t.Final = "The command cannot draw this plot. The terminal sho
 
 MACOS_BUNDLE_VARIABLE: t.Final = "ARTISTOOLS_VIEWER_IN_BUNDLE"
 
-# the limits of the -figwidthscale that a viewer gives the plot to fill the plot area
+# the limits of the --figwidthscale that a viewer gives the plot to fill the plot area
 MIN_FIGWIDTHSCALE: t.Final[float] = 0.3
 MAX_FIGWIDTHSCALE: t.Final[float] = 4.0
 
 # the time after the last resize of the window, before the plot takes the new shape
 FIT_MILLISECONDS: t.Final[int] = 200
 
-# a new -figwidthscale that differs by less than this part from the old one draws no new plot, and fit_canvas scales
+# a new --figwidthscale that differs by less than this part from the old one draws no new plot, and fit_canvas scales
 # the figure. A new plot reads the data again, thus a small change of the window does not start one
 FIT_TOLERANCE: t.Final[float] = 0.05
 
@@ -122,8 +123,6 @@ def make_parser(addargs: "Callable[[argparse.ArgumentParser], None]") -> "Sugges
 
     The parser also takes the standard spelling of each flag, e.g. --timedays, as the command does.
     """
-    from artistools.misc import SuggestingArgumentParser
-
     parser = SuggestingArgumentParser()
     addargs(parser)
     addarg_quiet(parser)
@@ -137,7 +136,7 @@ class ViewerTokens(t.NamedTuple):
     parser: "SuggestingArgumentParser"
     # the arguments as the command parses them, before the command resolves them
     args: argparse.Namespace
-    # the paths of the command in their order, which gives the style and the -label of each series
+    # the paths of the command in their order, which gives the style and the --label of each series
     paths: list[str]
     # each option that no control of the viewer gives, which the table of the other options shows
     otheroptions: OptionRows
@@ -146,8 +145,6 @@ class ViewerTokens(t.NamedTuple):
 
 def get_path_option_flags(parser: "SuggestingArgumentParser") -> set[str]:
     """Return the first flag of each option that gives the paths of the positional argument, e.g. --modelpath."""
-    from artistools.misc import KeepGivenPaths
-
     actions = parser._actions  # ruff:ignore[private-member-access]
     pathdests = {action.dest for action in actions if isinstance(action, KeepGivenPaths)}
     return {action.option_strings[0] for action in actions if action.option_strings and action.dest in pathdests}
@@ -198,8 +195,6 @@ def take_back_folders(
     "--label 'My model' mymodel -t 300". The list of the series must then hold the folders, and the row of the option
     must not hold them. A command with no such folders gives no paths and the same rows.
     """
-    from artistools.misc import KeepGivenPaths
-
     actions = parser._actions  # ruff:ignore[private-member-access]
     pathaction = next((action for action in actions if isinstance(action, KeepGivenPaths)), None)
     parsed = getattr(args, pathaction.dest, None) if pathaction is not None else None
@@ -292,7 +287,6 @@ def model_has_direction_data(
     vpkt.txt and a file of vpktpattern, e.g. vspecpol_total-0.out, or the virtual packets with --frompackets. An empty
     vpktpattern gives the observers only from the virtual packets. Reload Data clears the cache.
     """
-    from artistools.misc import folder_holds_match
     from artistools.packets.core import get_packets_textfilename
     from artistools.packets.core import has_packets_files
 
@@ -319,8 +313,18 @@ def model_has_direction_data(
     return frompackets and has_packets_files(modelfolder)
 
 
+def get_slider_position(value: float, low: float, high: float) -> int:
+    """Return the position of a continuous slider for a value in the range from low to high."""
+    return round(SLIDER_STEPS * (min(max(value, low), high) - low) / max(high - low, 1e-300))
+
+
+def get_slider_value(position: int, low: float, high: float) -> float:
+    """Return the value of a position of a continuous slider in the range from low to high."""
+    return low + (high - low) * position / SLIDER_STEPS
+
+
 def get_direction_kind(args: argparse.Namespace) -> str:
-    """Return the kind of viewing direction of the arguments, in the form of ControlValues.directionkind."""
+    """Return the kind of viewing direction of the arguments, in the form of DirectionChoice.kind."""
     if args.plotvspecpol:
         return "vpkt"
     if not args.plotviewingangle:
@@ -719,6 +723,11 @@ def get_option_tokens(flag: str, value: str) -> list[str]:
     Python 3.13 reads a value such as -1e-13 as an option, thus a value that starts with "-" joins its flag.
     """
     return [f"{flag}={value}"] if value.startswith("-") else [flag, value]
+
+
+def get_text_option_tokens(options: "Mapping[str, str]") -> list[str]:
+    """Return the tokens of each option that has a text. options gives the text of each flag."""
+    return [token for flag, value in options.items() if value for token in get_option_tokens(flag, value)]
 
 
 def get_row_values(rows: OptionRows, flag: str) -> tuple[str, ...] | None:
@@ -1160,9 +1169,8 @@ SHORT_LIMITS_TOLERANCE: t.Final = 0.01
 def get_short_limits(low: float, high: float, *, mindigits: int = 3) -> tuple[str, str] | None:
     """Return the two limits of a range with few significant digits, or None for a range with no width.
 
-    Each limit takes mindigits significant digits, or more digits for a narrow range. 3 digits gave the
-    same limit at each end of a narrow range, and a wider range moved by up to a third of its width. With more
-    digits, each limit moves by at most SHORT_LIMITS_TOLERANCE of the width.
+    Each limit takes mindigits significant digits, or more digits for a narrow range. Thus each limit
+    moves by at most SHORT_LIMITS_TOLERANCE of the width.
     """
     if not low < high:
         return None

@@ -71,9 +71,11 @@ from artistools.viewertools.core import get_resized_range
 from artistools.viewertools.core import get_row_values
 from artistools.viewertools.core import get_series_model_folders
 from artistools.viewertools.core import get_short_limits
+from artistools.viewertools.core import get_slider_position
+from artistools.viewertools.core import get_slider_value
 from artistools.viewertools.core import get_stepped_range
+from artistools.viewertools.core import get_text_option_tokens
 from artistools.viewertools.core import join_command
-from artistools.viewertools.core import keep_figwidthscale
 from artistools.viewertools.core import make_command_tokens
 from artistools.viewertools.core import make_parser
 from artistools.viewertools.core import model_has_direction_data
@@ -99,7 +101,9 @@ from artistools.viewertools.sections import add_y_limits_row
 from artistools.viewertools.sections import connect_play
 from artistools.viewertools.sections import connect_time_keys
 from artistools.viewertools.sections import DirectionChoice
+from artistools.viewertools.sections import get_direction_tokens
 from artistools.viewertools.sections import get_next_play_time
+from artistools.viewertools.sections import make_packet_box
 from artistools.viewertools.sections import make_select_y_handler
 from artistools.viewertools.sections import make_xscale_box
 from artistools.viewertools.sections import make_yscale_box
@@ -115,6 +119,7 @@ from artistools.viewertools.series import SeriesListActions
 from artistools.viewertools.series import SeriesRow
 from artistools.viewertools.widgets import add_row
 from artistools.viewertools.widgets import add_section
+from artistools.viewertools.widgets import add_tooltip_item
 from artistools.viewertools.widgets import blocked_signals
 from artistools.viewertools.widgets import copy_text
 from artistools.viewertools.widgets import fit_canvas
@@ -269,14 +274,7 @@ class ControlValues:
     # the emission that gives the emission type of a packet: "last", "thermal" (--use_thermalemissiontype), or
     # "sampled" (--use_sampledemissiontype)
     emissionevent: EmissionEvent
-    # the kind of viewing direction:
-    # - "" for all directions;
-    # - "bin" for -plotviewingangle;
-    # - "phi" and "theta" for the averages;
-    # - "vpkt" for -plotvspecpol.
-    directionkind: str
-    directionbins: tuple[int, ...]
-    usedegrees: bool
+    direction: DirectionChoice
     fixedionlist: tuple[str, ...]
     # the paths of the ARTIS models and the reference spectra, in the order of the command
     spectra: tuple[str, ...]
@@ -350,12 +348,11 @@ def set_packet_type(values: ControlValues, *, gamma: bool) -> ControlValues:
     """
     xunit = get_default_xunit(gamma=gamma)
     xmin, xmax = get_default_xlimits(xunit, gamma=gamma)
-    dropsobserver = gamma and values.directionkind == "vpkt"
+    dropsobserver = gamma and values.direction.kind == "vpkt"
     newvalues = dc.replace(
         values,
         gamma=gamma,
-        directionkind="" if dropsobserver else values.directionkind,
-        directionbins=() if dropsobserver else values.directionbins,
+        direction=values.direction._replace(kind="", bins=()) if dropsobserver else values.direction,
         emissionevent="last" if gamma else values.emissionevent,
         xunit=xunit,
         deltax="",
@@ -838,9 +835,11 @@ class SpectrumViewer:
             hidenetspectrum=bool(args.hidenetspectrum),
             hideother=bool(args.hideother),
             emissionevent=get_emission_event(args),
-            directionkind=get_direction_kind(args),
-            directionbins=tuple(args.plotvspecpol or args.plotviewingangle or ()),
-            usedegrees=bool(args.usedegrees),
+            direction=DirectionChoice(
+                kind=get_direction_kind(args),
+                bins=tuple(args.plotvspecpol or args.plotviewingangle or ()),
+                usedegrees=bool(args.usedegrees),
+            ),
             fixedionlist=tuple(args.fixedionlist or ()),
             spectra=tuple(startpaths) or DEFAULT_SERIES_PATHS,
             timegrid="",
@@ -932,10 +931,7 @@ class SpectrumViewer:
             options.append("--logscalex")
         if values.yscale != self.defaultyscale:
             options += ["--yscale", values.yscale]
-        if values.ymin:
-            options += get_option_tokens("--ymin", values.ymin)
-        if values.ymax:
-            options += get_option_tokens("--ymax", values.ymax)
+        options += get_text_option_tokens({"--ymin": values.ymin, "--ymax": values.ymax})
         if values.showemission:
             options.append("--showemission")
         if values.showabsorption:
@@ -967,16 +963,10 @@ class SpectrumViewer:
             (values.hideother, "--hideother"),
             (values.emissionevent == "thermal", "--use-thermalemissiontype"),
             (values.emissionevent == "sampled", "--use-sampledemissiontype"),
-            (values.directionkind == "phi", "--average-over-phi-angle"),
-            (values.directionkind == "theta", "--average-over-theta-angle"),
-            # the angles of a direction go in the labels, thus the flag has no effect without a direction
-            (values.usedegrees and bool(values.directionkind), "--usedegrees"),
         ):
             if isgiven:
                 options.append(flag)
-        if values.directionkind:
-            directionflag = "--plotvspecpol" if values.directionkind == "vpkt" else "--plotviewingangle"
-            options += [directionflag, *(str(dirbin) for dirbin in values.directionbins)]
+        options += get_direction_tokens(values.direction)
         options += get_figure_option_tokens(values)
         # a list option takes each word that follows it, thus it comes after every other option
         if values.fixedionlist and (values.showemission or values.showabsorption):
@@ -1075,12 +1065,7 @@ class SpectrumViewer:
         return plotargs, None
 
     def render(self, values: ControlValues, *, quiet: bool = True) -> "Callable[[], str | None]":
-        """Draw the plot of the values on a new figure, and return the function that shows it in the canvas.
-
-        The function returns the reason for the status line if plotspectra rejects the values, and the old plot then
-        stays. A worker thread can run this method, because it changes nothing that the window reads. The function
-        that it returns must run in the thread of the window.
-        """
+        """Draw the plot of the values on a new figure, and return the function that shows it, see render_command."""
 
         def draw(fig: mplfig.Figure) -> RenderedSpectrum | str:
             plotargs, rejection = self.parse_plot_args(values)
@@ -1442,12 +1427,12 @@ def get_drawn_series_counts(viewer: SpectrumViewer, values: ControlValues) -> li
     def get_count(path: str) -> int:
         """Return the count that the options give for a path."""
         isonespectrum = (
-            not values.directionbins
+            not values.direction.bins
             or path_is_reference_spectrum(path)
             or path_is_codecomparison(path)
-            or not viewer.has_direction_data(get_model_folder(path), values.directionkind)
+            or not viewer.has_direction_data(get_model_folder(path), values.direction.kind)
         )
-        return 1 if isonespectrum else len(values.directionbins)
+        return 1 if isonespectrum else len(values.direction.bins)
 
     # the time only selects the models that plotspectra skips, and covers_timedays finds these
     drawncounts = get_counts_of_last_plot(
@@ -1482,8 +1467,8 @@ def set_models(
     grid = viewer.grid
     values = dc.replace(oldvalues, spectra=tuple(spectra), timegrid=timegrid)
     # a new first model can have no observers of the virtual packets, thus the kind of viewing direction can go
-    if values.directionkind not in grid.directionkinds:
-        values = dc.replace(values, directionkind="", directionbins=())
+    if values.direction.kind not in grid.directionkinds:
+        values = dc.replace(values, direction=values.direction._replace(kind="", bins=()))
     if values.notimeclamp:
         values = viewer.clamp_time(values)
     else:
@@ -1638,7 +1623,6 @@ def open_window(
     from PySide6 import QtGui
     from PySide6 import QtWidgets
 
-    # the Settings window can give a new window options, e.g. -figscale, that the command does not give
     viewer = SpectrumViewer(add_default_options(make_parser(addargs), tokens) if newwindow else tokens, mplfig.Figure())
 
     def get_document() -> tuple[Path, str]:
@@ -1649,17 +1633,10 @@ def open_window(
         return viewerwindow
     window, canvas, plotarea, panellayout, fittimer = viewerwindow
 
-    def to_position(value: float, low: float, high: float) -> int:
-        return round(SLIDER_STEPS * (min(max(value, low), high) - low) / max(high - low, 1e-300))
-
-    def from_position(position: int, low: float, high: float) -> float:
-        return low + (high - low) * position / SLIDER_STEPS
-
     helptexts = viewer.helptexts
     logtrange, widthmax, dlogtmax, nvalid = get_time_slider_ranges(viewer.grid, viewer.values)
 
-    # the models and the reference spectra come first, as the light curves do in the light curve viewer. The settings
-    # keep the open state of the section by its key, which the older heading of the section gave
+    # the models and the reference spectra come first, as the light curves do in the light curve viewer
     _, spectragrid = add_section(panellayout, "Data sources", key="Spectra")
     _, timegrid = add_section(panellayout, "Time")
     # the index of a segment: 0 snaps the time range to whole timesteps, and 1 gives --notimeclamp
@@ -1667,7 +1644,7 @@ def open_window(
         ["Snap to Timesteps", "Continuous"],
         [
             "The time range holds whole timesteps, as plotspectra reads them by default",
-            f"--notimeclamp: {helptexts.get('notimeclamp', '')}",
+            f"--notimeclamp: {helptexts['notimeclamp']}",
         ],
     )
     timegrid.addWidget(modesegments, 0, 0, 1, 3, QtCore.Qt.AlignmentFlag.AlignLeft)
@@ -1683,8 +1660,7 @@ def open_window(
         ),
         ("days", "Δt", "Δt is a width in days. The field gives the width"),
     ):
-        widthmodebox.addItem(widthmodetext, widthmode)
-        widthmodebox.setItemData(widthmodebox.count() - 1, widthmodetip, QtCore.Qt.ItemDataRole.ToolTipRole)
+        add_tooltip_item(widthmodebox, widthmodetext, widthmodetip, widthmode)
     widthmodebox.setToolTip(
         "The rule of the width Δt of the continuous time range. Δt is never 0, because a width of 0 reads the whole"
         " timestep"
@@ -1733,13 +1709,11 @@ def open_window(
     xheader, xgrid = add_section(panellayout, "Horizontal axis", key="x axis")
     xunitbox = QtWidgets.QComboBox()
     xunitbox.addItems(list(XUNITS))
-    xunitbox.setToolTip(helptexts.get("xunit", ""))
+    xunitbox.setToolTip(helptexts["xunit"])
     xscalebox = make_xscale_box(helptexts)
     add_row(xgrid, 0, [QtWidgets.QLabel("--xunit"), xunitbox, QtWidgets.QLabel("x scale:"), xscalebox])
     xrangeslider, set_xrange_positions, connect_xrange, _ = make_range_slider(SLIDER_STEPS)
     xminedit, xmaxedit = QtWidgets.QLineEdit(), QtWidgets.QLineEdit()
-    # the label gives the quantity and the unit of the x axis, e.g. "Rest-frame wavelength [Å]". A new unit changes
-    # the label
     xrangelabel = QtWidgets.QLabel()
     zoomtip = " Drag across the plot to select a range. Double-click the plot to get the default range."
     xrangeslider.setToolTip("The minimum and the maximum of the x axis." + zoomtip)
@@ -1751,7 +1725,7 @@ def open_window(
     )):
         if dest:
             widget.setFixedWidth(110)
-            widget.setToolTip(helptexts.get(dest, "") + zoomtip)
+            widget.setToolTip(helptexts[dest] + zoomtip)
         xgrid.addWidget(widget, 1, column)
     xgrid.setColumnStretch(2, 1)
 
@@ -1759,12 +1733,11 @@ def open_window(
     binmodebox = QtWidgets.QComboBox()
     for binmode, binmodetext, binmodetooltip in (
         ("", "Default bins", ""),
-        ("deltax", "--deltax", helptexts.get("deltax", "")),
-        ("deltalogx", "--deltalogx", helptexts.get("deltalogx", "")),
-        *((keyword, f"--deltalogx {keyword}", helptexts.get("deltalogx", "")) for keyword in DELTALOGX_SCALES),
+        ("deltax", "--deltax", helptexts["deltax"]),
+        ("deltalogx", "--deltalogx", helptexts["deltalogx"]),
+        *((keyword, f"--deltalogx {keyword}", helptexts["deltalogx"]) for keyword in DELTALOGX_SCALES),
     ):
-        binmodebox.addItem(binmodetext, binmode)
-        binmodebox.setItemData(binmodebox.count() - 1, binmodetooltip, QtCore.Qt.ItemDataRole.ToolTipRole)
+        add_tooltip_item(binmodebox, binmodetext, binmodetooltip, binmode)
     binmodebox.setToolTip("The bins of a spectrum from the packets files. The text files of exspec have their own bins")
 
     binwidthbox = get_bin_width_box_class()()
@@ -1787,18 +1760,8 @@ def open_window(
     yvariablebox.addItems(viewer.yvariablechoices)
     normalisedcheck = QtWidgets.QCheckBox("--normalised")
     for widget, dest in ((yvariablebox, "yvariable"), (normalisedcheck, "normalised")):
-        widget.setToolTip(helptexts.get(dest, ""))
-    packetbox = QtWidgets.QComboBox()
-    gammatooltip = f"--gamma: {helptexts.get('gamma', '')}"
-    for text, tooltip in (
-        ("UVOIR", "The ultraviolet, optical, and infrared (UVOIR) spectrum of the radiation packets (r-packets)"),
-        ("\N{GREEK SMALL LETTER GAMMA}-rays", gammatooltip),
-    ):
-        packetbox.addItem(text)
-        packetbox.setItemData(packetbox.count() - 1, tooltip, QtCore.Qt.ItemDataRole.ToolTipRole)
-    packetbox.setToolTip(
-        "The spectrum of the r-packets (UVOIR), or of the gamma packets (\N{GREEK SMALL LETTER GAMMA}-rays, --gamma)"
-    )
+        widget.setToolTip(helptexts[dest])
+    packetbox = make_packet_box(helptexts, "spectrum")
     packetmodel = packetbox.model()
     assert isinstance(packetmodel, QtGui.QStandardItemModel)
     gammaitem = packetmodel.item(1)
@@ -1806,9 +1769,9 @@ def open_window(
     add_row(axesgrid, 0, [QtWidgets.QLabel("--yvariable"), yvariablebox, packetbox, yscalebox, normalisedcheck])
     # the histogram draws the y value of each bin, and the band gives the uncertainty of each y value
     histogramcheck = QtWidgets.QCheckBox("--histogram")
-    histogramcheck.setToolTip(helptexts.get("histogram", ""))
+    histogramcheck.setToolTip(helptexts["histogram"])
     noisecheck = QtWidgets.QCheckBox("--shownoise")
-    noisecheck.setToolTip(helptexts.get("shownoise", ""))
+    noisecheck.setToolTip(helptexts["shownoise"])
     add_row(axesgrid, 2, [histogramcheck, noisecheck])
 
     _, emissiongrid = add_section(panellayout, "Emission and absorption")
@@ -1816,6 +1779,8 @@ def open_window(
     absorptioncheck = QtWidgets.QCheckBox("--showabsorption")
     groupbybox = QtWidgets.QComboBox()
     groupbybox.addItems(viewer.groupbychoices)
+    groupbymodel = groupbybox.model()
+    assert isinstance(groupbymodel, QtGui.QStandardItemModel)
     countlabel = QtWidgets.QLabel("--maxseriescount")
     countbox = QtWidgets.QSpinBox()
     countbox.setRange(1, 200)
@@ -1825,9 +1790,9 @@ def open_window(
         (groupbybox, "groupby"),
         (countbox, "maxseriescount"),
     ):
-        widget.setToolTip(helptexts.get(dest, ""))
+        widget.setToolTip(helptexts[dest])
     nostackcheck = QtWidgets.QCheckBox("--nostack")
-    nostackcheck.setToolTip(helptexts.get("nostack", ""))
+    nostackcheck.setToolTip(helptexts["nostack"])
     lockbutton = QtWidgets.QPushButton("Lock Series")
     lockbutton.setCheckable(True)
     lockbutton.setToolTip(
@@ -1838,7 +1803,7 @@ def open_window(
     hidenetcheck = QtWidgets.QCheckBox("--hidenetspectrum")
     hideothercheck = QtWidgets.QCheckBox("--hideother")
     for widget, dest in ((hidenetcheck, "hidenetspectrum"), (hideothercheck, "hideother")):
-        widget.setToolTip(helptexts.get(dest, ""))
+        widget.setToolTip(helptexts[dest])
     # show_rejections gives the tooltip of each item
     emissioneventbox = QtWidgets.QComboBox()
     for emissionevent, text, _ in EMISSION_EVENT_ITEMS:
@@ -1882,10 +1847,9 @@ def open_window(
     for text, source, tooltip in (
         ("Auto", "auto", "Read the packets files only when an option needs them"),
         ("Text files", "text", "Read the spectra and the emission files of exspec, e.g. spec.out and emission.out"),
-        ("Packets files", "packets", f"--frompackets: {helptexts.get('frompackets', '')}"),
+        ("Packets files", "packets", f"--frompackets: {helptexts['frompackets']}"),
     ):
-        datasourcebox.addItem(text, source)
-        datasourcebox.setItemData(datasourcebox.count() - 1, tooltip, QtCore.Qt.ItemDataRole.ToolTipRole)
+        add_tooltip_item(datasourcebox, text, tooltip, source)
     datasourcebox.setToolTip(
         "The files of the plot. Auto shows in brackets the files that it selected for the current options"
     )
@@ -1979,7 +1943,7 @@ def open_window(
             tooltip, width = f"The value of --deltalogx {binmode} in the plot", viewer.drawndeltalogx or default
         else:
             decimals, low, high, default = binwidthranges[binmode]
-            tooltip, width = helptexts.get(binmode, ""), float(lastbinwidths.get(binmode, default))
+            tooltip, width = helptexts[binmode], float(lastbinwidths.get(binmode, default))
         binwidthbox.setToolTip(tooltip)
         # setDecimals and setRange write the text again, which erases the number that the user types
         if (binwidthbox.decimals(), binwidthbox.maximum()) != (decimals, high):
@@ -1993,7 +1957,7 @@ def open_window(
     shownmodels: tuple[tuple[str, ...], str, bool] | None = None
 
     def show_model_ranges() -> None:
-        """Set the time ranges and direction bins for the models in the plot."""
+        """Set the ranges of the time controls and the direction bins from the models, e.g. after Add Model."""
         nonlocal logtrange, widthmax, dlogtmax, nvalid, slidermode, shownmodels
         grid = viewer.grid
         logtrange, widthmax, dlogtmax, nvalid = get_time_slider_ranges(grid, viewer.values)
@@ -2002,15 +1966,16 @@ def open_window(
         set_direction_model(grid.modelfolders[0])
         set_window_document(window, *get_document())
         shownmodels = grid.loadkey
-        # Reload Data calls this function outside show_values, and a clear of the box without the blocker selected a
-        # time grid with no model
+        # Reload Data calls this function outside show_values, thus block the signal that a clear of the box sends
         with QtCore.QSignalBlocker(timegridbox):
             timegridbox.clear()
             # two models can have one name, thus each choice gives the place of the model in the list of spectra
             for path, modeltimes in grid.modeltimes.items():
-                timegridbox.addItem(f"{viewer.values.spectra.index(path) + 1}. {get_model_name(path)}", path)
-                timegridbox.setItemData(
-                    timegridbox.count() - 1, get_model_times_text(modeltimes), QtCore.Qt.ItemDataRole.ToolTipRole
+                add_tooltip_item(
+                    timegridbox,
+                    f"{viewer.values.spectra.index(path) + 1}. {get_model_name(path)}",
+                    get_model_times_text(modeltimes),
+                    path,
                 )
         low, high = grid.timebounds
         validtimeslabel.setText(f"valid {low:.4g} to {high:.4g} d")
@@ -2049,34 +2014,32 @@ def open_window(
     def show_rejections() -> None:
         """Disable each choice that plotspectra rejects, and give the reason in its tooltip."""
         groupbys, events, emission, absorption = get_choice_rejections(viewer)
-        model = groupbybox.model()
-        if isinstance(model, QtGui.QStandardItemModel):
-            for index, reason in enumerate(groupbys):
-                if (item := model.item(index)) is not None:
-                    item.setEnabled(reason is None)
-                    item.setToolTip(reason or "")
+        for index, reason in enumerate(groupbys):
+            item = groupbymodel.item(index)
+            item.setEnabled(reason is None)
+            item.setToolTip(reason or "")
         values = viewer.values
         for index, ((emissionevent, _, dest), rejection) in enumerate(zip(EMISSION_EVENT_ITEMS, events, strict=True)):
             # plotspectra accepts the last thermal emission when it changes nothing, thus the window tests that case
             reason = rejection or (get_thermal_emission_reason(values) if emissionevent == "thermal" else None)
-            if (item := emissioneventmodel.item(index)) is not None:
-                # the current choice stays available, thus the user can switch back from it
-                item.setEnabled(reason is None or emissionevent == values.emissionevent)
-                item.setToolTip(
-                    reason
-                    or (
-                        f"{get_standard_flag(f'--{dest}')}: {helptexts.get(dest, '')}"
-                        if dest
-                        else "The last emission or scattering of each packet"
-                    )
+            item = emissioneventmodel.item(index)
+            # the current choice stays available, thus the user can switch back from it
+            item.setEnabled(reason is None or emissionevent == values.emissionevent)
+            item.setToolTip(
+                reason
+                or (
+                    f"{get_standard_flag(f'--{dest}')}: {helptexts[dest]}"
+                    if dest
+                    else "The last emission or scattering of each packet"
                 )
+            )
         for checkbox, reason, dest in (
             (emissioncheck, emission, "showemission"),
             (absorptioncheck, absorption, "showabsorption"),
         ):
             checkbox.setEnabled(reason is None)
             # show_flag_labels gave each tooltip its flag, and a new tooltip must keep it
-            checkbox.setToolTip(reason or f"{helptexts.get(dest, '')} (--{dest})")
+            checkbox.setToolTip(reason or f"{helptexts[dest]} (--{dest})")
 
     def add_time_grid_parts(row: SeriesRow) -> SeriesRow:
         """Give the row of a model the times of the model, and the mark of the model that gives the time controls."""
@@ -2122,19 +2085,21 @@ def open_window(
             if gammaitem.isEnabled() != (gammaavailable := grid.hasgammaspectrum or values.gamma):
                 gammaitem.setEnabled(gammaavailable)
                 gammaitem.setToolTip(
-                    gammatooltip if gammaavailable else "A model folder has no gamma_spec.out and no packet files"
+                    f"--gamma: {helptexts['gamma']}"
+                    if gammaavailable
+                    else "A model folder has no gamma_spec.out and no packet files"
                 )
             stepbuttons[0].setEnabled(viewer.step_time(-1) is not None)
             stepbuttons[1].setEnabled(viewer.step_time(1) is not None)
             if values.notimeclamp:
-                timeslider.setValue(to_position(math.log10(max(values.centre, grid.timebounds[0])), *logtrange))
+                timeslider.setValue(get_slider_position(math.log10(max(values.centre, grid.timebounds[0])), *logtrange))
                 widthmodebox.setCurrentIndex(widthmodebox.findData(values.widthmode))
                 # the field and the slider give the quantity of the width mode: Δ ln t, or a width in days
                 if values.widthmode == "dlogt":
-                    widthslider.setValue(to_position(values.dlogt, 0.0, dlogtmax))
+                    widthslider.setValue(get_slider_position(values.dlogt, 0.0, dlogtmax))
                     set_edit_text(widthedit, f"{values.dlogt:g}")
                 else:
-                    widthslider.setValue(to_position(values.width, 0.0, widthmax))
+                    widthslider.setValue(get_slider_position(values.width, 0.0, widthmax))
                     set_edit_text(widthedit, f"{values.width:.2f}")
             else:
                 first, last = viewer.get_selection_positions()
@@ -2145,7 +2110,7 @@ def open_window(
             timestepslabel.setText(viewer.get_time_range_text())
             set_xrange_positions(
                 *(
-                    to_position(math.log10(max(float(limit), 10.0 ** logxrange[0])), *logxrange)
+                    get_slider_position(math.log10(max(float(limit), 10.0 ** logxrange[0])), *logxrange)
                     for limit in (values.xmin, values.xmax)
                 )
             )
@@ -2202,9 +2167,7 @@ def open_window(
         fittimer.start()
         continue_play(message)
 
-    queue = DrawQueue(
-        window, viewer, statusbar, show_values, after_draw, render=viewer.render, keep_on_undo=keep_figwidthscale
-    )
+    queue = DrawQueue(window, viewer, statusbar, show_values, after_draw, render=viewer.render)
     show_error = queue.show_error
     # connect_play gives each step to the queue, and step_time and move_to_end give values that clamp_time keeps
     continue_play = connect_play(window, timecontrols, queue, partial(get_next_play_time, viewer))
@@ -2227,7 +2190,7 @@ def open_window(
     def on_time(position: int) -> None:
         values = viewer.values
         if values.notimeclamp:
-            centre = 10.0 ** from_position(position, *logtrange)
+            centre = 10.0 ** get_slider_value(position, *logtrange)
             apply(dc.replace(values, centre=float(f"{centre:.4g}")))
             return
         positions = get_centred_range(viewer.get_selection_positions(), position, len(viewer.grid.validtimesteps))
@@ -2252,10 +2215,10 @@ def open_window(
         values = viewer.values
         if values.notimeclamp:
             if values.widthmode == "dlogt":
-                dlogt = from_position(position, 0.0, dlogtmax)
+                dlogt = get_slider_value(position, 0.0, dlogtmax)
                 apply(dc.replace(values, dlogt=float(f"{dlogt:.4g}")))
             else:
-                width = from_position(position, 0.0, widthmax)
+                width = get_slider_value(position, 0.0, widthmax)
                 apply(dc.replace(values, width=float(f"{width:.3g}")))
             return
         firstpos, _ = viewer.get_selection_positions()
@@ -2321,7 +2284,7 @@ def open_window(
         A position of the slider is on a fixed range with a step, thus it cannot show each limit that the user types.
         """
         # a value of 3 significant digits gives a short command
-        limit = float(f"{10.0 ** from_position(position, *logxrange):.3g}")
+        limit = float(f"{10.0 ** get_slider_value(position, *logxrange):.3g}")
         values = viewer.values
         if handle == 0 and limit < float(values.xmax):
             apply(dc.replace(values, xmin=format(limit, ".10g")))
@@ -2391,7 +2354,7 @@ def open_window(
             values = remove_series_lock(values)
         # an emission plot draws one direction bin, thus it keeps the first selected bin
         if values.showemission or values.showabsorption:
-            values = dc.replace(values, directionbins=values.directionbins[:1])
+            values = dc.replace(values, direction=values.direction._replace(bins=values.direction.bins[:1]))
         apply(values)
 
     def on_count(count: int) -> None:
@@ -2429,15 +2392,10 @@ def open_window(
 
     def get_direction_choice(values: ControlValues) -> tuple[DirectionChoice, bool]:
         """Return the viewing direction of the values, and whether the plot draws one bin, e.g. an emission plot."""
-        choice = DirectionChoice(kind=values.directionkind, bins=values.directionbins, usedegrees=values.usedegrees)
-        return choice, values.showemission or values.showabsorption
+        return values.direction, values.showemission or values.showabsorption
 
     def on_direction(choice: DirectionChoice) -> None:
-        apply(
-            dc.replace(
-                viewer.values, directionkind=choice.kind, directionbins=choice.bins, usedegrees=choice.usedegrees
-            )
-        )
+        apply(dc.replace(viewer.values, direction=choice))
 
     def on_lock(checked: bool) -> None:
         if not checked:
@@ -2512,9 +2470,7 @@ def open_window(
         extracallbacks={"Reload Data": on_reload, "Export Animation…": on_export_animation},
     )
 
-    on_select_y = make_select_y_handler(
-        plot_shows_values, lambda ymin, ymax: apply(dc.replace(viewer.values, ymin=ymin, ymax=ymax)), show_error
-    )
+    on_select_y = make_select_y_handler(queue)
 
     def on_plot_menu(frameindex: int, _event: t.Any) -> None:
         drawn = frameindex == 0 and plot_shows_values() and len(viewer.axes) > 0

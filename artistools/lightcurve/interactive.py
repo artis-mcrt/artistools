@@ -52,11 +52,12 @@ from artistools.viewertools.core import get_direction_kinds
 from artistools.viewertools.core import get_figure_option_tokens
 from artistools.viewertools.core import get_given_dpi
 from artistools.viewertools.core import get_option_row_tokens
-from artistools.viewertools.core import get_option_tokens
 from artistools.viewertools.core import get_residual_counts
 from artistools.viewertools.core import get_series_model_folders
+from artistools.viewertools.core import get_slider_position
+from artistools.viewertools.core import get_slider_value
+from artistools.viewertools.core import get_text_option_tokens
 from artistools.viewertools.core import join_command
-from artistools.viewertools.core import keep_figwidthscale
 from artistools.viewertools.core import make_command_tokens
 from artistools.viewertools.core import make_parser
 from artistools.viewertools.core import model_has_direction_data
@@ -73,6 +74,8 @@ from artistools.viewertools.menus import ViewerCommand
 from artistools.viewertools.sections import add_direction_section
 from artistools.viewertools.sections import add_y_limits_row
 from artistools.viewertools.sections import DirectionChoice
+from artistools.viewertools.sections import get_direction_tokens
+from artistools.viewertools.sections import make_packet_box
 from artistools.viewertools.sections import make_select_y_handler
 from artistools.viewertools.sections import make_xscale_box
 from artistools.viewertools.sections import make_yscale_box
@@ -86,6 +89,7 @@ from artistools.viewertools.series import ReferenceData
 from artistools.viewertools.series import SeriesListActions
 from artistools.viewertools.widgets import add_row
 from artistools.viewertools.widgets import add_section
+from artistools.viewertools.widgets import add_tooltip_item
 from artistools.viewertools.widgets import blocked_signals
 from artistools.viewertools.widgets import fit_canvas
 from artistools.viewertools.widgets import get_python_code
@@ -236,14 +240,7 @@ class ControlValues:
     thermalisation: tuple[str, ...]
     # the curves of Barnes et al. (2016) in the thermalisation panel
     showbarnes: bool
-    # the kind of viewing direction:
-    # - "" for all directions;
-    # - "bin" for -plotviewingangle;
-    # - "phi" and "theta" for the averages;
-    # - "vpkt" for -plotvspecpol.
-    directionkind: str
-    directionbins: tuple[int, ...]
-    usedegrees: bool
+    direction: DirectionChoice
     # the paths of the ARTIS models and the reference light curves, in the order of the command
     lightcurves: tuple[str, ...]
     figwidthscale: float
@@ -336,21 +333,21 @@ def get_drawn_series_counts(viewer: "LightCurveViewer", values: "ControlValues")
             return 1
         modelfolder = get_model_folder(path)
         bincount = 1
-        if values.directionbins:
-            hasdata = viewer.has_direction_data(modelfolder, values.directionkind)
+        if values.direction.bins:
+            hasdata = viewer.has_direction_data(modelfolder, values.direction.kind)
             # plotlightcurves looks for the files of exspec in the model folder alone, and has_direction_data also looks
             # in the job folders
             readsbins = (
-                values.directionkind == "vpkt"
+                values.direction.kind == "vpkt"
                 or values.frompackets
                 or values.topnucs > 0
                 or folder_holds_match(modelfolder, "*_res.out*")
             )
-            if readsbins and not hasdata and values.directionkind != "vpkt":
+            if readsbins and not hasdata and values.direction.kind != "vpkt":
                 # e.g. a model with spec_res.out and no light_curve_res.out, which plotlightcurves skips
                 return 0
             # plotlightcurves draws the angle average of a model that has no file of the direction bins
-            bincount = len(values.directionbins) if readsbins and hasdata else 1
+            bincount = len(values.direction.bins) if readsbins and hasdata else 1
         lightcurvecount = bincount * (2 if values.plotcmf else 1)
         return lightcurvecount * (1 + get_nuclide_count(path)) + get_rate_count(path)
 
@@ -531,9 +528,7 @@ class LightCurveViewer:
             analyticemission=tuple(args.analyticemission),
             thermalisation=tuple(args.thermalisation),
             showbarnes=bool(args.showbarnes),
-            directionkind=directionkind,
-            directionbins=directionbins,
-            usedegrees=bool(args.usedegrees),
+            direction=DirectionChoice(kind=directionkind, bins=directionbins, usedegrees=bool(args.usedegrees)),
             lightcurves=tuple(startpaths) or DEFAULT_SERIES_PATHS,
             figwidthscale=args.figwidthscale,
             dpi=get_given_dpi(args, parser),
@@ -562,14 +557,12 @@ class LightCurveViewer:
         if values is None:
             values = self.values
         options: list[str] = []
-        for flag, limit in (
-            ("--timemin", values.timemin),
-            ("--timemax", values.timemax),
-            ("--ymin", values.ymin),
-            ("--ymax", values.ymax),
-        ):
-            if limit:
-                options += get_option_tokens(flag, limit)
+        options += get_text_option_tokens({
+            "--timemin": values.timemin,
+            "--timemax": values.timemax,
+            "--ymin": values.ymin,
+            "--ymax": values.ymax,
+        })
         options += [flag for unit, _, flag in LUMUNITS if unit == values.lumunit and flag]
         if values.yscale != self.defaultyscale:
             options += ["--yscale", values.yscale]
@@ -585,16 +578,10 @@ class LightCurveViewer:
             (values.usepelletdecaytime, "--use-pellet-decay-time"),
             (values.plotcmf, "--plotcmf"),
             (values.plotinvalidpart, "--plotinvalidpart"),
-            (values.directionkind == "phi", "--average-over-phi-angle"),
-            (values.directionkind == "theta", "--average-over-theta-angle"),
-            # the angles of a direction go in the labels, thus the flag has no effect without a direction
-            (values.usedegrees and bool(values.directionkind), "--usedegrees"),
         ):
             if isgiven:
                 options.append(flag)
-        if values.directionkind:
-            directionflag = "--plotvspecpol" if values.directionkind == "vpkt" else "--plotviewingangle"
-            options += [directionflag, *(str(dirbin) for dirbin in values.directionbins)]
+        options += get_direction_tokens(values.direction)
         options += get_figure_option_tokens(values)
         # the curves go in the thermalisation panel, thus the flag has no effect without the panel
         if values.showbarnes and values.thermalisation:
@@ -634,13 +621,11 @@ class LightCurveViewer:
         The observers of the virtual packets need the packets files, thus the viewer gives them --frompackets. A
         different direction then reads the light curve files again, unless the user selected the packets files.
         """
-        newvalues = dc.replace(
-            values, directionkind=choice.kind, directionbins=choice.bins, usedegrees=choice.usedegrees
-        )
-        if choice.kind == "vpkt" and values.directionkind != "vpkt":
+        newvalues = dc.replace(values, direction=choice)
+        if choice.kind == "vpkt" and values.direction.kind != "vpkt":
             self.observerfrompackets = not values.frompackets
             newvalues = dc.replace(newvalues, frompackets=True)
-        elif choice.kind != "vpkt" and values.directionkind == "vpkt" and self.observerfrompackets:
+        elif choice.kind != "vpkt" and values.direction.kind == "vpkt" and self.observerfrompackets:
             newvalues = dc.replace(newvalues, frompackets=False)
         return self.drop_refused_options(newvalues)
 
@@ -669,12 +654,7 @@ class LightCurveViewer:
         return None
 
     def render(self, values: ControlValues, *, quiet: bool = True) -> "Callable[[], str | None]":
-        """Draw the plot of the values on a new figure, and return the function that shows it in the canvas.
-
-        The function returns the reason for the status line if plotlightcurves rejects the values, and the old plot
-        then stays. A worker thread can run this method, because it changes nothing that the window reads. The
-        function that it returns must run in the thread of the window.
-        """
+        """Draw the plot of the values on a new figure, and return the function that shows it, see render_command."""
 
         def draw(fig: mplfig.Figure) -> RenderedLightCurve:
             plotargs = parse_cli_args(addargs, None, None, self.get_plot_tokens(values))
@@ -729,8 +709,7 @@ def open_window(
     from PySide6 import QtCore
     from PySide6 import QtWidgets
 
-    # the Settings window can give a new window options, e.g. -figscale, that the command does not give
-    # a window of the last session keeps its command, and a new window takes the options of the Settings window
+    # a new window takes the options of the Settings window, and a window of the last session keeps its command
     viewer = LightCurveViewer(
         add_default_options(make_parser(addargs), tokens) if newwindow else tokens, mplfig.Figure()
     )
@@ -744,38 +723,24 @@ def open_window(
     window, canvas, plotarea, panellayout, fittimer = viewerwindow
     helptexts = viewer.helptexts
 
-    # the settings keep the open state of the section by its key, which the older heading of the section gave
     _, lightcurvegrid = add_section(panellayout, "Data sources", key="Light curves")
-    # the index of an item: 0 for the UVOIR light curve of the r-packets, and 1 for the gamma packets (--gamma)
-    packetbox = QtWidgets.QComboBox()
-    for text, tooltip in (
-        ("UVOIR", "The ultraviolet, optical, and infrared (UVOIR) light curve of the radiation packets (r-packets)"),
-        ("\N{GREEK SMALL LETTER GAMMA}-rays", f"--gamma: {helptexts.get('gamma', '')}"),
-    ):
-        packetbox.addItem(text)
-        packetbox.setItemData(packetbox.count() - 1, tooltip, QtCore.Qt.ItemDataRole.ToolTipRole)
-    packetbox.setToolTip(
-        "The light curve of the r-packets (UVOIR), or of the gamma packets (\N{GREEK SMALL LETTER GAMMA}-rays, --gamma)"
-    )
+    packetbox = make_packet_box(helptexts, "light curve")
     # the index of an item: 0 reads the light curve files of ARTIS, and 1 reads the packets files (--frompackets)
     datasourcebox = QtWidgets.QComboBox()
     for text, tooltip in (
         ("Text files", "Read light_curve.out, gamma_light_curve.out, and light_curve_res.out"),
-        ("Packets files", f"--frompackets: {helptexts.get('frompackets', '')}"),
+        ("Packets files", f"--frompackets: {helptexts['frompackets']}"),
     ):
-        datasourcebox.addItem(text)
-        datasourcebox.setItemData(datasourcebox.count() - 1, tooltip, QtCore.Qt.ItemDataRole.ToolTipRole)
+        add_tooltip_item(datasourcebox, text, tooltip)
     topnucsbox = QtWidgets.QSpinBox()
     # the box must hold each -topnucs of a command, thus its maximum is far above a useful number of nuclides
     topnucsbox.setRange(0, 9999)
     topnucsbox.setSpecialValueText("none")
-    topnucsbox.setToolTip(f"--topnucs: {helptexts.get('topnucs', '')}. The option reads the packets files")
     topnucsbox.setKeyboardTracking(False)
     pelletcheck = QtWidgets.QCheckBox("--use-pellet-decay-time")
     cmfcheck = QtWidgets.QCheckBox("--plotcmf")
     invalidcheck = QtWidgets.QCheckBox("--plotinvalidpart")
-    for widget, dest in ((cmfcheck, "plotcmf"), (invalidcheck, "plotinvalidpart")):
-        widget.setToolTip(helptexts.get(dest, ""))
+    invalidcheck.setToolTip(helptexts["plotinvalidpart"])
     add_row(
         lightcurvegrid, 2, [QtWidgets.QLabel("Packets:"), packetbox, QtWidgets.QLabel("--frompackets"), datasourcebox]
     )
@@ -797,7 +762,7 @@ def open_window(
             assert isinstance(widget, QtWidgets.QLineEdit)
             widget.setFixedWidth(110)
             widget.setPlaceholderText("auto")
-            widget.setToolTip(helptexts.get(dest, "") + zoomtip)
+            widget.setToolTip(helptexts[dest] + zoomtip)
         timegrid.addWidget(widget, 0, column)
     timegrid.setColumnStretch(1, 1)
     xscalebox = make_xscale_box(helptexts)
@@ -806,11 +771,8 @@ def open_window(
     _, ygrid = add_section(panellayout, "Vertical axis", key="y axis")
     lumunitbox, yscalebox = QtWidgets.QComboBox(), make_yscale_box(viewer.parser, helptexts)
     for unit, text, flag in LUMUNITS:
-        lumunitbox.addItem(text, unit)
-        lumunitbox.setItemData(
-            lumunitbox.count() - 1,
-            f"{flag}: {helptexts.get(flag.lstrip('-'), '')}" if flag else "The luminosity in erg/s",
-            QtCore.Qt.ItemDataRole.ToolTipRole,
+        add_tooltip_item(
+            lumunitbox, text, f"{flag}: {helptexts[flag.lstrip('-')]}" if flag else "The luminosity in erg/s", unit
         )
     lumunitbox.setToolTip("The unit of the luminosity and of the energy rates")
     add_row(ygrid, 0, [QtWidgets.QLabel("Unit:"), lumunitbox, QtWidgets.QLabel("--yscale"), yscalebox])
@@ -828,8 +790,8 @@ def open_window(
         panellayout,
         helptexts,
         viewer.models.modelfolders[0],
-        lambda: (get_direction_choice(viewer.values), False),
-        lambda choice: apply(viewer.set_direction(viewer.values, choice)),
+        lambda: (viewer.values.direction, False),
+        lambda choice: on_direction(choice),  # ruff:ignore[unnecessary-lambda]
         lambda message: show_error(message),  # ruff:ignore[unnecessary-lambda]
         viewer.has_direction_data,
     )
@@ -921,14 +883,6 @@ def open_window(
         set_window_document(window, *get_document())
         shownmodels = viewer.models.lightcurves
 
-    def to_position(value: float) -> int:
-        low, high = logtrange
-        return round(SLIDER_STEPS * (min(max(math.log10(max(value, 1e-300)), low), high) - low) / max(high - low, 1e-9))
-
-    def from_position(position: int) -> float:
-        low, high = logtrange
-        return float(10.0 ** (low + (high - low) * position / SLIDER_STEPS))
-
     def show_values() -> None:
         """Show the values of the viewer on each widget, and block the signals that change the values again."""
         with blocked_signals(signalwidgets):
@@ -952,26 +906,22 @@ def open_window(
             # the command refuses an option together with a different option, thus ask it about each option
             refusedreasons = get_refused_reasons(viewer, values)
             packetbox.setItemData(
-                1,
-                refusedreasons.get("--gamma", f"--gamma: {helptexts.get('gamma', '')}"),
-                QtCore.Qt.ItemDataRole.ToolTipRole,
+                1, refusedreasons.get("--gamma", f"--gamma: {helptexts['gamma']}"), QtCore.Qt.ItemDataRole.ToolTipRole
             )
             topnucsreason = refusedreasons.get("--topnucs")
             topnucsbox.setEnabled(topnucsreason is None)
             topnucsbox.setToolTip(
-                topnucsreason or f"--topnucs: {helptexts.get('topnucs', '')}. The option reads the packets files"
+                topnucsreason or f"--topnucs: {helptexts['topnucs']}. The option reads the packets files"
             )
             pelletcheck.setChecked(values.usepelletdecaytime)
             pelletreason = refusedreasons.get("--use-pellet-decay-time")
             pelletcheck.setEnabled(pelletreason is None or values.usepelletdecaytime)
             # show_flag_labels gave each tooltip its flag, and a new tooltip must keep it
-            pelletcheck.setToolTip(
-                pelletreason or f"{helptexts.get('use_pellet_decay_time', '')} (--use-pellet-decay-time)"
-            )
+            pelletcheck.setToolTip(pelletreason or f"{helptexts['use_pellet_decay_time']} (--use-pellet-decay-time)")
             cmfcheck.setChecked(values.plotcmf)
             cmfreason = refusedreasons.get("--plotcmf")
             cmfcheck.setEnabled(cmfreason is None or values.plotcmf)
-            cmfcheck.setToolTip(cmfreason or f"{helptexts.get('plotcmf', '')} (--plotcmf)")
+            cmfcheck.setToolTip(cmfreason or f"{helptexts['plotcmf']} (--plotcmf)")
             invalidcheck.setChecked(values.plotinvalidpart)
             unavailable: list[str] = []
             for (dest, particle), check in energychecks.items():
@@ -980,7 +930,7 @@ def open_window(
                 reason = viewer.get_energy_rate_reason(dest, particle)
                 # a rate that the plot has stays available, thus the user can remove it
                 check.setEnabled(reason is None or ischecked)
-                check.setToolTip(reason or f"--{dest} {particle}: {helptexts.get(dest, '')}")
+                check.setToolTip(reason or f"--{dest} {particle}: {helptexts[dest]}")
                 if reason is not None:
                     unavailable.append(f"• {PARTICLETEXTS[particle]} {ENERGYRATENAMES[dest]}: {reason}")
             set_note_text(
@@ -996,16 +946,20 @@ def open_window(
             hasbarnescurve = any(particle in values.thermalisation for particle in ("gamma", "betaminus", "alpha"))
             barnescheck.setEnabled(hasbarnescurve or values.showbarnes)
             barnescheck.setToolTip(
-                f"{helptexts.get('showbarnes', '')} (--showbarnes)"
+                f"{helptexts['showbarnes']} (--showbarnes)"
                 if hasbarnescurve
                 else (
                     "Select the thermalisation of gamma, betaminus, or alpha first. Barnes et al. (2016) give only"
                     " these"
                 )
             )
+            timelimits = (
+                float(limittext) if limittext else timebound
+                for limittext, timebound in zip((values.timemin, values.timemax), viewer.models.timebounds, strict=True)
+            )
+            # a time of 0 has no logarithm, and it takes the first position
             set_timerange_positions(
-                to_position(float(values.timemin) if values.timemin else viewer.models.timebounds[0]),
-                to_position(float(values.timemax) if values.timemax else viewer.models.timebounds[1]),
+                *(get_slider_position(math.log10(max(limit, 1e-300)), *logtrange) for limit in timelimits)
             )
             set_edit_text(timeminedit, values.timemin)
             set_edit_text(timemaxedit, values.timemax)
@@ -1029,9 +983,7 @@ def open_window(
         # a new panel changes the height of the figure, thus the plot can need a new -figwidthscale
         fittimer.start()
 
-    queue = DrawQueue(
-        window, viewer, statusbar, show_values, after_draw, render=viewer.render, keep_on_undo=keep_figwidthscale
-    )
+    queue = DrawQueue(window, viewer, statusbar, show_values, after_draw, render=viewer.render)
     apply, show_error = queue.apply, queue.show_error
 
     plot_shows_values = partial(queue_shows_values, queue)
@@ -1051,8 +1003,8 @@ def open_window(
             plotinvalidpart=invalidcheck.isChecked(),
         )
         # the observers of the virtual packets need the packets files
-        if values.directionkind == "vpkt" and not readspackets:
-            values = dc.replace(values, directionkind="", directionbins=())
+        if values.direction.kind == "vpkt" and not readspackets:
+            values = dc.replace(values, direction=values.direction._replace(kind="", bins=()))
         # e.g. only the packets give the decay time of a pellet, thus plotlightcurves refuses it with the text files
         apply(viewer.drop_refused_options(values))
 
@@ -1080,7 +1032,7 @@ def open_window(
 
     def on_timerange(handle: int, position: int) -> None:
         """Set the limit of the handle that moved, and keep the other limit as its text field gives it."""
-        limit = float(f"{from_position(position):.3g}")
+        limit = float(f"{10.0 ** get_slider_value(position, *logtrange):.3g}")
         values = viewer.values
         high = float(values.timemax) if values.timemax else viewer.models.timebounds[1]
         low = float(values.timemin) if values.timemin else viewer.models.timebounds[0]
@@ -1105,8 +1057,8 @@ def open_window(
         values = dc.replace(values, lumunit=lumunit, yscale=yscale, logscalex=xscalebox.currentIndex() == 1)
         apply(viewer.drop_refused_options(values))
 
-    def get_direction_choice(values: ControlValues) -> DirectionChoice:
-        return DirectionChoice(kind=values.directionkind, bins=values.directionbins, usedegrees=values.usedegrees)
+    def on_direction(choice: DirectionChoice) -> None:
+        apply(viewer.set_direction(viewer.values, choice))
 
     def apply_lightcurves(lightcurves: "Sequence[str]", sourceindices: "Sequence[int | None] | None" = None) -> None:
         """Read the models of a new list of light curves, and apply the list."""
@@ -1115,8 +1067,8 @@ def open_window(
         values = dc.replace(oldvalues, lightcurves=tuple(lightcurves))
         # a new first model can have no data for a kind of viewing direction, e.g. the observers of the virtual packets.
         # set_direction also removes the --frompackets that the viewer gave to the observers
-        if values.directionkind not in viewer.models.directionkinds:
-            values = viewer.set_direction(values, DirectionChoice(kind="", bins=(), usedegrees=values.usedegrees))
+        if values.direction.kind not in viewer.models.directionkinds:
+            values = viewer.set_direction(values, values.direction._replace(kind="", bins=()))
         drawncounts = (
             (get_drawn_series_counts(viewer, oldvalues), get_drawn_series_counts(viewer, values))
             if names_residual_series(oldvalues.otheroptions)
@@ -1173,9 +1125,7 @@ def open_window(
         extracallbacks={"Reload Data": on_reload},
     )
 
-    on_select_y = make_select_y_handler(
-        plot_shows_values, lambda ymin, ymax: apply(dc.replace(viewer.values, ymin=ymin, ymax=ymax)), show_error
-    )
+    on_select_y = make_select_y_handler(queue)
 
     def on_plot_menu(frameindex: int, _event: t.Any) -> None:
         drawn = frameindex == 0 and plot_shows_values()

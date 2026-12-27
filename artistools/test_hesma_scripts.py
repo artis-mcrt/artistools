@@ -120,7 +120,6 @@ def test_hesma_width_luminosity_roundtrip(tmp_path: Path) -> None:
     )
 
     widthlumfile = tmp_path / "testmodel_width-luminosity.dat"
-    assert widthlumfile.is_file()
     dfwidthlum = at.misc.read_wsv(widthlumfile)
     assert dfwidthlum.columns == ["peakmag", "dm15", "angle_bin"]
     assert dfwidthlum["angle_bin"].to_list() == list(range(100))

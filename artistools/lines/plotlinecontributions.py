@@ -373,8 +373,8 @@ def get_trough_settings(args: argparse.Namespace, unit: t.Literal["kmps", "c"]) 
     if photospherevelocity_kmps < partwidth_kmps:
         exit_with_error(
             f"--photospherevelocity {format_velocity(photospherevelocity_kmps, unit)} is less than"
-            f" {format_velocity(partwidth_kmps, unit)}, a third of the width of a cell, thus the trough estimate has no"
-            " resolution",
+            f" {format_velocity(partwidth_kmps, unit)}, which is 1/{TROUGHSAMPLESPERCELL} of the width of a cell, thus"
+            " the trough estimate has no resolution",
             "Give a larger --photospherevelocity",
         )
     cornervelocity_kmps = get_grid_corner_velocity_kmps(modelmeta)
@@ -607,22 +607,23 @@ def print_trough_method(
     )
     if dopplershift == "true":
         print_detail(
-            "The wavelength of a bin is lambda_rest sqrt((1 - u / c) / (1 + u / c)) for the line-of-sight velocity u"
-            " of its centre. artisoptions.h sets USE_RELATIVISTIC_DOPPLER_SHIFT, thus the Doppler factor of ARTIS"
-            " also has the transverse velocity v_t. A bin has no v_t, thus the blend is too blue by a fraction of"
-            " about v_t^2 / (2 c^2)"
+            "The blend takes the absorption of a line at the line-of-sight velocity u where the wavelength is"
+            " lambda_rest sqrt((1 - u / c) / (1 + u / c)). artisoptions.h sets USE_RELATIVISTIC_DOPPLER_SHIFT, thus the"
+            " Doppler factor of ARTIS also has the transverse velocity v_t. The estimate does not take v_t, thus the"
+            " blend is too blue by a fraction of about v_t^2 / (2 c^2)"
         )
     elif dopplershift is not None:
         print_detail(
-            "The wavelength of a bin is lambda_rest (1 - u / c) for the line-of-sight velocity u of its centre. This"
-            " is the Doppler factor of ARTIS, because artisoptions.h sets USE_RELATIVISTIC_DOPPLER_SHIFT ="
-            f" {dopplershift}"
+            "The blend takes the absorption of a line at the line-of-sight velocity u where the wavelength is"
+            " lambda_rest (1 - u / c). This is the Doppler factor of ARTIS, because artisoptions.h sets"
+            f" USE_RELATIVISTIC_DOPPLER_SHIFT = {dopplershift}"
         )
     else:
         print_warning(
             "The model folder has no artisoptions.h, or its artisoptions.h gives no USE_RELATIVISTIC_DOPPLER_SHIFT."
-            " Thus the wavelength of a bin is lambda_rest (1 - u / c) for the line-of-sight velocity u of its centre."
-            " If ARTIS used the relativistic factor, the blend is too blue by a fraction of about u^2 / (2 c^2)"
+            " Thus the blend takes the absorption of a line at the line-of-sight velocity u where the wavelength is"
+            " lambda_rest (1 - u / c). If ARTIS used the relativistic factor, the blend is too blue by a fraction of"
+            " about u^2 / (2 c^2)"
         )
     deepest = dfblend.top_k(1, by="trough_depth").row(0, named=True)
     print_detail(

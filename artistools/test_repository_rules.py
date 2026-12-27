@@ -81,8 +81,6 @@ def test_matplotlib_saves_eps_with_type42_fonts() -> None:
 
 def test_external_packages_find_their_names() -> None:
     """The packages pynonthermal and artisatomic read these names, thus a release that moves one stops them."""
-    import importlib
-
     externalnames = {
         "artistools": ["get_elsymbol", "get_ionstring", "get_path"],  # pynonthermal, artisatomic
         "artistools.atomic": ["get_composition_data", "get_levels"],  # artisatomic, pynonthermal
@@ -299,8 +297,7 @@ def test_reader_prefix_tells_lazy_from_eager(package_modules: list[Path]) -> Non
     """A reader with the prefix scan_ returns a LazyFrame, and a reader with the prefix read_ returns eager data.
 
     docs/python.md gives this rule to the users. read_spec returned a LazyFrame, and get_spectra returned a dictionary
-    of them, thus the name did not tell a user when the reader read the data. The test read only the core modules and
-    misc, thus it did not find scan_cell_estimators in writecomparisondata, which returned a DataFrame.
+    of them, thus the name did not tell a user when the reader read the data.
     """
     import ast
 
