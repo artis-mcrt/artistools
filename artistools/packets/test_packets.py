@@ -1,3 +1,4 @@
+import json
 import lzma
 import math
 import os
@@ -622,6 +623,31 @@ def test_packets_reader_and_filter_keep_the_only_cache_of_an_earlier_run(
     earliercache.unlink()
     assert at.packets.get_packets_batch_parquet_paths(tmp_path)[1] == [latercache]
     assert at.packets.core.has_packets_files(tmp_path)
+
+
+def test_packets_reader_keeps_an_only_copy_whose_record_has_no_device_and_no_inode(
+    tmp_path: Path, write_packets_runfolder: Callable[[Path, str, float], None]
+) -> None:
+    """Keep the only copy of the packets of an earlier run when its record gives no device and no inode."""
+    write_packets_runfolder(tmp_path, "100.slurm", 1e40)
+    _, (earliercache,) = at.packets.get_packets_batch_parquet_paths(tmp_path)
+    metadata = {
+        key: value for key, value in pl.read_parquet_metadata(earliercache).items() if not key.startswith("ARROW")
+    }
+    metadata["textsource_states"] = json.dumps([
+        {key: value for key, value in state.items() if key not in {"device", "inode"}}
+        for state in json.loads(metadata["textsource_states"])
+    ])
+    dfpackets = pl.read_parquet(earliercache)
+    # write_parquet_atomic keeps a file that exists
+    earliercache.unlink()
+    at.misc.write_parquet_atomic(dfpackets, earliercache, metadata=metadata)
+    shutil.rmtree(tmp_path / "100.slurm")
+    write_packets_runfolder(tmp_path, "200.slurm", 2e40)
+
+    _, (latercache,) = at.packets.get_packets_batch_parquet_paths(tmp_path)
+    assert latercache == tmp_path / "200.slurm" / earliercache.name
+    assert pl.read_parquet(earliercache)["e_rf"].unique().to_list() == pytest.approx([1e40], rel=1e-6)
 
 
 def test_packets_reader_takes_the_caches_of_one_folder_for_a_model_with_no_text_files(

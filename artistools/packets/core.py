@@ -846,9 +846,10 @@ class PacketsTextState(t.NamedTuple):
     compression: str
     mtime: float
     size: int
-    # a move of the file in one file system, e.g. by mv, keeps the device and the inode
-    device: int
-    inode: int
+    # A move of the file in one file system, e.g. by mv, keeps the device and the inode. A record of a development
+    # version has neither. The record must stay readable, because its cache can be the only copy of the packets
+    device: int | None = None
+    inode: int | None = None
 
 
 def get_packets_text_state(modelpath: Path, textfile: Path, filestat: os.stat_result) -> PacketsTextState:
@@ -870,11 +871,11 @@ def is_moved_text_file(stamped: PacketsTextState, current: PacketsTextState) -> 
     of the time check. A file system can give the inode of a deleted file to a new file. Thus the check needs the
     same device, the same inode, the same time, and the same size.
     """
-    return bool(stamped.inode) and (stamped.device, stamped.inode, stamped.mtime, stamped.size) == (
-        current.device,
-        current.inode,
-        current.mtime,
-        current.size,
+    return (
+        bool(stamped.inode)
+        and stamped.device is not None
+        and (stamped.device, stamped.inode, stamped.mtime, stamped.size)
+        == (current.device, current.inode, current.mtime, current.size)
     )
 
 
@@ -893,8 +894,8 @@ def read_packets_text_record(parquetfilepath: Path) -> list[PacketsTextState] | 
                 str(state["compression"]),
                 float(state["mtime"]),
                 int(state["size"]),
-                device=int(state["device"]),
-                inode=int(state["inode"]),
+                device=None if state.get("device") is None else int(state["device"]),
+                inode=None if state.get("inode") is None else int(state["inode"]),
             )
             for state in json.loads(record)
         ]
