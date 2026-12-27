@@ -84,8 +84,7 @@ def get_nuclide_massfractions(
         .with_columns(abundance=pl.col("massfraction") / pl.col("A"))
     )
 
-    # The join replaced the assert in get_atomic_number. Without this test, an unknown symbol keeps a null Z,
-    # and the plot shows a stray bin.
+    # the left join gives a null Z for an unknown symbol, and the plot would then show a stray bin
     if unknown := dfnuclides.filter(pl.col("Z").is_null())["elsymbol"].unique().to_list():
         msg = f"Unknown element symbols in {modelpath}: {unknown}"
         raise ValueError(msg)
@@ -114,23 +113,21 @@ def make_plot(args: argparse.Namespace) -> None:
 
     xcolumn = "A" if args.xaxis == "massnumber" else "Z"
     ycolumn = "massfraction" if args.yaxis == "massfraction" else "abundance"
-    makestable = getattr(args, "print_data", False) or getattr(args, "write_data", False)
     dfcurves: list[pl.DataFrame] = []
     for model_path, dfnuclides in zip(args.modelpath, dfmodels, strict=True):
         df = dfnuclides.group_by(xcolumn).agg(pl.col(ycolumn).sum()).sort(xcolumn)
 
         modelname = get_model_name(model_path)
         ax.plot(df[xcolumn], df[ycolumn], label=modelname)
-        if makestable:
-            # two models can have one name, thus the path names the model of each row
-            dfcurves.append(
-                df.select(
-                    pl.lit(modelname).alias("model"),
-                    pl.lit(str(model_path)).alias("modelpath"),
-                    pl.col(xcolumn),
-                    pl.col(ycolumn),
-                )
+        # two models can have one name, thus the path names the model of each row
+        dfcurves.append(
+            df.select(
+                pl.lit(modelname).alias("model"),
+                pl.lit(str(model_path)).alias("modelpath"),
+                pl.col(xcolumn),
+                pl.col(ycolumn),
             )
+        )
 
     ax.set_xlabel("Mass number" if args.xaxis == "massnumber" else "Atomic number")
     ax.set_ylabel("Mass fraction" if args.yaxis == "massfraction" else "Number abundance")
@@ -152,7 +149,7 @@ def make_plot(args: argparse.Namespace) -> None:
     namesuffix = "".join(f"_{label.replace('=', '')}" for label in selectionlabels)
     outpath = resolve_outputfile(args.outputfile, f"plotinitialabundances_{stryaxis}vs{xcolumn}{namesuffix}.pdf")
     # the models can hold different nuclides, thus one table in long form gives each curve on its own grid
-    output_data(args, {"": pl.concat(dfcurves) if dfcurves else pl.DataFrame()}, outpath)
+    output_data(args, {"": pl.concat(dfcurves)}, outpath)
     save_figure(fig, outpath, args=args, dpi=300)
 
 

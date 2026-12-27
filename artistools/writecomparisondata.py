@@ -98,7 +98,6 @@ def write_spectra(modelpath: str | Path, selected_timesteps: Sequence[int], outf
     # area in cm^2 of a sphere of radius 1 Mpc
     area = 4.0 * math.pi * megaparsec_to_cm**2
 
-    # convert flux to power by multiplying by area
     lambdacolumn = lambdas[:, np.newaxis]
     lum_lambda = fluxes_nu * c_ang_per_s / lambdacolumn / lambdacolumn * area
 
@@ -114,15 +113,12 @@ def write_spectra(modelpath: str | Path, selected_timesteps: Sequence[int], outf
             )
 
 
-def get_nonempty_cells(
-    modelpath: str | Path, allnonemptymgilist: Sequence[int]
-) -> tuple[pl.DataFrame, dict[str, t.Any]]:
-    """Return the model data of the cells that hold estimator data, with the mid-point velocity of each one."""
+def get_cell_modeldata(modelpath: str | Path) -> tuple[pl.DataFrame, dict[str, t.Any]]:
+    """Return the model data of each cell, with its mid-point velocity."""
     # write_phys reads rho, which a 1D model.txt does not contain. The derivation calculates it from logrho
     lzmodeldata, modelmeta = scan_modeldata(modelpath)
     return (
         add_derived_cols_to_modeldata(lzmodeldata, modelmeta=modelmeta)
-        .filter(pl.col("modelgridindex").is_in(allnonemptymgilist))
         .select("modelgridindex", "vel_r_mid", "rho")
         .collect()
     ), modelmeta
@@ -217,9 +213,9 @@ def write_edep(
         .select("vel_r_mid", *(pl.col(str(timestep)).fill_null(0.0) for timestep in selected_timesteps))
     )
 
-    with Path(outfile).open("w", encoding="utf-8") as f:
+    with outfile.open("w", encoding="utf-8") as f:
         f.write(f"#NTIMES: {len(selected_timesteps)}\n")
-        # an empty cell has no estimators, thus the count of the model cells gave more lines than the file holds
+        # an empty cell has no estimators, thus the file holds fewer cells than the model
         f.write(f"#NVEL: {dfdeposition.height}\n")
         f.write(get_times_line(get_timestep_times(modelpath), selected_timesteps))
         f.write("#vel_mid[km/s] Edep_t0[erg/s/cm^3] Edep_t1[erg/s/cm^3] ... Edep_tn[erg/s/cm^3]\n")
@@ -249,10 +245,10 @@ def write_ionfracts(
 ) -> list[Path]:
     """Write the ion fractions of every element in code comparison workshop format, one file per element.
 
-    Return the path of each file that the function keeps.
+    Return the path of each file that the function writes.
     """
     dfcomposition = get_composition_data(modelpath).select("Z", "nions", "lowermost_ion_stage")
-    keptpaths = []
+    writtenpaths = []
     for atomic_number, nions, lowermost_ion_stage in dfcomposition.iter_rows():
         elsymb = get_elsymbol(atomic_number)
         # ARTIS accepts an element with nions 0, e.g. helium in a kilonova model. Such an element has no ion fractions
@@ -280,6 +276,9 @@ def write_ionfracts(
                 for ionstr in ionstrs
             ),
         )
+        if dfionfracs.select(pl.max_horizontal(ionstrs).max()).item() <= 0.0:
+            print(f"The export writes no ion fractions for {elsymb}, because they are all zeros")
+            continue
         pathfileout = Path(outputpath, f"ionfrac_{elsymb.lower()}_{model_id}_artisnebular.txt")
         write_timestep_blocks(
             pathfileout,
@@ -289,16 +288,9 @@ def write_ionfracts(
             f"#vel_mid[km/s] {' '.join([f'{elsymb.lower()}{stage}' for stage in range(nstages)])}",
             headerlines=[f"#NSTAGES: {nstages}\n"],
         )
+        writtenpaths.append(pathfileout)
 
-        # a file of zeros says nothing about the model, thus the writer takes it away again
-        maxionfrac = float(dfionfracs.select(pl.max_horizontal(ionstrs).max().fill_null(0.0)).item())
-        if maxionfrac <= 0.0:
-            print(f"Deleting {pathfileout} because it is all zeros")
-            pathfileout.unlink()
-        else:
-            keptpaths.append(pathfileout)
-
-    return keptpaths
+    return writtenpaths
 
 
 def write_phys(
@@ -322,8 +314,7 @@ def write_phys(
 
 def write_lbol_edep(modelpath: str | Path, selected_timesteps: Sequence[int], outputpath: Path) -> None:
     """Write the bolometric luminosity and energy deposition rate in code comparison workshop format."""
-    # light_curve.out has one row per timestep in order, and deposition.out names its timesteps, so join on the
-    # light curve's row index. The columns are time_days and luminosity_Lsun, not the time and lum this used to read
+    # light_curve.out names no timestep and has one row for each timestep in order, thus its row index is the timestep
     dflightcurve = (
         scan_lightcurve(find_lightcurve_file(modelpath))[-1]
         .with_row_index("timestep")
@@ -339,8 +330,7 @@ def write_lbol_edep(modelpath: str | Path, selected_timesteps: Sequence[int], ou
         print_warning(f"No light curve or deposition data for timesteps {missing}. They are left out of the file")
 
     with outputpath.open("w", encoding="utf-8") as f:
-        # the row count, not len(selected_timesteps): a selected timestep missing from either input is dropped by
-        # the join above, and a header promising more times than the file contains would misalign every reader
+        # the join drops a selected timestep that one of the inputs does not hold, thus the header counts the rows
         f.write(f"#NTIMES: {dflightcurve.height}\n")
         f.write("#time[d] Lbol[erg/s] Edep[erg/s] \n")
 
@@ -367,8 +357,8 @@ def write_comparison_files(
     lbolpath = Path(outputfolder, f"lbol_edep_{model_id}_artisnebular.txt")
     try:
         write_lbol_edep(modelpath, selected_timesteps, lbolpath)
-    except FileNotFoundError:
-        print("Can't write deposition because files are missing")
+    except FileNotFoundError as exc:
+        print_warning(f"{exc}. The command does not write the file {lbolpath.name}")
     else:
         writtenpaths.append(lbolpath)
 
@@ -432,18 +422,15 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
     """Write ARTIS model data out in code comparison workshop format."""
     args = parse_cli_args(addargs, __doc__, args, argsraw, kwargs)
 
-    args.modelpath = normalize_path_list(args.modelpath)
-
-    modelpathlist = args.modelpath
+    modelpathlist = normalize_path_list(args.modelpath)
     # a repeated timestep gives each file a repeated block
     selected_timesteps = list(dict.fromkeys(args.selected_timesteps))
     if not selected_timesteps:
-        # for an empty list, the loop below writes a valid file with no rows. Raise an error before the loop
         msg = "Give at least one timestep with --selected-timesteps"
         raise ValueError(msg)
 
     # the name of "." is empty, thus the model name comes from the absolute path of the folder
-    modelids = [Path(modelpath).absolute().name.split("_")[0] for modelpath in modelpathlist]
+    modelids = [modelpath.absolute().name.split("_")[0] for modelpath in modelpathlist]
     # each file name holds the identifier, thus a later model replaces the files of an earlier one.
     # some file systems ignore the letter case, thus "Model" and "model" can be one file
     filekeys = [model_id.casefold() for model_id in modelids]
@@ -468,14 +455,7 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
     for modelpath, model_id in zip(modelpathlist, modelids, strict=True):
         print(f"{model_id=}")
 
-        allnonemptymgilist = (
-            scan_estimators(modelpath=modelpath, timestep=(selected_timesteps[0],))
-            .select(pl.col("modelgridindex").unique())
-            .collect()
-            .get_column("modelgridindex")
-            .to_list()
-        )
-        modeldata, modelmeta = get_nonempty_cells(modelpath, allnonemptymgilist)
+        modeldata, modelmeta = get_cell_modeldata(modelpath)
         dfestimators = read_cell_estimators(modelpath, selected_timesteps, modeldata, modelmeta)
 
         # with no estimator files, the scan gives only the columns of the model, thus each select of Te stops

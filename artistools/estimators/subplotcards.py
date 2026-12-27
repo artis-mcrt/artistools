@@ -334,7 +334,7 @@ def get_new_subplot(
     return (get_first_common_variable(estimatorcolumns),)
 
 
-# the name of the type of a subplot of variables in the type selector of a subplot, which gives no -plot token
+# the name of the type of a subplot of variables in the type selector of a subplot, which gives no --plot token
 VARIABLES_TYPE: t.Final = "variables"
 
 
@@ -385,14 +385,11 @@ def change_subplot_type(
         return tuple(subplot)
     keptdirectives = {"yscale", "ionpoptype"} if seriestype == "populations" else {"yscale"}
     directives = [item for item in subplot if get_item_directive(item) in keptdirectives]
-    # a name that stays in the subplot keeps its style
-    items = get_series_items(subplot)
-    if oldtype is not None and items and items[0] == oldtype:
-        items = items[1:]
     if seriestype == VARIABLES_TYPE:
         return (get_first_common_variable(estimatorcolumns), *directives)
     choices = get_species_choices(seriestype, estimatorcolumns, levelnames)
-    kept = [item for item in items if get_series_name(item) in choices]
+    # a name that stays in the subplot keeps its style
+    kept = [item for item in get_series_items(subplot) if get_series_name(item) in choices]
     return (seriestype, *(kept or get_first_choice(choices)), *directives)
 
 
@@ -407,8 +404,6 @@ def get_moved_rows(
     """
     newrows: set[int] = set()
     for row in sorted(rows):
-        if not 0 <= row < len(oldsubplots):
-            continue
         matches = [
             newrow
             for newrow, subplot in enumerate(newsubplots)
@@ -456,7 +451,7 @@ def get_chip_items(subplot: "Sequence[str]", estimatorcolumns: "Collection[str]"
     ]
 
 
-# the quantity of the ions of a populations subplot with no ionpoptype=, which is the default of -ionpoptype
+# the quantity of the ions of a populations subplot with no ionpoptype=, which is the default of --ionpoptype
 DEFAULT_POPTYPE: t.Final = "absolute"
 
 
@@ -626,11 +621,8 @@ def make_chip(
 ) -> None:
     """Fill a chip that shows one item of a subplot, with a button that removes the item.
 
-    chip comes from make_drag_header, thus the user can drag it, move it with Alt-Up and Alt-Down, and click it.
-    swatchbutton shows the line of the series at the start of the chip, and a colour image gives None.
-    show_card_directives puts a dot after the text of a series that has a style of its own. get_subplot_style_sheet
-    gives the chip its tint. on_edit gives an expression chip a button that puts its text back in the field of the
-    card.
+    chip comes from make_drag_header. swatchbutton shows the line of the series, and a colour image gives None.
+    on_edit gives an expression chip a button that puts its text back in the field of the card.
     """
     from PySide6 import QtWidgets
 
@@ -785,12 +777,11 @@ def add_subplot_section(
         box.setCurrentText(text)
 
     def make_selector(
-        name: str, choices: "Sequence[str]", current: str, tooltip: str, callback: "Callable[[str], None]"
+        name: str, choices: "Sequence[str]", tooltip: str, callback: "Callable[[str], None]"
     ) -> QtWidgets.QComboBox:
         box = QtWidgets.QComboBox()
         box.setObjectName(name)
         box.addItems(list(choices))
-        set_box_text(box, current)
         box.setToolTip(tooltip)
         box.textActivated.connect(callback)
         return box
@@ -938,8 +929,7 @@ def add_subplot_section(
             "Each ion takes the colour of its element, because the subplot holds more than one element. Each ion stage"
             " has a different dash pattern.",
         )
-        colournote.setToolTip(helptexts.get("colorbyion", ""))
-        colournote.setVisible(row in viewer.elementcolourrows)
+        colournote.setToolTip(helptexts["colorbyion"])
 
         levelnames = get_levelnames(currenttype)
         choices = (
@@ -1020,7 +1010,6 @@ def add_subplot_section(
         yscalebox = make_selector(
             "yscale",
             ("auto", "linear", "log"),
-            get_yscale_choice(subplot),
             "The colour scale of the values (yscale=). Auto takes log for values that cover many decades."
             if isimage
             else "The scale of the y axis (yscale=). Auto takes log for ions and linear for the other series.",
@@ -1031,7 +1020,6 @@ def add_subplot_section(
             poptypebox = make_selector(
                 "poptype",
                 tuple(POPTYPE_YLABELS),
-                get_directive_value(subplot, "ionpoptype") or DEFAULT_POPTYPE,
                 f"The quantity of each ion of this subplot (ionpoptype=). {DEFAULT_POPTYPE} needs no directive.",
                 partial(on_directive_selector, row, "ionpoptype", DEFAULT_POPTYPE),
             )
@@ -1042,7 +1030,6 @@ def add_subplot_section(
             edit.setObjectName(directive)
             edit.setFixedWidth(70)
             edit.setPlaceholderText("auto")
-            edit.setText(get_directive_value(subplot, directive) or "")
             extent = f"{directive[1:]}imum"
             edit.setToolTip(
                 f"The {extent} of the colour scale ({directive}=)."
@@ -1179,7 +1166,7 @@ def add_subplot_section(
         axisname = "Values" if get_geometry_mode(viewer.values) in IMAGE_MODES else "y axis"
         yrange = "auto range" if ymin is None and ymax is None else f"{ymin or 'auto'} to {ymax or 'auto'}"
         card.yaxisbutton.setText(f"{axisname}: {get_yscale_choice(subplot)} scale, {yrange}")
-        card.colournote.setVisible(row in viewer.elementcolourrows)
+        card.colournote.setVisible(row in viewer.plot.elementcolourrows)
         # a dot after the name of a chip shows that its series has a style of its own
         for position, chip in card.chips:
             if position < len(subplot) and (label := chip.findChild(QtWidgets.QLabel, "chiplabel")) is not None:
@@ -1188,7 +1175,6 @@ def add_subplot_section(
         card.resetaction.setEnabled(remove_item_styles(subplot) != tuple(subplot))
 
     def show_new_subplot_suggestions() -> None:
-        """Show the suggestions of a new subplot."""
         oldbuttons = [
             item.widget()
             for index in range(newsuggestionslayout.count())
@@ -1271,7 +1257,7 @@ def add_subplot_section(
         """
         for row, card in enumerate(cards):
             for name, button in card.swatchbuttons.items():
-                swatch = viewer.swatches.get((row, name))
+                swatch = viewer.plot.swatches.get((row, name))
                 # a new icon lays out the chips again, thus a line that did not change keeps its icon
                 if button.property("swatch") == swatch:
                     continue
@@ -1295,7 +1281,7 @@ def add_subplot_section(
         name = get_series_name(item)
         style = get_item_style(item)
         # a series that the plot does not show, e.g. an ion that the model does not hold, has no line
-        swatch = viewer.swatches.get((row, name))
+        swatch = viewer.plot.swatches.get((row, name))
 
         def show_changes(changes: "Mapping[str, str | None] | None", undoable: bool) -> None:
             # a change applies to the current values, because Play can move the time while the popup is open. A
@@ -1354,8 +1340,7 @@ def add_subplot_section(
         if not is_shown_card(row, yminedit):
             return
         if (texts := read_limit_fields([(yminedit, "y min"), (ymaxedit, "y max")], show_error)) is not None:
-            subplot = viewer.values.subplots[row]
-            set_subplot(row, replace_directives(subplot, {"ymin": texts[0] or None, "ymax": texts[1] or None}))
+            set_directives(row, {"ymin": texts[0] or None, "ymax": texts[1] or None})
 
     def restart_timer(timer: QtCore.QTimer, *_: object) -> None:
         timer.start()
@@ -1496,11 +1481,10 @@ def add_subplot_section(
 
     def on_yaxis_toggle(row: int) -> None:
         openyrows.symmetric_difference_update({row})
-        if row < len(cards):
-            card = cards[row]
-            isopen = row in openyrows
-            set_disclosure_symbol(card.yaxisbutton, isopen=isopen)
-            card.yaxisbox.setVisible(isopen)
+        card = cards[row]
+        isopen = row in openyrows
+        set_disclosure_symbol(card.yaxisbutton, isopen=isopen)
+        card.yaxisbox.setVisible(isopen)
 
     def on_reset_styles(row: int) -> None:
         set_subplot(row, remove_item_styles(viewer.values.subplots[row]))
@@ -1654,8 +1638,7 @@ def add_subplot_section(
         move_subplot(row, index if index <= row else index - 1)
 
     def on_directive_selector(row: int, directive: str, defaulttext: str, text: str) -> None:
-        subplot = viewer.values.subplots[row]
-        set_subplot(row, replace_directives(subplot, {directive: None if text == defaulttext else text}))
+        set_directives(row, {directive: None if text == defaulttext else text})
 
     def insert_subplot(row: int, subplot: tuple[str, ...]) -> None:
         """Insert a subplot at row, and give the keyboard to the field of its card that adds a series."""
@@ -1676,14 +1659,12 @@ def add_subplot_section(
         insert_subplot(len(viewer.values.subplots), subplot)
 
     def set_directives(row: int, directives: "Mapping[str, str | None]") -> None:
-        subplots = list(viewer.values.subplots)
-        subplots[row] = replace_directives(subplots[row], directives)
-        apply(dc.replace(viewer.values, subplots=tuple(subplots)))
+        set_subplot(row, replace_directives(viewer.values.subplots[row], directives))
 
     def on_set_current_range(row: int) -> None:
         """Set ymin= and ymax= of a subplot to the range of its colour scale or of its y axis on the screen."""
         limits: list[tuple[float | None, float | None]]
-        if viewer.isimage:
+        if viewer.plot.isimage:
             label = get_panel_axes_label(row)
             limits = [
                 mesh.get_clim()

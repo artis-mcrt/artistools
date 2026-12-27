@@ -13,15 +13,14 @@ import polars as pl
 from artistools.constants import day_to_s
 from artistools.inputmodel.core import add_derived_cols_to_modeldata
 from artistools.inputmodel.core import scan_modeldata
+from artistools.inputmodel.opacityinputfile import write_counted_table
 from artistools.misc import addarg_action
 from artistools.misc import addarg_darkmode
 from artistools.misc import addarg_data_output
 from artistools.misc import addarg_figscale
-from artistools.misc import addarg_force
 from artistools.misc import addarg_modelpath
 from artistools.misc import addarg_output
 from artistools.misc import addarg_show
-from artistools.misc import confirm_overwrite
 from artistools.misc import exit_with_error
 from artistools.misc import output_data
 from artistools.misc import parse_cli_args
@@ -38,6 +37,9 @@ ENERGY_FILE_NAMES = ("energydistribution.txt", "energyrate.txt")
 # the r-process power law of the energy files: the heating rate [erg/g/s] at 1 day, and the exponent of the time
 POWERLAW_HEATING_ERG_PER_G_PER_S_AT_1_DAY = 5e9
 POWERLAW_HEATING_EXPONENT = -1.3
+
+# the end of the integral of a trajectory Qdot, which is 116 days
+MAX_INTEGRATION_TIME_S = 1e7
 
 
 def cumulative_trapezoid(y: npt.ArrayLike, x: npt.ArrayLike) -> npt.NDArray[np.float64]:
@@ -77,17 +79,13 @@ def get_cumulative_heating_fraction() -> tuple[pl.DataFrame, float]:
 def make_energydistribution_of_mass(cellmass_grams: npt.NDArray[np.floating], E_tot_per_gram: float) -> pl.DataFrame:
     """Return the energy release of each cell, which is the energy per gram times the mass of the cell.
 
-    A share in proportion to the density gives the right energy per gram only when all cells have one
-    volume. A 1D shell model then got 0.063 to 16.4 times the intended energy per gram.
+    A share in proportion to the density is wrong if the cells have different volumes.
     """
     print(f"Energy distribution in proportion to the cell mass (E_tot per gram {E_tot_per_gram})")
     cellenergy = E_tot_per_gram * cellmass_grams
-    print("Etot", cellenergy.sum())
+    print(f"Etot {cellenergy.sum()} erg")
 
-    energydistdata = {"cellid": np.arange(1, len(cellmass_grams) + 1), "cell_energy": cellenergy}
-
-    print(f"Sum energy cells {sum(energydistdata['cell_energy'])} should equal Etot")
-    return pl.DataFrame(data=energydistdata)
+    return pl.DataFrame({"cellid": np.arange(1, len(cellmass_grams) + 1), "cell_energy": cellenergy})
 
 
 def make_energy_files(cellmass_grams: npt.NDArray[np.floating], outputpath: Path | str) -> None:
@@ -102,15 +100,15 @@ def make_energy_files(cellmass_grams: npt.NDArray[np.floating], outputpath: Path
         fmodel.writelines(f"{cellid}\t{cell_energy:g}\n" for cellid, cell_energy in energydistributiondata.iter_rows())
 
     print_saved(Path(outputpath, "energydistribution.txt"))
-    with Path(outputpath, "energyrate.txt").open("w", encoding="utf-8") as fmodel:
-        fmodel.write(f"{len(times_and_rate['times'])}\n")  # write number of points
-        times_and_rate.write_csv(fmodel, separator="\t", include_header=False, float_precision=10)
-    print_saved(Path(outputpath, "energyrate.txt"))
+    write_counted_table(Path(outputpath, "energyrate.txt"), times_and_rate)
 
 
 def energy_from_rprocess_calculation(energy_thermo_data: pl.DataFrame) -> tuple[pl.DataFrame, float]:
-    """Integrate a trajectory Qdot to get the cumulative rate and the total energy [erg/g]."""
-    energy_thermo_data = energy_thermo_data.filter(pl.col("time/s") <= 1e7)
+    """Integrate a trajectory Qdot to get the cumulative rate and the total energy [erg/g].
+
+    The function leaves out the times above MAX_INTEGRATION_TIME_S, thus the total energy has no heating after it.
+    """
+    energy_thermo_data = energy_thermo_data.filter(pl.col("time/s") <= MAX_INTEGRATION_TIME_S)
 
     times = energy_thermo_data["time/s"]
     qdot = energy_thermo_data["Qdot"]
@@ -118,7 +116,6 @@ def energy_from_rprocess_calculation(energy_thermo_data: pl.DataFrame) -> tuple[
     cumulative_energy = cumulative_trapezoid(y=qdot, x=times)
     E_tot = float(cumulative_energy[-1])  # erg / g
 
-    print(f"E_tot {E_tot} erg/g")
     rate = cumulative_energy / E_tot
 
     return pl.DataFrame({"times": times / day_to_s, "rate": rate}), E_tot
@@ -182,7 +179,7 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     )
     addarg_modelpath(parser, positional=True, default=Path())
     addarg_output(parser, kind="file", helptext="Path for the plot of plotrate")
-    addarg_force(parser)
+    parser.add_argument("-f", "--force", action="store_true", help=argparse.SUPPRESS)
     addarg_show(parser)
     addarg_data_output(parser)
 
@@ -201,7 +198,6 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
 
     if args.action == "plotrate":
         plotfile = resolve_outputfile(args.outputfile, "energyfiles_plotrate.pdf")
-        confirm_overwrite([plotfile.parent], [plotfile.name], force=args.force)
         fig, axesgrid = make_frame_figure(args)
         axis = axesgrid[0][0]
         plotteddata = plot_energy_rate(modelpath, axis)
@@ -226,4 +222,8 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
         if args.trajthermofile is None:
             exit_with_error("fromtrajectory needs --trajthermofile")
         dftimes_and_rate, e_tot = energy_from_rprocess_calculation(read_trajectory_thermo(args.trajthermofile))
-        print(f"E_tot {e_tot:.4e} erg/g over {len(dftimes_and_rate)} times")
+        print(
+            f"E_tot {e_tot:.4e} erg/g, the trapezoidal integral of Qdot over {len(dftimes_and_rate)} times from"
+            f" {dftimes_and_rate['times'].min():g} to {dftimes_and_rate['times'].max():g} days. The integral leaves"
+            f" out the times below 1 s and above {MAX_INTEGRATION_TIME_S:g} s"
+        )

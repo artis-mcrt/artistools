@@ -1,4 +1,5 @@
 import argparse
+import io
 import json
 import math
 from collections.abc import Callable
@@ -139,6 +140,36 @@ def test_spencerfano_level_pops_sample_excitation_at_midpoints() -> None:
     assert xs[1] > 0.0
 
 
+def test_spencerfano_lower_level_pops_follow_artis(capsys: pytest.CaptureFixture[str]) -> None:
+    """The levels of the superlevel share its population, and a file with a missing level gives a clear error."""
+    T_exc = 5000.0
+    dflevels = pl.DataFrame({"levelindex": [0, 1, 2, 3], "energy_ev": [0.0, 1.0, 2.0, 2.5], "g": [1.0, 3.0, 5.0, 7.0]})
+    dfnltepops = pl.DataFrame({
+        "modelgridindex": [0, 0, 0],
+        "Z": [26, 26, 26],
+        "ion_stage": [2, 2, 2],
+        "level": [0, 1, -1],
+        "n_NLTE": [10.0, 4.0, 2.0],
+    })
+    artiscell = at.nonthermal.spencerfano.ArtisCellData(
+        topionstages={},
+        dfnltepops=dfnltepops,
+        T_exc=T_exc,
+        maxnlevelslower=3,
+        maxnlevelsupper=4,
+        use_km1993_auger=False,
+        max_auger_electrons=0,
+    )
+    levelpops = at.nonthermal.spencerfano.get_artis_lower_level_pops(artiscell, dflevels, 26, 2)
+    boltzmannfactor = 7.0 / 5.0 * math.exp(-0.5 / at.constants.K_B_ev_per_K / T_exc)
+    assert levelpops == pytest.approx({0: 10.0, 1: 4.0, 2: 2.0 / (1.0 + boltzmannfactor)})
+
+    damagedcell = artiscell._replace(dfnltepops=dfnltepops.with_columns(level=pl.Series([0, 2, -1])))
+    with pytest.raises(SystemExit):
+        at.nonthermal.spencerfano.get_artis_lower_level_pops(damagedcell, dflevels, 26, 2)
+    assert "no population for these levels of Fe II, but they hold a higher level: 1" in capsys.readouterr().err
+
+
 def test_spencerfano_ostat_takes_a_changing_ion_list(tmp_path: Path) -> None:
     """A -vary x_e sweep changes the list of ions from one step to the next, thus -ostat gives a column to each ion.
 
@@ -149,7 +180,7 @@ def test_spencerfano_ostat_takes_a_changing_ion_list(tmp_path: Path) -> None:
         argsraw=[], composition="Fe", x_e=0.001, vary="x_e", npts=50, noexcitation=True, ostat=str(ostatfile)
     )
 
-    dfstats = at.misc.read_wsv(ostatfile, comment_prefix="#", header_from_comment=True)
+    dfstats = read_ntstats(ostatfile)
     assert dfstats.height == 9
     assert {"frac_ionization_FeI", "frac_ionization_FeII", "frac_ionization_FeXI"} <= set(dfstats.columns)
     # an ion that a step does not hold takes zero, e.g. Fe I at the highest electron fraction
@@ -262,7 +293,6 @@ def test_spencerfano_solves_an_ion_stage_above_xx(tmp_path: Path) -> None:
     # x_e 21 puts every nucleus of iron in ion stage 22
     dfstats = read_ntstats(ostatfile)
     assert dfstats["frac_ionization_FeXXII"].item() > 0.0
-    assert at.nonthermal.spencerfano.get_ion_column_name(26, 27) == "FeXXVII"
 
 
 def test_spencerfano_skips_a_bare_nucleus(tmp_path: Path) -> None:
@@ -441,5 +471,11 @@ def test_spencerfano_print_data_gives_the_table_or_the_energy_fractions(
     energyfractions = "x_e 0.5: frac_heating"
     assert (energyfractions in captured.out) == (not hastable)
     assert (energyfractions in captured.err) == hastable
-    if hastable and outputformat == "json":
-        assert json.loads(captured.out)
+    if hastable:
+        if outputformat == "json":
+            dftable = pl.DataFrame(next(iter(json.loads(captured.out).values())))
+        else:
+            # the text output can hold a second table, thus the test reads the first row alone
+            headerandrow = "\n".join(captured.out.splitlines()[:2])
+            dftable = pl.read_csv(io.StringIO(headerandrow), separator="," if outputformat == "csv" else " ")
+        assert dftable["energy_ev" if "--makeplot" in outputflags else "frac_heating"].gt(0.0).any()

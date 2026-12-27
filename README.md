@@ -157,5 +157,3 @@ curl -LH "Accept: application/x-bibtex" https://doi.org/10.5281/zenodo.6418832
 
 ## License
 artistools has the MIT license. [LICENSE.txt](https://github.com/artis-mcrt/artistools/blob/main/LICENSE.txt) gives the full text.
-
-[https://github.com/artis-mcrt/artistools](https://github.com/artis-mcrt/artistools)

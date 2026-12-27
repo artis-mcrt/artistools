@@ -21,6 +21,7 @@ from collections.abc import Sequence
 from functools import lru_cache
 from itertools import batched
 from itertools import pairwise
+from operator import attrgetter
 from pathlib import Path
 from types import MappingProxyType
 
@@ -35,8 +36,8 @@ from artistools.atomic import get_boltzmann_factor_expr
 from artistools.atomic import get_elsymbol
 from artistools.atomic import get_elsymbolset
 from artistools.atomic import get_ion_levels
-from artistools.atomic import get_kept_level_counts
 from artistools.atomic import get_kept_levels
+from artistools.atomic import get_keptlevelcount_of_element
 from artistools.atomic import roman_numerals
 from artistools.codecomparison import add_shell_velocities
 from artistools.codecomparison import read_reference_estimators
@@ -50,6 +51,7 @@ from artistools.inputmodel import scan_modeldata
 from artistools.inputmodel.slice1dfromconein3dmodel import get_profile_along_axis
 from artistools.inputmodel.slice1dfromconein3dmodel import make_cone
 from artistools.misc import add_help_note
+from artistools.misc import artis_subfolders
 from artistools.misc import clear_at_reload
 from artistools.misc import contiguous_runs
 from artistools.misc import CUT_MTIME_TOLERANCE_S
@@ -77,6 +79,7 @@ from artistools.misc import parse_velocity_argument
 from artistools.misc import path_is_codecomparison
 from artistools.misc import print_warning
 from artistools.misc import rankbatch_parquet_staleness
+from artistools.misc import read_parquet_metadata_or_none
 from artistools.misc import require_cartesian3d_model
 from artistools.misc import scan_rankassignments
 from artistools.misc import scan_timesteps
@@ -119,8 +122,7 @@ VARIANT_SUFFIXES = ("", "_on_c", "_kmps")
 class VariableInfo:
     """What the plot commands and the listing of the variables know about one estimator variable.
 
-    An empty field means that the reader falls back: an empty name gives the key itself, and an empty
-    longlabel gives the name joined to the units.
+    An empty name gives the key itself, and an empty longlabel gives the units alone.
     """
 
     units: str = ""
@@ -170,7 +172,6 @@ VARIABLES: Mapping[str, VariableInfo] = MappingProxyType({
     # the radial name init_kinetic_en_erg_r ends in _r, thus no suffix rule reaches it
     "init_kinetic_en_erg": VariableInfo(units="erg"),
     "inputcellid": VariableInfo(note="index"),
-    "lognne": VariableInfo(name=r"Log n$_{\rm e}$"),
     "logrho": VariableInfo(units="log10(g/cm$^3$)"),
     "mass": VariableInfo(units="g"),
     "modelgridindex": VariableInfo(name="Model grid index", note="index"),
@@ -193,16 +194,15 @@ VARIABLES: Mapping[str, VariableInfo] = MappingProxyType({
     **{f"vel_{ax}_mid_on_c": VariableInfo(units="c", name=f"$v_{{{ax}}}$") for ax in ("x", "y", "z", "r", "rcyl")},
 })
 
-# The families whose columns share a start, e.g. cooling_ff and cooling_coll. A longer start wins, thus
-# emission_ana_ beats emission_.
+# The families whose columns share a start, e.g. cooling_ff and cooling_coll
 PREFIX_GROUPS: Mapping[str, str] = MappingProxyType({
-    f"{key}_": info.group for key, info in sorted(VARIABLES.items()) if info.group
+    f"{key}_": info.group for key, info in VARIABLES.items() if info.group
 })
 
 
 def get_prefix_group(colname: str) -> str | None:
     """Return the start of the family of PREFIX_GROUPS that holds the column, e.g. "heating_", or None."""
-    return next((prefix for prefix in sorted(PREFIX_GROUPS, key=len, reverse=True) if colname.startswith(prefix)), None)
+    return next((prefix for prefix in PREFIX_GROUPS if colname.startswith(prefix)), None)
 
 
 def get_variable(name: str) -> VariableInfo:
@@ -257,7 +257,7 @@ def get_description(column: str) -> str:
         return LISTING_DESCRIPTIONS[listingkey]
     info = get_variable(column)
     prefix = get_prefix_group(column)
-    return info.note or (PREFIX_GROUPS[prefix] if prefix is not None else "") or info.longlabel.split(" [")[0]
+    return info.note or (PREFIX_GROUPS[prefix] if prefix is not None else "")
 
 
 def get_described_name(column: str) -> str:
@@ -322,7 +322,7 @@ def get_units(name: str, *, latex: bool = True) -> str | None:
     key = name.rstrip("_").removesuffix("_prevtimestep")
     parts = key.split("_")
 
-    units = unitsof(key)
+    units = get_variable(key).units
     if not units:
         units = next((value for suffix, value in UNITS_BY_SUFFIX.items() if key.endswith(suffix)), "")
     if not units:
@@ -331,17 +331,12 @@ def get_units(name: str, *, latex: bool = True) -> str | None:
         endings = ["_".join(parts[start:]) for start in range(1, len(parts))]
         starts = ["_".join(parts[:stop]) for stop in range(len(parts) - 1, 0, -1)]
         candidates = [*starts, *endings] if parts[-1] in get_elsymbolset() else [*endings, *starts]
-        units = next((found for candidate in candidates if (found := unitsof(candidate))), "")
+        units = next((found for candidate in candidates if (found := get_variable(candidate).units)), "")
 
     if not units:
         return None
 
     return units if latex else units.translate(str.maketrans("", "", "${}"))
-
-
-def unitsof(key: str) -> str:
-    """Return the units that the table gives for an exact key, or an empty string."""
-    return VARIABLES[key].units if key in VARIABLES else ""
 
 
 def parse_species(suffix: str) -> str | None:
@@ -408,7 +403,6 @@ def format_units(name: str) -> str:
 
     A variable that carries no unit gives its note instead.
     """
-    # get_units normalises the name before it looks it up, thus the note must use the same key
     units = get_units(name, latex=False) or get_variable(name).note
 
     return f" [{units}]" if units else ""
@@ -634,17 +628,17 @@ def get_estimator_textsource(
     cache holds their text, the file of all ranks then gives the cache. An existing cache stays, because the file of
     all ranks can be older than the text of that cache. rankfile_stats comes from get_rankfile_stats.
     """
-    rankfile_mtimes = {rank: filestat.mtime for rank, filestat in rankfile_stats.items()}
+    newest_rankfile_mtime = max((filestat.mtime for filestat in rankfile_stats.values()), default=None)
     if mpiranks:
-        mtime, complete = get_batch_textsource_state(rankfile_mtimes, min(mpiranks), max(mpiranks))
+        mtime, complete = get_batch_textsource_state(rankfile_stats, min(mpiranks), max(mpiranks))
     else:
-        mtime, complete = max(rankfile_mtimes.values(), default=None), False
+        mtime, complete = newest_rankfile_mtime, False
 
     textfile = get_allranks_textfile(folderpath)
     if textfile is not None:
         textfile_mtime = textfile.stat().st_mtime
         # no tolerance here: a rank file that sn3d wrote soon after the script combined the files holds more timesteps
-        if not rankfile_mtimes or max(rankfile_mtimes.values()) <= textfile_mtime:
+        if newest_rankfile_mtime is None or newest_rankfile_mtime <= textfile_mtime:
             return textfile, textfile_mtime, True
         if mpiranks and not complete and not folder_has_estimator_cache(folderpath):
             return textfile, textfile_mtime, True
@@ -680,7 +674,7 @@ def get_estimator_cache_only_copy_state(
     elif rankmin is not None and rankmax is not None:
         mpiranks = range(int(rankmin), int(rankmax) + 1)
     else:
-        mpiranks = get_mpiranklist(modelpath, only_ranks_withgridcells=True)
+        mpiranks = get_mpiranklist(modelpath)
 
     if runfolder not in rankfilestats:
         rankfilestats[runfolder] = get_rankfile_stats(runfolder)
@@ -714,13 +708,8 @@ CACHE_OTHERVERSIONS: t.Final = (2,)
 DEPOSITIONPREFIX = "deposition_"
 
 
-def get_textsource_mtimes(folderpath: Path | str) -> dict[int, float]:
-    """Return the time of the last change of each rank's estimator file, keyed by MPI rank."""
-    return {rank: filestat.mtime for rank, filestat in get_rankfile_stats(folderpath).items()}
-
-
 def get_batch_textsource_state(
-    textsource_mtimes: Mapping[int, float], rankmin: int, rankmax: int
+    rankfile_stats: Mapping[int, RankFileStat], rankmin: int, rankmax: int
 ) -> tuple[float | None, bool]:
     """Return the newest change time of the text files of a batch, and whether the batch holds them all.
 
@@ -729,16 +718,15 @@ def get_batch_textsource_state(
     the text files, sometimes every file except the one of rank 0. Such a batch is incomplete: the
     files that remain say nothing about the files that are gone, and no conversion can take place.
     """
-    batchmtimes = [mtime for rank, mtime in textsource_mtimes.items() if rankmin <= rank <= rankmax]
+    batchmtimes = [filestat.mtime for rank, filestat in rankfile_stats.items() if rankmin <= rank <= rankmax]
     return max(batchmtimes, default=None), len(batchmtimes) == rankmax - rankmin + 1
 
 
 def rankbatch_cache_cannot_be_rebuilt(parquetfilepath: Path, *, textsource_complete: bool) -> bool:
     """Return True when the cache is readable and the estimator text files cannot replace it.
 
-    A conversion needs the text file of every rank of the batch. The archive of a model folder removes those files,
-    sometimes every file except the one of rank 0, thus no conversion can take place. A damaged cache
-    is no source at all, thus only a readable parquet counts.
+    A conversion needs the text file of every rank of the batch. A damaged cache is no source, thus only a readable
+    parquet counts.
     """
     return not textsource_complete and parquet_is_readable(parquetfilepath)
 
@@ -748,10 +736,8 @@ def rankbatch_parquet_is_current(
 ) -> bool:
     """Return True when the reader takes the data of a batch from the parquet cache.
 
-    get_runfolder_timesteps() must name the timesteps that a scan of the model then gives it. A batch
-    that holds no full set of text files keeps its cache, because no conversion can replace it, thus
-    a readable cache of such a batch answers here even when it is stale. A complete batch converts
-    its text files again, thus only a current cache answers there.
+    get_runfolder_timesteps() must name the timesteps that a scan of the model then gives. Thus a readable cache of
+    an incomplete batch gives True even when it is stale, and a complete batch needs a current cache.
     """
     staleness = rankbatch_parquet_staleness(
         parquetfilepath,
@@ -763,7 +749,7 @@ def rankbatch_parquet_is_current(
     if staleness is None:
         return True
 
-    # the same rule that get_estimators_parquetfile() applies, so that the two agree
+    # the same rule as EstimatorBatchState.rebuild, so that the two agree
     return rankbatch_cache_cannot_be_rebuilt(parquetfilepath, textsource_complete=textsource_complete)
 
 
@@ -782,7 +768,7 @@ def get_batch_caches(folderpath: Path | str) -> list[Path]:
 
 
 def get_batch_cache_textsource_state(
-    batchcache: Path, textsource_mtimes: Mapping[int, float]
+    batchcache: Path, rankfile_stats: Mapping[int, RankFileStat]
 ) -> tuple[float | None, bool]:
     """Return the newest time of the files of the ranks of a batch cache, and whether the folder holds them all.
 
@@ -790,7 +776,7 @@ def get_batch_cache_textsource_state(
     """
     match = BATCH_CACHE_NAME_PATTERN.fullmatch(batchcache.name)
     assert match is not None
-    return get_batch_textsource_state(textsource_mtimes, int(match[1]), int(match[2]))
+    return get_batch_textsource_state(rankfile_stats, int(match[1]), int(match[2]))
 
 
 def get_current_batch_caches(folderpath: Path | str) -> list[Path]:
@@ -798,10 +784,10 @@ def get_current_batch_caches(folderpath: Path | str) -> list[Path]:
     batchcaches = get_batch_caches(folderpath)
     if not batchcaches:
         return []
-    textsource_mtimes = get_textsource_mtimes(folderpath)
+    rankfile_stats = get_rankfile_stats(folderpath)
     currentcaches = []
     for batchcache in batchcaches:
-        mtime, complete = get_batch_cache_textsource_state(batchcache, textsource_mtimes)
+        mtime, complete = get_batch_cache_textsource_state(batchcache, rankfile_stats)
         if rankbatch_parquet_is_current(batchcache, mtime, textsource_complete=complete) or text_is_older_than_cache(
             read_parquet_metadata_or_none(batchcache), None, mtime
         ):
@@ -814,12 +800,18 @@ def get_textsource_name(textfile: Path | None) -> str:
     return "rank files" if textfile is None else "allranks file"
 
 
-def read_parquet_metadata_or_none(parquetfilepath: Path) -> dict[str, str] | None:
-    """Return the metadata of a parquet file, or None for a file that is absent or damaged."""
-    try:
-        return pl.read_parquet_metadata(parquetfilepath)
-    except (FileNotFoundError, pl.exceptions.PolarsError, OSError):
-        return None
+def get_textsource_files_and_size(
+    textfile: Path | None, rankfile_stats: Mapping[int, RankFileStat]
+) -> tuple[list[Path], int]:
+    """Return the files of the estimator text and the sum of their sizes.
+
+    textfile is the file of all ranks, or None for the files of the ranks. rankfile_stats comes from get_rankfile_stats.
+    """
+    if textfile is not None:
+        return [textfile], textfile.stat().st_size
+    return [filestat.path for filestat in rankfile_stats.values()], sum(
+        filestat.size for filestat in rankfile_stats.values()
+    )
 
 
 def allranks_textsource_change(
@@ -844,14 +836,11 @@ def allranks_textsource_change(
         return None
     # a compression of the text after the conversion keeps its time and changes its size, thus the size can show a
     # change only in a text with the same compression as the stamp
-    textfiles = [textfile] if textfile is not None else [filestat.path for filestat in rankfile_stats.values()]
+    textfiles, textsize = get_textsource_files_and_size(textfile, rankfile_stats)
     stampedcompression = pqmetadata.get("textsource_compression")
     if stampedcompression is not None and stampedcompression != get_text_compression(textfiles):
         return None
-    textbytes = (
-        textfile.stat().st_size if textfile is not None else sum(filestat.size for filestat in rankfile_stats.values())
-    )
-    if (textsize := str(textbytes)) != stampedsize:
+    if str(textsize) != stampedsize:
         return f"the text changed from {stampedsize} to {textsize} bytes after the conversion"
     return None
 
@@ -901,21 +890,19 @@ def get_newer_batch_caches(
 ) -> list[Path]:
     """Return each of the batch caches that holds newer text than the folder and the cache of all the estimators.
 
-    An earlier artistools version made the batch caches from the files of the ranks. A user can later remove these
-    files and keep an older file of all ranks. An example is a file that the script of ARTIS combined while the job
-    still ran. That file holds fewer timesteps, thus such a batch cache is the only copy of its data. textfile is the
-    file of all ranks that is the text source, or None for the files of the ranks.
+    An earlier artistools version made the batch caches from the files of the ranks. Such a cache can be the only copy
+    of its data, see text_is_older_than_cache. textfile is the file of all ranks that is the text source, or None for
+    the files of the ranks.
     """
     if not batchcaches:
         return []
     allranks_stamp = get_stamped_mtime(read_parquet_metadata_or_none(get_allranks_parquetpath(folderpath)))
     allranks_mtime = None if textfile is None else textfile.stat().st_mtime
-    rankfile_mtimes = {rank: filestat.mtime for rank, filestat in rankfile_stats.items()}
     newercaches = []
     for batchcache in batchcaches:
         text_mtime = allranks_mtime
         if textfile is None:
-            rankfiles_mtime, complete = get_batch_cache_textsource_state(batchcache, rankfile_mtimes)
+            rankfiles_mtime, complete = get_batch_cache_textsource_state(batchcache, rankfile_stats)
             text_mtime = rankfiles_mtime if complete else None
         othermtimes = [mtime for mtime in (text_mtime, allranks_stamp) if mtime is not None]
         if othermtimes and text_is_older_than_cache(
@@ -1015,7 +1002,7 @@ def get_folder_textfile(folderpath: Path, modelfolder: Path, rankfile_stats: Map
 def get_ranks_of_model_folder(modelfolder: Path) -> Sequence[int]:
     """Return the ranks that write estimators, or no rank for a folder with no input files, e.g. a copied job folder."""
     try:
-        return get_mpiranklist(modelfolder, only_ranks_withgridcells=True)
+        return get_mpiranklist(modelfolder)
     except FileNotFoundError:
         return ()
 
@@ -1196,17 +1183,12 @@ def get_timestep_cellcount(parts: Sequence[ParquetPart]) -> int:
     reads the cells of the parts.
     """
     if all(part.cellsinorder for part in parts) and all(
-        earlier.lastcell < later.firstcell for earlier, later in pairwise(sorted(parts, key=get_firstcell))
+        earlier.lastcell < later.firstcell for earlier, later in pairwise(sorted(parts, key=attrgetter("firstcell")))
     ):
         return sum(part.cellcount for part in parts)
     if len(parts) == 1:
         return parts[0].cellcount
     return pl.concat([pl.read_parquet(part.path, columns=["modelgridindex"]) for part in parts]).n_unique()
-
-
-def get_firstcell(part: ParquetPart) -> int:
-    """Return the cell of the first row of a parquet part."""
-    return part.firstcell
 
 
 def sort_timestep_parts(timestepparts: TimestepParts, schema: pl.Schema) -> None:
@@ -1256,21 +1238,6 @@ def scan_timestep_parts(timestepparts: TimestepParts, schema: pl.Schema) -> pl.L
     ).with_columns((cs.float() & cs.matches(SPECIES_COLUMN_PATTERN)).fill_null(0))
 
 
-def get_estimator_textfiles(runfolder: Path, textfile: Path | None) -> list[Path]:
-    """Return the files of the estimator text: the file of all ranks, or the file of each rank that the reader reads.
-
-    A leftover sibling, e.g. estimators_0000.out.bak, is not in the list.
-    """
-    return (
-        [textfile] if textfile is not None else list(get_rank_outputfiles(runfolder, RANK_TEXTFILENAME_FORMAT).values())
-    )
-
-
-def get_estimator_textsize(textfiles: Sequence[Path]) -> int:
-    """Return the size of the estimator text, which is the sum of the sizes of its files."""
-    return sum(file.stat().st_size for file in textfiles)
-
-
 def convert_unchanged_text_to_parts(
     state: "EstimatorBatchState", partsfolder: Path
 ) -> tuple[TimestepParts, "EstimatorBatchState", list[Path], int]:
@@ -1289,21 +1256,22 @@ def convert_unchanged_text_to_parts(
             part.unlink()
         # the text source comes just before each read. A change before the read, e.g. while the conversion of an
         # earlier job folder took minutes, thus needs no second read
+        rankfile_stats = get_rankfile_stats(state.runfolder)
         textfile, textsource_mtime, textsource_complete = get_estimator_textsource(
-            state.runfolder, state.mpiranks, get_rankfile_stats(state.runfolder)
+            state.runfolder, state.mpiranks, rankfile_stats
         )
         state = state._replace(
             textfile=textfile, textsource_mtime=textsource_mtime, textsource_complete=textsource_complete
         )
-        textfiles = get_estimator_textfiles(state.runfolder, textfile)
-        textsize = get_estimator_textsize(textfiles)
+        textfiles, textsize = get_textsource_files_and_size(textfile, rankfile_stats)
         timestepparts = convert_text_to_parts(state, partsfolder)
+        rankfile_stats_after = get_rankfile_stats(state.runfolder)
         textfile_after, textsource_mtime_after, _ = get_estimator_textsource(
-            state.runfolder, state.mpiranks, get_rankfile_stats(state.runfolder)
+            state.runfolder, state.mpiranks, rankfile_stats_after
         )
         if (
             textfile_after == textfile
-            and get_estimator_textsize(get_estimator_textfiles(state.runfolder, textfile)) == textsize
+            and get_textsource_files_and_size(textfile, rankfile_stats_after)[1] == textsize
             and textsource_mtime_after is not None
             and mtime_matches_stamp(str(textsource_mtime), textsource_mtime_after)
         ):
@@ -1423,14 +1391,7 @@ def get_estimators_parquetfile(
     parquetfilepath = state.parquetfile
     stalereason = state.stalereason
 
-    assert len(state.mpiranks) == max(state.mpiranks) - min(state.mpiranks) + 1, (
-        "mpiranks must be a contiguous range of ranks"
-    )
-    assert len(set(state.mpiranks)) == len(state.mpiranks), "mpiranks must not contain duplicates"
-
-    if stalereason is not None and rankbatch_cache_cannot_be_rebuilt(
-        parquetfilepath, textsource_complete=state.textsource_complete
-    ):
+    if stalereason is not None and not state.rebuild:
         # the text files are incomplete or absent, thus no conversion can correct the fault. Keep the cache.
         # Without it, the job folder shows no data.
         print_warning(
@@ -1734,11 +1695,11 @@ def add_derived_estimator_columns(pldflazy: pl.LazyFrame) -> pl.LazyFrame:
         pldflazy = pldflazy.with_columns(total_dep=total_dep)
 
     # ARTIS omits a zero-abundance ion and an absent channel of a process from the estimator files, thus a null
-    # in these columns means zero. This fill makes a column that a whole rank omitted agree with the file reader.
+    # in these columns means zero. The file reader gives this zero, but a batch cache of an earlier artistools version
+    # gives a null to a species that a whole rank lacks.
     # The heating ratios stay out, because a ratio of zero makes gamma_dep and total_dep a division by zero.
     # Every other column (Te, TR, nne, ...) keeps its nulls, because a null there is missing data and not a zero
-    # a selector that matches nothing makes this a no-op, so no guard is needed here
-    zerowhenabsent = cs.starts_with("nnelement_", "nnion_", "nniso_", "deposition_", "heating_", "cooling_")
+    zerowhenabsent = cs.starts_with("deposition_", "heating_", "cooling_") | cs.matches(SPECIES_COLUMN_PATTERN)
     pldflazy = pldflazy.with_columns((zerowhenabsent - cs.contains("/")).fill_null(0))
 
     # a back-end that read a real total number density from file keeps it. Deriving nntot there would
@@ -1900,22 +1861,13 @@ def scan_estimators(
             batchcaches=batchcaches,
         )
 
-    # a codecomparison path has no ARTIS job folders to scan, so build the frame from the reference file and
-    # fall through to the shared filter/derive/join tail rather than returning early and skipping it.
-    # The edges of a shell come from its neighbours, thus the scan calculates them before it selects the shells
+    # the edges of a shell come from its neighbours, thus the scan calculates them before it selects the shells
     is_codecomparison = path_is_codecomparison(modelpath)
 
     if is_codecomparison:
         pldflazy = add_shell_velocities(lazyframe_from_estimator_dict(read_reference_estimators(modelpath)))
     elif classicartis or (not batchcaches and has_classic_estimator_format(modelpath)):
-        estimatorsdict = read_classic_estimators(modelpath)
-        if estimatorsdict is None:
-            msg = (
-                f"{modelpath} and its job folders hold no estimators_????.out file, thus --classicartis has no data"
-                " to read"
-            )
-            raise FileNotFoundError(msg)
-        pldflazy = lazyframe_from_estimator_dict(estimatorsdict)
+        pldflazy = lazyframe_from_estimator_dict(read_classic_estimators(modelpath))
     else:
         pldflazy = scan_artis_estimators(
             modelpath,
@@ -2004,9 +1956,7 @@ def get_estimator_batch_states(
     if not runfolders:
         return []
     selectedranks = (
-        set(get_mpiranklist(modelpath, modelgridindex=match_modelgridindex, only_ranks_withgridcells=True))
-        if match_modelgridindex
-        else None
+        set(get_mpiranklist(modelpath, modelgridindex=match_modelgridindex)) if match_modelgridindex else None
     )
 
     def get_state(
@@ -2079,14 +2029,13 @@ def get_estimator_batch_states(
             # an earlier artistools version made the batch caches. They stay in use while they are all current. They
             # also stay while some files of the ranks are absent, e.g. after a user archived them. A conversion then
             # rebuilds only the stale batches. Otherwise the whole folder goes into one cache
-            rankfile_mtimes = {rank: filestat.mtime for rank, filestat in rankfile_stats.items()}
             # Only the model folder has the current assignments. The row filter selects cells of earlier jobs.
             batchstates = [
                 get_state(
                     runfolder,
                     batchindex,
                     mpiranks,
-                    (None, *get_batch_textsource_state(rankfile_mtimes, min(mpiranks), max(mpiranks))),
+                    (None, *get_batch_textsource_state(rankfile_stats, min(mpiranks), max(mpiranks))),
                     rankfile_stats,
                     get_rankbatch_parquetpath(runfolder, mpiranks, batchindex),
                     allranks=False,
@@ -2129,7 +2078,7 @@ def get_estimator_batch_states(
     earliertimesteps: set[int] = set()
     for runfolder in runfolders:
         folderstates = get_folder_states(runfolder)
-        foldertimesteps = set(get_runfolder_timesteps(runfolder, Path(modelpath)))
+        foldertimesteps = set(get_runfolder_timesteps(runfolder, modelpath))
         if match_timestep:
             foldertimesteps.intersection_update(match_timestep)
         # a user can copy only some files of a restart. The scan must not stop for timesteps that the earlier folders
@@ -2213,9 +2162,7 @@ def select_estimator_batch_caches(
     get_estimator_batch_states gives the same caches for a selection, thus a scan of these caches reads the same rows.
     """
     runfolders = set(get_runfolders(modelpath, timesteps=match_timestep))
-    mpiranks_matched = set(
-        get_mpiranklist(modelpath, modelgridindex=match_modelgridindex or None, only_ranks_withgridcells=True)
-    )
+    mpiranks_matched = set(get_mpiranklist(modelpath, modelgridindex=match_modelgridindex or None))
     return [
         batchcache
         for batchcache in batchcaches
@@ -2263,12 +2210,7 @@ def scan_artis_estimators(
             pl.scan_parquet(pfile, glob=False) if batchcaches is None else scan_kept_parquet_file(pfile)
             for pfile in parquetfiles
         ]
-        # The reader gives zero to a species that a cell does not write. A batch cache of an earlier artistools
-        # version gives a null to such a species when a whole rank lacks it. Thus a zero replaces that null.
-        # The quantities of a cell, e.g. Te, keep their nulls, because a null there is missing data
-        pldflazy = drop_restart_duplicates(scans, runfolder_of_file, match_timestep).with_columns(
-            (cs.float() & cs.matches(SPECIES_COLUMN_PATTERN)).fill_null(0)
-        )
+        pldflazy = drop_restart_duplicates(scans, runfolder_of_file, match_timestep)
     else:
         # get_runfolders() gives no folder for two different reasons. Name the one that applies.
         # A run that stopped early gives a plot of a timestep that the run never reached
@@ -2328,11 +2270,7 @@ def get_averageexcitation(
     if dfionlevels is None:
         msg = f"No level data for Z={atomic_number} ion_stage={ion_stage}"
         raise ValueError(msg)
-    try:
-        keptlevelcount = get_kept_level_counts(modelpath).get(atomic_number)
-    except FileNotFoundError:
-        print_warning(f"{modelpath} holds no compositiondata.txt, thus each superlevel holds all the levels above it")
-        keptlevelcount = None
+    keptlevelcount = get_keptlevelcount_of_element(modelpath).get(atomic_number)
     dflevels = (
         get_kept_levels(dfionlevels, keptlevelcount)
         .lazy()
@@ -2408,10 +2346,8 @@ def superlevel_energy(dfsuperlevel: pl.DataFrame, dflevels: pl.DataFrame, groupc
         dfsuperlevel_thislevel = dfsuperlevel.filter(pl.col("levelnumber_sl") == levelnumber_sl)
         excitation_ev = pl.col("energy_ev") - dflevels_above["energy_ev"].min()
 
-        # the cross join makes one row for each pair of superlevel row and level above it. A 3D
-        # model with 100k NLTE cells and a few hundred levels would need tens of GB. Thus each
-        # query takes a batch of the superlevel rows. Each row is one group, thus a batch never
-        # splits a group
+        # a 3D model with 100k NLTE cells and a few hundred levels needs tens of GB in one join. Each superlevel row is
+        # one group, thus a batch never splits a group
         batchheight = max(1, maxcrossrows // dflevels_above.height)
         contributions.extend(
             dfsuperlevel_thislevel
@@ -2434,9 +2370,9 @@ def get_temperature_limits(modelpath: Path | str) -> dict[str, float]:
     """Return MINTEMP and MAXTEMP of the artisoptions.h of a model, with no entry for a limit that it does not give."""
     limits: dict[str, float] = {}
     for name in ("MINTEMP", "MAXTEMP"):
-        value = get_artis_option(modelpath, name)
-        with contextlib.suppress(TypeError, ValueError):
-            limits[name] = float(str(value).rstrip("fF"))
+        if (value := get_artis_option(modelpath, name)) is not None:
+            with contextlib.suppress(ValueError):
+                limits[name] = float(value.rstrip("fF"))
     return limits
 
 
@@ -2658,6 +2594,14 @@ def get_cell_selection_description(args: argparse.Namespace, modelmeta: Mapping[
     )
 
 
+def get_model_folder_hint(folder: Path, examplecommand: str) -> str:
+    """Return the hint for a command whose path is not a model folder. It names the model folders in that path."""
+    # a user often runs the command one level above the model folders
+    if nearby := artis_subfolders(folder):
+        return f"Name one of these subfolders after the variables: {', '.join(nearby)}"
+    return f"An ARTIS model folder holds input.txt. Name one after the variables, e.g. `{examplecommand}`"
+
+
 def get_estimator_timesteps(modelpath: Path, estimators: pl.LazyFrame | None = None) -> list[int]:
     """Return the timesteps that the estimators of the model hold.
 
@@ -2667,9 +2611,7 @@ def get_estimator_timesteps(modelpath: Path, estimators: pl.LazyFrame | None = N
     """
     # a codecomparison path names a reference file and not a folder, thus it has no job folders
     runfolders: Sequence[Path] = () if path_is_codecomparison(modelpath) else get_runfolders(modelpath)
-    timesteps = {
-        timestep for runfolder in runfolders for timestep in get_runfolder_timesteps(runfolder, Path(modelpath))
-    }
+    timesteps = {timestep for runfolder in runfolders for timestep in get_runfolder_timesteps(runfolder, modelpath)}
     if not timesteps:
         if estimators is None:
             estimators = scan_estimators(modelpath=modelpath)

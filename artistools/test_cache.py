@@ -1,3 +1,6 @@
+import errno
+import lzma
+import os
 import shutil
 from collections.abc import Callable
 from pathlib import Path
@@ -7,15 +10,17 @@ import polars as pl
 import pytest
 
 import artistools as at
+from artistools.cache import find_cache_files
+from artistools.cache import get_cache_table
+from artistools.cache import main as cachemain
+from artistools.cache import make_caches
+from artistools.cache import make_inputmodel_caches
+from artistools.cache import make_packet_caches
 
 
 @pytest.mark.parametrize("filename", ["model.txt", "abundances.txt", "linelist.out"])
 def test_cache_delete_keeps_an_input_without_current_text(tmp_path: Path, filename: str) -> None:
     """Keep the only copy of an input table until the user gives --include-only-copies."""
-    import os
-
-    from artistools.cache import main as cachemain
-
     cachepath = tmp_path / f"{filename}.parquet"
     pl.DataFrame({"cell": [1]}).write_parquet(cachepath, metadata={"textsource_mtime": "10000"})
     cachemain(argsraw=["delete", "-f", str(tmp_path)])
@@ -55,8 +60,6 @@ def test_cache_delete_keeps_the_lock_files_and_other_parquet_files(tmp_path: Pat
     when it ends in .out.parquet. The reader of abundances.txt puts its cache beside the file that sn3d reads, which
     can be in artis/data/, and the command did not find that cache.
     """
-    from artistools.cache import main as cachemain
-
     deleted = [
         "model.txt.parquet",
         "artis/data/abundances.txt.parquet",
@@ -87,8 +90,6 @@ def test_cache_delete_keeps_the_files_of_a_conversion_that_runs(tmp_path: Path) 
 
     The command took them as the leftover files of a conversion that stopped. The deletion then stopped the conversion.
     """
-    from artistools.cache import get_cache_table
-    from artistools.cache import main as cachemain
     from artistools.misc import temporary_parts_folder
     from artistools.misc import write_parquet_atomic
 
@@ -117,8 +118,6 @@ def test_find_cache_files_skips_a_subfolder_that_holds_a_different_model(tmp_pat
     must keep the caches of that model. find_cache_files still reads a data/ folder with an input.txt, because sn3d
     reads the input files of the model there.
     """
-    from artistools.cache import find_cache_files
-
     owncaches = [
         "12411848.slurm/estimbatch00_0000_0003.out.parquet",
         "artis/data/abundances.txt.parquet",
@@ -144,8 +143,6 @@ def test_cache_delete_keeps_the_only_copy_of_the_packets(tmp_path: Path, capsys:
     The reader takes such a cache, e.g. in an archived model folder. The command deleted such a cache with the other
     caches. The command then said that the next read converts the text files again.
     """
-    from artistools.cache import main as cachemain
-
     sourcemodel = at.get_path("testdata") / "test-classicmode_3d"
     shutil.copy(sourcemodel / "input.txt", tmp_path)
     (tmp_path / "packets").mkdir()
@@ -176,8 +173,6 @@ def test_cache_delete_keeps_a_packets_cache_of_a_run_whose_text_files_are_absent
     The check took the folder that the reader reads now. The files of the later run there are not the source of the
     cache, but the command deleted the cache as a copy of them. The packets of each run here have a different energy.
     """
-    from artistools.cache import main as cachemain
-
     write_packets_runfolder(tmp_path, "100.slurm", 1e40)
     _, (cachepath,) = at.packets.get_packets_batch_parquet_paths(tmp_path)
     shutil.rmtree(tmp_path / "100.slurm")
@@ -209,10 +204,6 @@ def test_cache_delete_keeps_the_only_copy_of_the_estimators_and_the_nlte_populat
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Keep a cache of a job folder whose text files are absent. The readers then take the cache as the only copy."""
-    import os
-
-    from artistools.cache import main as cachemain
-
     estimatorcaches = copy_model_with_estimator_caches(tmp_path)
     (tmp_path / "job0" / "estimators_0001.out.zst").unlink()
     # a file of all ranks that is older than the file of rank 0 is not the text that the reader takes
@@ -243,8 +234,6 @@ def test_cache_delete_takes_the_ranks_of_an_estimator_cache_from_its_metadata(
     A run can have more ranks than input.txt gives now. The command took the ranks of the model for each job folder.
     Thus it deleted the only copy of the estimators of a rank that only the earlier run had.
     """
-    from artistools.cache import main as cachemain
-
     estimatorcaches = copy_model_with_estimator_caches(tmp_path)
     metadata = pl.read_parquet_metadata(estimatorcaches[0])
     assert metadata["rank_max"] == "1"
@@ -273,9 +262,6 @@ def test_cache_delete_keeps_a_packets_cache_whose_text_files_it_cannot_identify(
     different run as a copy of such a cache. It also deleted a cache that the user cannot read. A cache with no record
     whose text files have the time of its stamp is a copy of these files, thus the command deletes it.
     """
-    import os
-
-    from artistools.cache import main as cachemain
 
     def remove_record(cachepath: Path) -> None:
         dfpackets = pl.read_parquet(cachepath)
@@ -327,10 +313,6 @@ def test_cache_delete_keeps_a_cache_after_an_error_that_is_not_damage(
     The command took a timeout of the metadata read as a damaged cache, and it deleted the only copy. An input.txt
     with too few lines stopped the command with a traceback. So did a subfolder that the user cannot read.
     """
-    import errno
-
-    from artistools.cache import main as cachemain
-
     timeoutmodel, shortinputmodel = tmp_path / "timeout", tmp_path / "shortinput"
     timeoutmodel.mkdir()
     write_packets_runfolder(timeoutmodel, "100.slurm", 1e40)
@@ -376,8 +358,6 @@ def test_cache_delete_leaves_no_path_of_a_deleted_cache_in_memory(
     The key of the result in memory held the state before the conversion. A deletion of the new cache gave that key
     again, thus the next read gave the path of the deleted cache.
     """
-    from artistools.cache import main as cachemain
-
     write_packets_runfolder(tmp_path, "100.slurm", 1e40)
     at.packets.get_packets_batch_parquet_paths(tmp_path)
     shutil.rmtree(tmp_path / "100.slurm")
@@ -401,9 +381,6 @@ def test_cache_delete_keeps_a_cache_with_older_text_or_with_a_link_to_an_absent_
     timesteps. A link to an absent file is not a text file. The command counted the names of the files, thus it
     deleted the cache in each of these cases.
     """
-    import os
-
-    from artistools.cache import main as cachemain
     from artistools.misc.modelinfo import RANK_CACHE_VERSION
 
     estimatorcaches = copy_model_with_estimator_caches(tmp_path)
@@ -447,8 +424,6 @@ def test_cache_make_reads_the_input_files_that_the_readers_take(tmp_path: Path) 
 
     The cache command searched the model folder alone, thus it made no cache for such a model.
     """
-    from artistools.cache import make_inputmodel_caches
-
     (tmp_path / "input.txt").write_text("", encoding="utf-8")
     for filename, folder in (("model.txt", "data"), ("abundances.txt", "artis/data")):
         (tmp_path / folder).mkdir(parents=True)
@@ -463,10 +438,6 @@ def test_cache_make_gives_an_error_row_for_a_damaged_compressed_file(tmp_path: P
 
     lzma raises LZMAError for damaged data, which is not an OSError. The command then stopped with a traceback.
     """
-    import lzma
-
-    from artistools.cache import make_caches
-
     (tmp_path / "input.txt").write_text("", encoding="utf-8")
     compressed = bytearray(lzma.compress(b"".join(f"{cell} 1.0 2.0 3.0 4.0\n".encode() for cell in range(1000))))
     compressed[len(compressed) // 2] ^= 0xFF
@@ -483,8 +454,6 @@ def test_cache_make_gives_no_data_for_virtual_packets_without_their_files(tmp_pa
     sn3d writes the virtual packet files only with VPKT_WRITE_CONTRIBS, thus vspecpolmodel has vpkt.txt and none of
     these files. vpktcontrib has the files, thus it gets its cache.
     """
-    from artistools.cache import make_caches
-
     vspecpolmodel = tmp_path / "vspecpolmodel"
     shutil.copytree(at.get_path("testdata") / "vspecpolmodel", vspecpolmodel)
     assert (vspecpolmodel / "vpkt.txt").is_file()
@@ -512,9 +481,6 @@ def test_cache_make_gives_an_error_for_incomplete_or_remote_packet_files(tmp_pat
 
     The other files of the model show that it has data. A remote model needs a run of the command on its host.
     """
-    from artistools.cache import make_caches
-    from artistools.cache import make_packet_caches
-
     vpktmodel = tmp_path / "vpktcontrib"
     shutil.copytree(at.get_path("testdata") / "vpktcontrib", vpktmodel, ignore=shutil.ignore_patterns("vpackets"))
     (vpktmodel / "vpackets_0000.out.zst").unlink()
@@ -528,8 +494,6 @@ def test_cache_make_gives_an_error_for_incomplete_or_remote_packet_files(tmp_pat
 @pytest.mark.parametrize("action", ["list", "delete"])
 def test_cache_names_the_host_of_a_remote_model(action: str, monkeypatch: pytest.MonkeyPatch) -> None:
     """The command said that the folder of a remote model does not exist."""
-    from artistools.cache import main as cachemain
-
     monkeypatch.setattr(at.misc.modelpaths, "get_remote_path_kind", mock.Mock(return_value=(True, False, True)))
     with pytest.raises(ValueError, match="the file is on a different host"):
         cachemain(argsraw=[action, "host:/path/model"])

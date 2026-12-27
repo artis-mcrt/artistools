@@ -153,7 +153,7 @@ def add_lte_pops(
         ]
 
     # the LTE populations depend only on the ion and level index, so build one lookup frame and join it on.
-    # Superlevel rows (level -1) and levels beyond the atomic data are left null, as before
+    # Superlevel rows (level -1) and levels beyond the atomic data are left null
     dflte = pl.concat([
         ionlevels.select(
             pl.lit(Z, dtype=dfpop.schema["Z"]).alias("Z"),
