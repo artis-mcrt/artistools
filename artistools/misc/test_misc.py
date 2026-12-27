@@ -533,7 +533,6 @@ def test_zopen_and_polars_source_open_find_a_compressed_sibling(
 ) -> None:
     # plaintext with no compressed sibling
     (tmp_path / "plain.txt").write_text("plain contents\n")
-    # gzip and xz siblings, addressed by their bare name
     with gzip.open(tmp_path / "gz.txt.gz", "wt", encoding="utf-8") as f:
         f.write("gzip contents\n")
     with lzma.open(tmp_path / "xz.txt.xz", "wt", encoding="utf-8") as f:
@@ -542,7 +541,6 @@ def test_zopen_and_polars_source_open_find_a_compressed_sibling(
 
     with at.zopen(tmp_path / "plain.txt") as f:
         assert f.read() == "plain contents\n"
-    # bare name resolves to the compressed sibling
     with at.zopen(tmp_path / "gz.txt") as f:
         assert f.read() == "gzip contents\n"
     with at.zopen(tmp_path / "xz.txt") as f:
@@ -1132,7 +1130,6 @@ def test_replace_outdated_file_ignores_a_leftover_lock_file(tmp_path: Path) -> N
     parquetcache.replace_outdated_file(replacement, destpath, outdated)
 
     assert destpath.read_text(encoding="utf-8") == "replacement"
-    assert lockpath.exists()
     # a different user in a shared model directory opens the lock for writing, because NFS needs that for an
     # exclusive flock. The chmod gives that access whatever the umask
     assert lockpath.stat().st_mode & 0o666 == 0o666
@@ -2420,7 +2417,6 @@ def test_parallel_map_works_when_fork_is_the_default_start_method(tmp_path: Path
     script.write_text(
         """
 import multiprocessing as mp
-import sys
 
 import artistools as at
 
@@ -3363,6 +3359,12 @@ def test_print_warning_reaches_stderr_and_survives_quiet(capsys: pytest.CaptureF
     assert "warning: No deposition.out file found" in captured.err
 
 
+def test_frames_cannot_share_a_file(tmp_path: Path) -> None:
+    """Check the output paths after the substitution of the fields."""
+    with pytest.raises(ValueError, match="Two figures"):
+        at.misc.raise_if_frame_paths_repeat([tmp_path / str(n) / ".." / "figure.pdf" for n in (1, 2)])
+
+
 def test_resolve_frameset_paths(tmp_path: Path) -> None:
     """The path arithmetic of a set of frames must give one answer for every command.
 
@@ -3443,30 +3445,29 @@ def test_resolve_frameset_paths(tmp_path: Path) -> None:
 
 def test_combine_frames_opens_the_product_alone(tmp_path: Path) -> None:
     """The frames of a run do not open one at a time, thus the product opens in their place."""
-    framepaths = [tmp_path / f"frame{i}.png" for i in range(3)]
-    for framepath in framepaths:
-        framepath.write_bytes(b"")
+    framepath = tmp_path / "frame.png"
+    framepath.touch()
 
     # one frame alone is the product of the run, and it takes the name that -o gave that product
     named = tmp_path / "named.pdf"
     with mock.patch("artistools.misc.commandoutput.open_file") as mockopen:
-        product = at.misc.combine_frames(framepaths[:1], named, openfile=True)
+        product = at.misc.combine_frames([framepath], named, openfile=True)
     assert product == named
     assert named.is_file(), "the one frame must carry the name of the product"
-    assert not framepaths[0].exists(), "the frame moves to that name"
+    assert not framepath.exists(), "the frame moves to that name"
     assert mockopen.call_args.args[0] == named
 
     # without such a name, that frame is the product as it stands
-    framepaths[0].write_bytes(b"")
+    framepath.touch()
     with mock.patch("artistools.misc.commandoutput.open_file") as mockopen:
-        product = at.misc.combine_frames(framepaths[:1], None, openfile=True)
-    assert product == framepaths[0]
-    assert mockopen.call_args.args[0] == framepaths[0]
+        product = at.misc.combine_frames([framepath], None, openfile=True)
+    assert product == framepath
+    assert mockopen.call_args.args[0] == framepath
 
     # a gif of one frame is still the gif that the caller asked for
     gifpath = tmp_path / "movie.gif"
     with mock.patch("artistools.misc.commandoutput.write_gif") as mockgif:
-        product = at.misc.combine_frames(framepaths[:1], gifpath, openfile=False, gifduration=1000.0)
+        product = at.misc.combine_frames([framepath], gifpath, openfile=False, gifduration=1000.0)
     assert product == gifpath
     assert mockgif.call_args.args[0] == gifpath, "one frame must still make the gif"
 
@@ -3475,7 +3476,7 @@ def test_combine_frames_opens_the_product_alone(tmp_path: Path) -> None:
 
     # --open takes nothing when the caller does not ask for it
     with mock.patch("artistools.misc.commandoutput.open_file") as mockopen:
-        at.misc.combine_frames(framepaths[:1], None, openfile=False)
+        at.misc.combine_frames([framepath], None, openfile=False)
     assert not mockopen.called
 
 
@@ -3491,7 +3492,6 @@ def test_a_keyword_that_the_command_does_not_take_raises() -> None:
     with pytest.raises(ValueError, match="Unknown argument names"):
         artistools.listtimesteps.main(argsraw=[], modelpath=testmodel, timemin=5.0)
 
-    # a real argument of the command still reaches it
     artistools.listtimesteps.main(argsraw=[], modelpath=testmodel, timedays=300)
 
 
@@ -3928,7 +3928,6 @@ def test_keywords_and_argsraw_combine() -> None:
         # a damaged .xz file that Python reads, and one that polars reads through a Python reader
         (lzma.LZMAError("Corrupt input data"), 1, "A compressed file has damaged data"),
         (pl.exceptions.PanicException("PyErr { type: <class '_lzma.LZMAError'> }"), 1, "has damaged data"),
-        # polars gives NoDataError for an empty input file
         (pl.exceptions.NoDataError("empty CSV"), 1, "empty CSV"),
     ],
 )
@@ -4560,7 +4559,7 @@ def test_column_description_lines_give_the_meaning_and_the_unit_of_each_known_co
         ("Te", "the electron temperature", "K"),
         ("nnion_Fe_II", "the number density of the ion Fe_II", "cm^-3"),
         # the pattern of the capped opacity also matched its moving average, and gave "capped at 1_movingaverage"
-        ("linebinned_cap1_movingaverage_cm2_per_g", "of the opacity linebinned_cap1", "cm^2/g"),
+        ("linebinned_cap0.5_movingaverage_cm2_per_g", "of the opacity linebinned_cap0.5", "cm^2/g"),
         ("linebinned_cap1_cm2_per_g", "capped at 1,", "cm^2/g"),
     ]
     assert not get_column_description_lines(["log_lbol"])
@@ -4693,6 +4692,8 @@ def test_selected_timestep_takes_a_default_only_when_no_time_is_given() -> None:
         ("250d-300d", "250-300"),
         ("12h-36h", "0.5-1.5"),
         ("86400s", "1"),
+        ("2.4h-26.4h", "0.1-1.1"),
+        ("1.0000000001d-1.0000000002d", "1.0000000001-1.0000000002"),
         ("1,5,30", "1,5,30"),
         ("1d,12h-36h,30", "1,0.5-1.5,30"),
     ],

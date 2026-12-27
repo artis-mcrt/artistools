@@ -39,6 +39,7 @@ from artistools.constants import km_to_cm
 from artistools.misc import AUTO_VELOCITYUNIT_C_MIN_ON_C
 from artistools.misc import exit_with_error
 from artistools.misc import get_auto_velocity_unit
+from artistools.misc import get_bin_index_expr
 from artistools.misc import get_grid_max_radial_velocity_cmps
 from artistools.misc import get_model_coordinates
 from artistools.misc import get_phibin_rank_ascending
@@ -445,7 +446,6 @@ def get_fitted_legend_columns(ax: mplax.Axes, legendkwargs: dict[str, t.Any]) ->
     ncols = 1
     while ncols < len(handles) and get_frame(ncols).height > MAX_LEGEND_HEIGHT_FRACTION:
         if get_frame(ncols + 1).width > 1.0:
-            # the frame has no room for one more column
             break
         ncols += 1
     return ncols
@@ -2022,7 +2022,8 @@ def get_velocity_bin_index_expr(velocity_kmps: pl.Expr, velocityedges_kmps: Sequ
     """
     nbins = len(velocityedges_kmps) - 1
     lower, upper = velocityedges_kmps[0], velocityedges_kmps[-1]
-    binindex = ((velocity_kmps - lower) / (upper - lower) * nbins).floor().cast(pl.Int64).clip(upper_bound=nbins - 1)
+    # is_between rounds the limits to Float32 for a Float32 velocity, thus it can accept one just below the first edge
+    binindex = get_bin_index_expr(velocity_kmps, velocityedges_kmps).clip(0, nbins - 1).cast(pl.Int64)
     return pl.when(velocity_kmps.is_between(lower, upper)).then(binindex)
 
 

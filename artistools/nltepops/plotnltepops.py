@@ -977,7 +977,7 @@ def make_singletimestep_plot(
 
     elsymbol = get_elsymbol(atomic_number)
     # the lowest panel that the loop draws shows the configuration names, and a cell without data draws no panel
-    mgis_withdata = set(dfpop_allcells["modelgridindex"].to_list())
+    mgis_withdata = set(dfpop_element["modelgridindex"].to_list())
     lastmgi_withdata = next(mgi for mgi in reversed(mgilist) if mgi in mgis_withdata)
 
     subplottables: list[pl.DataFrame] = []

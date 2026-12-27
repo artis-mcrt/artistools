@@ -178,10 +178,10 @@ def plot_density_profiles(
             lzdfmodel = with_ye_of_column_or_yefile(lzdfmodel, modelpath, modelmeta)
         lzdfmodel = add_derived_cols_to_modeldata(lzdfmodel, modelmeta=modelmeta)
 
-        vmax_on_c = modelmeta["vmax_cmps"] / C_cm_per_s
-        max_vmax_on_c = max(vmax_on_c, max_vmax_on_c)
-
         dfmodel = lzdfmodel.select(cs.by_name(*PROFILE_COLUMNS, require_all=False)).collect()
+        # In a Cartesian or cylindrical model, vmax limits one component. The radial speed can be larger.
+        outer_edge = dfmodel.select(pl.col("vel_r_max").filter(pl.col("mass_g") > 0).max()).item()
+        max_vmax_on_c = max(modelmeta["vmax_cmps"] / C_cm_per_s, (outer_edge or 0.0) / C_cm_per_s, max_vmax_on_c)
 
         enclosed_xvals, enclosed_yvals = get_enclosed_mass(dfmodel)
         axes[0].plot(enclosed_xvals, enclosed_yvals, label=label, color=color)

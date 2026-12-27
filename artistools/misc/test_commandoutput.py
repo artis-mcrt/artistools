@@ -87,7 +87,6 @@ def test_output_format_of_plotted_data_gives_one_json_document_and_the_file_form
         argsraw=["plotlightcurves", str(modelpath), "--print-data", "--output-format", "json", "-o", str(outputfile)]
     )
     document = json.loads(capsys.readouterr().out)
-    assert "data" in document
     assert "model" in document["data"][0]
 
     # a reader of CSV takes one header, thus csv prints the main table alone and names the summary table
@@ -129,6 +128,17 @@ def test_figures_of_one_command_print_one_document(tmp_path: Path, capsys: pytes
     jsonrows = json.loads(capsys.readouterr().out)["data"]
     assert {row["ion"].split()[0] for row in jsonrows} == {"Fe", "Co"}
     assert all(row["figure"].startswith(f"plotnltepops_{row['ion'].split()[0]}_") for row in jsonrows)
+
+    # the text format gives one table for each figure, and the second header had no empty line in front of it
+    artistools.__main__.main(argsraw=argsraw)
+    tables = capsys.readouterr().out.split("\n\n")
+    assert [{line.split('"')[1].split()[0] for line in table.splitlines()[1:]} for table in tables] == [{"Fe"}, {"Co"}]
+
+    # a Python call prints the CSV table of each figure at once, and an empty line gives an empty row
+    at.nltepops.plot(argsraw=[*argsraw[1:], "--output-format", "csv"])
+    csvlines = capsys.readouterr().out.splitlines()
+    assert csvlines.count(",".join(rows[0][:-1])) == 2
+    assert "" not in csvlines[csvlines.index(",".join(rows[0][:-1])) :]
 
 
 def test_default_output_names_follow_one_scheme(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -172,6 +182,12 @@ def test_open_flag_runs_the_platform_opener(tmp_path: Path) -> None:
     assert opencalls[0][0] in {"open", "xdg-open"}
     assert opencalls[0][1].endswith(".pdf")
     assert Path(opencalls[0][1]).is_file(), "the opener must receive the file that was saved"
+
+
+@pytest.mark.parametrize("template", ["{cell.bad}", "{cell[0]}"])
+def test_output_template_rejects_an_invalid_field(template: str) -> None:
+    with pytest.raises(ValueError, match="cell"):
+        at.misc.format_frame_path(template, cell=1)
 
 
 def test_an_output_template_takes_the_older_name_of_a_field() -> None:

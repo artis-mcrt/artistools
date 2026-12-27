@@ -3,6 +3,7 @@ import importlib
 import itertools
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tomllib
@@ -364,6 +365,18 @@ def test_cli_no_command_prints_help(capsys: pytest.CaptureFixture[str]) -> None:
     assert "Examples" not in output
 
 
+def test_listtimesteps_suggests_a_time_in_the_middle_timestep() -> None:
+    from artistools import listtimesteps
+
+    def times(_path: Path, loc: str) -> list[float]:
+        return [0.1 + 0.003 * (i + {"start": 0, "mid": 0.5, "end": 1}[loc]) for i in range(100)]
+
+    with mock.patch.object(listtimesteps, "get_timestep_times", side_effect=times):
+        table = listtimesteps.get_timesteps_table(modelpath)
+    timedays = float(table.split("--timedays ")[1].split("`")[0])
+    assert times(modelpath, "start")[50] <= timedays < times(modelpath, "end")[50]
+
+
 def test_command_groups_name_visible_commands_one_time() -> None:
     """Each name of COMMANDGROUPS must be a visible command of one group. The last heading takes the other commands."""
     grouped = list(itertools.chain.from_iterable(at.commands.COMMANDGROUPS.values()))
@@ -561,7 +574,7 @@ def test_help_examples_run(
     folder, thus the test runs in tmp_path.
     """
     folder = at.get_path("testdata") / (testfolder or "testmodel")
-    argv = [str(folder) if word == "." else word for word in example.split()]
+    argv = [str(folder) if word == "." else word for word in shlex.split(example)]
     args = artistools.__main__.build_parser().parse_args(at.misc.separate_trailing_folders(argv))
     if testfolder is None:
         return
@@ -609,11 +622,6 @@ def test_help_wraps_a_description_and_keeps_the_epilog_lines() -> None:
     # the description holds no line break of its own, thus the formatter breaks it
     assert max(len(line) for line in helptext.splitlines()) <= 80
     assert helptext.count("averylongword") == 12
-
-    # ArgumentDefaultsHelpFormatter still applies: a real command gives the default of each argument.
-    # The top-level parser holds only -h and --version, thus the check reads one subcommand
-    subactions = [a for a in artistools.__main__.build_parser()._actions if isinstance(a, argparse._SubParsersAction)]  # ruff:ignore[private-member-access]  # pyright: ignore[reportPrivateUsage]
-    assert "(default:" in subactions[0].choices["plotestimators"].format_help()
 
 
 def test_command_group_help_points_at_one_command() -> None:

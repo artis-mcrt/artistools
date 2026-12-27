@@ -55,6 +55,7 @@ from artistools.estimators.core import parse_slice_argument
 from artistools.estimators.core import PREFIX_GROUPS
 from artistools.estimators.core import scan_estimators
 from artistools.estimators.core import search_variables
+from artistools.estimators.core import split_species_suffix
 from artistools.estimators.core import summarise_columns
 from artistools.estimators.core import VARIABLES
 from artistools.estimators.estimators_classic import has_classic_estimator_format
@@ -1109,7 +1110,6 @@ def get_levelpop_plans(
             dflevelpops
             .lazy()
             .select(pl.col("modelgridindex").cast(pl.Int64), pl.col("timestep").cast(pl.Int64), "n_NLTE")
-            # the first row of a repeated cell and timestep stays
             .unique(subset=["modelgridindex", "timestep"], keep="first", maintain_order=True)
             .join(dftimesteps.lazy(), on="timestep", how="inner")
             .group_by("modelgridindex")
@@ -1354,6 +1354,31 @@ def get_ion_series_weight(
     return pl.lit(1.0), "cell volume times timestep duration"
 
 
+def get_series_weight(colexpr: pl.Expr, firstcolumn: str, estimatorcolumns: pl.Schema) -> tuple[pl.Expr, str, str]:
+    """Return the weight of a cell in the mean of an expression, its name, and the column that gives it.
+
+    The first column gives the weight. Thus gamma_NT_Fe_II takes the weight of the ion series gamma_NT for Fe II. The
+    product of such a rate and a density, e.g. gamma_NT_Fe_II * nnion_Fe_II, is a rate for each unit of volume. Thus
+    the density then gives the weight, in each order of the factors.
+    """
+    if split := split_species_suffix(firstcolumn):
+        family, species = split
+        atomic_number, ion_stage = get_iontuple(species)
+        if isinstance(ion_stage, int):
+            weight, weightname = get_ion_series_weight(family, "absolute", atomic_number, ion_stage, estimatorcolumns)
+            # a weight that reads a column is the number of the ions or the nuclei
+            inputcolumns = get_input_columns(colexpr, estimatorcolumns) if weight.meta.root_names() else []
+            densitycolumn = next(
+                (column for column in inputcolumns if get_units(column, latex=False) in {"cm^-3", "g/cm^3"}), None
+            )
+            if densitycolumn is None:
+                return weight, weightname, firstcolumn
+            return pl.lit(1.0), "cell volume times timestep duration", densitycolumn
+    if is_quantity_per_unit_mass(firstcolumn):
+        return pl.col("rho"), "cell mass times timestep duration", firstcolumn
+    return pl.lit(1.0), "cell volume times timestep duration", firstcolumn
+
+
 def get_cylindrical_velocity_expr(estimatorcolumns: Collection[str]) -> pl.Expr:
     """Return the velocity of each cell from the rotation axis in cm/s. A 1D model has no such axis, thus it stops."""
     if "vel_rcyl_mid" in estimatorcolumns:
@@ -1364,6 +1389,20 @@ def get_cylindrical_velocity_expr(estimatorcolumns: Collection[str]) -> pl.Expr:
             "Give --ionpoptype radialdensity for the radial density of a 1D model",
         )
     return (pl.col("vel_x_mid") ** 2 + pl.col("vel_y_mid") ** 2).sqrt()
+
+
+def require_codecomparison_ion_fraction(poptype: str) -> None:
+    """Use only the ion fraction of the element in a code comparison plot."""
+    if poptype != "elpop":
+        exit_with_error(
+            "A code comparison file gives the ion fractions n_ion / n_element and no element density."
+            f" Thus it has no ion population of type '{poptype}'",
+            "Give --ionpoptype elpop for the fraction of each ion in its element",
+        )
+    print_detail(
+        "A code comparison file gives no element density. The weight of each ion fraction is the total atom"
+        " density times the cell volume times the timestep duration"
+    )
 
 
 def get_multi_ion_series_plans(
@@ -1432,16 +1471,7 @@ def get_multi_ion_series_plans(
     ionentries = [entry for entry in ionentries if entry[0] not in nocolumnions]
 
     if seriestype == "populations" and ionentries and path_is_codecomparison(modelpath):
-        if poptype != "elpop":
-            exit_with_error(
-                f"A code comparison file gives the ion fractions n_ion / n_element and no element density, thus it has"
-                f" no ion population of type '{poptype}'",
-                "Give --ionpoptype elpop for the fraction of each ion in its element",
-            )
-        print_detail(
-            "A code comparison file gives no element density. Thus a mean of the ion fractions over the cells takes"
-            " the total atom density as the weight"
-        )
+        require_codecomparison_ion_fraction(poptype)
     if seriestype == "populations" and poptype == "cumulative":
         print_detail(f"The cumulative count of each timestep sums the cells in the order of {args.x}")
 
@@ -1560,7 +1590,7 @@ def get_series_plans(
             )
         colexpr = pl.col(variable)
 
-    seriesname, variablename, weightvariable = get_series_variables(colexpr, estimatorschema)
+    seriesname, variablename, firstcolumn = get_series_variables(colexpr, estimatorschema)
 
     serieslabel = get_series_label(seriesname)
     units_string = get_units_string(variablename)
@@ -1573,28 +1603,24 @@ def get_series_plans(
         settings["ylabel"] = serieslabel + units_string
         linelabel = None
 
-    ismassquantity = is_quantity_per_unit_mass(weightvariable)
-    series = estimators.with_columns(
-        celltsweight=pl.col("rho") * pl.col("deltavol_deltat") if ismassquantity else pl.col("deltavol_deltat"),
-        yvalue=colexpr,
-    )
+    weight, weightname, weightcolumn = get_series_weight(colexpr, firstcolumn, estimatorschema)
+    series = estimators.with_columns(celltsweight=weight * pl.col("deltavol_deltat"), yvalue=colexpr)
 
     plotkwargs: dict[str, t.Any] = {"linewidth": 1.5}
     if variablename in (dictcolors := {"Te": "red", "heating_gamma": "blue", "cooling_adiabatic": "blue"}):
         plotkwargs["color"] = dictcolors[variablename]
 
     print(f"  Plotting {seriesname}")
-    if weightvariable != seriesname:
-        print(f"  The weight of the mean of {seriesname} is the weight of its first column, {weightvariable}")
+    if weightcolumn != seriesname:
+        role = "first" if weightcolumn == firstcolumn else "density"
+        print(f"  The weight of the mean of {seriesname} is the weight of its {role} column, {weightcolumn}")
     return [
         SeriesPlan(
             label=linelabel,
             dfseries=series,
             plotkwargs=plotkwargs,
             seriesname=seriesname,
-            weightname=(
-                "cell mass times timestep duration" if ismassquantity else "cell volume times timestep duration"
-            ),
+            weightname=weightname,
             variablename=variablename,
         )
     ]
@@ -1941,7 +1967,6 @@ def get_subplot_plans(
         else:
             remaining_plotitems.append(plotitem)
 
-    # draw_subplot keeps the order of the items and of their series
     plans: list[SeriesPlan] = []
     for plotitem in remaining_plotitems:
         if isinstance(plotitem, str | pl.Expr):
@@ -1984,17 +2009,16 @@ def get_subplot_plans(
                 )
 
             else:
-                seriestype, ionlist = plotitem
                 # an ion population plot reads best on a log scale, thus that is the default here. A
                 # yscale directive of the plot item wins over it
                 yscale = settings.setdefault("yscale", "log")
-                if seriestype == "populations" and len(ionlist) > 2 and yscale == "log":
+                if seriestype == "populations" and len(params) > 2 and yscale == "log":
                     settings["legendncols"] = 2
 
                 plans += get_multi_ion_series_plans(
                     settings=settings,
                     seriestype=seriestype,
-                    ionlist=ionlist,
+                    ionlist=params,
                     estimators=estimators,
                     fullrangeestimators=fullrangeestimators,
                     modelpath=modelpath,
@@ -2513,7 +2537,9 @@ def is_quantity_per_unit_mass(variablename: str) -> bool:
     return variablename.startswith("init_X_") or variablename in {"Ye", "init_Ye", "init_q"}
 
 
-def get_image_panels(plotlist: list[list[t.Any]], estimatorcolumns: pl.Schema, poptype: str) -> list[ImagePanel]:
+def get_image_panels(
+    plotlist: list[list[t.Any]], estimatorcolumns: pl.Schema, poptype: str, *, codecomparison: bool = False
+) -> list[ImagePanel]:
     """Return one panel for each variable and each ion of the plot list.
 
     The directives yscale=, ymin=, and ymax= of a subplot apply to the colour scale of its panels, and
@@ -2527,7 +2553,6 @@ def get_image_panels(plotlist: list[list[t.Any]], estimatorcolumns: pl.Schema, p
             for plotitem in plotitems
             if not isinstance(plotitem, str | pl.Expr) and (directive := get_directive_name(plotitem[0])) is not None
         }
-        # the expression, the label, and the weight of each panel, see ImagePanel
         columns: list[tuple[pl.Expr, str, pl.Expr | None]] = []
         for plotitem in plotitems:
             if isinstance(plotitem, str | pl.Expr):
@@ -2538,14 +2563,18 @@ def get_image_panels(plotlist: list[list[t.Any]], estimatorcolumns: pl.Schema, p
                         or "Run with --listvariables to see the variables of this model",
                     )
                 colexpr = pl.col(plotitem) if isinstance(plotitem, str) else plotitem
-                seriesname, variablename, weightvariable = get_series_variables(colexpr, estimatorcolumns)
+                seriesname, variablename, firstcolumn = get_series_variables(colexpr, estimatorcolumns)
                 label = f"{get_series_label(seriesname)}{get_units_string(variablename)}"
-                columns.append((colexpr, label, pl.col("rho") if is_quantity_per_unit_mass(weightvariable) else None))
+                weight, _, _ = get_series_weight(colexpr, firstcolumn, estimatorcolumns)
+                columns.append((colexpr, label, weight))
             elif get_directive_name(plotitem[0]) is not None:
                 continue
             elif is_ionseriestype(plotitem[0], estimatorcolumns, plotitem[1]):
                 subplotpoptype = str(directives.get("ionpoptype", poptype))
-                columns += get_ion_panel_columns(plotitem[0], plotitem[1], subplotpoptype, estimatorcolumns)
+                ioncolumns = get_ion_panel_columns(plotitem[0], plotitem[1], subplotpoptype, estimatorcolumns)
+                if codecomparison and plotitem[0] == "populations" and ioncolumns:
+                    require_codecomparison_ion_fraction(subplotpoptype)
+                columns += ioncolumns
             elif plotitem[0] == "averageionisation":
                 for element in plotitem[1]:
                     chargeexpr, _ = get_average_charge_expr(element, estimatorcolumns)
@@ -2630,7 +2659,6 @@ def get_shell_values_on_rz_grid(
     dfshells = shellquery.collect()
     pointradius = get_shell_image_point_radii_cmps(modelmeta)
     if dfshells.is_empty():
-        # a timestep of a set of frames can have no estimators, and its frame stays empty
         return [np.full(pointradius.shape, np.nan) for _ in panels]
 
     shellindex = np.searchsorted(dfshells["vel_r_max"].to_numpy(), pointradius, side="right")
@@ -2897,9 +2925,14 @@ def get_image_figure_data(
         vel_rcyl_mid = (pl.col("vel_x_mid") ** 2 + pl.col("vel_y_mid") ** 2).sqrt()
         estimators = estimators.filter(vel_rcyl_mid < float(modelmeta["vmax_cmps"]))
     if "npts_model" not in modelmeta:
-        # a code comparison path has no model.txt, thus the shells of its estimators give the count of the points of
-        # its image, see get_shell_image_point_radii_cmps
-        modelmeta = {**modelmeta, "npts_model": estimators.select(pl.col("modelgridindex").n_unique()).collect().item()}
+        # A code comparison file starts the shell indices at zero at each epoch. The edges can change.
+        shells = estimators.group_by("modelgridindex", "vel_r_min", "vel_r_max").len().collect()
+        if (shells["len"] != len(timestepslist)).any():
+            exit_with_error(
+                "The selected timesteps have different shell edges. The image cannot take a mean over these shells",
+                "Give one timestep with --timestep or use --multiplot for a separate image of each timestep",
+            )
+        modelmeta = {**modelmeta, "npts_model": shells.height}
     if (xrangeselection := get_image_xrange_selection(args, modelmeta)) is not None:
         estimators = estimators.filter(xrangeselection)
     estimators = estimators.with_columns(
@@ -3642,7 +3675,17 @@ def resolve_plotlist(args: argparse.Namespace, estimatorcolumns: pl.Schema, mode
             msg = "No default plots apply to this model. Choose what to plot with --plot (e.g. --plot Te TR)"
             raise ValueError(msg)
 
-    return [normalise_plotitems(plotitems, estimatorcolumns) for plotitems in plotlist]
+    subplots = [normalise_plotitems(plotitems, estimatorcolumns) for plotitems in plotlist]
+    if path_is_codecomparison(modelpath):
+        for items in subplots:
+            for item in items:
+                variable = get_series_variables(item, estimatorcolumns)[1] if isinstance(item, pl.Expr) else item
+                if isinstance(variable, str) and variable.startswith(("nnion_", "nnelement_")):
+                    exit_with_error(
+                        f"A code comparison file gives no number density for {variable}",
+                        'Give an ion and --ionpoptype elpop for its fraction, e.g. --plot "Ni II" --ionpoptype elpop',
+                    )
+    return subplots
 
 
 def prepare_snapshot(
@@ -3668,7 +3711,9 @@ def prepare_snapshot(
         )
     if args.dimensionreduce == 2:
         estimatorschema = estimators.collect_schema()
-        panels = get_image_panels(plotlist, estimatorschema, args.poptype)
+        panels = get_image_panels(
+            plotlist, estimatorschema, args.poptype, codecomparison=path_is_codecomparison(args.modelpath)
+        )
         # a selector names no root column, e.g. pl.col("^heating_.*$"), thus the columns of the model resolve it
         panelcolumns = {
             name
@@ -3762,11 +3807,6 @@ def get_missing_folder_hint(lastitem: str) -> str:
     heating_dep/total_dep. Thus the hint needs evidence of a folder. The evidence is a path such as ./mymodle, or a
     folder with a close name, e.g. mymodel for mymodle.
     """
-    # each of these is a plot item, even when a folder has a close name:
-    # - a known variable, or an alias such as T_e;
-    # - an ion;
-    # - a directive;
-    # - a polars expression.
     name = get_series_name(resolve_item_alias(lastitem))
     if (
         name in VARIABLES

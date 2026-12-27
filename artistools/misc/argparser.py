@@ -253,7 +253,6 @@ def get_nested_command_suggestion(
         for subaction in groupparser._actions:  # ruff:ignore[private-member-access]
             if (
                 isinstance(subaction, argparse._SubParsersAction)  # ruff:ignore[private-member-access]
-                and subaction.choices is not None
                 and command in subaction.choices
             ):
                 groupwords = groupparser.prog.removeprefix(rootprog).strip()

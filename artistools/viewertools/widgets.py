@@ -532,7 +532,6 @@ def make_elided_label(text: str) -> "QtWidgets.QLabel":
     """Return a label that shows the start and the end of its text, e.g. of a long path, in the width that it gets."""
     label = get_elided_label_class()()
     label.setProperty("fulltext", text)
-    label.setToolTip(text)
     return label
 
 
@@ -999,8 +998,6 @@ def figure_shows_data(fig: "mplfig.Figure") -> bool:
             if not all(line.get_transform().contains_branch_seperately(axis.transData)):
                 continue
             points = np.asarray(line.get_xydata(), dtype=float)
-            if points.size == 0:
-                continue
             x, y = points[:, 0], points[:, 1]
             if np.any((x >= xlow) & (x <= xhigh) & (y >= ylow) & (y <= yhigh)):
                 return True
@@ -1265,7 +1262,6 @@ def make_option_table(
         if (completer := box.completer()) is not None:
             set_search_completion(completer)
         box.setCurrentText(flag)
-        # the box of a row gives the help of its option, as each other control does
         box.setToolTip(
             helptexts.get(actionsbyflag[flag].dest, "")
             if flag in actionsbyflag
@@ -1530,7 +1526,6 @@ def get_changed_arguments(
     return {dest: value for dest, value in vars(args).items() if dest not in skip and value != parser.get_default(dest)}
 
 
-# a list that is longer than this on one line gives one item on each line
 PYTHON_LINE_LENGTH: t.Final = 100
 
 
@@ -1581,7 +1576,6 @@ def get_python_code(
     return get_python_call(functionname, kwargs)
 
 
-# a box of text shows at least this number of lines
 MIN_COMMAND_LINES: t.Final = 3
 
 

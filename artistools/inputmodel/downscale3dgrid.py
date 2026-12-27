@@ -12,15 +12,18 @@ import polars as pl
 import polars.selectors as cs
 
 from artistools.constants import day_to_s
+from artistools.inputmodel.core import get_abundances_of_model_cells
 from artistools.inputmodel.core import get_gridcontributions_folder
 from artistools.inputmodel.core import get_model_file_path
 from artistools.inputmodel.core import remap_gridcontributions
 from artistools.inputmodel.core import renormalise_composition
 from artistools.inputmodel.core import require_no_ye_file_of_earlier_model
+from artistools.inputmodel.core import require_valid_cell_densities
 from artistools.inputmodel.core import save_modeldata
 from artistools.inputmodel.core import scan_initelemabundances
 from artistools.inputmodel.core import scan_modeldata
 from artistools.inputmodel.core import with_ye_of_column_or_yefile
+from artistools.inputmodel.core import with_zero_for_negative_massfracs
 from artistools.inputmodel.rprocess_from_trajectory import get_gridparticlecontributions_or_none
 from artistools.inputmodel.rprocess_from_trajectory import save_or_delete_gridparticlecontributions
 from artistools.misc import get_model_folder
@@ -113,11 +116,8 @@ def require_contribution_cells_in_model(
 
 def get_elemabundances_in_cell_order(modelpath: Path | str, dfmodel: pl.DataFrame) -> pl.DataFrame:
     """Return the element abundances in the cell order of dfmodel, and stop if they do not give each cell one row."""
-    dfelemabund = scan_initelemabundances(modelpath=modelpath).sort("inputcellid").collect()
-    if not dfelemabund["inputcellid"].equals(dfmodel["inputcellid"]):
-        msg = f"The element abundances of {modelpath} must give one row for each cell of the model"
-        raise ValueError(msg)
-    return dfelemabund
+    dfelemabund = scan_initelemabundances(modelpath=modelpath)
+    return get_abundances_of_model_cells(dfelemabund, dfmodel.lazy(), modelpath).sort("inputcellid").collect()
 
 
 def get_downscale_parent_folder(modelpath: Path | str) -> Path:
@@ -204,8 +204,10 @@ def make_downscaled_3d_grid(
     if formatversion == 1:
         require_no_ye_file_of_earlier_model(outputfolder, modelpath)
     pldfmodel = with_ye_of_column_or_yefile(pldfmodel, modelpath, modelmeta)
+    require_valid_cell_densities(pldfmodel, str(modelpath))
     # save_modeldata also writes Ye, q, and tracercount, thus the downscaled model must keep them
     modelcolnames = pldfmodel.collect_schema().names()
+    pldfmodel = with_zero_for_negative_massfracs(pldfmodel, "The downscaled model")
     massweightedcols = [col for col in ("Ye", "q") if col in modelcolnames]
     summedcols = [col for col in ("tracercount",) if col in modelcolnames]
     dfmodel = pldfmodel.select("inputcellid", "rho", cs.starts_with("X_"), *massweightedcols, *summedcols).collect()
@@ -277,7 +279,6 @@ def make_downscaled_3d_grid(
         "ncoordgridx": smallgrid,
         "ncoordgridy": smallgrid,
         "ncoordgridz": smallgrid,
-        "vmax_cmps": vmax,
     }
     if divisioncomment is not None:
         modelmeta_small["headercommentlines"] = [*modelmeta.get("headercommentlines", []), divisioncomment]

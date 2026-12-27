@@ -205,7 +205,6 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "-emax",
         type=float,
-        default=None,
         help=(
             "The maximum energy [eV] of the Spencer-Fano solution, which is approximately the injection energy."
             f"{gridhelp} 16000"
@@ -215,7 +214,6 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     # the help lists the choices, because the comma of emax,npts made the default list of choices unclear
     parser.add_argument(
         "-vary",
-        action="store",
         choices=["emin", "emax", "npts", "emax,npts", "x_e"],
         metavar="PARAMETER",
         help="Which parameter to vary: emin, emax, npts, x_e, or emax,npts for emax and npts together",
@@ -223,7 +221,6 @@ def addargs(parser: argparse.ArgumentParser) -> None:
 
     parser.add_argument(
         "-composition",
-        action="store",
         default="artis",
         choices=["artis", *get_elsymbolslist()[1:]],
         # the help listed each choice, which made one line of 367 characters
@@ -263,12 +260,7 @@ def addargs(parser: argparse.ArgumentParser) -> None:
 
     parser.add_argument("-ostat", action="store", help="Path/filename for stats output")
 
-    parser.add_argument(
-        "-plotstats",
-        action="store",
-        default=None,
-        help="Path/filename for NT stats input (no solution, only plotting stat file)",
-    )
+    parser.add_argument("-plotstats", help="Path/filename for NT stats input (no solution, only plotting stat file)")
 
 
 class ArtisCellData(t.NamedTuple):
@@ -425,13 +417,14 @@ def get_artis_cell_data(
     )
     if dfnltepops is None:
         print_warning(
-            f"The model has no nlte_*.out row for cell {modelgridindex} at timestep {timestep}, thus the"
-            " excitation takes the LTE populations at the excitation temperature"
+            f"artistools found no usable NLTE populations for cell {modelgridindex} at timestep {timestep}."
+            " The excitation takes the LTE populations at the excitation temperature"
         )
     else:
         print(
-            "  The excitation takes the level populations of nlte_*.out (ltepop.cc). An ion with no row there has LTE"
-            " populations at the excitation temperature"
+            "  The excitation takes the level populations of nlte_*.out (ltepop.cc)."
+            " A negative population marks an element with no NLTE solution."
+            " An ion with no solution takes LTE populations at the excitation temperature"
         )
 
     maxnlevelsoptions = (
@@ -601,10 +594,6 @@ def add_ions_to_solver(
 
     ionisedions: set[tuple[int, int]] = set()
     for Z, ion_stage in ions:
-        nnion = conditions.ionpopdict[Z, ion_stage]
-        if nnion == 0.0:
-            print(f"   Z={Z} ion_stage {ion_stage} has nnion={nnion:.1e}, thus the solver skips it")
-            continue
         if ion_stage > Z:
             # a bare nucleus has no bound electron to ionise or to excite, and ARTIS skips it (nonthermal.cc)
             print(f"   Z={Z} ion_stage {ion_stage} is a bare nucleus, thus it has no ionisation and no excitation")

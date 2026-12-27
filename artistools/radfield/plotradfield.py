@@ -260,7 +260,6 @@ def plot_celltimestep(
     set_legend(axis, args, loc="best", handlelength=2, frameon=False, numpoints=1)
 
     output_data(args, {"": get_drawn_series_table(drawnseries, xmin, xmax)}, outputfile)
-    # the suffix of the file name sets the format, e.g. .pdf or .png
     save_figure(fig, outputfile, args=args, isframe=isframe)
     return True
 

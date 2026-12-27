@@ -20,6 +20,7 @@ from artistools.atomic import get_elsymbol
 from artistools.atomic import get_ionstring
 from artistools.atomic import get_levels
 from artistools.atomic import get_lte_partfunc
+from artistools.atomic import vacuum_to_air_angstroms
 from artistools.constants import angstroms_per_micron
 from artistools.constants import angstroms_per_nm
 from artistools.constants import C_cm_per_s
@@ -73,6 +74,9 @@ defaultoutputfile = "plottransitions_cell{cell:05d}_ts{timestep:03d}_{timedays:.
 
 
 ASSUMED_A_PER_S_OF_NIST_LINE = 1e8
+
+# this limits the size of a vector file. A line that is narrower than the spacing can then be absent
+MAX_PLOT_POINTS: t.Final = 100_000
 
 
 def get_kurucz_transitions(ionlist: Sequence[tuple[int, int]]) -> tuple[pl.DataFrame, list[tuple[int, int]]]:
@@ -226,11 +230,32 @@ def get_nist_transitions(filename: Path | str) -> pl.DataFrame:
     return pl.DataFrame(translist, orient="row", schema=list(NISTTransitionTuple._fields))
 
 
+def get_plot_wavelengths(args: argparse.Namespace) -> npt.NDArray[np.floating]:
+    """Return the wavelengths [Å] of the plot, with a spacing that resolves the narrowest line where possible.
+
+    The spacing is at most sigma of a line at xmin, which is the narrowest line. The exception is a plot that needs
+    more than MAX_PLOT_POINTS points. The spacing is then larger, and a narrow line can be absent.
+    """
+    wavelengthrange = args.xmax - args.xmin
+    narrowest_sigma = max(args.xmin, 0.0) * args.sigma_v * km_to_cm / C_cm_per_s
+    # the window has a full width of 2 * gaussian_window * sigma, and this width must hold a point
+    needed_spacing = narrowest_sigma * min(1.0, 2 * args.gaussian_window)
+    smallest_spacing = wavelengthrange / MAX_PLOT_POINTS
+    if needed_spacing < smallest_spacing:
+        print_warning(
+            f"The spacing of the plot is {smallest_spacing:.3g} Å, because the plot has a maximum of"
+            f" {MAX_PLOT_POINTS} points. A line with a profile that is narrower than this spacing can be absent"
+        )
+
+    spacing = min(max(1, int(wavelengthrange / 1000)), max(needed_spacing, smallest_spacing))
+    print(f"The spacing of the plot is {spacing:.3g} Å. Sigma of a line at xmin is {narrowest_sigma:.3g} Å")
+    return np.arange(args.xmin, args.xmax, step=spacing, dtype=np.float64)
+
+
 def generate_ion_spectrum(
     transitions: pl.DataFrame,
     xvalues: npt.NDArray[np.floating] | npt.NDArray[np.integer],
     popcolumn: str,
-    plot_resolution: float,
     args: argparse.Namespace,
 ) -> npt.NDArray[np.floating]:
     """Return the emission spectrum of one ion, summing a Gaussian profile for each line.
@@ -240,28 +265,21 @@ def generate_ion_spectrum(
     """
     npoints = len(xvalues)
     yvalues = np.zeros(npoints)
-    if transitions.is_empty():
-        return yvalues
 
     lambda_angstroms = transitions["lambda_angstroms"].cast(pl.Float64).to_numpy()
     flux = (transitions["flux_factor"] * transitions[popcolumn]).cast(pl.Float64).to_numpy()
 
-    centre_index = np.round((lambda_angstroms - args.xmin) / plot_resolution).astype(np.int64)
     sigma_angstroms = lambda_angstroms * args.sigma_v * km_to_cm / C_cm_per_s
-    sigma_gridpoints = np.ceil(sigma_angstroms / plot_resolution).astype(np.int64)
-    halfwidth = (args.gaussian_window * sigma_gridpoints).astype(np.int64)
-
-    window_left = np.clip(centre_index - halfwidth, 0, npoints)
-    window_right = np.clip(centre_index + halfwidth + 1, 0, npoints)
+    halfwidth = args.gaussian_window * sigma_angstroms
+    window_left = np.searchsorted(xvalues, lambda_angstroms - halfwidth)
+    window_right = np.searchsorted(xvalues, lambda_angstroms + halfwidth, side="right")
 
     for lineindex in np.flatnonzero(window_right > window_left):
         left = int(window_left[lineindex])
         right = int(window_right[lineindex])
-        offsets = np.arange(left, right) - centre_index[lineindex]
+        offsets = xvalues[left:right] - lambda_angstroms[lineindex]
         yvalues[left:right] += (
-            flux[lineindex]
-            * np.exp(-0.5 * (offsets * plot_resolution / sigma_angstroms[lineindex]) ** 2)
-            / sigma_angstroms[lineindex]
+            flux[lineindex] * np.exp(-0.5 * (offsets / sigma_angstroms[lineindex]) ** 2) / sigma_angstroms[lineindex]
         )
 
     return yvalues
@@ -270,13 +288,8 @@ def generate_ion_spectrum(
 def make_plot(
     xvalues: npt.NDArray[np.floating] | npt.NDArray[np.integer],
     yvalues: npt.NDArray[np.floating],
-    temperature_list: Sequence[str],
-    vardict: Mapping[str, float],
+    conditions: "PlotConditions",
     ionlist: Sequence[tuple[int, int]],
-    ionpopdict: Mapping[tuple[int, int], float],
-    xmin: float,
-    xmax: float,
-    figure_title: str,
     outputfilename: str,
     args: argparse.Namespace,
 ) -> None:
@@ -284,13 +297,13 @@ def make_plot(
     fig, axesgrid = make_frame_figure(args, rows=len(ionlist), aspect=0.383)
     axes = axesgrid[:, 0]
 
-    if figure_title:
-        print(figure_title)
-    set_plot_title(axes[0], figure_title, args)
+    if conditions.figure_title:
+        print(conditions.figure_title)
+    set_plot_title(axes[0], conditions.figure_title, args)
 
     serieslabels = [
-        "NLTE" if temperature == "NOTEMPNLTE" else f"LTE {temperature} = {vardict[temperature]:.0f} K"
-        for temperature in temperature_list
+        "NLTE" if temperature == "NOTEMPNLTE" else f"LTE {temperature} = {conditions.vardict[temperature]:.0f} K"
+        for temperature in conditions.temperature_list
     ]
     for seriesindex, serieslabel in enumerate(serieslabels):
         for ion_index, axis in enumerate(axes):
@@ -299,7 +312,7 @@ def make_plot(
             set_legend(axis, args, loc="upper left", handlelength=1)
 
     axislabels = [
-        f"{get_ionstring(Z, ion_stage, style='spectral')}\n(pop={ionpopdict[Z, ion_stage]:.1e}/cm³)"
+        f"{get_ionstring(Z, ion_stage, style='spectral')}\n(pop={conditions.ionpopdict[Z, ion_stage]:.1e}/cm³)"
         for (Z, ion_stage) in ionlist
     ]
 
@@ -316,7 +329,7 @@ def make_plot(
     axes[-1].set_xlabel(r"Wavelength ($\AA$)")
 
     for axis in axes:
-        axis.set_xlim(xmin, xmax)
+        axis.set_xlim(args.xmin, args.xmax)
         axis.set_ylabel(r"$\propto$ F$_\lambda$")
 
     if args.print_data or args.write_data:
@@ -326,7 +339,6 @@ def make_plot(
             {"": get_ion_spectra_table(xvalues, yvalues, serieslabels, ionlabels, normalised=args.normalised)},
             outputfilename,
         )
-    # the suffix of the file name sets the format, e.g. .pdf or .png
     save_figure(fig, outputfilename, args=args)
 
 
@@ -388,7 +400,6 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "-T",
         type=float,
-        dest="T",
         default=[],
         nargs="*",
         help=(
@@ -563,7 +574,6 @@ def get_model_conditions(
         temperature_list=["NOTEMPNLTE", *ltenames],
         vardict={
             "Te": T_e,
-            "TR": T_R,
             "T_exc": float(cell.estimators[temperaturecolumn]),
             **dict(zip(ltenames, ltetemperatures, strict=True)),
         },
@@ -605,7 +615,7 @@ def get_ion_transitions(
     assert isinstance(pldftransitions, pl.DataFrame | pl.LazyFrame)
 
     # ARTIS has no line to a level that it does not keep
-    keptlevelcount = ion["levels"].lazy().select(pl.len()).collect().item()
+    keptlevelcount = ion["levels"].height
     return pldftransitions.lazy().filter(pl.max_horizontal("lower", "upper") < keptlevelcount).collect()
 
 
@@ -648,7 +658,6 @@ def get_ion_spectra(
     conditions: PlotConditions,
     adata: pl.DataFrame | None,
     dftransgfall: pl.DataFrame | None,
-    plot_resolution: int,
     args: argparse.Namespace,
 ) -> tuple[npt.NDArray[np.floating], dict[tuple[int, int], float]]:
     """Return the spectrum of each ion at each temperature, and the departure coefficient of two lines.
@@ -704,8 +713,8 @@ def get_ion_spectra(
             continue
 
         if args.atomicdatabase == "artis":
-            assert isinstance(ion["levels"], pl.DataFrame | pl.LazyFrame)
-            pldflevels = ion["levels"].lazy().collect()
+            pldflevels = ion["levels"]
+            assert isinstance(pldflevels, pl.DataFrame)
             pldftransitions = add_artis_transition_columns(pldftransitions, pldflevels)
         else:
             pldflevels = get_levels_of_lines(pldftransitions)
@@ -721,19 +730,15 @@ def get_ion_spectra(
         pldftransitions = pldftransitions.sort(by="lambda_angstroms")
         print(f"  {pldftransitions.height} plottable transitions")
 
-        ltepartfunc = get_lte_partfunc(pldflevels, conditions.vardict["Te"])
-        pldftransitions = add_upper_lte_pop(
-            pldftransitions.with_columns(
-                flux_factor=(pl.col("upper_energy_ev") - pl.col("lower_energy_ev")) * pl.col("A")
-            ),
-            conditions.vardict["Te"],
-            conditions.ionpopdict[ionid],
-            ltepartfunc,
-            columnname="upper_pop_Te",
+        pldftransitions = pldftransitions.with_columns(
+            flux_factor=(pl.col("upper_energy_ev") - pl.col("lower_energy_ev")) * pl.col("A")
         )
+        if conditions.dfnltepops is not None:
+            T_e = conditions.vardict["Te"]
+            pldftransitions = add_upper_lte_pop(
+                pldftransitions, T_e, conditions.ionpopdict[ionid], get_lte_partfunc(pldflevels, T_e), "upper_pop_Te"
+            )
 
-        # --print-lines shows the table of the last series
-        dftransitions = pldftransitions
         for seriesindex, temperature in enumerate(conditions.temperature_list):
             if temperature == "NOTEMPNLTE":
                 popcolumnname = "upper_pop_nlte"
@@ -751,9 +756,7 @@ def get_ion_spectra(
                     pldftransitions, T_exc, conditions.ionpopdict[ionid], partfunc, columnname=popcolumnname
                 )
 
-            yvalues[seriesindex][ionindex] = generate_ion_spectrum(
-                dftransitions, xvalues, popcolumnname, plot_resolution, args
-            )
+            yvalues[seriesindex][ionindex] = generate_ion_spectrum(dftransitions, xvalues, popcolumnname, args)
             # an ion with no line in the x range has a spectrum of zeros, which stays as it is
             if args.normalised and (peak := yvalues[seriesindex][ionindex].max()) > 0:
                 yvalues[seriesindex][ionindex] /= peak
@@ -761,7 +764,7 @@ def get_ion_spectra(
         if args.print_lines:
             # only the ARTIS line list has level indices and a forbidden flag
             print(
-                dftransitions.select(
+                pldftransitions.select(
                     cs.by_name("lower", "upper", "forbidden", "A", "lambda_angstroms", require_all=False)
                 )
             )
@@ -798,12 +801,16 @@ def add_nlte_pop(
 
 def get_line_departure_coeffs(dftransitions: pl.DataFrame, ionid: tuple[int, int]) -> dict[tuple[int, int], float]:
     """Return the departure coefficient of the Fe II 7155 line or of the Ni II 7378 line."""
-    upperlower = {(26, 2): (16, 5), (28, 2): (6, 0)}.get(ionid)
-    if upperlower is None:
+    line = {(26, 2): (16, 5, 7155), (28, 2): (6, 0, 7378)}.get(ionid)
+    if line is None:
         return {}
 
-    upper, lower = upperlower
-    departure = dftransitions.filter((pl.col("upper") == upper) & (pl.col("lower") == lower))["upper_departure"]
+    upper, lower, wavelength_air = line
+    departure = dftransitions.filter(
+        pl.col("upper") == upper,
+        pl.col("lower") == lower,
+        vacuum_to_air_angstroms(pl.col("lambda_angstroms")).round() == wavelength_air,
+    )["upper_departure"]
     # an atomic data set that stops below the upper level holds no such line
     if departure.is_empty():
         return {}
@@ -865,6 +872,9 @@ def get_transition_atomic_data(modelpath: Path, ionlist: Sequence[tuple[int, int
 def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None = None, **kwargs: t.Any) -> None:
     """Plot estimated spectra from bound-bound transitions."""
     args = parse_cli_args(addargs, __doc__, args, argsraw, kwargs)
+    if not (0 < args.sigma_v < np.inf and 0 < args.gaussian_window < np.inf):
+        msg = "Give positive finite values for --sigma-v and --gaussian-window."
+        raise ValueError(msg)
 
     # with no model path the command reads the atomic data of the working folder, and -T gives the temperatures
     from_model = bool(args.modelpath)
@@ -889,9 +899,6 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
             if ion not in ionsfound:
                 print_warning(f"gfall.dat holds no {get_ionstring(ion[0], ion[1], style='spectral')} transition")
 
-    # resolution of the plot in Angstroms
-    plot_resolution = max(1, int((args.xmax - args.xmin) / 1000))
-
     adata = get_transition_atomic_data(modelpath, ionlist, from_model) if args.atomicdatabase == "artis" else None
 
     conditions = (
@@ -900,8 +907,8 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
         else get_fixed_temperature_conditions(args, ionlist)
     )
 
-    xvalues = np.arange(args.xmin, args.xmax, step=plot_resolution)
-    yvalues, depcoeffs = get_ion_spectra(xvalues, ionlist, conditions, adata, dftransgfall, plot_resolution, args)
+    xvalues = get_plot_wavelengths(args)
+    yvalues, depcoeffs = get_ion_spectra(xvalues, ionlist, conditions, adata, dftransgfall, args)
 
     if cell is not None:
         print_ionisation_table(cell, depcoeffs)
@@ -916,16 +923,4 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
             outputpath = outputpath.with_name("plottransitions.pdf")
         outputfilename = str(resolve_outputfile(outputpath, "plottransitions.pdf"))
 
-    make_plot(
-        xvalues,
-        yvalues,
-        conditions.temperature_list,
-        conditions.vardict,
-        ionlist,
-        conditions.ionpopdict,
-        args.xmin,
-        args.xmax,
-        conditions.figure_title,
-        outputfilename,
-        args,
-    )
+    make_plot(xvalues, yvalues, conditions, ionlist, outputfilename, args)

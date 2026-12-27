@@ -30,8 +30,6 @@ def df_filter_minmax_bracketed(
 ) -> pl.LazyFrame:
     """Filter rows by bounds and include the nearest exterior row at each bound for interpolation."""
     df = df.lazy()
-    if minval is maxval is None:
-        return df
 
     if minval is not None:
         df = df.filter(

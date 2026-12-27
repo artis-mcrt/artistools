@@ -108,7 +108,6 @@ def test_population_methods_name_the_method_of_each_element(tmp_path: Path) -> N
     assert rows["La"][:3] == ("Saha equation at Te", "Boltzmann distribution at Te", "no change")
 
     assert get_method_rows(tmp_path, OPTIONS_NEBULAR_2023)["Fe"][:2] == ("NLTE rate equations", nlteexcitation)
-    # an ARTIS of 2023 ignores LEVEL_IS_NLTE without this option
     rows = get_method_rows(tmp_path, OPTIONS_NEBULAR_2023 + "constexpr bool NLTE_POPS_ON = false;")
     assert rows["Fe"][:2] == ("ionisation and recombination rates", boltzmann)
 

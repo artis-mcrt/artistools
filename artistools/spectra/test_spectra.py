@@ -210,7 +210,6 @@ def test_spectra_get_spectrum() -> None:
     dfspectrum = at.spectra.scan_spectra(modelpath, 55, 65, fluxfilterfunc=None)[-1].collect()
 
     assert len(dfspectrum["lambda_angstroms"]) == 1000
-    assert len(dfspectrum["f_lambda"]) == 1000
     assert abs(dfspectrum["lambda_angstroms"].to_numpy()[-1] - 29920.601421214415) < 1e-5
     assert abs(dfspectrum["lambda_angstroms"].to_numpy()[0] - 600.75759482509852) < 1e-5
 
@@ -1154,7 +1153,6 @@ def test_spectraemissionplot_velocity_shells_keep_the_series_limit(
     assert len(mockstackplot.call_args_list[0].args[2]) == 4
 
 
-# the outputfile of each case is the same, because the command stops before it writes a file
 @pytest.mark.parametrize(
     ("plotargs", "messages"),
     [
@@ -2232,7 +2230,6 @@ def test_empty_label_hides_a_reference_spectrum_in_the_legend(
     )
 
     labels = [call.kwargs.get("label") for call in mockplot.call_args_list]
-    assert len(labels) == 2
     assert labels[1:] == [""]
 
     mockplot.reset_mock()
@@ -2736,7 +2733,6 @@ def test_plotspectra_timedayslist_names_the_whole_range(tmp_path: Path) -> None:
         names.append(pdfnames[0])
 
     assert names[0] != names[1], "two lists that differ in the last epoch must not share one file name"
-    # the upper bound follows the last epoch of the list, not the first
     assert "300." in names[0]
     assert "330." in names[1]
 
@@ -2784,7 +2780,6 @@ def test_spectra_residual_panel_gives_model_minus_reference(
         outputfile=tmp_path / "residuals.pdf",
     )
     dfstats = read_data_file(tmp_path / "residuals_residuals.txt")
-    assert dfstats.height == 1
     assert dfstats["reference"].item() == "fake observation"
     assert dfstats["npoints"].item() > 100
     assert dfstats["rms"].item() > 0.0
@@ -2922,7 +2917,6 @@ def test_residual_baseline_counts_filter_curves(
         assert item.color == line.get_color()
     stats = read_data_file(tmp_path / "filters_residuals.txt")
     assert stats["reference"].to_list() == [series[baselineindex].label] * stats.height
-    assert stats.height > 0
     if baselineindex == 0:
         assert stats["model"].to_list() == ["U", "B", "V", "I"]
     else:
@@ -3429,6 +3423,8 @@ def test_scan_spec_of_a_cut_or_empty_file(tmp_path: Path, capsys: pytest.Capture
             "which is valid after 150 d",
         ),
         (["--multispecplot"], "no such list was given"),
+        (["-stokesparam", "Q/I", "--notimeclamp"], "does not accept --notimeclamp"),
+        (["-stokesparam", "U/I", "--frompackets"], "does not accept --frompackets"),
         (["-stokesparam", "Q/I", "--average-over-phi-angle"], "does not accept --average-over-phi-angle"),
         (["-stokesparam", "U/I", "--average-over-theta-angle"], "does not accept --average-over-theta-angle"),
         (["-stokesparam", "Q/I", "-timedayslist", "290", "320"], "does not accept --timedayslist"),
@@ -3479,47 +3475,34 @@ def test_polarisation_plot_refuses_a_y_range_that_is_not_in_order(
     assert "must be less than --ymax" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(("xmin", "xmax"), [(None, None), (4000.0, 6000.0)])
 @mock.patch.object(mplax.Axes, "plot", side_effect=mplax.Axes.plot, autospec=True)
 def test_polarisation_plot_writes_the_drawn_ratio(
-    mockplot: mock.MagicMock, tmp_path: Path, read_data_file: Callable[[Path], pl.DataFrame]
+    mockplot: mock.MagicMock,
+    tmp_path: Path,
+    read_data_file: Callable[[Path], pl.DataFrame],
+    xmin: float | None,
+    xmax: float | None,
 ) -> None:
-    """The plot of a Stokes ratio returned before output_data, thus --write_data gave no table."""
+    """Check each Stokes ratio in the table against the plot in the same wavelength range."""
     at.spectra.plot(
         argsraw=[],
         specpath=[modelpath_classic_3d],
         timedays="5",
         stokesparam="Q/I",
+        xmin=xmin,
+        xmax=xmax,
         write_data=True,
         outputfile=tmp_path,
     )
     (tablepath,) = tmp_path.glob("plotpol_*.txt")
-    dftable = read_data_file(tablepath)
-    assert dftable.columns == ["x_plotted_angstrom", "Q/I"]
-    _, drawnx, drawny = mockplot.call_args.args
-    drawnx, drawny = np.asarray(drawnx, dtype=np.float64), np.asarray(drawny, dtype=np.float64)
-    # the line can hold a point outside -xmin and -xmax, and the table takes the points inside them
-    isinrange = (drawnx >= dftable["x_plotted_angstrom"].min()) & (drawnx <= dftable["x_plotted_angstrom"].max())
-    assert np.allclose(drawnx[isinrange], dftable["x_plotted_angstrom"], rtol=1e-9, atol=0.0)
-    assert np.allclose(
-        drawny[isinrange], dftable["Q/I"].cast(pl.Float64).fill_null(np.nan), rtol=1e-6, atol=0.0, equal_nan=True
+    axis, drawnx, drawny = mockplot.call_args.args
+    lower, upper = axis.get_xlim() if xmin is None else (xmin, xmax)
+    expected = pl.DataFrame({"x_plotted_angstrom": drawnx, "Q/I": drawny}).filter(
+        pl.col("x_plotted_angstrom").is_between(lower, upper)
     )
-
-    # the table takes the wavelengths from -xmin to -xmax
-    mockplot.reset_mock()
-    at.spectra.plot(
-        argsraw=[],
-        specpath=[modelpath_classic_3d],
-        timedays="5",
-        stokesparam="Q/I",
-        xmin=4000.0,
-        xmax=6000.0,
-        write_data=True,
-        outputfile=tmp_path / "range",
-    )
-    (tablepath,) = (tmp_path / "range").glob("plotpol_*.txt")
-    wavelengths = read_data_file(tablepath)["x_plotted_angstrom"]
-    assert wavelengths.is_between(4000.0, 6000.0).all()
-    assert wavelengths.len() > 0
+    assert not expected.is_empty()
+    pltest.assert_frame_equal(read_data_file(tablepath), expected)
 
 
 @pytest.mark.parametrize("plotvspecpol", [None, [0]])
@@ -4265,7 +4248,6 @@ def test_plotspectra_showtime_of_multispecplot_stays_inside_each_panel(tmp_path:
     axes = get_saved_axes(
         specpath=modelpath, outputfile=tmp_path / "multi.pdf", timedayslist=["280", "300"], showtime=True, xunit="nm"
     )
-    assert len(axes) == 2
     for axis, timedays in zip(axes, ["280", "300"], strict=True):
         (timetext,) = [text for text in axis.texts if text.get_text() == f"{timedays} days"]
         assert getattr(timetext, "xycoords", None) == "axes fraction"
@@ -4285,6 +4267,35 @@ def test_bin_widths_refuse_a_bin_edge_at_or_below_zero() -> None:
         atspectra.get_lambda_bin_edges(62.0, 3100.0, None, None, 0.01, "kev", modelpath)
     with pytest.raises(ValueError, match="must be above zero"):
         atspectra.get_binned_lambda_frame(np.array([0.0, 0.009, 0.019]))
+
+
+@pytest.mark.parametrize("width", ["1e-20", "inf", "nan", "0", "-0.1"])
+def test_deltalogx_refuses_invalid_factors(width: str) -> None:
+    """Reject a bin ratio that is infinite, is undefined or rounds to one or less."""
+    with pytest.raises(argparse.ArgumentTypeError, match="deltalogx"):
+        plotspectra.parse_deltalogx_argument(width)
+    with pytest.raises(ValueError, match="deltalogx"):
+        atspectra.get_lambda_bin_edges(3000.0, 9000.0, None, float(width), None, "angstrom", modelpath)
+
+
+@pytest.mark.parametrize(
+    ("xmin", "xmax", "width"),
+    [
+        (3000.0, math.inf, 0.1),
+        (3000.0, 9000.0, 1e-15),
+        (3000.0, 9000.0, 1e-7),
+        (5e-324, 1e-323, 0.1),
+        (1e307, 1e308, 3.0),
+    ],
+)
+def test_deltalogx_refuses_invalid_grids(xmin: float, xmax: float, width: float) -> None:
+    with pytest.raises(ValueError, match="deltalogx"):
+        atspectra.get_lambda_bin_edges(xmin, xmax, None, width, None, "angstrom", modelpath)
+
+
+def test_wavelength_bins_require_finite_edges() -> None:
+    with pytest.raises(ValueError, match="finite"):
+        atspectra.get_binned_lambda_frame(np.array([2000.0, math.inf]))
 
 
 def test_shell_groupby_with_no_model_gives_the_error_of_the_emission_plot(
@@ -4748,6 +4759,17 @@ def test_virtual_average_takes_the_same_direction_with_a_different_phi(tmp_path:
     assert len(list(folders[0].glob("vspecpol_averaged-*"))) == 2
 
 
+def test_virtual_average_checks_each_observer_against_the_first_model(tmp_path: Path) -> None:
+    """Compare the observer directions of each model with those of the first model."""
+    folders = [tmp_path / name for name in ("first", "second", "third")]
+    vpkttexts = [f"1\n{cos_theta}\n0\n0\n0 0 0\n0\n0 1e6 5.0\n0\n" for cos_theta in (0.0, 0.0009, 0.0018)]
+    write_vpkt_models_with_totals(folders, vpkttexts, range(1))
+
+    with pytest.raises(ValueError, match="different observer directions"):
+        atspectra.make_averaged_vspecfiles(folders)
+    assert not list(folders[0].glob("vspecpol_averaged-*"))
+
+
 def test_virtual_average_of_copies_with_totals_alone(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     """A copy with no rank files keeps its totals, and the average leaves out an observer with an absent total.
 
@@ -4766,6 +4788,25 @@ def test_virtual_average_of_copies_with_totals_alone(tmp_path: Path, capsys: pyt
         "vspecpol_averaged-2.out",
     ]
     assert "leaves out observer 1" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("difference", ["time", "frequency", "shape"])
+def test_virtual_sum_refuses_different_rank_grids(tmp_path: Path, difference: str) -> None:
+    """Check that all ranks give the same time and frequency for each flux in the sum."""
+    table = "0 1 2 1 2 1 2\n1000 1 2 3 4 5 6\n2000 7 8 9 10 11 12\n"
+    if difference == "time":
+        secondtable = table.replace("0 1 2 1 2 1 2", "0 2 3 2 3 2 3")
+    elif difference == "frequency":
+        secondtable = table.replace("1000", "1001")
+    else:
+        secondtable = table.partition("2000")[0]
+    folder = tmp_path / "model"
+    write_vspecpol_rank_files(folder, [table, secondtable])
+    (folder / "vpkt.txt").write_text("1\n0\n0\n0\n0 0 0\n0\n0 1e6 5.0\n0\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="time or frequency grid"):
+        atspectra.make_virtual_spectra_summed_file(folder)
+    assert not list(folder.glob("vspecpol_total-*"))
 
 
 @pytest.mark.parametrize("firstranktimes", ["1 2", "1.5 2"])

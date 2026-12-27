@@ -24,7 +24,7 @@ from artistools.atomic import get_elsymbol
 from artistools.constants import day_to_s
 from artistools.inputmodel.core import MODEL_FILE_NAMES
 from artistools.inputmodel.core import prepare_zstd_output
-from artistools.inputmodel.core import save_initelemabundances
+from artistools.inputmodel.core import require_no_ye_file_of_earlier_model
 from artistools.inputmodel.core import save_modeldata
 from artistools.misc import addarg_force
 from artistools.misc import addarg_output
@@ -899,10 +899,15 @@ def addargs(parser: argparse.ArgumentParser) -> None:
 def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None = None, **kwargs: t.Any) -> None:
     """Create ARTIS model from single trajectory abundances."""
     args = parse_cli_args(addargs, __doc__, args, argsraw, kwargs)
-    confirm_overwrite([args.outputfile], MODEL_FILE_NAMES, force=args.force)
+    make_model_from_single_trajectory(
+        Path(args.trajectoryroot), args.particleid, Path(args.outputfile), force=args.force
+    )
 
-    traj_root = Path(args.trajectoryroot)
-    particleid = args.particleid
+
+def make_model_from_single_trajectory(traj_root: Path, particleid: int, outputfolder: Path, *, force: bool) -> None:
+    """Write the ARTIS model for one particle trajectory."""
+    require_no_ye_file_of_earlier_model(outputfolder, traj_root)
+    confirm_overwrite([outputfolder], MODEL_FILE_NAMES, force=force)
     print(f"Trajectory particle id {particleid}")
     dfnucabund, t_model_init_seconds = get_trajectory_timestepfile_nuc_abund(traj_root, particleid, "tday_nz-plane")
     dfnucabund = dfnucabund.filter(pl.col("Z") >= 1)
@@ -923,17 +928,8 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
     dictelemabund = get_elemabund_from_nucabund(dfnucabund)
 
     dfelabundances = pl.DataFrame([dictelemabund | {"inputcellid": mgi + 1} for mgi in range(len(dfdensities))])
-    save_initelemabundances(dfelabundances=dfelabundances, outpath=args.outputfile)
 
-    rowdict = {
-        "X_Fegroup": 1.0,
-        "X_Ni56": 0.0,
-        "X_Co56": 0.0,
-        "X_Fe52": 0.0,
-        "X_Cr48": 0.0,
-        "X_Ni57": 0.0,
-        "X_Co57": 0.0,
-    }
+    rowdict = {"X_Fegroup": 1.0, "X_Ni57": 0.0, "X_Co57": 0.0}
 
     for row in dfnucabund.iter_rows(named=True):
         A = row["N"] + row["Z"]
@@ -951,7 +947,7 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
         ],
         orient="row",
     )
-    save_modeldata(dfmodel=dfmodel, t_model_init_days=t_model_init_days, outpath=Path(args.outputfile))
+    save_modeldata(dfmodel, t_model_init_days=t_model_init_days, outpath=outputfolder, dfelabundances=dfelabundances)
 
     save_gridparticlecontributions(
         dfmodel.select(
@@ -959,7 +955,7 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
             pl.col("inputcellid").alias("cellindex"),
             frac_of_cellmass=pl.lit(1.0),
         ),
-        Path(args.outputfile, "gridcontributions.txt"),
+        outputfolder / "gridcontributions.txt",
         float_precision=None,
     )
 
