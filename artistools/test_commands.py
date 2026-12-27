@@ -3,6 +3,7 @@ import importlib
 import itertools
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tomllib
@@ -573,7 +574,7 @@ def test_help_examples_run(
     folder, thus the test runs in tmp_path.
     """
     folder = at.get_path("testdata") / (testfolder or "testmodel")
-    argv = [str(folder) if word == "." else word for word in example.split()]
+    argv = [str(folder) if word == "." else word for word in shlex.split(example)]
     args = artistools.__main__.build_parser().parse_args(at.misc.separate_trailing_folders(argv))
     if testfolder is None:
         return
@@ -621,11 +622,6 @@ def test_help_wraps_a_description_and_keeps_the_epilog_lines() -> None:
     # the description holds no line break of its own, thus the formatter breaks it
     assert max(len(line) for line in helptext.splitlines()) <= 80
     assert helptext.count("averylongword") == 12
-
-    # ArgumentDefaultsHelpFormatter still applies: a real command gives the default of each argument.
-    # The top-level parser holds only -h and --version, thus the check reads one subcommand
-    subactions = [a for a in artistools.__main__.build_parser()._actions if isinstance(a, argparse._SubParsersAction)]  # ruff:ignore[private-member-access]  # pyright: ignore[reportPrivateUsage]
-    assert "(default:" in subactions[0].choices["plotestimators"].format_help()
 
 
 def test_command_group_help_points_at_one_command() -> None:

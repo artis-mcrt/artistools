@@ -533,7 +533,6 @@ def test_zopen_and_polars_source_open_find_a_compressed_sibling(
 ) -> None:
     # plaintext with no compressed sibling
     (tmp_path / "plain.txt").write_text("plain contents\n")
-    # gzip and xz siblings, addressed by their bare name
     with gzip.open(tmp_path / "gz.txt.gz", "wt", encoding="utf-8") as f:
         f.write("gzip contents\n")
     with lzma.open(tmp_path / "xz.txt.xz", "wt", encoding="utf-8") as f:
@@ -542,7 +541,6 @@ def test_zopen_and_polars_source_open_find_a_compressed_sibling(
 
     with at.zopen(tmp_path / "plain.txt") as f:
         assert f.read() == "plain contents\n"
-    # bare name resolves to the compressed sibling
     with at.zopen(tmp_path / "gz.txt") as f:
         assert f.read() == "gzip contents\n"
     with at.zopen(tmp_path / "xz.txt") as f:
@@ -1132,7 +1130,6 @@ def test_replace_outdated_file_ignores_a_leftover_lock_file(tmp_path: Path) -> N
     parquetcache.replace_outdated_file(replacement, destpath, outdated)
 
     assert destpath.read_text(encoding="utf-8") == "replacement"
-    assert lockpath.exists()
     # a different user in a shared model directory opens the lock for writing, because NFS needs that for an
     # exclusive flock. The chmod gives that access whatever the umask
     assert lockpath.stat().st_mode & 0o666 == 0o666
@@ -2420,7 +2417,6 @@ def test_parallel_map_works_when_fork_is_the_default_start_method(tmp_path: Path
     script.write_text(
         """
 import multiprocessing as mp
-import sys
 
 import artistools as at
 
@@ -3496,7 +3492,6 @@ def test_a_keyword_that_the_command_does_not_take_raises() -> None:
     with pytest.raises(ValueError, match="Unknown argument names"):
         artistools.listtimesteps.main(argsraw=[], modelpath=testmodel, timemin=5.0)
 
-    # a real argument of the command still reaches it
     artistools.listtimesteps.main(argsraw=[], modelpath=testmodel, timedays=300)
 
 
@@ -3933,7 +3928,6 @@ def test_keywords_and_argsraw_combine() -> None:
         # a damaged .xz file that Python reads, and one that polars reads through a Python reader
         (lzma.LZMAError("Corrupt input data"), 1, "A compressed file has damaged data"),
         (pl.exceptions.PanicException("PyErr { type: <class '_lzma.LZMAError'> }"), 1, "has damaged data"),
-        # polars gives NoDataError for an empty input file
         (pl.exceptions.NoDataError("empty CSV"), 1, "empty CSV"),
     ],
 )

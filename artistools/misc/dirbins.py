@@ -259,7 +259,6 @@ def get_phi_bins(usedegrees: bool) -> tuple[npt.NDArray[np.floating], npt.NDArra
     nphibins = get_viewingdirection_phibincount()
     phisteps = get_phi_bin_steps()
 
-    # set up monotonic descending phi bin boundaries
     phi_lower = np.array([2 * math.pi * (1 - (step + 1) / nphibins) for step in phisteps])
     phi_upper = np.array([2 * math.pi * (1 - step / nphibins) for step in phisteps])
 

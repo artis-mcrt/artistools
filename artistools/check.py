@@ -183,7 +183,6 @@ def check_temperature_limits(modelpath: Path) -> tuple[str, str]:
             atmaxtemp=(te == limits["MAXTEMP"]).sum() if "MAXTEMP" in limits else pl.lit(0, dtype=pl.UInt32),
         )
         .with_columns(atlimitfraction=(pl.col("atmintemp") + pl.col("atmaxtemp")) / pl.col("cellcount"))
-        .sort("timestep")
         .collect()
     )
     nonfinitecount = int(dftimesteps["nonfinitecount"].sum())
