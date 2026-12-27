@@ -24,26 +24,26 @@ outputpath = at.get_path("testoutput")
 def test_transitions(mockplot: mock.MagicMock, get_plot_xy: Callable[[t.Any], tuple[np.ndarray, np.ndarray]]) -> None:
     at.plottransitions.main(argsraw=[], modelpath=modelpath, outputfile=outputpath, timedays=300)
 
-    assert len(mockplot.call_args_list) == 7
     # the cell has no NLTE row of Ni II and Ni III, thus these ions take the LTE populations of their very small
     # nnion_ estimators. The atol of 0 keeps such a small value in the comparison
+    # Each profile uses the line wavelength and a cut at three standard deviations on each side.
     expected_integrals = [
-        0.05310288116652582,
-        376.6308457992251,
-        422.44175395874163,
-        11.763770705279263,
-        48.77815890913631,
-        1.6248170574153116e-11,
-        2.688249763002999e-12,
+        0.053067770999272776,
+        376.43827603261974,
+        422.13593516994337,
+        11.754318103748549,
+        48.74301210381522,
+        1.623796412980345e-11,
+        2.686610092106484e-12,
     ]
     expected_maxima = [
-        8.724265104752106e-05,
-        0.40791643763306906,
-        1.079855927437704,
-        0.016257895914721012,
-        0.062324908090780305,
-        2.0995552060405343e-14,
-        5.121887816924996e-15,
+        8.747919443446006e-05,
+        0.4078146082716905,
+        1.0806939048418405,
+        0.016253231375483696,
+        0.062195965577351395,
+        2.09980899239207e-14,
+        5.121886612714712e-15,
     ]
     for callargs, expected_integral, expected_max in zip(
         mockplot.call_args_list, expected_integrals, expected_maxima, strict=True
@@ -53,6 +53,46 @@ def test_transitions(mockplot: mock.MagicMock, get_plot_xy: Callable[[t.Any], tu
         assert np.isclose(xarr[-1], 7996.0, rtol=1e-4)
         assert np.isclose(np.trapezoid(yarr, xarr), expected_integral, rtol=1e-4, atol=0.0)
         assert np.isclose(yarr.max(), expected_max, rtol=1e-4, atol=0.0)
+
+
+def test_gaussian_uses_the_wavelength_of_the_transition() -> None:
+    centre = 6002.0
+    wavelengths = np.arange(5992.0, 6013.0, 4.0)
+    transitions = pl.DataFrame({"lambda_angstroms": [centre], "flux_factor": [2.0], "pop": [1.0]})
+    args = argparse.Namespace(
+        sigma_v=2.0 * at.constants.C_cm_per_s / at.constants.km_to_cm / centre, gaussian_window=3.0
+    )
+    values = at.plottransitions.generate_ion_spectrum(transitions, wavelengths, "pop", args)
+    assert np.allclose(values, [0, np.exp(-4.5), np.exp(-0.5), np.exp(-0.5), np.exp(-4.5), 0], rtol=1e-12, atol=0)
+
+
+@pytest.mark.parametrize("gaussian_window", [3.0, 0.2])
+def test_each_narrow_line_has_a_point_of_the_plot(gaussian_window: float) -> None:
+    """Keep each line when its sigma is smaller than a thousandth of the wavelength range."""
+    args = argparse.Namespace(xmin=3500.0, xmax=30000.0, sigma_v=100.0, gaussian_window=gaussian_window)
+    wavelengths = at.plottransitions.get_plot_wavelengths(args)
+    for centre in np.random.default_rng(seed=1).uniform(3600.0, 29900.0, size=50):
+        transitions = pl.DataFrame({"lambda_angstroms": [centre], "flux_factor": [1.0], "pop": [1.0]})
+        values = at.plottransitions.generate_ion_spectrum(transitions, wavelengths, "pop", args)
+        assert values.max() > 0.0
+        if gaussian_window >= 3.0:
+            # a Gaussian with a cut at three sigma keeps 0.9973 of its area
+            assert np.isclose(np.trapezoid(values, wavelengths), np.sqrt(2 * np.pi) * 0.9973, rtol=0.01, atol=0.0)
+
+
+@pytest.mark.parametrize(("ion", "upper", "lower", "wavelength"), [((26, 2), 16, 5, 7157.15), ((28, 2), 6, 0, 7379.86)])
+def test_departure_coefficient_checks_the_air_wavelength(
+    ion: tuple[int, int], upper: int, lower: int, wavelength: float
+) -> None:
+    transition = pl.DataFrame({
+        "upper": [upper],
+        "lower": [lower],
+        "lambda_angstroms": [wavelength],
+        "upper_departure": [3.25],
+    })
+    assert at.plottransitions.get_line_departure_coeffs(transition, ion)[ion] == pytest.approx(3.25)
+    other = transition.with_columns(lambda_angstroms=pl.lit(6200.0))
+    assert at.plottransitions.get_line_departure_coeffs(other, ion) == {}
 
 
 def get_standard_air_index(lambda_vacuum_angstroms: float) -> float:
@@ -143,9 +183,10 @@ def test_nist_transitions_take_a_level_energy_with_a_mark(tmp_path: Path, energi
 def test_gaussian_line_profile_is_symmetric() -> None:
     """The window of a line holds the same count of points on each side of the centre."""
     transitions = pl.DataFrame({"lambda_angstroms": [6000.0], "flux_factor": [1.0], "pop": [1.0]})
-    args = argparse.Namespace(xmin=5900.0, sigma_v=200.0, gaussian_window=1)
-    yvalues = at.plottransitions.generate_ion_spectrum(transitions, np.arange(5900.0, 6101.0, 4.0), "pop", 4.0, args)
-    assert np.count_nonzero(yvalues) == 5
+    args = argparse.Namespace(sigma_v=200.0, gaussian_window=1)
+    yvalues = at.plottransitions.generate_ion_spectrum(transitions, np.arange(5900.0, 6101.0, 4.0), "pop", args)
+    # sigma is 4.003 Å, thus the window holds the centre and one point on each side
+    assert np.count_nonzero(yvalues) == 3
     assert yvalues == pytest.approx(yvalues[::-1])
 
 
@@ -182,7 +223,7 @@ def test_lte_series_of_a_line_list_take_the_partition_function_of_the_line_level
     )
     xvalues = np.arange(args.xmin, args.xmax, 2.0)
 
-    yvalues, _ = at.plottransitions.get_ion_spectra(xvalues, [(26, 2)], conditions, None, dftransitions, 2, args)
+    yvalues, _ = at.plottransitions.get_ion_spectra(xvalues, [(26, 2)], conditions, None, dftransitions, args)
 
     def get_partition_function(temperature: float) -> float:
         return sum(g * np.exp(-energy / K_B_ev_per_K / temperature) for energy, g in levels.items())
