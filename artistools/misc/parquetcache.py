@@ -44,19 +44,14 @@ def get_file_state(path: Path) -> tuple[int, int, int, int]:
 def replace_outdated_file(newfilepath: Path, destpath: Path, outdatedfile: tuple[int, int] | None) -> None:
     """Install newfilepath at destpath, unless a file other than the given out-of-date one is there.
 
-    An empty destination takes the new file, the file whose identity is outdatedfile is replaced, and any
-    other file is kept: it is a rival's fresh replacement, built from the same inputs. The identity check
-    and the rename happen under an exclusive flock. Without it, two writers that both found the same
-    out-of-date file could both pass the check, and the second rename would replace the first writer's
-    fresh file while a reader scans it. A writer that finds the lock taken waits for the holder, and the
-    operating system releases the lock of a holder that dies, so the lock needs no age heuristic that
-    could steal it from a paused but live writer. A platform or a file system without flock gets the check
-    without the lock. Two simultaneous replacements of one out-of-date file can then race, which the identity
-    check narrows but cannot close.
+    A different file at destpath is the fresh cache of another writer, thus the function keeps it. The identity check
+    and the rename hold one exclusive flock. Without it, two writers can both pass the check, and the second rename
+    replaces a file that a reader scans. The operating system releases the lock of a writer that dies, thus the lock
+    needs no age limit. A platform or a file system without flock gets the check without the lock, and two writers can
+    then race.
 
-    The lock file stays in place once created. Removing it while a rival waits on it would hand out a
-    second lock on a new inode, and two writers would hold the lock at once. The dot prefix keeps it out
-    of the globs that find the parquet files, like the .partial file.
+    The lock file stays, because a removal while a writer waits gives a second lock on a new inode. The dot prefix
+    keeps it out of the globs that find the parquet files, like the .partial file.
     """
     lockpath = destpath.with_name(f".{destpath.name}.replace-lock")
     # NFS gives flock as a POSIX lock, and an exclusive POSIX lock needs a descriptor that can write. A user without
@@ -78,7 +73,6 @@ def replace_outdated_file(newfilepath: Path, destpath: Path, outdatedfile: tuple
         os.close(lockfd)
 
 
-# the lock file of a parts folder, see temporary_parts_folder
 PARTS_FOLDER_LOCK_NAME: t.Final = ".lock"
 
 
@@ -194,7 +188,6 @@ def rankbatch_parquet_staleness(
     incomplete batch, because the text files that rebuild it are gone. A complete batch holds every
     text file, thus an unstamped cache there is stale and the code converts the text files again.
     """
-    # See the accept_unstamped argument of read_parquet_cache_metadata
     pqmetadata, stalereason = read_parquet_cache_metadata(
         parquetfilepath,
         cacheversion,
@@ -224,18 +217,21 @@ def rankbatch_parquet_staleness(
     return None
 
 
+def read_parquet_metadata_or_none(parquetfilepath: Path) -> dict[str, str] | None:
+    """Return the metadata of a parquet file, or None for a file that is absent or damaged."""
+    try:
+        return pl.read_parquet_metadata(parquetfilepath)
+    except (pl.exceptions.PolarsError, OSError):
+        return None
+
+
 def parquet_is_readable(parquetfilepath: Path) -> bool:
     """Return True when polars can read the metadata of a parquet file.
 
     A damaged cache is no source of data at all. A reader that keeps a stale cache, because no text
     file remains to rebuild it, still needs this test.
     """
-    try:
-        pl.read_parquet_metadata(parquetfilepath)
-    except (FileNotFoundError, pl.exceptions.PolarsError, OSError):
-        return False
-
-    return True
+    return read_parquet_metadata_or_none(parquetfilepath) is not None
 
 
 def read_parquet_cache_metadata(
@@ -347,16 +343,12 @@ def make_cache_folder(folder: Path, parentfolder: Path) -> None:
     try:
         folder.mkdir()
     except FileExistsError:
-        # the process that made the folder applies the mode a few microseconds after its mkdir, thus a folder that
-        # is not writable gets a short wait when it is new. A folder that stays read-only passes at once, e.g. a
-        # shared model whose caches are current, and a write then gives the error
         for _ in range(20):
             if os.access(folder, os.W_OK) or time.time() - folder.stat().st_mtime > 2.0:
                 break
             time.sleep(0.1)
         return
     except OSError as exc:
-        # a read-only mount gives EROFS and not PermissionError
         if not is_readonly_error(exc):
             raise
         msg = f"artistools cannot make its cache folder {folder}, because the folder {parentfolder} is read-only"

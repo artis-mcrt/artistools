@@ -105,14 +105,13 @@ from artistools.misc import scan_deposition
 from artistools.misc import time_days_arg
 from artistools.misc import trim_or_pad
 from artistools.packets import addarg_maxpacketfiles
-from artistools.paths import get_path
 from artistools.plottools import add_residual_series
 from artistools.plottools import AxesTree
 from artistools.plottools import draw_residual_panel
+from artistools.plottools import get_dirbin_colour
 from artistools.plottools import get_next_color
 from artistools.plottools import get_summary_table
 from artistools.plottools import get_unused_colors
-from artistools.plottools import get_viewinganglecolor_for_colorbar
 from artistools.plottools import invert_magnitude_yaxis
 from artistools.plottools import iter_axes
 from artistools.plottools import label_dirbin_series
@@ -213,11 +212,7 @@ PEAKMAGDESTS: t.Final = (
 
 
 def get_plot_lum_unit(args: argparse.Namespace) -> LumUnit:
-    """Return the luminosity unit that the command-line arguments select for the y axis.
-
-    This is the single source of truth for the unit choice: the light curve column to plot, the conversion
-    applied to reference and deposition data, and the y axis label are all derived from it.
-    """
+    """Return the luminosity unit that the command-line arguments select for the y axis."""
     if args.magnitude:
         return "mag"
 
@@ -236,7 +231,7 @@ def resolve_energy_rate_args(args: argparse.Namespace) -> None:
     electrons. --plotalphadeposition added the three rates of the alpha particles. --plotthermalisation added the
     thermalisation ratios of the gamma rays, the electrons, and the alpha particles, with the curves of Barnes et al.
     """
-    named: dict[str, set[str]] = {dest: set(getattr(args, dest, None) or ()) for dest in ENERGYRATEDESTS}
+    named: dict[str, set[str]] = {dest: set(getattr(args, dest) or ()) for dest in ENERGYRATEDESTS}
     if args.plotdeposition or args.plotalphadeposition or args.plotthermalisation:
         named["deposition"] |= {"gamma", "betaminus"}
         named["emission"].add("betaminus")
@@ -326,7 +321,6 @@ def get_peak_summary(
     yvalues: npt.ArrayLike,
     unit: str,
     *,
-    ismagnitude: bool,
     isband: bool = False,
     packetnoise: tuple[npt.ArrayLike, npt.ArrayLike] | None = None,
     gaptimes: Sequence[float] = (),
@@ -342,6 +336,7 @@ def get_peak_summary(
     from the fields, thus the line agrees with the table _summary. The key of the peak value gives its unit, e.g.
     peak_luminosity_erg_per_s or peak_mag.
     """
+    ismagnitude = unit == "mag"
     times = np.asarray(time_days, dtype=np.float64)
     values = np.asarray(yvalues, dtype=np.float64)
     hasvalue = np.isfinite(values) & np.isfinite(times)
@@ -522,9 +517,7 @@ def plot_bol_reflightcurve(
         refartists = [refline]
     if plottedpoints is not None:
         plottedpoints.append(dfplotted)
-    summaryfields, summaryparts, summarywarnings = get_peak_summary(
-        time_days, yvalues, lumunit, ismagnitude=lumunit == "mag"
-    )
+    summaryfields, summaryparts, summarywarnings = get_peak_summary(time_days, yvalues, lumunit)
     print_heading(seriesname)
     print_series_summary(seriesname, summaryparts, summarywarnings, fields=summaryfields, summaryrows=summaryrows)
 
@@ -799,10 +792,6 @@ def plot_artis_lightcurve(
     summaryrows takes the fields of the summary line of each direction bin. read_artis_lightcurve reads the light
     curves, and draw_artis_lightcurve draws them.
     """
-    if escape_type not in {"TYPE_RPKT", "TYPE_GAMMA"}:
-        msg = f"Unknown escape type {escape_type}"
-        raise ValueError(msg)
-
     # a model path can name the file of the light curve, e.g. light_curve.out
     inputpath = Path(modelpath)
     modelpath = get_model_folder(inputpath)
@@ -813,7 +802,6 @@ def plot_artis_lightcurve(
         return None
 
     linelabel_is_custom = linelabel is not None
-    assert "label" not in plotkwargs, "label is already set in plotkwargs"
     # an empty label hides the series in the legend, thus only a label that the user did not give takes the name
     if linelabel is None:
         linelabel = get_model_name(modelpath)
@@ -930,7 +918,7 @@ def draw_artis_lightcurve(
                 # the colour bar names the direction bin, thus the legend needs no entry for it. The
                 # user gives -label to name the model, thus only the first bin keeps that label
                 label_with_tags = linelabel if linelabel_is_custom and dirbin == dirbins[0] else None
-                plotkwargs, _ = get_viewinganglecolor_for_colorbar(dirbin, scaledmap, plotkwargs, args)
+                plotkwargs["color"] = get_dirbin_colour(dirbin, scaledmap, args)
                 if args.average_over_phi_angle:
                     # a curve that averages over phi holds one whole cos(theta) bin, thus draw it above the rest
                     plotkwargs["zorder"] = 10
@@ -994,15 +982,13 @@ def draw_artis_lightcurve(
         )
         # the frame keeps the nearest point outside each end of -timemin and -timemax, and the axis does not show it
         lcdata_inrange = lcdata_valid.filter(is_in_range("time_days", args.timemin, args.timemax))
-        # the relative noise of the timestep is the noise of the observer-frame luminosity and not of the comoving frame
-        haspacketnoise = {"packetcount", "relnoise"}.issubset(lcdata_inrange.columns) and "cmf" not in ycolumn
+        haspacketnoise = {"packetcount", "relnoise"}.issubset(lcdata_inrange.columns)
         # a filter combines the packets of neighbouring timesteps, thus the noise of one timestep is not its noise
         isfiltered = filterfunc is not None
         summaryfields, summaryparts, summarywarnings = get_peak_summary(
             lcdata_inrange["time_days"],
             lcdata_inrange[ycolumn],
             lumunit,
-            ismagnitude=lumunit == "mag",
             packetnoise=(lcdata_inrange["packetcount"], lcdata_inrange["relnoise"])
             if haspacketnoise and not isfiltered
             else None,
@@ -1365,8 +1351,6 @@ def create_axes(args: argparse.Namespace) -> tuple[mplfig.Figure, npt.NDArray[np
                 f"Give a number from {-panelcount} to {panelcount - 1}. The first subplot has the number 0, and the"
                 " last subplot has the number -1",
             )
-        # the grid holds one panel for each band or for each pair of bands. A fixed grid of six panels
-        # gave an IndexError for a seventh band, and left an empty panel for fewer than six
         cols = min(3, panelcount)
         rows = math.ceil(panelcount / cols)
     else:
@@ -1403,16 +1387,16 @@ def set_lightcurveplot_legend(ax: AxesTree, args: argparse.Namespace) -> None:
         set_legend(ax, args, loc=args.legendposition, frameon=False, handlelength=0.7)
 
 
-def set_lightcurve_plot_labels(fig: mplfig.Figure, ax: AxesTree, args: argparse.Namespace) -> None:
-    """Set the axis labels for a plot of band magnitudes or colours."""
-    if not args.filter:
-        ylabel = r"$\Delta$m"
-    elif args.subplots:
-        ylabel = "Absolute Magnitude"
-    else:
-        band_name = args.filter[0]
-        ylabel = f"{FILTERNAME_ALIASES.get(band_name, band_name)} Magnitude"
-    set_axis_labels(fig, ax, "Time Since Explosion [days]", ylabel, args.labelfontsize, args)
+def print_band_summary(
+    name: str,
+    time_days: pl.Series,
+    magnitudes: pl.Series,
+    summaryrows: list[dict[str, t.Any]] | None,
+    gaptimes: Sequence[float] = (),
+) -> None:
+    """Print the summary of the drawn light curve of one band."""
+    fields, parts, warnings = get_peak_summary(time_days, magnitudes, "mag", isband=True, gaptimes=gaptimes)
+    print_series_summary(name, parts, warnings, fields=fields, summaryrows=summaryrows)
 
 
 def make_band_lightcurves_plot(modelpaths: Sequence[str | Path], args: argparse.Namespace) -> None:
@@ -1496,7 +1480,7 @@ def make_band_lightcurves_plot(modelpaths: Sequence[str | Path], args: argparse.
                         if linelabel_is_custom and dirbin == dirbins[0]
                         else None
                     )
-                    plotkwargs, _ = get_viewinganglecolor_for_colorbar(dirbin, scaledmap, plotkwargs, args)
+                    plotkwargs["color"] = get_dirbin_colour(dirbin, scaledmap, args)
 
                 summaryname = f"{band_name} {plotkwargs['label'] or modelname}"
                 # the line, the summary, and the residuals take the valid points alone, as on the plot of the luminosity
@@ -1512,16 +1496,12 @@ def make_band_lightcurves_plot(modelpaths: Sequence[str | Path], args: argparse.
                     }
                     for dfband_invalid in (dfband_before_valid, dfband_after_valid):
                         axis.plot(dfband_invalid["time_days"], dfband_invalid["magnitude"], **plotkwargs_invalidrange)
-                summaryfields, summaryparts, summarywarnings = get_peak_summary(
+                print_band_summary(
+                    summaryname,
                     dfband_valid["time_days"],
                     dfband_valid["magnitude"],
-                    "mag",
-                    ismagnitude=True,
-                    isband=True,
+                    summaryrows,
                     gaptimes=get_band_gap_times(band_lightcurve_data, band_name),
-                )
-                print_series_summary(
-                    summaryname, summaryparts, summarywarnings, fields=summaryfields, summaryrows=summaryrows
                 )
                 add_residual_series(
                     residualseries,
@@ -1531,9 +1511,7 @@ def make_band_lightcurves_plot(modelpaths: Sequence[str | Path], args: argparse.
                     dfband_valid["magnitude"].to_numpy(),
                 )
 
-    # once for the whole figure: the helper draws every band of a reference file onto its own panel, so
-    # calling it per band drew each reference curve once per band and re-read the file each time. It also
-    # asserted a single axes, which a figure with more than one band never has
+    # plot_lightcurve_from_refdata draws every band of the file onto its own panel
     for refindex, reflightcurve in enumerate(args.reflightcurves):
         plot_lightcurve_from_refdata(
             bandnames,
@@ -1569,8 +1547,12 @@ def make_band_lightcurves_plot(modelpaths: Sequence[str | Path], args: argparse.
                 verticalalignment="top",
             )
 
-    ax = set_axis_properties(ax, args, xlimits=(args.timemin, args.timemax, "-timemin"))
-    set_lightcurve_plot_labels(fig, ax, args)
+    set_axis_properties(ax, args, xlimits=(args.timemin, args.timemax, "-timemin"))
+    # the subplots share one label of the figure, thus it cannot name one band
+    ylabel = (
+        "Absolute Magnitude" if args.subplots else f"{FILTERNAME_ALIASES.get(bandnames[0], bandnames[0])} Magnitude"
+    )
+    set_axis_labels(fig, ax, "Time Since Explosion [days]", ylabel, args.labelfontsize, args)
     set_lightcurveplot_legend(ax, args)
 
     if args.colorbarcostheta or args.colorbarphi:
@@ -1620,12 +1602,7 @@ def plot_hesma_lightcurve(
             (hesmaline,) = axis.plot(hesma_model[timecolumn], hesma_model[band_name], color="black", label=label)
             # the line reaches each end of the axis, and the summary and the table give only the points that it shows
             dfinrange = hesma_model.filter(is_in_range(timecolumn, args.timemin, args.timemax))
-            summaryfields, summaryparts, summarywarnings = get_peak_summary(
-                dfinrange[timecolumn], dfinrange[band_name], "mag", ismagnitude=True, isband=True
-            )
-            print_series_summary(
-                f"{band_name} {label}", summaryparts, summarywarnings, fields=summaryfields, summaryrows=summaryrows
-            )
+            print_band_summary(f"{band_name} {label}", dfinrange[timecolumn], dfinrange[band_name], summaryrows)
             if plottedpoints is not None:
                 plottedpoints.append(
                     get_magnitude_table(
@@ -1707,8 +1684,7 @@ def colour_evolution_plot(modelpaths: Sequence[str | Path], args: argparse.Names
                 plotkwargs["color"] = dirbincolor
                 axes[plotnumber].plot(plot_times, colour_delta_mag, **plotkwargs)
 
-    # once for the whole figure, as on the band plot: the reference data does not depend on the models or
-    # their direction bins, so drawing it inside those loops re-read each file once per model per pair
+    # the reference data do not depend on the models or their direction bins
     for refindex, reflightcurve in enumerate(args.reflightcurves):
         for plotnumber, filters in enumerate(args.colour_evolution):
             plot_color_evolution_from_data(
@@ -1738,8 +1714,8 @@ def colour_evolution_plot(modelpaths: Sequence[str | Path], args: argparse.Names
             fontsize="x-large",
         )
 
-    set_lightcurve_plot_labels(fig, ax, args)
-    ax = set_axis_properties(ax, args, xlimits=(args.timemin, args.timemax, "-timemin"))
+    set_axis_labels(fig, ax, "Time Since Explosion [days]", r"$\Delta$m", args.labelfontsize, args)
+    set_axis_properties(ax, args, xlimits=(args.timemin, args.timemax, "-timemin"))
     set_lightcurveplot_legend(ax, args)
 
     invert_magnitude_yaxis(ax)
@@ -1752,9 +1728,7 @@ def deredden_band_magnitudes(dfband: pl.DataFrame, lambda0: float, a_v: float, r
     """Return the band data with the magnitudes corrected for reddening by the CCM89 extinction law.
 
     ccm89 gives the extinction in magnitudes at the reference wavelength of the band, and an extinction in
-    magnitudes is additive, thus the correction is a subtraction. The earlier code turned the magnitudes
-    into fluxes, applied the law, and turned them back. That round trip cancels: the flux zero point and
-    the speed of light both divide out, which is why no such constant appears here.
+    magnitudes is additive, thus the correction is a subtraction.
     """
     from extinction import ccm89
 
@@ -1765,10 +1739,10 @@ def deredden_band_magnitudes(dfband: pl.DataFrame, lambda0: float, a_v: float, r
 
 
 def get_dereddened_band_data(
-    lightcurve_data: pl.DataFrame, metadata: dict[str, t.Any], filter_name_raw: str, filterdir: Path
+    lightcurve_data: pl.DataFrame, metadata: dict[str, t.Any], filter_name_raw: str
 ) -> pl.DataFrame:
     """Return the points of one band of a reference light curve, dereddened when the metadata gives the extinction."""
-    _, lambda0, *_ = get_filter_data(filterdir, filter_name_raw)
+    _, lambda0, *_ = get_filter_data(filter_name_raw)
     filter_name = FILTERNAME_ALIASES.get(filter_name_raw, filter_name_raw)
     dfband = lightcurve_data.filter(pl.col("band") == filter_name)
 
@@ -1797,7 +1771,7 @@ def plot_lightcurve_from_refdata(
     timemax: float | None = None,
     summaryrows: list[dict[str, t.Any]] | None = None,
 ) -> None:
-    """Plot an observed band light curve after the extinction correction with CCM89.
+    """Plot an observed band light curve, dereddened with CCM89.
 
     The label of the file metadata replaces a label of None, and an empty label gives no legend entry. The points have
     no line, thus --linewidth sets the size of each marker. plottedpoints takes the points of each band
@@ -1806,16 +1780,14 @@ def plot_lightcurve_from_refdata(
     """
     lightcurve_data, metadata = read_reflightcurve_band_data(lightcurvefilename)
     linename = metadata["label"] if label is None else label
-    assert linename is None or isinstance(linename, str)
     seriesname = linename or str(lightcurvefilename)
-    filterdir = Path(get_path("artistools_dir"), "data/filters/")
 
     axes = iter_axes(ax)
     for axnumber, filter_name_raw in enumerate(filter_names):
         axis = axes[axnumber]
         if filter_name_raw == "bol":
             continue
-        dfband = get_dereddened_band_data(lightcurve_data, metadata, filter_name_raw, filterdir).filter(
+        dfband = get_dereddened_band_data(lightcurve_data, metadata, filter_name_raw).filter(
             is_in_range("time", timemin, timemax)
         )
 
@@ -1829,16 +1801,7 @@ def plot_lightcurve_from_refdata(
             color=color,
             alpha=alpha,
         )
-        summaryfields, summaryparts, summarywarnings = get_peak_summary(
-            dfband["time"], dfband["magnitude"], "mag", ismagnitude=True, isband=True
-        )
-        print_series_summary(
-            f"{filter_name_raw} {seriesname}",
-            summaryparts,
-            summarywarnings,
-            fields=summaryfields,
-            summaryrows=summaryrows,
-        )
+        print_band_summary(f"{filter_name_raw} {seriesname}", dfband["time"], dfband["magnitude"], summaryrows)
         if plottedpoints is not None:
             plottedpoints.append(
                 get_magnitude_table(
@@ -1871,11 +1834,9 @@ def plot_color_evolution_from_data(
     of get_magnitude_table. Only the points from timemin to timemax go into the figure and plottedpoints.
     """
     lightcurve_from_data, metadata = read_reflightcurve_band_data(lightcurvefilename)
-    filterdir = Path(get_path("artistools_dir"), "data/filters/")
 
     filter_data = [
-        get_dereddened_band_data(lightcurve_from_data, metadata, filter_name_raw, filterdir)
-        for filter_name_raw in filter_names
+        get_dereddened_band_data(lightcurve_from_data, metadata, filter_name_raw) for filter_name_raw in filter_names
     ]
 
     merge_dataframes = (
@@ -2292,13 +2253,8 @@ def check_colour_evolution_args(args: argparse.Namespace) -> None:
 
 def check_residual_args(args: argparse.Namespace) -> None:
     """Stop the command when --residual cannot apply to the plot that args selects."""
-    otherplotoptions = (
-        args.colour_evolution,
-        args.colouratpeak,
-        args.brightnessattime,
-        *(getattr(args, dest) for dest in PEAKMAGDESTS),
-    )
-    if any(otherplotoptions):
+    # get_other_plot_flag gives --filter before --colour-evolution
+    if args.colour_evolution or get_other_plot_flag(args) not in {None, "--filter"}:
         exit_with_error(
             "--residual applies only to a bolometric light curve plot and to a band light curve plot",
             "Remove --residual, or remove the option that selects a different plot",
@@ -2607,8 +2563,7 @@ def resolve_plot_args(args: argparse.Namespace) -> None:
     apply_time_range_args(args, args.modelpath, clamp_to_timesteps=False)
     resolve_energy_rate_args(args)
     if args.escape_type is not None:
-        # -escape_type is the old spelling of --rpkt and --gamma. It reached no reader before, thus
-        # -escape_type TYPE_GAMMA gave an R-packet light curve. It names one type, thus it sets one
+        # -escape_type is the old spelling of --rpkt and --gamma, and it names one type
         args.gamma = args.escape_type == "TYPE_GAMMA"
         args.rpkt = not args.gamma
     check_refused_options(args)

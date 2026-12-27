@@ -1,15 +1,19 @@
 import functools
 import os
 import re
+import runpy
 import shlex
 import shutil
 import subprocess
 import sys
+import typing as t
 from pathlib import Path
 
 import pytest
 
 import artistools as at
+from artistools.installskill import get_skill_folder
+from artistools.installskill import install_skill
 
 modelpath = at.get_path("testdata") / "testmodel"
 modelpath_classic_3d = at.get_path("testdata") / "test-classicmode_3d"
@@ -17,9 +21,6 @@ modelpath_classic_3d = at.get_path("testdata") / "test-classicmode_3d"
 
 def test_installskill_replaces_a_link_and_keeps_the_skill_of_the_package(tmp_path: Path) -> None:
     """A copy must replace the link itself, because rmtree through the link deletes the skill of the package."""
-    from artistools.installskill import get_skill_folder
-    from artistools.installskill import install_skill
-
     skillsdir = tmp_path / "skills"
     packageskill = get_skill_folder() / "SKILL.md"
     assert install_skill(skillsdir, copy=False, force=False)
@@ -39,8 +40,6 @@ def test_installskill_names_each_file_that_rmtree_deletes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """The warning named only SKILL.md, but rmtree then also deleted the other files of a real skill folder."""
-    from artistools.installskill import install_skill
-
     skillsdir = tmp_path / "skills"
     (skillsdir / "artis-data" / "references").mkdir(parents=True)
     (skillsdir / "artis-data" / "SKILL.md").write_text("an older copy", encoding="utf-8")
@@ -61,8 +60,6 @@ def test_installskill_refuses_a_destination_in_the_skill_of_the_package(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A comparison of the path text let rmtree delete the skill of the package, or let the command write into it."""
-    from artistools.installskill import install_skill
-
     packageskill = tmp_path / "package" / "skills" / "artis-data"
     packageskill.mkdir(parents=True)
     (packageskill / "SKILL.md").write_text("the skill of the package", encoding="utf-8")
@@ -90,8 +87,6 @@ def test_installskill_makes_no_link_into_the_uv_cache(tmp_path: Path, monkeypatc
 
     When uv deletes the cache, the link breaks and no message tells the user.
     """
-    from artistools.installskill import install_skill
-
     cachedskill = tmp_path / "uv" / "archive-v0" / "abc123" / "artistools" / "data" / "skills" / "artis-data"
     cachedskill.mkdir(parents=True)
     (cachedskill / "SKILL.md").write_text("the skill in the cache", encoding="utf-8")
@@ -105,8 +100,6 @@ def test_installskill_makes_no_link_into_the_uv_cache(tmp_path: Path, monkeypatc
 
 def test_artis_data_skill_names_each_function_that_exists() -> None:
     """A rename needs no shim in artistools, thus a stale name in the skill gives an agent an error and no warning."""
-    from artistools.installskill import get_skill_folder
-
     skilltext = "\n".join(path.read_text(encoding="utf-8") for path in sorted(get_skill_folder().glob("*.md")))
     names = sorted(set(re.findall(r"\bat\.([a-z_]+(?:\.[a-z_]+)*)\(", skilltext)))
     assert len(names) > 10
@@ -128,8 +121,6 @@ def test_artis_data_skill_summary_examples_match_the_output(tmp_path: Path, caps
 
     A number of an example matches any number, "mymodel" matches any model name, and "..." matches any text.
     """
-    from artistools.installskill import get_skill_folder
-
     skilltext = (get_skill_folder() / "SKILL.md").read_text(encoding="utf-8")
     section = skilltext.split("one summary line for each drawn series.", 1)[1].split("A line that starts with", 1)[0]
     examples = [" ".join(span.split()) for span in re.findall(r"`([^`]+)`", section) if not span.startswith("-")]
@@ -173,8 +164,6 @@ def test_artis_data_skill_python_ignores_a_module_in_the_model_folder(tmp_path: 
 
     A model from a different person can hold such a file, thus the agent ran it with the permission to read data.
     """
-    from artistools.installskill import get_skill_folder
-
     skilltext = (get_skill_folder() / "SKILL.md").read_text(encoding="utf-8")
     command = next(block for block in re.findall(r"```sh\n(.*?)```", skilltext, re.DOTALL) if "ATPY=" in block)
     command = command.replace("...", "print(at.__file__)")
@@ -212,10 +201,6 @@ def test_artis_data_skill_examples_run_on_the_test_model(tmp_path: Path, monkeyp
 
     The examples use 10, 12, and 50 days, but the test model ends at 7.9 days. Thus the test uses 5 days and 6 days.
     """
-    import runpy
-
-    from artistools.installskill import get_skill_folder
-
     examples = [
         (path.name, skilltext, example)
         for path in sorted(get_skill_folder().glob("*.md"))
@@ -242,21 +227,21 @@ def test_artis_data_skill_examples_run_on_the_test_model(tmp_path: Path, monkeyp
             raise
 
 
+def run_skill_example(folder: Path, filename: str, marker: str, oldtime: str, newtime: str) -> dict[str, t.Any]:
+    """Run the first Python example with the marker in a file of the skill at a new time, and return its variables."""
+    skilltext = (get_skill_folder() / filename).read_text(encoding="utf-8")
+    example = next(block for block in re.findall(r"```python\n(.*?)```", skilltext, re.DOTALL) if marker in block)
+    scriptpath = folder / "example.py"
+    scriptpath.write_text(example.replace(oldtime, newtime), encoding="utf-8")
+    return runpy.run_path(str(scriptpath), run_name="__main__")
+
+
 def test_artis_data_skill_compares_ionisation_processes_on_a_model_with_both_rates(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """The 3D test model has no non-thermal rates, thus the test of all the examples runs only one branch."""
-    import runpy
-
-    from artistools.installskill import get_skill_folder
-
-    skilltext = (get_skill_folder() / "SKILL.md").read_text(encoding="utf-8")
-    example = next(block for block in re.findall(r"```python\n(.*?)```", skilltext, re.DOTALL) if "gamma_NT" in block)
-    scriptpath = tmp_path / "ionisationprocesses.py"
-    scriptpath.write_text(example.replace("timedays(modelpath, 50)", "timedays(modelpath, 300)"), encoding="utf-8")
-
     monkeypatch.chdir(modelpath)
-    runpy.run_path(str(scriptpath), run_name="__main__")
+    run_skill_example(tmp_path, "SKILL.md", "gamma_NT", "timedays(modelpath, 50)", "timedays(modelpath, 300)")
     output = capsys.readouterr().out
     # non-thermal ionisation gives most ionisations of Fe II at 300 days, and photoionisation most of Fe I
     rows = {line.split()[1]: line.split() for line in output.splitlines() if line.startswith("│ Fe_")}
@@ -272,17 +257,8 @@ def test_artis_data_skill_balances_ionisation_and_recombination_on_a_model_with_
     The 3D test model has no recombination rates, thus the test of all the examples runs only the branch that prints
     this.
     """
-    import runpy
-
-    from artistools.installskill import get_skill_folder
-
-    skilltext = (get_skill_folder() / "recipes.md").read_text(encoding="utf-8")
-    example = next(block for block in re.findall(r"```python\n(.*?)```", skilltext, re.DOTALL) if "Alpha_R" in block)
-    scriptpath = tmp_path / "ionisationbalance.py"
-    scriptpath.write_text(example.replace("timedays(modelpath, 50)", "timedays(modelpath, 300)"), encoding="utf-8")
-
     monkeypatch.chdir(modelpath)
-    runpy.run_path(str(scriptpath), run_name="__main__")
+    run_skill_example(tmp_path, "recipes.md", "Alpha_R", "timedays(modelpath, 50)", "timedays(modelpath, 300)")
     output = capsys.readouterr().out
     ratios = {line.split()[1]: float(line.split()[-2]) for line in output.splitlines() if line.startswith("│ Fe_")}
     assert set(ratios) == {"Fe_I", "Fe_II", "Fe_III", "Fe_IV"}
@@ -291,16 +267,10 @@ def test_artis_data_skill_balances_ionisation_and_recombination_on_a_model_with_
 
 def test_packet_energy_example_divides_by_the_number_of_ranks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Check the energy of the strongest line in the example with two ranks."""
-    import runpy
-
-    from artistools.installskill import get_skill_folder
-
-    text = (get_skill_folder() / "recipes.md").read_text(encoding="utf-8")
-    example = next(block for block in re.findall(r"```python\n(.*?)```", text, re.DOTALL) if "scan_packets(" in block)
-    script = tmp_path / "packetenergy.py"
-    script.write_text(example.replace("timemin=10, timemax=12", "timemin=5, timemax=6"), encoding="utf-8")
     monkeypatch.chdir(modelpath_classic_3d)
-    result = runpy.run_path(str(script))
+    result = run_skill_example(
+        tmp_path, "recipes.md", "scan_packets(", "timemin=10, timemax=12", "timemin=5, timemax=6"
+    )
     assert result["nranks"] == 2
     line = result["dfgroups"].row(0, named=True)
     assert line["packetcount"] == 22

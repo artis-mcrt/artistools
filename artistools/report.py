@@ -27,6 +27,7 @@ from artistools.misc import addarg_force
 from artistools.misc import addarg_modelpath
 from artistools.misc import addarg_output
 from artistools.misc import confirm_overwrite
+from artistools.misc import format_range_list
 from artistools.misc import get_escaped_arrivalrange
 from artistools.misc import get_model_folder
 from artistools.misc import get_provenance_lines
@@ -128,16 +129,11 @@ def get_provenance_html(args: argparse.Namespace, modelfolder: Path) -> str:
     return '<h2 id="provenance">Provenance</h2>\n' + get_lines_html(lines)
 
 
-def get_check_results_table(modelpath: Path) -> "pl.DataFrame":
-    """Return the table of the checks of artistools check. The checks read no packets file."""
-    from artistools.check import get_check_results
-
-    return get_check_results(modelpath, frompackets=False)
-
-
 def get_health_check_html(modelfolder: Path) -> str:
     """Return the section with one row for each check of the model and its status."""
-    dfchecks, errortext, lines = run_captured(lambda: get_check_results_table(modelfolder))
+    from artistools.check import get_check_results
+
+    dfchecks, errortext, lines = run_captured(lambda: get_check_results(modelfolder))
     parts = [
         '<h2 id="health-check">Health check</h2>\n',
         "<p>The checks of <code>artistools check</code>, with no check of the packets files.</p>\n",
@@ -163,7 +159,6 @@ def get_model_summary_html(modelfolder: Path) -> str:
 def get_population_methods_html(modelfolder: Path) -> str:
     """Return the section with the population methods of each element, and the LTE cells of each timestep."""
     from artistools.populationmethods import get_population_tables
-    from artistools.populationmethods import get_timestep_ranges_text
     from artistools.populationmethods import LTECELLCOUNTCOLUMN
 
     tables, errortext, lines = run_captured(lambda: get_population_tables(modelfolder))
@@ -190,9 +185,9 @@ def get_population_methods_html(modelfolder: Path) -> str:
         parts.extend((methodtext, get_table_html(dfelements), counttext))
         if dftimesteps is not None:
             ltecount, cellcount = pl.col(LTECELLCOUNTCOLUMN), pl.col("cells")
-            alltext = get_timestep_ranges_text(dftimesteps.filter(ltecount == cellcount)["timestep"].to_list())
-            sometext = get_timestep_ranges_text(
-                dftimesteps.filter((ltecount > 0) & (ltecount < cellcount))["timestep"].to_list()
+            alltext = format_range_list(dftimesteps.filter(ltecount == cellcount)["timestep"]) or "none"
+            sometext = (
+                format_range_list(dftimesteps.filter((ltecount > 0) & (ltecount < cellcount))["timestep"]) or "none"
             )
             parts.append(
                 f"<p>Timesteps with an LTE or a grey update of every cell: {alltext}. Timesteps with such an update of"

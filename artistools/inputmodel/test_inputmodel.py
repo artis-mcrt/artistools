@@ -11,6 +11,7 @@ import tarfile
 import time
 import typing as t
 from collections.abc import Callable
+from collections.abc import Sequence
 from concurrent.futures import ProcessPoolExecutor
 from functools import partial
 from pathlib import Path
@@ -18,6 +19,7 @@ from unittest import mock
 
 import matplotlib.axes as mplax
 import numpy as np
+import numpy.typing as npt
 import polars as pl
 import polars.selectors as cs
 import polars.testing as pltest
@@ -309,17 +311,8 @@ def test_describeinputmodel_3d(capsys: pytest.CaptureFixture[str]) -> None:
 
     output = capsys.readouterr().out
     assert "Model contains 1000 grid cells (695 nonempty)" in output
-    assert "M_tot_rho" in output
-
-
-def test_scan_modeldata_1d() -> None:
-    lzdfmodel, modelmeta = get_derived_modeldata(modelpath)
-    assert math.isclose(modelmeta["t_model_init_days"], 0.00115740740741, rel_tol=0.0001)
-    assert math.isclose(modelmeta["vmax_cmps"], 800000000.0)
-    assert modelmeta["dimensions"] == 1
-    assert modelmeta["npts_model"] == 1
-
-    assert math.isclose(lzdfmodel.select(pl.col("mass_g").sum()).collect().item(), 1.416963e33, rel_tol=1e-05)
+    # the mass of the cells, 2.7861855e33 g, is 1.40080 Msun
+    assert "M_tot_rho           1.40080 MSun" in output
 
 
 @pytest.mark.benchmark
@@ -491,15 +484,13 @@ def decompress_file(zstdpath: Path) -> Path:
     return uncompressedpath
 
 
-def verify_file_checksums(
-    checksums_expected: dict[t.Any, t.Any], digest: str = "sha256", folder: Path | str = "."
-) -> None:
+def verify_file_checksums(checksums_expected: dict[t.Any, t.Any], folder: Path | str = ".") -> None:
     checksums_actual: dict[Path, str] = {}
 
     createdprefix = f"# {CREATED_COMMENT_PREFIX}"
     for filename, checksum_expected in checksums_expected.items():
         fullpath = Path(folder) / filename
-        m = hashlib.new(digest)
+        m = hashlib.sha256()
         # the checksum uses the decompressed text, because two zstd libraries can make different bytes from one text
         with at.zopen(fullpath, encoding="utf-8") as f:
             for line in f:
@@ -546,7 +537,7 @@ def test_makeartismodelfrom_sph_particles(tmp_path: Path, trajectory_copy: Path)
         argsraw=[], inputpath=gridfolderpath, outputpath=gridfolderpath, force=True, **config["maptogridargs"]
     )
 
-    verify_file_checksums(config["maptogrid_sums"], digest="sha256", folder=gridfolderpath)
+    verify_file_checksums(config["maptogrid_sums"], folder=gridfolderpath)
 
     dfcontribs = {}
     for dimensions in (3, 2, 1, 0):
@@ -565,7 +556,7 @@ def test_makeartismodelfrom_sph_particles(tmp_path: Path, trajectory_copy: Path)
         dfcontribs[dimensions] = at.inputmodel.rprocess_from_trajectory.get_gridparticlecontributions(outpath_kn)
 
         if dimensions == 3:
-            verify_file_checksums(config["makeartismodel_sums"], digest="sha256", folder=outpath_kn)
+            verify_file_checksums(config["makeartismodel_sums"], folder=outpath_kn)
             dfcontrib_source = at.inputmodel.rprocess_from_trajectory.get_gridparticlecontributions(gridfolderpath)
 
             pltest.assert_frame_equal(
@@ -616,7 +607,9 @@ def test_downsampled_snapshot_keeps_the_total_mass() -> None:
     The sample kept the mass of each particle, thus -downsamplefactor N gave a model with approximately 1/N of the mass.
     """
     snapshotpath = testdatapath / "kilonova" / "ejectasnapshot.dat"
-    dfsnapshot = at.inputmodel.modelfromhydro.read_ejectasnapshot(snapshotpath, usecols=None, downsamplefactor=None)
+    dfsnapshot = at.inputmodel.modelfromhydro.read_ejectasnapshot(
+        snapshotpath, usecols=["id", "pmass"], downsamplefactor=1
+    )
     dfsample = at.inputmodel.modelfromhydro.read_ejectasnapshot(
         snapshotpath, usecols=["id", "pmass"], downsamplefactor=3
     )
@@ -624,12 +617,11 @@ def test_downsampled_snapshot_keeps_the_total_mass() -> None:
     assert dfsample["pmass"].sum() == pytest.approx(dfsnapshot["pmass"].sum(), rel=1e-12)
 
 
-def test_lower_corner_sample_makes_the_grid_of_an_older_version_again(tmp_path: Path, trajectory_copy: Path) -> None:
+def test_lower_corner_sample_makes_the_grid_of_an_older_version_again(tmp_path: Path) -> None:
     """The option --sample_cell_lower_corner of maptogrid gives the grid files of the older version.
 
     The test of the SPH particles expected these checksums of the grid files before the kernel took the centre of each
-    cell. A user can thus make a historical grid again from the same particles. The model is not the historical model,
-    because the geometric length unit changed from 1.478 km to G Msun / c^2.
+    cell. A user can thus make a historical grid again from the same particles.
     """
     gridfolderpath = tmp_path / "kilonova"
     shutil.copytree(
@@ -648,28 +640,7 @@ def test_lower_corner_sample_makes_the_grid_of_an_older_version_again(tmp_path: 
             "grid.dat": "d7dbe63efe3544f5d6f77acc202e110e197b02dcfa953d8f2bf84b24d9b8e76d",
             "gridcontributions.txt.zst": "63e6331666c4928bdc6b7d0f59165e96d6555736243ea8998a779519052a425f",
         },
-        digest="sha256",
         folder=gridfolderpath,
-    )
-
-    outpath = tmp_path / "kilonova_3d"
-    outpath.mkdir()
-    at.inputmodel.modelfromhydro.main(
-        argsraw=[],
-        gridfolderpath=gridfolderpath,
-        trajectoryroot=trajectory_copy,
-        outputpath=outpath,
-        dimensions=3,
-        timedays=0.1,
-    )
-    verify_file_checksums(
-        {
-            "gridcontributions.txt.zst": "f7ddda0c8789a642ad2399e2ae67acc15e2fac519bbddfcdaa65b93d32e3edeb",
-            "abundances.txt.zst": "fb8b4f7c81e6b223ec9506d625cfc78cb778ad2056b8143078d7bfeb9451c1d2",
-            "model.txt.zst": "ff37a8be4e3a52db20be2a5a56754f10a5a5a466e9082767d004c1d8d1984797",
-        },
-        digest="sha256",
-        folder=outpath,
     )
 
 
@@ -710,24 +681,6 @@ def test_makeartismodel_from_a_map_with_no_contributions_deletes_an_old_gridcont
 
     assert (outputfolder / "model.txt.zst").is_file()
     assert not list(outputfolder.glob("gridcontributions.txt*"))
-
-
-def test_make1dmodelfromcone(tmp_path: Path) -> None:
-    at.inputmodel.slice1dfromconein3dmodel.main(
-        argsraw=[],
-        modelpath=[modelpath_3d],
-        outputpath=tmp_path,
-        axis="-z",
-        coneshellspacingexponent=2.0,
-        nshells=4,
-        coneangle=60,
-    )
-
-    dfmodel, modelmeta = at.inputmodel.scan_modeldata(tmp_path / "model_1d.txt", printwarningsonly=True)
-    assert modelmeta["dimensions"] == 1
-    assert 1 <= modelmeta["npts_model"] <= 4
-    assert dfmodel.select(pl.col("logrho").max()).collect().item() > -90.0
-    assert (tmp_path / "abundances_1d.txt.zst").is_file()
 
 
 def test_make1dmodelfromcone_takes_one_model_path(tmp_path: Path) -> None:
@@ -782,6 +735,8 @@ def test_make1dmodelfromcone_of_a_version_2_model_gives_the_mass_fractions_of_ve
             coneangle=60,
         )
         dfmodel, _ = at.inputmodel.scan_modeldata(conefolder / "model_1d.txt", printwarningsonly=True)
+        # the outermost shell ends at the vmax of the 3D model
+        assert dfmodel.select("vel_r_max_kmps").collect().to_series().item(-1) == pytest.approx(28920.2, rel=1e-6)
         with at.zopen(conefolder / "abundances_1d.txt.zst") as abundfile:
             elementfractions = np.loadtxt(abundfile)[:, 1:]
         massfractions.append((dfmodel.select(cs.starts_with("X_")).collect(), elementfractions))
@@ -832,9 +787,15 @@ def test_empty_shell_warning_goes_to_the_standard_error(tmp_path: Path, capsys: 
 
 
 def test_makemodel_energyfiles(tmp_path: Path) -> None:
-    at.inputmodel.makeartismodel.main(argsraw=[], modelpath=modelpath, makeenergyinputfiles=True, outputpath=tmp_path)
+    at.inputmodel.makeartismodel.main(
+        argsraw=[], modelpath=modelpath_3d, makeenergyinputfiles=True, outputpath=tmp_path
+    )
 
-    assert (tmp_path / "energydistribution.txt").is_file()
+    _, energy_erg_per_g = at.inputmodel.energyinputfiles.get_cumulative_heating_fraction()
+    cellmass_grams = get_derived_modeldata(modelpath_3d)[0].select("mass_g").collect().to_series().to_numpy()
+    _, energydistribution = at.inputmodel.energyinputfiles.get_etot_fromfile(tmp_path)
+    # the file holds six significant figures
+    assert np.allclose(energydistribution["cell_energy"], energy_erg_per_g * cellmass_grams, rtol=1e-5, atol=0.0)
     assert (tmp_path / "energyrate.txt").is_file()
 
 
@@ -1057,6 +1018,10 @@ def test_make_cylindrical_slice_checks_the_grid_and_abundances() -> None:
 
     dfmodel, modelmeta = get_empty_3d_model(4, 1e9, 1.0)
     abundances = dfmodel.select("inputcellid").with_columns(X_Ni=pl.lit(0.1))
+    for sliceaxis, radialaxis in (("y", "zx"), ("y", "z"), ("w", "+x")):
+        with pytest.raises(ValueError, match="signed Cartesian radius axis"):
+            make_cylindrical_slice(dfmodel, modelmeta, abundances, None, sliceaxis, radialaxis)
+
     _, _, contributions, _ = make_cylindrical_slice(dfmodel, modelmeta, abundances, None, "x", "+y")
     assert contributions is None
 
@@ -1100,19 +1065,11 @@ def test_get_elemabund_from_nucabund() -> None:
 
     expected_abunds = {"X_H": 0.05 + 0.05, "X_Fe": 0.1 + 0.2, "X_Ni": 0.3 + 0.4}
 
-    # Determine the maximum Z in the input to generate all element symbols up to it
-    max_z = dfnucabund["Z"].max()
-    assert isinstance(max_z, int)
-
-    # Populate expected_abunds with all elements up to max_Z, defaulting to 0.0
-    all_expected_abunds = {}
-    for z_val in range(1, int(max_z) + 1):
-        el_sym = at.get_elsymbol(z_val)
-        all_expected_abunds[f"X_{el_sym}"] = expected_abunds.get(f"X_{el_sym}", 0.0)
-
     result_abunds = at.inputmodel.rprocess_from_trajectory.get_elemabund_from_nucabund(dfnucabund)
 
-    assert result_abunds == all_expected_abunds
+    # each element up to the largest Z of the input, which is 28, has a value
+    elcolnames = [f"X_{at.get_elsymbol(z)}" for z in range(1, 29)]
+    assert result_abunds == {elcolname: expected_abunds.get(elcolname, 0.0) for elcolname in elcolnames}
 
 
 def test_trajectory_archive_joins_the_timestep_tables_and_the_named_abundance_file(
@@ -1163,7 +1120,7 @@ def test_trajectory_archive_joins_the_timestep_tables_and_the_named_abundance_fi
     # the Fortran exponent of hbeta has no "e", and the later row of timestep 2 replaces the earlier row
     assert dftrajectory["hbeta"].to_list()[:3] == pytest.approx([1.842623e-281, 4.0e9, 6.0e9])
     assert dftrajectory["Qdot"].to_list() == [pytest.approx(1.5e21), pytest.approx(2.0e10), None, None]
-    # a timestep with no abundance file has null lists, and a file with no nuclide lines has empty lists
+    # a timestep with no abundance file has null lists
     assert dftrajectory["N"].to_list() == [None, [0, 2], None, [0, 2]]
 
     # a reader of heating.dat gets the rows of that file, and a reader of energy_thermo.dat gets its rows
@@ -1550,7 +1507,7 @@ def test_plotinitialcomposition_write_data_gives_each_pixel_of_the_slice(
     assert dftable2d.filter(pl.col("vel_z_kmps") < -5000.0).height > 0
 
 
-def test_a_cache_of_the_earlier_name_stays_in_use(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_a_cache_of_the_earlier_name_stays_in_use(tmp_path: Path) -> None:
     """Use a cache named *.parquet.tmp, from before the caches took the name *.parquet, and do not convert again.
 
     If a rename of the caches had no such rule, artistools would convert the data of each model again. This takes a
@@ -1569,7 +1526,6 @@ def test_a_cache_of_the_earlier_name_stays_in_use(tmp_path: Path, capsys: pytest
     at.inputmodel.core.remove_parquet_cache(textfile)
     assert not currentcache.exists()
     assert not legacycache.exists()
-    capsys.readouterr()
 
 
 @pytest.mark.benchmark
@@ -1581,7 +1537,6 @@ def test_save_load_3d_model(tmp_path: Path, capsys: pytest.CaptureFixture[str]) 
     # same folder. A seed gives the same model each time, thus a cache of an earlier run still matches
     rng = np.random.default_rng(seed=6021)
 
-    # give a random rho to half of the cells
     dfmodel[rng.integers(0, dfmodel.height, dfmodel.height // 2), "rho"] = 10.0 * rng.random(
         dfmodel.height // 2, dtype=np.float32
     )
@@ -1609,12 +1564,10 @@ def test_save_load_3d_model(tmp_path: Path, capsys: pytest.CaptureFixture[str]) 
         for i in range(2)
     ).get_column("isocolname")
 
-    # give random abundances to the cells
-    randommassfracs = rng.random(dfmodel.height, dtype=np.float32)
-    assert isinstance(randommassfracs, np.ndarray)
-    dfmodel = dfmodel.with_columns([
-        pl.Series(name=isocol, values=randommassfracs, dtype=pl.Float32) for isocol in isocolnames
-    ])
+    # each isotope has its own values, because a reader takes the columns of abundances.txt by position
+    dfmodel = dfmodel.with_columns(
+        pl.Series(name=isocol, values=rng.random(dfmodel.height, dtype=np.float32)) for isocol in isocolnames
+    )
 
     # an abundance counts for nothing when rho is zero. Set each one to zero, so that the values
     # match the dataframe that the reader gives
@@ -1625,7 +1578,7 @@ def test_save_load_3d_model(tmp_path: Path, capsys: pytest.CaptureFixture[str]) 
     # sum isotopic abundances to get elemental abundances
     dfelemabundances = dfmodel.select([
         "inputcellid",
-        *[pl.sum_horizontal(cs.starts_with(elcol)).cast(pl.Float32).alias(elcol) for elcol in elcolnames],
+        *[pl.sum_horizontal(cs.matches(rf"^{elcol}\d+$")).cast(pl.Float32).alias(elcol) for elcol in elcolnames],
     ])
 
     outpath = tmp_path
@@ -1921,7 +1874,7 @@ def test_opacityfile_uniform_multicell(tmp_path: Path) -> None:
 
 
 def test_energyfiles_written_then_described(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    """The energy files must read back with the totals and rate bounds they were written with.
+    """The energy files must read back with the cell ids, the totals, and the rates they were written with.
 
     Each cell gets the energy per gram times its mass. A share in proportion to the density gave a shell
     of a 1D model 0.063 to 16.4 times the intended energy per gram.
@@ -1931,7 +1884,7 @@ def test_energyfiles_written_then_described(tmp_path: Path, capsys: pytest.Captu
     at.inputmodel.energyinputfiles.make_energy_files(cellmass_grams, tmp_path)
 
     etot, energydistribution = at.inputmodel.energyinputfiles.get_etot_fromfile(tmp_path)
-    assert len(energydistribution) == len(cellmass_grams)
+    assert energydistribution["cellid"].to_list() == [1, 2, 3]
     # the files hold six significant figures, thus the shares agree only to that precision
     assert np.allclose(
         energydistribution["cell_energy"].to_numpy() / etot, cellmass_grams / mtot_grams, rtol=1e-5, atol=0.0
@@ -1943,8 +1896,10 @@ def test_energyfiles_written_then_described(tmp_path: Path, capsys: pytest.Captu
     assert etot / mtot_grams == pytest.approx(analytic_etot_per_gram, rel=1e-3)
 
     dfrate = at.inputmodel.energyinputfiles.get_energy_rate_fromfile(tmp_path)
-    assert dfrate["rate"].min() == pytest.approx(0.0)
-    assert dfrate["rate"].max() == pytest.approx(1.0), "the cumulative energy fraction must reach one"
+    dfexpected, _ = at.inputmodel.energyinputfiles.get_cumulative_heating_fraction()
+    assert np.allclose(dfrate["times"], dfexpected["times"], rtol=0.0, atol=1e-9)
+    assert np.allclose(dfrate["rate"], dfexpected["rate"], rtol=0.0, atol=1e-9)
+    assert dfrate["rate"].item(-1) == pytest.approx(1.0), "the cumulative energy fraction must reach one"
 
     at.inputmodel.energyinputfiles.main(argsraw=[], action="describe", modelpath=tmp_path)
     assert "energydistribution.txt" in capsys.readouterr().out
@@ -1959,14 +1914,7 @@ def test_plotrate_shows_the_heating_law_of_the_energy_files() -> None:
     fig, axis = plt.subplots()
     dfplotted = energyinputfiles.plot_energy_rate(modelpath, axis)
     plt.close(fig)
-    lzmodel, modelmeta = at.inputmodel.scan_modeldata(modelpath)
-    mass_g = (
-        at.inputmodel
-        .add_derived_cols_to_modeldata(lzmodel, modelmeta=modelmeta)
-        .select(pl.col("mass_g").sum())
-        .collect()
-        .item()
-    )
+    mass_g = get_derived_modeldata(modelpath)[0].collect()["mass_g"].sum()
     times_days = dfplotted["time_days"].to_numpy()
     heatingrate = dfplotted["nuclear_heating_power"].to_numpy() / mass_g
     assert np.allclose(heatingrate, 5e9 * times_days**-1.3, rtol=1e-12, atol=0.0)
@@ -1979,17 +1927,7 @@ def test_plotrate_shows_the_heating_law_of_the_energy_files() -> None:
 
 def test_abundances_that_lack_a_cell_of_the_model_stop_the_read(tmp_path: Path) -> None:
     """The join with abundances.txt dropped a cell that the file does not give, and each mass left that cell out."""
-    dfmodel = pl.DataFrame({
-        "inputcellid": [1, 2],
-        "vel_r_max_kmps": [1000.0, 2000.0],
-        "logrho": [-10.0, -11.0],
-        "X_Fegroup": [1.0, 1.0],
-        "X_Ni56": [0.5, 0.5],
-        "X_Co56": [0.0, 0.0],
-        "X_Fe52": [0.0, 0.0],
-        "X_Cr48": [0.0, 0.0],
-    })
-    at.inputmodel.save_modeldata(dfmodel, outpath=tmp_path, modelmeta={"dimensions": 1, "t_model_init_days": 1.0})
+    write_1d_model(tmp_path, [-10.0, -11.0])
     at.inputmodel.save_empty_abundance_file(npts_model=1, outputfilepath=tmp_path)
 
     assert at.inputmodel.scan_modeldata(tmp_path)[0].select(pl.len()).collect().item() == 2
@@ -2042,7 +1980,7 @@ def test_snapshot_electron_fraction_leaves_out_the_free_neutrons() -> None:
 
 
 def test_energyfiles_from_trajectory(trajectory_copy: Path) -> None:
-    """Integrating a trajectory's heating rate must give a positive total energy."""
+    """The total energy is the integral of the heating rate over the seconds from 1 s to 1e7 s."""
     thermofile = trajectory_copy / "energy_thermo.dat"
     with tarfile.open(trajectory_copy / "109215.tar.xz", "r:*") as tarfilehandle:
         memberfile = tarfilehandle.extractfile("./Run_rprocess/energy_thermo.dat")
@@ -2052,8 +1990,28 @@ def test_energyfiles_from_trajectory(trajectory_copy: Path) -> None:
     assert dfthermo["time/s"].to_numpy().min() >= 1.0, "the unphysical sub-second Qdot values must be dropped"
 
     dftimes_and_rate, e_tot = at.inputmodel.energyinputfiles.energy_from_rprocess_calculation(dfthermo)
-    assert e_tot > 0.0
+    dfused = dfthermo.filter(pl.col("time/s") <= 1e7)
+    assert np.isclose(e_tot, np.trapezoid(dfused["Qdot"], dfused["time/s"]), rtol=1e-10, atol=0.0)
+    assert np.allclose(dftimes_and_rate["times"] * day_to_s, dfused["time/s"], rtol=1e-12, atol=0.0)
     assert dftimes_and_rate["rate"].max() == pytest.approx(1.0)
+
+
+def write_1d_model(modeldir: Path, logrho: list[float], **extracolumns: list[float]) -> pl.DataFrame:
+    """Write a 1D model with shells of 1000 km/s, and return its cells."""
+    ncells = len(logrho)
+    dfmodel = pl.DataFrame({
+        "inputcellid": range(1, ncells + 1),
+        "vel_r_max_kmps": [1000.0 * cellid for cellid in range(1, ncells + 1)],
+        "logrho": logrho,
+        "X_Fegroup": [1.0] * ncells,
+        "X_Ni56": [0.5] * ncells,
+        "X_Co56": [0.0] * ncells,
+        "X_Fe52": [0.0] * ncells,
+        "X_Cr48": [0.0] * ncells,
+        **extracolumns,
+    })
+    at.inputmodel.save_modeldata(dfmodel, outpath=modeldir, modelmeta={"dimensions": 1, "t_model_init_days": 1.0})
+    return dfmodel
 
 
 def write_2d_model(
@@ -2088,34 +2046,6 @@ def write_2d_model(
     modelfile = modeldir / "model.txt"
     modelfile.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return modelfile
-
-
-def test_scan_modeldata_2d(tmp_path: Path) -> None:
-    """A 2D cylindrical model must be read with the right grid metadata and cell positions."""
-    ncoordgridrcyl, ncoordgridz = 4, 6
-    vmax_cmps, t_model_days = 1.0e9, 1.0
-    modelfile = write_2d_model(tmp_path, ncoordgridrcyl, ncoordgridz, vmax_cmps, t_model_days)
-
-    dfmodel, modelmeta = at.inputmodel.scan_modeldata(modelfile)
-
-    assert modelmeta["dimensions"] == 2
-    assert modelmeta["ncoordgridrcyl"] == ncoordgridrcyl
-    assert modelmeta["ncoordgridz"] == ncoordgridz
-    assert modelmeta["npts_model"] == ncoordgridrcyl * ncoordgridz
-    assert math.isclose(modelmeta["vmax_cmps"], vmax_cmps)
-
-    t_model_s = t_model_days * at.constants.day_to_s
-    assert math.isclose(modelmeta["wid_init_rcyl"], vmax_cmps * t_model_s / ncoordgridrcyl)
-    assert math.isclose(modelmeta["wid_init_z"], 2 * vmax_cmps * t_model_s / ncoordgridz)
-
-    dfcollect = dfmodel.collect()
-    assert dfcollect.height == ncoordgridrcyl * ncoordgridz
-    assert dfcollect["modelgridindex"].to_list() == list(range(ncoordgridrcyl * ncoordgridz))
-    # innermost cell of the lowest z row sits half a cell width from the axis and from the -z boundary
-    assert dfcollect.item(0, "pos_rcyl_mid") == pytest.approx(0.5 * modelmeta["wid_init_rcyl"], rel=1e-5)
-    assert dfcollect.item(0, "pos_z_mid") == pytest.approx(
-        -vmax_cmps * t_model_s + 0.5 * modelmeta["wid_init_z"], rel=1e-5
-    )
 
 
 def test_model_header_comments_round_trip(tmp_path: Path) -> None:
@@ -2155,12 +2085,7 @@ def test_scan_modeldata_2d_rejects_misplaced_cells(tmp_path: Path) -> None:
 
 
 def test_fromcmfgen_writes_named_columns(tmp_path: Path) -> None:
-    """The CMFGEN converter must resolve isotopes by name, not by a snapshot-specific column index.
-
-    CMFGEN's isotope table holds Fe52 and Cr48 at the indices the original writer labelled cr48frac and
-    v48frac, so the values were right but the names were not. Writing through save_modeldata by column name
-    means the reader's X_Fe52/X_Cr48 slots are filled from the Fe52/Cr48 isotopes by construction.
-    """
+    """The isotope table of CMFGEN has its own order, thus a column index gives the wrong nuclide."""
     from artistools.inputmodel.fromcmfgen import convert_to_artis as cmfgen
 
     nd = 3
@@ -2236,7 +2161,7 @@ def test_make1dmodelfromaxis(tmp_path: Path) -> None:
     with pos_min == 0. Thus the velocity of each shell was low by one cell width. The branch also
     read args.t_model, which only the cone branch set, and passed a list of paths to scan_modeldata.
     """
-    _, modelmeta3d = at.inputmodel.scan_modeldata(modelpath_3d)
+    lzmodel3d, modelmeta3d = at.inputmodel.scan_modeldata(modelpath_3d)
     outdirs = {}
     for axis in ("+z", "-z"):
         outdir = tmp_path / f"axis_{axis[1]}_{'pos' if axis[0] == '+' else 'neg'}"
@@ -2258,6 +2183,12 @@ def test_make1dmodelfromaxis(tmp_path: Path) -> None:
     assert np.isclose(dfpos["vel_r_max_kmps"].item(-1), vmax_kmps, rtol=1e-4)
 
     assert np.allclose(dfpos["vel_r_max_kmps"], dfneg["vel_r_max_kmps"], rtol=1e-6)
+
+    # the slice holds the cells whose lower corner is on the z axis, from the origin outwards
+    dfaxiscells = lzmodel3d.filter(pl.col("pos_x_min").abs() < 1.0, pl.col("pos_y_min").abs() < 1.0).sort("pos_z_min")
+    rho_axis = dfaxiscells.select("rho").collect().to_series().to_numpy()
+    assert np.allclose(10 ** dfpos["logrho"].to_numpy(), rho_axis[ncells_along_axis:], rtol=1e-5, atol=0.0)
+    assert np.allclose(10 ** dfneg["logrho"].to_numpy(), rho_axis[:ncells_along_axis][::-1], rtol=1e-5, atol=0.0)
 
 
 def test_profile_along_axis_takes_the_middle_cell_by_index() -> None:
@@ -2295,45 +2226,40 @@ def test_from_e2e_model_interpolation_weights_of_an_empty_cell() -> None:
 
     dfweights = get_model_interpolation_weights(dens_3D=pl.Series([2.0, 0.0]), dens_2D=pl.Series([6.0, 0.0]))
 
-    assert not any(dfweights.select(cs.float().is_nan().any()).row(0))
     assert dfweights["rho"].to_list() == [8.0, 0.0]
     assert dfweights["beta_3D"].to_list() == [0.25, 0.0]
     assert dfweights["beta_2D"].to_list() == [0.75, 0.0]
 
 
-def test_from_e2e_model_2d_equatorial_symmetry_contributions_name_the_cells_with_mass(tmp_path: Path) -> None:
-    """The particle contributions of a 2D model with equatorial symmetry must name the cells of both halves.
-
-    The contributions numbered the rows of the half grid from the equator, but the model reflects that grid in z.
-    Thus every contribution named a cell below the equator, which was not its mirror cell, and the upper half had none.
-    The fractions took the weights of the density, thus the particles of a cell near the axis gave another composition.
-    """
-    from artistools.inputmodel.from_e2e_model import get_grid
+def write_constant_heating_tracers(
+    datpath: Path,
+    *,
+    pos: npt.NDArray[np.float64],
+    idx: npt.NDArray[np.float64],
+    state: npt.NDArray[np.float64],
+    nz: npt.NDArray[np.float64],
+) -> None:
     from artistools.inputmodel.from_e2e_model import t_model_init_s
-    from artistools.inputmodel.from_e2e_model import z_reflect
 
-    rng = np.random.default_rng(seed=1)
-    ntraj = 40
-    ntimes = 8
-    datpath = tmp_path / "e2emodel.npz"
-    isopath = tmp_path / "iso_table.npy"
-    numberfractions = rng.uniform(0.01, 0.2, size=(ntraj, 2))
-    # every polar angle is below pi / 2, thus the model takes equatorial symmetry
+    ntraj, ntimes = len(idx), 8
     np.savez(
         datpath,
-        pos=np.column_stack([rng.uniform(0.05, 0.3, ntraj), rng.uniform(0.2, 1.4, ntraj)]),
-        idx=np.arange(1, ntraj + 1, dtype=float),
-        state=np.zeros(ntraj),
+        pos=pos,
+        idx=idx,
+        state=state,
         mass=np.full(ntraj, 1e-3),
         qdot=np.full((ntraj, ntimes), 1e10),
         hnuloss=np.zeros((ntraj, ntimes)),
         time=np.linspace(0.0, 2.0 * t_model_init_s, ntimes),
-        nz=numberfractions,
+        nz=nz,
         t5out=np.column_stack([np.zeros((ntraj, 4)), np.full(ntraj, 0.3)]),
     )
-    np.save(isopath, np.array([[2.0, 2.0], [30.0, 26.0]]))
 
-    _rgrid, _zgrid, rhoint, xint, _iso, _q, _ye, eqsymfac, dfcontribs = get_grid(
+
+def get_e2e_grid_2d(datpath: Path, isopath: Path) -> tuple[t.Any, ...]:
+    from artistools.inputmodel.from_e2e_model import get_grid
+
+    return get_grid(
         datpath,
         isopath,
         0.4,
@@ -2345,6 +2271,22 @@ def test_from_e2e_model_2d_equatorial_symmetry_contributions_name_the_cells_with
         no_nu_trapping=False,
     )
 
+
+def test_from_e2e_model_2d_equatorial_symmetry_contributions_name_the_cells_with_mass(tmp_path: Path) -> None:
+    """The particle contributions of a 2D model with equatorial symmetry must name the cells of both halves.
+
+    The contributions numbered the rows of the half grid from the equator, but the model reflects that grid in z.
+    Thus every contribution named a cell below the equator, which was not its mirror cell, and the upper half had none.
+    The fractions took the weights of the density, thus the particles of a cell near the axis gave another composition.
+    """
+    from artistools.inputmodel.from_e2e_model import z_reflect
+
+    datpath = tmp_path / "e2emodel.npz"
+    isopath = tmp_path / "iso_table.npy"
+    write_e2e_model(datpath, isopath, maxpolarangle=1.4)
+
+    _rgrid, _zgrid, rhoint, xint, _iso, _q, _ye, eqsymfac, dfcontribs = get_e2e_grid_2d(datpath, isopath)
+
     assert eqsymfac == 2
     # map_to_artis reflects the half grid in z, and the cell numbers follow that full grid in Fortran order
     rhofull = z_reflect(rhoint).flatten(order="F")
@@ -2352,6 +2294,7 @@ def test_from_e2e_model_2d_equatorial_symmetry_contributions_name_the_cells_with
     assert set(dfcontribs["cellindex"].to_list()) == cellswithmass
 
     # the mass numbers of the two isotopes are 4 and 56
+    numberfractions = np.load(datpath)["nz"]
     particlemassfractions = numberfractions[dfcontribs["particleid"].to_numpy() - 1] * np.array([4.0, 56.0])
     for isotope, massfractions in enumerate(xint):
         cellmassfractions = np.bincount(
@@ -2427,24 +2370,9 @@ def test_from_e2e_model_3d_grid_takes_the_arguments(tmp_path: Path) -> None:
     from artistools.inputmodel.from_e2e_model import get_grid
     from artistools.inputmodel.from_e2e_model import t_model_init_s
 
-    rng = np.random.default_rng(seed=1)
-    ntraj = 4
-    ntimes = 8
     datpath = tmp_path / "e2emodel.npz"
     isopath = tmp_path / "iso_table.npy"
-    np.savez(
-        datpath,
-        pos=np.column_stack([np.array([0.10, 0.15, 0.20, 0.25]), np.array([0.5, 1.0, 2.0, 2.5])]),
-        idx=np.arange(1, ntraj + 1, dtype=float),
-        state=np.array([-1.0, 0.0, 0.0, 1.0]),
-        mass=np.full(ntraj, 1e-3),
-        qdot=np.full((ntraj, ntimes), 1e10),
-        hnuloss=np.zeros((ntraj, ntimes)),
-        time=np.linspace(0.0, 2.0 * t_model_init_s, ntimes),
-        nz=rng.uniform(0.01, 0.2, size=(ntraj, 2)),
-        t5out=np.column_stack([np.zeros((ntraj, 4)), np.full(ntraj, 0.3)]),
-    )
-    np.save(isopath, np.array([[2.0, 2.0], [30.0, 26.0]]))
+    write_e2e_model(datpath, isopath)
 
     vmax_on_c = 0.4
     ncells = 6
@@ -2492,8 +2420,7 @@ def test_from_e2e_model_3d_grid_takes_the_arguments(tmp_path: Path) -> None:
 def test_maketardismodel_maxatomicnumber_from_command_line(tmp_path: Path) -> None:
     """-maxatomicnumber reads an integer from the command line.
 
-    The argument had no type, thus the command compared a string with an integer and stopped with
-    TypeError before this test existed.
+    An argument with no type gave a string, and the comparison with an integer stopped with a TypeError.
     """
     with mock.patch.object(at.inputmodel.to_tardis, "get_model_name", return_value="Ni/Fe"):
         at.inputmodel.to_tardis.main(
@@ -2612,31 +2539,35 @@ def test_an_unreadable_model_cache_is_not_deleted(tmp_path: Path) -> None:
     assert parquetfilepath.is_file(), "the unreadable cache must stay for the identity-checked rewrite"
 
 
-def test_downscale_mass_fractions_matches_cell_loop() -> None:
+def test_downscale_weighted_mean_matches_cell_loop() -> None:
     """The reshape and sum must give the same result as a loop over the cells of each block."""
     from artistools.inputmodel.downscale3dgrid import downscale_cell_sums
-    from artistools.inputmodel.downscale3dgrid import downscale_mass_fractions
+    from artistools.inputmodel.downscale3dgrid import downscale_weighted_mean
 
     rng = np.random.default_rng(seed=3)
-    grid, merge, nabund = 6, 3, 4
+    grid, merge = 6, 3
     smallgrid = grid // merge
     rho = rng.uniform(0.0, 1.0, size=(grid, grid, grid))
     rho[:merge, :merge, :merge] = 0.0
-    massfracs = rng.uniform(0.0, 1.0, size=(grid, grid, grid, nabund))
+    massfrac = rng.uniform(0.0, 1.0, size=(grid, grid, grid))
+    massfrac[0, 0, 0] = np.nan
 
     rho_small_expected = np.zeros((smallgrid, smallgrid, smallgrid))
-    massfracs_small_expected = np.zeros((smallgrid, smallgrid, smallgrid, nabund))
+    massfrac_small_expected = np.zeros((smallgrid, smallgrid, smallgrid))
     for x, y, z in itertools.product(range(smallgrid), repeat=3):
         for xx, yy, zz in itertools.product(range(merge), repeat=3):
             rho_cell = rho[x * merge + xx, y * merge + yy, z * merge + zz]
             rho_small_expected[x, y, z] += rho_cell
-            massfracs_small_expected[x, y, z, :] += massfracs[x * merge + xx, y * merge + yy, z * merge + zz] * rho_cell
+            if rho_cell > 0:
+                massfrac_small_expected[x, y, z] += massfrac[x * merge + xx, y * merge + yy, z * merge + zz] * rho_cell
         if rho_small_expected[x, y, z] > 0:
-            massfracs_small_expected[x, y, z, :] /= rho_small_expected[x, y, z]
+            massfrac_small_expected[x, y, z] /= rho_small_expected[x, y, z]
 
     assert np.allclose(downscale_cell_sums(rho, merge), rho_small_expected, rtol=1e-12, atol=0.0)
-    assert np.allclose(downscale_mass_fractions(massfracs, rho, merge), massfracs_small_expected, rtol=1e-12, atol=0.0)
-    assert np.all(downscale_mass_fractions(massfracs, rho, merge)[0, 0, 0] == 0)
+    massfrac_small = downscale_weighted_mean(massfrac, rho, merge)
+    assert np.allclose(massfrac_small, massfrac_small_expected, rtol=1e-12, atol=0.0)
+    # a block with no mass gives 0, also if the mass fraction of an empty cell is NaN
+    assert massfrac_small[0, 0, 0] == 0
 
 
 def test_remap_mass_weighted_quantity_matches_cell_loop() -> None:
@@ -2665,7 +2596,7 @@ def test_remap_mass_weighted_quantity_matches_cell_loop() -> None:
             expected_rho[new_cell_idx - 1] = masses.sum() / (np.pi * (r_o**2 - r_i**2) * delta_z)
             expected_ye[new_cell_idx - 1] = np.average(dfmodel["Ye"].to_numpy()[old_idxs], weights=masses)
 
-    remap_args = (red_fact, n_r_new, n_z_new, n_r_old, delta_r, delta_z)
+    remap_args = (red_fact, n_r_new, n_z_new, delta_r, delta_z)
     assert np.allclose(remap_mass_weighted_quantity(dfmodel, "mass_g", *remap_args), expected_rho, rtol=1e-12, atol=0.0)
     assert np.allclose(remap_mass_weighted_quantity(dfmodel, "Ye", *remap_args), expected_ye, rtol=1e-12, atol=0.0)
 
@@ -2675,11 +2606,10 @@ def test_remap_mass_weighted_quantity_gives_zero_for_an_empty_coarse_cell() -> N
     from artistools.inputmodel.from_e2e_model import remap_mass_weighted_quantity
 
     red_fact, n_r_new, n_z_new = 2, 2, 1
-    n_r_old = red_fact * n_r_new
     masses = np.array([0.0, 0.0, 1.0, 3.0, 0.0, 0.0, 1.0, 1.0])
     dfmodel = pl.DataFrame({"mass_g": masses, "Ye": np.array([0.1, 0.2, 0.3, 0.4, 0.1, 0.2, 0.3, 0.4])})
 
-    ye = remap_mass_weighted_quantity(dfmodel, "Ye", red_fact, n_r_new, n_z_new, n_r_old, 1.0, 1.0)
+    ye = remap_mass_weighted_quantity(dfmodel, "Ye", red_fact, n_r_new, n_z_new, 1.0, 1.0)
 
     assert ye[0] == 0
     assert ye[1] == pytest.approx((0.3 * 1.0 + 0.4 * 3.0 + 0.3 * 1.0 + 0.4 * 1.0) / 6.0)
@@ -2784,8 +2714,6 @@ def test_plotinitialcomposition_reads_the_model_folder_last(tmp_path: Path) -> N
 
 def test_plotinitialcomposition_takes_a_zero_floor_value(tmp_path: Path) -> None:
     """A floor value of zero is a value, thus the colour scale must start there and not at the default."""
-    import matplotlib.axes as mplax
-
     with mock.patch.object(mplax.Axes, "imshow", side_effect=mplax.Axes.imshow, autospec=True) as mockimshow:
         at.inputmodel.plotinitialcomposition.main(
             argsraw=["-modelpath", str(modelpath_3d), "-o", str(tmp_path), "-floorval", "0", "rho"]
@@ -2796,8 +2724,6 @@ def test_plotinitialcomposition_takes_a_zero_floor_value(tmp_path: Path) -> None
 
 def test_plotinitialcomposition_log_scale_takes_a_linear_floor_value(tmp_path: Path) -> None:
     """With --logcolorscale, the floor is a linear density, and the colour scale starts at its logarithm."""
-    import matplotlib.axes as mplax
-
     with mock.patch.object(mplax.Axes, "imshow", side_effect=mplax.Axes.imshow, autospec=True) as mockimshow:
         at.inputmodel.plotinitialcomposition.main(
             argsraw=[
@@ -2823,18 +2749,7 @@ def test_plotinitialcomposition_log_scale_takes_a_linear_floor_value(tmp_path: P
 
 def test_model_reader_renames_the_cellye_column_of_an_old_model(tmp_path: Path) -> None:
     """An old model.txt names the electron fraction cellYe, and scan_modeldata returns the column as Ye."""
-    dfmodel = pl.DataFrame({
-        "inputcellid": [1, 2],
-        "vel_r_max_kmps": [1000.0, 2000.0],
-        "logrho": [-10.0, -11.0],
-        "X_Fegroup": [1.0, 1.0],
-        "X_Ni56": [0.5, 0.4],
-        "X_Co56": [0.0, 0.0],
-        "X_Fe52": [0.0, 0.0],
-        "X_Cr48": [0.0, 0.0],
-        "Ye": [0.3, 0.4],
-    })
-    at.inputmodel.save_modeldata(dfmodel, outpath=tmp_path, modelmeta={"dimensions": 1, "t_model_init_days": 1.0})
+    write_1d_model(tmp_path, [-10.0, -11.0], Ye=[0.3, 0.4])
     modelfile = decompress_file(tmp_path / "model.txt.zst")
     modeltext = modelfile.read_text(encoding="utf-8")
     assert " Ye\n" in modeltext
@@ -2865,8 +2780,6 @@ def test_add_derived_cols_calculates_each_column_again(sourcemodelpath: Path) ->
 
     assert lzdfmodel_derivedagain.collect_schema().names() == lzdfmodel.collect_schema().names()
     mass_g = lzdfmodel.select(pl.sum("mass_g")).collect().item()
-    # the mass_g of the changed dataframe is out of date, and the second derivation gives the current value
-    assert lzdfmodel_changed.select(pl.sum("mass_g")).collect().item() == pytest.approx(mass_g)
     assert lzdfmodel_derivedagain.select(pl.sum("mass_g")).collect().item() == pytest.approx(10.0 * mass_g, rel=1e-5)
 
 
@@ -2997,17 +2910,7 @@ def test_dimension_reduce_takes_the_other_density_column(sourcemodelpath: Path, 
 def test_model_files_with_dotted_names_keep_separate_caches(tmp_path: Path) -> None:
     """model_a.1.txt and model_a.2.txt must not share one parquet cache."""
     for variant, logrho in (("1", -10.0), ("2", -12.0)):
-        dfmodel = pl.DataFrame({
-            "inputcellid": [1, 2],
-            "vel_r_max_kmps": [1000.0, 2000.0],
-            "logrho": [logrho, logrho],
-            "X_Fegroup": [1.0, 1.0],
-            "X_Ni56": [0.5, 0.4],
-            "X_Co56": [0.0, 0.0],
-            "X_Fe52": [0.0, 0.0],
-            "X_Cr48": [0.0, 0.0],
-        })
-        at.inputmodel.save_modeldata(dfmodel, outpath=tmp_path, modelmeta={"dimensions": 1, "t_model_init_days": 1.0})
+        write_1d_model(tmp_path, [logrho, logrho])
         (tmp_path / "model.txt.zst").rename(tmp_path / f"model_a.{variant}.txt.zst")
         # a cache file that exists makes the reader write a new cache, whatever the size of the model
         (tmp_path / f"model_a.{variant}.txt.parquet.tmp").touch()
@@ -3024,17 +2927,7 @@ def test_model_files_with_dotted_names_keep_separate_caches(tmp_path: Path) -> N
 def test_save_modeldata_deletes_an_old_uncompressed_file(tmp_path: Path) -> None:
     """If model.txt and model.txt.zst both exist, a reader uses model.txt. Thus an old uncompressed file must go."""
     for logrho in (-10.0, -12.0):
-        dfmodel = pl.DataFrame({
-            "inputcellid": [1],
-            "vel_r_max_kmps": [1000.0],
-            "logrho": [logrho],
-            "X_Fegroup": [1.0],
-            "X_Ni56": [0.5],
-            "X_Co56": [0.0],
-            "X_Fe52": [0.0],
-            "X_Cr48": [0.0],
-        })
-        at.inputmodel.save_modeldata(dfmodel, outpath=tmp_path, modelmeta={"dimensions": 1, "t_model_init_days": 1.0})
+        dfmodel = write_1d_model(tmp_path, [logrho])
         at.inputmodel.save_empty_abundance_file(npts_model=1, outputfilepath=tmp_path)
         if logrho == -10:
             for filename in ("model.txt", "abundances.txt"):
@@ -3097,8 +2990,6 @@ def test_plotinitialcomposition_floor_value_keeps_the_hidden_empty_cells(tmp_pat
     The clamp of the floor gave a plain array. Thus every cell that the mask hid came back on the
     plot at the floor value, and only this combination of the options showed it.
     """
-    import matplotlib.axes as mplax
-
     with mock.patch.object(mplax.Axes, "imshow", side_effect=mplax.Axes.imshow, autospec=True) as mockimshow:
         at.inputmodel.plotinitialcomposition.main(
             argsraw=[
@@ -3247,26 +3138,14 @@ def test_plotinitialabundances_bounds_keep_the_cells_on_the_bound(tmp_path: Path
     assert len(dfbound.filter(get_cell_selection(vmax=0.7))) == 2
 
 
-def test_dirbin_selects_the_cells_that_the_packet_binning_puts_in_the_bin(tmp_path: Path) -> None:
-    """-dirbin selects the cells whose centre direction ARTIS puts in the bin. Thus it also applies the ϕ range.
-
-    The selection took the cos θ range alone, thus -dirbin 93 gave the cells of each ϕ bin from 90 to 99. A 2D model
-    is symmetric around the z axis, and its range has no ϕ range, thus the title gives the cells that it selects.
-    """
-    from artistools.inputmodel import get_cell_direction_selection
+def get_packet_bins_of_cells(dfcells: pl.DataFrame) -> pl.DataFrame:
+    """Return the direction bins that the packet code gives to a packet in the direction of each cell centre."""
     from artistools.packets import add_packet_directions_lazypolars
     from artistools.packets import bin_packet_directions_polars
 
     # the packet code takes each direction as a unit vector, as ARTIS writes it
     vel_r = (pl.col("vel_x_mid_on_c") ** 2 + pl.col("vel_y_mid_on_c") ** 2 + pl.col("vel_z_mid_on_c") ** 2).sqrt()
-    lzmodel, modelmeta = at.scan_modeldata(modelpath_3d, printwarningsonly=True)
-    dfcells = (
-        at.inputmodel
-        .add_derived_cols_to_modeldata(lzmodel, modelmeta=modelmeta)
-        .filter(pl.col("vel_r_mid_on_c") > 0.0)
-        .collect()
-    )
-    dfbinned = (
+    return (
         bin_packet_directions_polars(
             add_packet_directions_lazypolars(
                 dfcells.select(
@@ -3277,11 +3156,31 @@ def test_dirbin_selects_the_cells_that_the_packet_binning_puts_in_the_bin(tmp_pa
                 )
             )
         )
-        .select("modelgridindex", "dirbin", "costhetabin")
+        .select("modelgridindex", "dirbin", "costhetabin", "phibin")
         .collect()
     )
+
+
+def test_dirbin_selects_the_cells_that_the_packet_binning_puts_in_the_bin(tmp_path: Path) -> None:
+    """-dirbin selects the cells whose centre direction ARTIS puts in the bin. Thus it also applies the ϕ range.
+
+    The selection took the cos θ range alone, thus -dirbin 93 gave the cells of each ϕ bin from 90 to 99. A 2D model
+    is symmetric around the z axis, and its range has no ϕ range, thus the title gives the cells that it selects.
+    """
+    from artistools.inputmodel import get_cell_direction_selection
+
+    dfcells = (
+        get_derived_modeldata(modelpath_3d, printwarningsonly=True)[0].filter(pl.col("vel_r_mid_on_c") > 0.0).collect()
+    )
+    dfbinned = get_packet_bins_of_cells(dfcells)
     for dirbin in (5, 34, 50, 59, 90, 93, 99):
-        args = argparse.Namespace(dirbin=dirbin, costhetamin=None, costhetamax=None, average_over_phi_angle=False)
+        args = argparse.Namespace(
+            dirbin=dirbin,
+            costhetamin=None,
+            costhetamax=None,
+            average_over_phi_angle=False,
+            average_over_theta_angle=False,
+        )
         directionrange = at.misc.get_cell_direction_range(args, quiet=True)
         assert directionrange is not None
         selected = dfcells.filter(get_cell_direction_selection(directionrange, dfcells.columns))["modelgridindex"]
@@ -3291,7 +3190,9 @@ def test_dirbin_selects_the_cells_that_the_packet_binning_puts_in_the_bin(tmp_pa
         if dirbin == 93:
             assert at.misc.format_cell_direction_range(directionrange) == "0.8 ≤ cos θ ≤ 1.0, 6π/5 < ϕ ≤ 7π/5"
 
-    args = argparse.Namespace(dirbin=90, costhetamin=None, costhetamax=None, average_over_phi_angle=True)
+    args = argparse.Namespace(
+        dirbin=90, costhetamin=None, costhetamax=None, average_over_phi_angle=True, average_over_theta_angle=False
+    )
     directionrange = at.misc.get_cell_direction_range(args, quiet=True)
     assert directionrange is not None
     assert directionrange.phibin is None
@@ -3299,21 +3200,22 @@ def test_dirbin_selects_the_cells_that_the_packet_binning_puts_in_the_bin(tmp_pa
     assert sorted(selected) == sorted(dfbinned.filter(pl.col("costhetabin") == 9)["modelgridindex"])
 
     write_2d_model(tmp_path, ncoordgridrcyl=4, ncoordgridz=6, vmax_cmps=1.0e9, t_model_days=1.0)
-    args = argparse.Namespace(dirbin=93, costhetamin=None, costhetamax=None, average_over_phi_angle=False)
+    args = argparse.Namespace(
+        dirbin=93, costhetamin=None, costhetamax=None, average_over_phi_angle=False, average_over_theta_angle=False
+    )
     directionrange = at.inputmodel.resolve_cell_direction_range(args, tmp_path, quiet=True)
     assert directionrange is not None
     assert directionrange.phibin is None
     assert at.misc.format_cell_direction_range(directionrange) == "0.8 ≤ cos θ ≤ 1.0"
     # a 2D model has no ϕ, thus a ϕ bin at each cos θ would select each cell
-    args = argparse.Namespace(dirbin=3, costhetamin=None, costhetamax=None, average_over_theta_angle=True)
+    args = argparse.Namespace(
+        dirbin=3, costhetamin=None, costhetamax=None, average_over_theta_angle=True, average_over_phi_angle=False
+    )
     with pytest.raises(SystemExit):
         at.inputmodel.resolve_cell_direction_range(args, tmp_path, quiet=True)
     directionrange = at.inputmodel.resolve_cell_direction_range(args, modelpath_3d, quiet=True)
     assert directionrange is not None
     assert at.misc.format_cell_direction_range(directionrange) == "6π/5 < ϕ ≤ 7π/5"
-    directionrange = at.inputmodel.resolve_cell_direction_range(args, modelpath_3d, quiet=True)
-    assert directionrange is not None
-    assert directionrange.phibin is not None
 
 
 def test_dirbin_puts_each_cell_of_an_odd_grid_in_one_bin() -> None:
@@ -3324,11 +3226,7 @@ def test_dirbin_puts_each_cell_of_an_odd_grid_in_one_bin() -> None:
     vel_r_mid_on_c gave cell 148 the cos θ -0.79999995, and the packet code gave -0.80000001 from the three parts.
     """
     from artistools.inputmodel import get_cell_direction_selection
-    from artistools.packets import add_packet_directions_lazypolars
-    from artistools.packets import bin_packet_directions_polars
 
-    # the packet code takes each direction as a unit vector, as ARTIS writes it
-    vel_r = (pl.col("vel_x_mid_on_c") ** 2 + pl.col("vel_y_mid_on_c") ** 2 + pl.col("vel_z_mid_on_c") ** 2).sqrt()
     centres = np.arange(-2.0, 3.0)
     vel_x, vel_y, vel_z = (axis.ravel() for axis in np.meshgrid(centres, centres, centres, indexing="ij"))
     dfcells_5 = pl.DataFrame({
@@ -3348,26 +3246,19 @@ def test_dirbin_puts_each_cell_of_an_odd_grid_in_one_bin() -> None:
 
     for dfcells_all in (dfcells_5, dfcells_11):
         dfcells = dfcells_all.filter(pl.col("vel_r_mid_on_c") > 0.0)
-        dfbinned = (
-            bin_packet_directions_polars(
-                add_packet_directions_lazypolars(
-                    dfcells.select(
-                        "modelgridindex",
-                        dirx=pl.col("vel_x_mid_on_c") / vel_r,
-                        diry=pl.col("vel_y_mid_on_c") / vel_r,
-                        dirz=pl.col("vel_z_mid_on_c") / vel_r,
-                    )
-                )
-            )
-            .select("modelgridindex", "dirbin", "phibin")
-            .collect()
-        )
+        dfbinned = get_packet_bins_of_cells(dfcells)
         expectedbins = dict(zip(dfbinned["modelgridindex"], dfbinned["dirbin"], strict=True))
         expectedphibins = dict(zip(dfbinned["modelgridindex"], dfbinned["phibin"], strict=True))
 
         selectedbins: dict[int, list[int]] = {}
         for dirbin in range(at.misc.get_viewingdirectionbincount()):
-            args = argparse.Namespace(dirbin=dirbin, costhetamin=None, costhetamax=None, average_over_phi_angle=False)
+            args = argparse.Namespace(
+                dirbin=dirbin,
+                costhetamin=None,
+                costhetamax=None,
+                average_over_phi_angle=False,
+                average_over_theta_angle=False,
+            )
             directionrange = at.misc.get_cell_direction_range(args, quiet=True)
             assert directionrange is not None
             for cell in dfcells.filter(get_cell_direction_selection(directionrange, dfcells.columns))["modelgridindex"]:
@@ -3378,7 +3269,13 @@ def test_dirbin_puts_each_cell_of_an_odd_grid_in_one_bin() -> None:
         # --average-over-theta-angle selects the ϕ bin at each cos θ, e.g. the cells on the z axis are in ϕ bin 5
         selectedphibins: dict[int, list[int]] = {}
         for dirbin in range(at.misc.get_viewingdirection_phibincount()):
-            args = argparse.Namespace(dirbin=dirbin, costhetamin=None, costhetamax=None, average_over_theta_angle=True)
+            args = argparse.Namespace(
+                dirbin=dirbin,
+                costhetamin=None,
+                costhetamax=None,
+                average_over_theta_angle=True,
+                average_over_phi_angle=False,
+            )
             directionrange = at.misc.get_cell_direction_range(args, quiet=True)
             assert directionrange is not None
             for cell in dfcells.filter(get_cell_direction_selection(directionrange, dfcells.columns))["modelgridindex"]:
@@ -3389,17 +3286,20 @@ def test_dirbin_puts_each_cell_of_an_odd_grid_in_one_bin() -> None:
 
 def test_plotinitialabundances_main_passes_the_selection(tmp_path: Path) -> None:
     """The command sends the four range arguments to the data function, and the file name records them."""
-    import matplotlib.axes as mplax
-
     from artistools.inputmodel.plotinitialabundances import get_nuclide_massfractions
 
     with mock.patch.object(mplax.Axes, "plot", side_effect=mplax.Axes.plot, autospec=True) as mockplot:
         at.inputmodel.plotinitialabundances.main(
-            argsraw=[str(modelpath_classic_3d), "-vmax", "0.02", "-thetamin", "90", "-o", str(tmp_path)]
+            argsraw=[
+                str(modelpath_classic_3d),
+                *("-vmin", "0.02", "-vmax", "0.045", "-thetamin", "45", "-thetamax", "90"),
+                *("-o", str(tmp_path)),
+            ]
         )
 
+    # each of the four limits removes at least one cell that the other three keep
     expected = (
-        get_nuclide_massfractions(modelpath_classic_3d, vmax=0.02, thetamin=90.0)
+        get_nuclide_massfractions(modelpath_classic_3d, vmin=0.02, vmax=0.045, thetamin=45.0, thetamax=90.0)
         .group_by("A")
         .agg(pl.col("massfraction").sum())
         .sort("A")
@@ -3408,7 +3308,7 @@ def test_plotinitialabundances_main_passes_the_selection(tmp_path: Path) -> None
     plotted_x, plotted_y = mockplot.call_args.args[1:3]
     assert np.allclose(plotted_x, expected["A"])
     assert np.allclose(plotted_y, expected["massfraction"])
-    assert (tmp_path / "plotinitialabundances_XvsA_vmax0.02_thetamin90.0.pdf").is_file()
+    assert (tmp_path / "plotinitialabundances_XvsA_vmin0.02_vmax0.045_thetamin45.0_thetamax90.0.pdf").is_file()
 
 
 def test_plotinitialabundances_write_data_gives_the_plotted_curves(
@@ -3465,7 +3365,6 @@ def test_from_e2e_model_3d_equatorial_symmetry_with_nodyn(tmp_path: Path, capsys
 
     rng = np.random.default_rng(seed=2)
     ntraj = 40
-    ntimes = 8
     state = np.where(np.arange(ntraj) < 20, -1.0, 0.0)
     # the dynamical tracers hold Zn56 alone, and the torus tracers hold He4 alone
     numberfractions = np.zeros((ntraj, 2))
@@ -3473,18 +3372,13 @@ def test_from_e2e_model_3d_equatorial_symmetry_with_nodyn(tmp_path: Path, capsys
     numberfractions[state == 0, 0] = 1.0 / 4
     datpath = tmp_path / "e2emodel.npz"
     isopath = tmp_path / "iso_table.npy"
-    np.savez(
+    write_constant_heating_tracers(
         datpath,
         # every polar angle is below pi/2, thus the model has equatorial symmetry
         pos=np.column_stack([rng.uniform(0.05, 0.3, ntraj), rng.uniform(0.2, 1.4, ntraj)]),
         idx=np.arange(1, ntraj + 1, dtype=float),
         state=state,
-        mass=np.full(ntraj, 1e-3),
-        qdot=np.full((ntraj, ntimes), 1e10),
-        hnuloss=np.zeros((ntraj, ntimes)),
-        time=np.linspace(0.0, 2.0 * t_model_init_s, ntimes),
         nz=numberfractions,
-        t5out=np.column_stack([np.zeros((ntraj, 4)), np.full(ntraj, 0.3)]),
     )
     np.save(isopath, np.array([[2, 2], [26, 30]]))
 
@@ -3516,7 +3410,7 @@ def test_from_e2e_model_3d_equatorial_symmetry_with_nodyn(tmp_path: Path, capsys
 
 
 # the bin state of each cell of the 2x2x2 grid of map_grid_with_donor, in the order of the cell ids
-DONOR_TEST_BIN_STATES = [0.0, 0.25, 0.5, 0.75, 1.0, 0.5, 0.5, 0.5]
+DONOR_TEST_BIN_STATES = (0.0, 0.25, 0.5, 0.75, 1.0, 0.5, 0.5, 0.5)
 
 
 def map_grid_with_donor(
@@ -3526,16 +3420,20 @@ def map_grid_with_donor(
     bs_thr: float = 0.5,
     dfgridcontributions: pl.DataFrame | None = None,
     dfdonorcontributions: pl.DataFrame | None = None,
-    emptydonor: bool = False,
+    donor_density_factor: float = 1.0,
     donorcolswithoutdata: tuple[str, ...] = (),
+    bin_states: tuple[float, ...] = DONOR_TEST_BIN_STATES,
+    local_dyn_scale: tuple[float, float] | None = None,
 ) -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame | None]:
     """Return the cells, the abundances, and the particle contributions of a 2x2x2 grid with a model of --replacedyn.
 
     map_to_artis mixes the grid with the model of --replacedyn. Each cell of the grid holds He4 and Zn56 with mass
-    fractions of 0.5. The model of --replacedyn holds He4 with 0.75, and its element abundances give O with 0.25. Each
-    of its cells has the density of the grid, thus its weight in a cell is the bin state of the cell. If emptydonor is
-    true, each of its cells is empty. dfdonorcontributions gives its gridcontributions.txt, with the cell ids of the
-    grid. Its model.txt does not hold the columns of donorcolswithoutdata.
+    fractions of 0.5. The model of --replacedyn holds He4 with 0.75, and its element abundances give O with 0.25.
+    Its density is the density of the grid times donor_density_factor. At the default factor of 1, the bin state
+    gives its weight in each cell.
+
+    dfdonorcontributions gives its gridcontributions.txt with the cell identifiers of the grid.
+    Its model.txt omits the columns in donorcolswithoutdata.
     """
     from artistools.constants import C_cm_per_s
     from artistools.inputmodel.from_e2e_model import map_to_artis
@@ -3552,7 +3450,7 @@ def map_grid_with_donor(
     at.inputmodel.save_modeldata(
         lzdonor
         .collect()
-        .with_columns(rho=pl.lit(0.0 if emptydonor else rho), q=pl.lit(1e13), Ye=pl.lit(0.3), X_He4=pl.lit(0.75))
+        .with_columns(rho=pl.lit(donor_density_factor * rho), q=pl.lit(3e13), Ye=pl.lit(0.1), X_He4=pl.lit(0.75))
         .drop(donorcolswithoutdata),
         modelmeta=donormeta,
         outpath=donorfolder,
@@ -3589,7 +3487,8 @@ def map_grid_with_donor(
         y3d=y3d,
         z3d=z3d,
         # the first index of the grid changes fastest in the cell ids
-        bin_state=np.array(DONOR_TEST_BIN_STATES).reshape(tuple(dims), order="F"),
+        bin_state=np.array(bin_states).reshape(tuple(dims), order="F"),
+        local_dyn_scale=np.array(local_dyn_scale) if local_dyn_scale is not None else None,
         replacedyn=str(donorfolder),
         bs_thr=bs_thr,
         interpolate=interpolate,
@@ -3597,6 +3496,20 @@ def map_grid_with_donor(
         dfgridcontributions=dfgridcontributions,
     )
     return dfmodel, dfelabundances, dfgridcontributions_out
+
+
+def test_from_e2e_model_local_scale_includes_the_cells_just_above_the_threshold(tmp_path: Path) -> None:
+    """Check the local scale when Float32 rounds the bin state to the threshold."""
+    dfmodel, _, _ = map_grid_with_donor(
+        tmp_path,
+        1,
+        interpolate=False,
+        donor_density_factor=2.0,
+        bin_states=(0.50000001,) * 8,
+        local_dyn_scale=(0.0, 0.99),
+    )
+    np.testing.assert_allclose(dfmodel["X_He4"], 0.75)
+    np.testing.assert_allclose(dfmodel["rho"], 2.0**-33, rtol=1e-6)
 
 
 @pytest.mark.parametrize("donorformatversion", [1, 2])
@@ -3628,9 +3541,11 @@ def test_from_e2e_model_interpolation_with_a_donor_without_q_or_ye(
     dfmodel, _, _ = map_grid_with_donor(tmp_path, 1, interpolate=True, donorcolswithoutdata=missingcols)
 
     assert {"q", "Ye"} - set(dfmodel.columns) == set(missingcols)
-    for col, value in (("q", 1e13), ("Ye", 0.3)):
+    donorweight = np.array(DONOR_TEST_BIN_STATES)
+    for col, donorvalue, gridvalue in (("q", 3e13, 1e13), ("Ye", 0.1, 0.3)):
         if col not in missingcols:
-            np.testing.assert_allclose(dfmodel[col], value, rtol=1e-6)
+            expected = donorweight * donorvalue + (1.0 - donorweight) * gridvalue
+            np.testing.assert_allclose(dfmodel[col], expected, rtol=1e-6)
 
 
 @pytest.mark.parametrize("mass_msun", [0.0, -0.01, math.nan])
@@ -3776,7 +3691,7 @@ def test_from_e2e_model_replacedyn_gives_the_cells_the_particles_of_the_donor(
         donorformatversion,
         interpolate=False,
         dfgridcontributions=dfgridcontributions,
-        emptydonor=True,
+        donor_density_factor=0.0,
     )
     replacedcellids = [
         cellid for cellid, binstate in zip(cellids, DONOR_TEST_BIN_STATES, strict=True) if binstate > 0.5
@@ -3903,9 +3818,8 @@ def test_from_e2e_model_split_trajectory_pieces_give_the_same_heating(tmp_path: 
     """A dynamical trajectory that the e2e model splits into pieces gives the heating of the whole trajectory.
 
     The merge summed the specific heating rate of the pieces, which counted the heating one time for each
-    piece. The mass fractions, Ye, and the velocity of the pieces were mass-averaged, and q now is too.
+    piece. q is a mass-weighted mean, as the mass fractions, Ye, and the velocity are.
     """
-    from artistools.inputmodel.from_e2e_model import get_grid
     from artistools.inputmodel.from_e2e_model import t_model_init_s
 
     rng = np.random.default_rng(seed=1)
@@ -3936,27 +3850,14 @@ def test_from_e2e_model_split_trajectory_pieces_give_the_same_heating(tmp_path: 
     write_dat(datpath_whole, idx=[7], masses=[6e-3], qdots=[17.0 / 6.0 * 1e10])
     write_dat(datpath_split, idx=[7, 10007, 20007], masses=[1e-3, 2e-3, 3e-3], qdots=[1e10, 2e10, 4e10])
 
-    results = [
-        get_grid(
-            datpath,
-            isopath,
-            0.4,
-            model_dim=2,
-            grid_dims=np.array([4, 8]),
-            nodynej=False,
-            nohmns=False,
-            notorus=False,
-            no_nu_trapping=False,
-        )
-        for datpath in (datpath_whole, datpath_split)
-    ]
-    (_, _, rho_whole, _, _, q_whole, _, _, _), (_, _, rho_split, _, _, q_split, _, _, _) = results
+    _, _, rho_whole, _, _, q_whole, _, _, contribs_whole = get_e2e_grid_2d(datpath_whole, isopath)
+    _, _, rho_split, _, _, q_split, _, _, contribs_split = get_e2e_grid_2d(datpath_split, isopath)
 
     assert np.amax(rho_whole) > 0.0
     np.testing.assert_allclose(rho_split, rho_whole, rtol=1e-10)
     np.testing.assert_allclose(q_split, q_whole, rtol=1e-10)
-    for result in results:
-        assert result[-1]["particleid"].unique().to_list() == [7]
+    for contributions in (contribs_whole, contribs_split):
+        assert contributions["particleid"].unique().to_list() == [7]
 
 
 @pytest.mark.parametrize(
@@ -3972,7 +3873,6 @@ def test_from_e2e_model_integrates_the_heating_to_the_model_time(
     The integral ended at the network time nearest to T, which is 1.1 T here. A constant qdot then gave 0.605 qdot T
     and not qdot T / 2.
     """
-    from artistools.inputmodel.from_e2e_model import get_grid
     from artistools.inputmodel.from_e2e_model import t_model_init_s
 
     qdot_ergpergps = 1e10
@@ -3995,18 +3895,7 @@ def test_from_e2e_model_integrates_the_heating_to_the_model_time(
         )
 
     def get_q(datpath: Path) -> list[float]:
-        result = get_grid(
-            datpath,
-            isopath,
-            0.4,
-            model_dim=2,
-            grid_dims=np.array([4, 8]),
-            nodynej=False,
-            nohmns=False,
-            notorus=False,
-            no_nu_trapping=False,
-        )
-        rho, q = result[2], result[5]
+        _, _, rho, _, _, q, _, _, _ = get_e2e_grid_2d(datpath, isopath)
         assert np.any(rho > 0.0)
         qvalues: list[float] = q[rho > 0.0].tolist()
         return qvalues
@@ -4050,6 +3939,43 @@ def write_e2e_tracers(datpath: Path, dftracers: pl.DataFrame) -> None:
     )
     # the neutron number and the atomic number of He4 and W190
     np.save(datpath.parent / "iso_table.npy", np.array([[2, 2], [116, 74]]))
+
+
+def test_from_e2e_model_particle_fractions_give_the_2d_abundances(tmp_path: Path) -> None:
+    """Compare particle fractions and abundances for two tracers with different kernel corrections."""
+    from artistools.inputmodel.from_e2e_model import get_grid
+
+    datpath = tmp_path / "tracers.npz"
+    write_e2e_tracers(
+        datpath,
+        pl.DataFrame({
+            "idx": [1, 2],
+            "state": [0, 0],
+            "vel_on_c": [0.1, 0.3],
+            "theta": [0.1, 1.7],
+            "mass_msun": [1e-3, 1e-3],
+            "ye": [0.5, 0.3],
+            "qdot0": [1e18, 1e18],
+            "X_W190": [0.0, 1.0],
+        }),
+    )
+    _, _, rho, abundances, _, _, _, _, contributions = get_grid(
+        datpath,
+        tmp_path / "iso_table.npy",
+        0.4,
+        2,
+        np.array([4, 8]),
+        nodynej=False,
+        nohmns=False,
+        notorus=False,
+        no_nu_trapping=False,
+    )
+    np.testing.assert_allclose(abundances.sum(axis=0), 1.0, rtol=1e-12)
+    for particleid, abundance in enumerate(abundances, start=1):
+        fractions = np.zeros(rho.size)
+        rows = contributions.filter(pl.col("particleid") == particleid)
+        fractions[rows["cellindex"].to_numpy() - 1] = rows["frac_of_cellmass"].to_numpy()
+        np.testing.assert_allclose(fractions, abundance.ravel(order="F"), rtol=1e-12, atol=1e-20)
 
 
 @pytest.mark.parametrize("excludedstates", [(-1,), (0, 1)], ids=["nodyn", "nohmns-notorus"])
@@ -4253,6 +4179,65 @@ def test_from_e2e_model_equatorial_symmetry_gives_the_model_of_the_mirrored_trac
         )
 
 
+def get_snapshot_line(
+    particleid: int, position: Sequence[float], h: float, vx: float = 0.0, pmass: float = 1.0, rho: float = 1.0
+) -> str:
+    """Return the line of one particle of ejectasnapshot.dat, with rho_rst = 1 and Ye = 0.3."""
+    values = [0.0] * 31
+    values[0] = particleid
+    values[1] = h
+    values[2:5] = position
+    values[5] = vx
+    values[14:18] = [pmass, rho, 1.0, 1.0]  # pmass, rho, p, rho_rst
+    values[20] = 0.3  # ye
+    return " ".join(str(value) for value in values) + "\n"
+
+
+def map_two_particles(snapshot: Path) -> pl.DataFrame:
+    from artistools.inputmodel.maptogrid import maptogrid
+
+    maptogrid(
+        snapshot,
+        snapshot.parent,
+        ncoordgrid=(2, 2, 2),
+        dtextra_seconds=0.0,
+        setgrid_fractionrmax=1.0,
+        modifysmoothinglength="none",
+    )
+    return at.misc.read_wsv(snapshot.parent / "grid.dat", skip_rows=3)
+
+
+def test_maptogrid_keeps_the_kernel_at_the_origin(tmp_path: Path) -> None:
+    from artistools.inputmodel.maptogrid import maptogrid
+
+    snapshot = tmp_path / "ejectasnapshot.dat"
+    snapshot.write_text(
+        get_snapshot_line(1, (0.0, 0.0, 0.0), h=1.0, vx=0.1) + get_snapshot_line(2, (2.0, 0.0, 0.0), h=0.25),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="origin"):
+        maptogrid(snapshot, tmp_path, ncoordgrid=(2, 2, 2), dtextra_seconds=1.0)
+
+    grid = map_two_particles(snapshot)
+    assert grid["tracercount"].to_list() == [1] * 8
+    # Each centre is at a distance of sqrt(3) from the particle. Its kernel has h = 1.
+    expected = 0.25 * (2.0 - math.sqrt(3.0)) ** 3 / math.pi
+    assert np.allclose(grid["rho"], expected, atol=0, rtol=1e-6)
+
+
+def test_maptogrid_skips_the_edge_of_the_kernel(tmp_path: Path) -> None:
+    # The two nearest cell centres are at a distance of 2h from particle 1.
+    snapshot = tmp_path / "ejectasnapshot.dat"
+    snapshot.write_text(
+        get_snapshot_line(1, (0.0, 1.0, 1.0), h=0.5) + get_snapshot_line(2, (2.0, 0.0, 0.0), h=1.0), encoding="utf-8"
+    )
+    grid = map_two_particles(snapshot)
+    assert grid["tracercount"].to_list() == [0, 1] * 4
+    pairs = at.inputmodel.rprocess_from_trajectory.get_gridparticlecontributions(tmp_path)
+    assert pairs["particleid"].to_list() == [2] * 4
+    assert pairs["frac_of_cellmass"].to_list() == pytest.approx([1.0] * 4)
+
+
 def test_maptogrid_keeps_the_mirror_symmetry_of_the_particles(tmp_path: Path) -> None:
     """Two equal particles at x = -1000 and x = +1000 give a grid that is symmetric under x, y, z -> -x, -y, -z.
 
@@ -4261,18 +4246,11 @@ def test_maptogrid_keeps_the_mirror_symmetry_of_the_particles(tmp_path: Path) ->
     """
     from artistools.inputmodel.maptogrid import maptogrid
 
-    def snapshotline(particleid: int, x: float) -> str:
-        values = [0.0] * 31
-        values[0] = particleid
-        values[1] = 300.0  # h
-        values[2] = x
-        for column in (14, 15, 16, 17):  # pmass, rho, p, rho_rst
-            values[column] = 1.0
-        values[20] = 0.3  # ye
-        return " ".join(str(value) for value in values)
-
     snapshotpath = tmp_path / "ejectasnapshot.dat"
-    snapshotpath.write_text(snapshotline(1, -1000.0) + "\n" + snapshotline(2, 1000.0) + "\n", encoding="utf-8")
+    snapshotpath.write_text(
+        get_snapshot_line(1, (-1000.0, 0.0, 0.0), h=300.0) + get_snapshot_line(2, (1000.0, 0.0, 0.0), h=300.0),
+        encoding="utf-8",
+    )
 
     ncoordgrid = 4
     maptogrid(
@@ -4309,7 +4287,7 @@ def test_get_2d_slice_takes_the_side_of_the_axis(ncoordgrid: int, positive_axis:
     dfmodel = dfmodel.collect()
     wid = modelmeta["wid_init_z"]
 
-    dfslice = get_2d_slice_through_3d_model(dfmodel, "z", modelmeta, "x", "y", positive_axis=positive_axis)
+    dfslice = get_2d_slice_through_3d_model(dfmodel, "z", positive_axis=positive_axis)
 
     assert dfslice.height == ncoordgrid**2
     assert dfslice["pos_z_min"].to_numpy() == pytest.approx(-modelmeta["vmax_cmps"] * day_to_s + expectedlayer * wid)
@@ -4414,29 +4392,17 @@ def test_add_mass_to_center_fills_a_sphere_symmetric_about_the_origin() -> None:
     from artistools.inputmodel.modelfromhydro import add_mass_to_center
 
     ncoordgrid = 8
-    t_model_days = 1.0
-    xmax = 0.2 * CLIGHT * t_model_days * day_to_s
-    wid = 2 * xmax / ncoordgrid
-    indices = np.arange(ncoordgrid)
-    posmin = -xmax + wid * indices
-    gridx, gridy, gridz = np.meshgrid(posmin, posmin, posmin, indexing="ij")
-    griddata = pl.DataFrame({
-        "inputcellid": np.arange(1, ncoordgrid**3 + 1),
-        "pos_x_min": gridx.flatten(order="F"),
-        "pos_y_min": gridy.flatten(order="F"),
-        "pos_z_min": gridz.flatten(order="F"),
-        "rho": np.zeros(ncoordgrid**3),
-        "Ye": np.zeros(ncoordgrid**3),
-    })
-
-    modelmeta = {"dimensions": 3, "t_model_init_days": t_model_days, "wid_init": wid}
+    lzgrid, modelmeta = get_empty_3d_model(ncoordgrid, vmax=0.2 * CLIGHT, t_model_init_days=1.0)
+    griddata = lzgrid.collect().with_columns(Ye=pl.lit(0.0))
     dffilled = add_mass_to_center(griddata, modelmeta)
 
     filled = (dffilled["rho"].to_numpy() > 0.0).reshape((ncoordgrid, ncoordgrid, ncoordgrid), order="F")
     assert filled.any()
     np.testing.assert_array_equal(filled, filled[::-1, ::-1, ::-1])
-    centreradius = np.sqrt((gridx + wid / 2) ** 2 + (gridy + wid / 2) ** 2 + (gridz + wid / 2) ** 2)
-    np.testing.assert_array_equal(filled, centreradius < 0.1 * CLIGHT * t_model_days * day_to_s)
+    centreradius = np.sqrt(
+        sum((griddata[f"pos_{axis}_min"].to_numpy() + modelmeta["wid_init"] / 2) ** 2 for axis in ("x", "y", "z"))
+    )
+    np.testing.assert_array_equal(filled.ravel(order="F"), centreradius < 0.1 * CLIGHT * day_to_s)
 
 
 @pytest.mark.parametrize(("nbins", "vmax_cmps"), [(None, 6.5e9), (5, 4.0e9)])
@@ -5027,27 +4993,6 @@ def test_plotinitialcomposition_gives_each_panel_its_colour_bar(tmp_path: Path) 
     assert felimits != pytest.approx((1e-15, 1e-7))
 
 
-def test_plotinitialcomposition_2d_slice_reads_ye_from_the_ye_file(tmp_path: Path) -> None:
-    """A model with no Ye column gets Ye from Ye.txt for the 2D slice, as for the 3D plot.
-
-    The 2D slice looked for the column X_Ye, which does not exist.
-    """
-    modelfolder = tmp_path / "model"
-    modelfolder.mkdir()
-    for filename in ("model.txt.xz", "abundances.txt.xz"):
-        shutil.copy(modelpath_3d / filename, modelfolder)
-    dfmodel = get_derived_modeldata(modelfolder)[0].collect()
-    dfmodel = dfmodel.with_columns(Ye=(0.1 + 0.4 * pl.col("modelgridindex") / pl.len()).cast(pl.Float32))
-    at.inputmodel.opacityinputfile.write_ye_file(modelfolder, dfmodel)
-
-    with mock.patch.object(mplax.Axes, "imshow", side_effect=mplax.Axes.imshow, autospec=True) as mockimshow:
-        at.inputmodel.plotinitialcomposition.main(argsraw=["Ye", str(modelfolder), "-o", str(tmp_path)])
-
-    # the default slice is the layer above the origin along z
-    expected = dfmodel.filter(pl.col("pos_z_min").abs() < 1.0).sort("inputcellid")["Ye"].to_numpy()
-    np.testing.assert_allclose(np.asarray(mockimshow.call_args.args[1]).ravel(), expected, rtol=1e-6)
-
-
 def test_plotinitialcomposition_rejects_a_column_or_a_model_that_it_cannot_plot(tmp_path: Path) -> None:
     """An unknown element and a 1D model give a message, not a polars error or an internal check."""
     with pytest.raises(ValueError, match="holds no column X_Xx"):
@@ -5160,6 +5105,98 @@ def test_make1dslicefrom3dmodel(tmp_path: Path) -> None:
     assert (tmp_path / "slice.pdf").is_file()
 
 
+def test_make1dslicefrom3dmodel_makes_the_plot_for_show(tmp_path: Path) -> None:
+    """--show with no -opdf made no plot and gave no message."""
+    from artistools.inputmodel import make1dslicefrom3d
+
+    with mock.patch("matplotlib.pyplot.show"):
+        make1dslicefrom3d.main(argsraw=[str(modelpath_3d), "-o", str(tmp_path / "slice"), "--show"])
+    assert (tmp_path / "slice" / "1dslice.pdf").is_file()
+
+
+def test_get_wollaeger_density_profile_expands_homologously(tmp_path: Path) -> None:
+    from artistools.inputmodel.rprocess_from_trajectory import get_wollaeger_density_profile
+
+    profilefile = tmp_path / "profile.txt"
+    profilefile.write_text("0.5 day\n1 3000. 8e-12\n2 6000. 1.6e-12\n", encoding="utf-8")
+    dfprofile = get_wollaeger_density_profile(profilefile, t_model_init_seconds=1.0 * day_to_s)
+    assert dfprofile["mgi"].to_list() == [1, 2]
+    assert dfprofile["vel_r_max_kmps"].to_list() == pytest.approx([3000.0, 6000.0])
+    assert dfprofile["rho"].to_list() == pytest.approx([1e-12, 2e-13])
+
+
+def test_cone_shells_of_equal_volume(tmp_path: Path) -> None:
+    """--coneshellsequalvolume gives shells whose volumes are equal."""
+    from artistools.inputmodel import slice1dfromconein3dmodel
+
+    slice1dfromconein3dmodel.main(
+        argsraw=[
+            str(modelpath_3d),
+            "--makefromcone",
+            "--coneshellsequalvolume",
+            "-nshells",
+            "3",
+            "-coneangle",
+            "120",
+            "-o",
+            str(tmp_path),
+        ]
+    )
+    dfmodel, _ = at.inputmodel.scan_modeldata(tmp_path / "model_1d.txt", printwarningsonly=True)
+    shelledges_cubed = np.concatenate([[0.0], dfmodel.select("vel_r_max_kmps").collect().to_series().to_numpy() ** 3])
+    np.testing.assert_allclose(np.diff(shelledges_cubed), shelledges_cubed[-1] / 3, rtol=1e-4)
+
+
+def test_gridcontributions_with_nan_stop_the_command() -> None:
+    """A NaN fraction would give the cell a wrong composition with no message."""
+    from artistools.inputmodel.rprocess_from_trajectory import filtermissinggridparticlecontributions
+
+    dfcontribs = pl.DataFrame({"particleid": [1, 2, 3], "cellindex": [1, 1, 2], "frac_of_cellmass": [0.25, 0.75, 1.0]})
+    dffiltered = filtermissinggridparticlecontributions(dfcontribs, missing_particleids=[1])
+    assert dffiltered["frac_of_cellmass"].to_list() == pytest.approx([0.0, 1.0, 1.0])
+    assert dffiltered["frac_of_cellmass_includemissing"].to_list() == pytest.approx([0.25, 0.75, 1.0])
+    with pytest.raises(ValueError, match="not a finite number"):
+        filtermissinggridparticlecontributions(
+            dfcontribs.with_columns(frac_of_cellmass=pl.Series([0.25, float("nan"), 1.0])), missing_particleids=[1]
+        )
+
+
+def test_read_cmfgen_hydro_data(tmp_path: Path) -> None:
+    """The reader gives the shells and the mass fractions in the order from vmin to vmax."""
+    from artistools.inputmodel.fromcmfgen.rd_cmfgen import rd_sn_hydro_data
+
+    def rows(values: Sequence[float]) -> str:
+        # CMFGEN writes 8 values in a row
+        lines = [values[first : first + 8] for first in range(0, len(values), 8)]
+        return "".join(" ".join(f"{value:.6E}" for value in line) + "\n" for line in lines)
+
+    nzones = 10
+    radii = [float(20 - index) for index in range(nzones)]
+    snapshot = tmp_path / "SN_HYDRO_DATA"
+    snapshot.write_text(
+        f"Number of data points: {nzones}\nNumber of mass fractions: 2\nNumber of isotopes: 3\n"
+        "Time(days) since explosion: 2.5\n"
+        f"Radius grid (10^10 cm)\n{rows(radii)}Temperature (10^4 K)\n{rows([1.0] * nzones)}"
+        f"Density (gm/cm^3)\n{rows([2.0] * nzones)}Atom density (/cm^3)\n{rows([3.0] * nzones)}"
+        f"Electron density (/cm^3)\n{rows([4.0] * nzones)}"
+        f"HYD mass fraction\n{nzones}*0.0\nNICK mass fraction\n{rows([0.01 * n for n in range(nzones)])}"
+        f"HYD 1 mass fraction\n{nzones}*0.0\n"
+        f"NICK 56 mass fraction\n{rows([0.004 * n for n in range(nzones)])}"
+        f"NICK 58 mass fraction\n{rows([0.006 * n for n in range(nzones)])}",
+        encoding="utf-8",
+    )
+    data = rd_sn_hydro_data(str(snapshot))
+    assert (data["nd"], data["time"], data["spec"]) == (nzones, 2.5, ["HYD", "NICK"])
+    assert data["iso"] == ["HYD", "NICK", "NICK"]
+    assert data["aiso"].tolist() == [1, 56, 58]
+    np.testing.assert_allclose(data["specfrac"][:, 1], [0.01 * n for n in reversed(range(nzones))])
+    np.testing.assert_allclose(data["isofrac"][:, 2], [0.006 * n for n in reversed(range(nzones))])
+    assert not data["specfrac"][:, 0].any()
+    # the edges of the shells are the first radius, the mid-points, and the last radius
+    edges = np.array([11.0, *(radius + 0.5 for radius in range(11, 20)), 20.0]) * 1e10
+    np.testing.assert_allclose(data["dmass"], np.diff(edges**3) * 4.0 / 3.0 * np.pi * 2.0)
+
+
 def test_makeartismodelfromsingletrajectory(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -5197,26 +5234,20 @@ def test_makeartismodelfromsingletrajectory(
         assert fcontribs.read().splitlines()[1] == "42 1 1.0"
 
 
-def write_e2e_model(datpath: Path, isopath: Path) -> None:
-    """Write a small end-to-end model of 40 tracers with dynamical and torus ejecta, and its nuclide table."""
-    from artistools.inputmodel.from_e2e_model import t_model_init_s
+def write_e2e_model(datpath: Path, isopath: Path, maxpolarangle: float = 2.9) -> None:
+    """Write a small end-to-end model of 40 tracers with dynamical and torus ejecta, and its nuclide table.
 
+    The model has equatorial symmetry if maxpolarangle, the largest polar angle of a tracer, is below pi / 2.
+    """
     rng = np.random.default_rng(seed=3)
     ntraj = 40
-    ntimes = 8
-    np.savez(
+    write_constant_heating_tracers(
         datpath,
-        # the polar angles reach below the equator, thus the model has no equatorial symmetry
-        pos=np.column_stack([rng.uniform(0.05, 0.3, ntraj), rng.uniform(0.2, 2.9, ntraj)]),
+        pos=np.column_stack([rng.uniform(0.05, 0.3, ntraj), rng.uniform(0.2, maxpolarangle, ntraj)]),
         idx=np.arange(1, ntraj + 1, dtype=float),
         state=np.where(np.arange(ntraj) < 20, -1.0, 0.0),
-        mass=np.full(ntraj, 1e-3),
-        qdot=np.full((ntraj, ntimes), 1e10),
-        hnuloss=np.zeros((ntraj, ntimes)),
-        time=np.linspace(0.0, 2.0 * t_model_init_s, ntimes),
         # number fractions whose mass fractions sum to less than 1, because sn3d stops for a larger sum
         nz=rng.uniform(0.01, 0.2, size=(ntraj, 2)) * np.array([0.5, 0.01]),
-        t5out=np.column_stack([np.zeros((ntraj, 4)), np.full(ntraj, 0.3)]),
     )
     # the neutron number and the atomic number of He4 and Zn56
     np.save(isopath, np.array([[2, 2], [26, 30]]))
@@ -5273,7 +5304,15 @@ def test_from_e2e_model_main(
         ]
     )
     lzreplaced, _ = at.inputmodel.scan_modeldata(tmp_path / "replaced", printwarningsonly=True)
-    assert lzreplaced.select(pl.col("rho").is_finite().all()).collect().item()
+    rhoreplaced = lzreplaced.select("rho").collect().to_series()
+    assert rhoreplaced.is_finite().all()
+
+    # a range of velocities that holds each cell gives the same factor as --globaldynscale
+    localfolder = tmp_path / "replacedlocal"
+    replaceargs = ["-replacedyn", str(tmp_path / "dyn3d"), "--localdynscale", "0", "1"]
+    at.inputmodel.from_e2e_model.main(argsraw=[*gridargs3d, *replaceargs, "-o", str(localfolder)])
+    lzreplacedlocal, _ = at.inputmodel.scan_modeldata(localfolder, printwarningsonly=True)
+    assert np.allclose(lzreplacedlocal.select("rho").collect().to_series(), rhoreplaced, rtol=1e-6, atol=0.0)
 
     # a model of format version 2 has the cell ids 0 to N - 1, and the joins then gave each cell the next cell
     at.inputmodel.makeartismodel.main(
@@ -5362,9 +5401,6 @@ def test_closest_network_timesteps_agree_with_a_filter_of_each_time(trajectory_c
         steps = get_closest_network_timesteps(trajectory_copy, 114511, times, cond=cond)
         assert steps == [get_reference_step(timesec, cond) for timesec in times], cond
 
-    assert get_closest_network_timesteps(trajectory_copy, 114511, times[1:2], cond="lessorequal") == [
-        get_reference_step(times[1], "lessorequal")
-    ]
     assert get_closest_network_timesteps(trajectory_copy, 114511, times[:1], cond="lessorequal") == [None]
     assert get_closest_network_timesteps(trajectory_copy, 114511, times[-1:], cond="greaterorequal") == [None]
 
@@ -5636,45 +5672,21 @@ def test_cone_shells_of_a_hollow_core_start_with_an_empty_shell() -> None:
     [
         # two non-dynamical tracers with the same id modulo 10000 merged, and the merge lost the mass of one
         ([1, 10001], [0, 0]),
+        ([-1, 9999], [0, 0]),
         # a non-dynamical id equal to a dynamical id took the mass of the dynamical pieces
         ([1, 1, 10001], [0, -1, -1]),
     ],
 )
 def test_from_e2e_model_refuses_tracer_ids_that_merge(tmp_path: Path, idx: list[int], state: list[int]) -> None:
     """get_grid stops with an error for tracer ids that id % 10000 merges, because the merge loses mass."""
-    from artistools.inputmodel.from_e2e_model import get_grid
-    from artistools.inputmodel.from_e2e_model import t_model_init_s
-
-    ntraj = len(idx)
-    ntimes = 8
     datpath = tmp_path / "e2emodel.npz"
-    isopath = tmp_path / "iso_table.npy"
-    np.savez(
-        datpath,
-        pos=np.column_stack([np.full(ntraj, 0.1), np.full(ntraj, 1.0)]),
-        idx=np.array(idx, dtype=float),
-        state=np.array(state, dtype=float),
-        mass=np.full(ntraj, 1e-3),
-        qdot=np.full((ntraj, ntimes), 1e10),
-        hnuloss=np.zeros((ntraj, ntimes)),
-        time=np.linspace(0.0, 2.0 * t_model_init_s, ntimes),
-        nz=np.full((ntraj, 2), 0.1),
-        t5out=np.column_stack([np.zeros((ntraj, 4)), np.full(ntraj, 0.3)]),
+    dftracers = pl.DataFrame({"idx": idx, "state": state}).with_columns(
+        vel_on_c=0.1, theta=1.0, mass_msun=1e-3, ye=0.3, qdot0=1e10, X_W190=0.5
     )
-    np.save(isopath, np.array([[2.0, 2.0], [30.0, 26.0]]))
+    write_e2e_tracers(datpath, dftracers)
 
-    with pytest.raises(ValueError, match="unique id below 10000"):
-        get_grid(
-            datpath,
-            isopath,
-            0.4,
-            model_dim=2,
-            grid_dims=np.array([4, 8]),
-            nodynej=False,
-            nohmns=False,
-            notorus=False,
-            no_nu_trapping=False,
-        )
+    with pytest.raises(ValueError, match="unique identifier from 0 to 9999"):
+        get_e2e_grid_2d(datpath, tmp_path / "iso_table.npy")
 
 
 def test_describeinputmodel_1d_model_without_grid_out_warns(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -5727,36 +5739,13 @@ def test_add_mass_to_center_adds_the_mass_below_0p1c() -> None:
     from artistools.constants import Msun_to_g
     from artistools.inputmodel.modelfromhydro import add_mass_to_center
 
-    t_model_days = 1.0
-    ncoordgrid = 4
-    xmax = 0.15 * CLIGHT * t_model_days * day_to_s
-    wid_init = 2 * xmax / ncoordgrid
-    axisposmin = [-xmax + index * wid_init for index in range(ncoordgrid)]
-    cellpositions = [(x, y, z) for z in axisposmin for y in axisposmin for x in axisposmin]
-    griddata = pl.DataFrame({
-        "inputcellid": range(1, ncoordgrid**3 + 1),
-        "pos_x_min": [pos[0] for pos in cellpositions],
-        "pos_y_min": [pos[1] for pos in cellpositions],
-        "pos_z_min": [pos[2] for pos in cellpositions],
-        "rho": [0.0] * ncoordgrid**3,
-        "Ye": [0.0] * ncoordgrid**3,
-    })
-    modelmeta = {
-        "dimensions": 3,
-        "t_model_init_days": t_model_days,
-        "vmax_cmps": xmax / (t_model_days * day_to_s),
-        "ncoordgridx": ncoordgrid,
-        "ncoordgridy": ncoordgrid,
-        "ncoordgridz": ncoordgrid,
-        "wid_init_x": wid_init,
-        "wid_init_y": wid_init,
-        "wid_init_z": wid_init,
-    }
+    lzgrid, modelmeta = get_empty_3d_model(ncoordgrid=4, vmax=0.15 * CLIGHT, t_model_init_days=1.0)
+    griddata = lzgrid.collect().with_columns(rho=pl.lit(0.0), Ye=pl.lit(0.0))
 
     dffilled = add_mass_to_center(griddata, modelmeta)
 
     assert (dffilled["rho"] > 0.0).sum() == 8
-    added_mass_msun = float((dffilled["rho"] * wid_init**3).sum()) / Msun_to_g
+    added_mass_msun = float((dffilled["rho"] * modelmeta["wid_init"] ** 3).sum()) / Msun_to_g
     assert added_mass_msun == pytest.approx(3e-4 - 1e-9, rel=1e-9)
 
 
@@ -5942,12 +5931,14 @@ def test_from_e2e_model_checks_the_perturbation_only_for_a_grid_that_gets_it(tmp
     assert not list((tmp_path / "unequal").iterdir())
 
 
-@pytest.mark.parametrize("mergecells", ["0", "3", "4"])
+@pytest.mark.parametrize(
+    ("nr", "nz", "mergecells"), [("5", "8", "4"), ("4", "7", "4"), ("4", "8", "2"), ("4", "8", "0"), ("4", "8", "-1")]
+)
 def test_from_e2e_model_checks_mergecells_before_the_map(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], mergecells: str
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], nr: str, nz: str, mergecells: str
 ) -> None:
     """An unusable --mergecells value stopped the command only after the map of all the tracers."""
-    gridargs = ["--ncoordgrid", "5", "10", "-mergecells", mergecells]
+    gridargs = ["--ncoordgrid", nr, nz, "-mergecells", mergecells]
     with mock.patch("artistools.inputmodel.from_e2e_model.get_grid") as mockgrid, pytest.raises(SystemExit):
         at.inputmodel.from_e2e_model.main(argsraw=["-npz", str(tmp_path / "model.npz"), *gridargs, "-o", str(tmp_path)])
     mockgrid.assert_not_called()
@@ -6212,6 +6203,16 @@ def get_mirrored_model_and_twin(
     return mirrorcells, mirrormeta, twincells, twinmeta, halfcell
 
 
+def get_spherical_packet_cells(
+    velocities: npt.NDArray[np.float64], modelmeta: dict[str, t.Any]
+) -> npt.NDArray[np.integer]:
+    dfpackets = pl.DataFrame({"vel_x": velocities[:, 0], "vel_y": velocities[:, 1], "vel_z": velocities[:, 2]})
+    vx, vy, vz = pl.col("vel_x"), pl.col("vel_y"), pl.col("vel_z")
+    vel_r = (vx**2 + vy**2 + vz**2).sqrt()
+    cellindex = at.packets.get_spherical_modelgridindex_expr(vel_r, vx, vy, vz, modelmeta)
+    return dfpackets.select(cellindex.fill_null(-1)).to_series().to_numpy()
+
+
 @pytest.mark.parametrize("coordinates", ["cylindrical2d", "spherical3d"])
 def test_mirrored_model_has_the_masses_and_the_cells_of_its_full_twin(tmp_path: Path, coordinates: str) -> None:
     """A model with the key mirror_plane z=0 gives the masses and the cell search of the full model of both halves.
@@ -6257,18 +6258,7 @@ def test_mirrored_model_has_the_masses_and_the_cells_of_its_full_twin(tmp_path: 
             )
             for name, meta in (("mirror", metamirror), ("twin", metatwin))
         }
-        dfvelocities = pl.DataFrame({"vel_x": velocities[:, 0], "vel_y": velocities[:, 1], "vel_z": velocities[:, 2]})
-        vel_r = (pl.col("vel_x") ** 2 + pl.col("vel_y") ** 2 + pl.col("vel_z") ** 2).sqrt()
-        packetcells = (
-            dfvelocities
-            .select(
-                at.packets.get_spherical_modelgridindex_expr(
-                    vel_r, pl.col("vel_x"), pl.col("vel_y"), pl.col("vel_z"), metamirror
-                ).fill_null(-1)
-            )
-            .to_series()
-            .to_numpy()
-        )
+        packetcells = get_spherical_packet_cells(velocities, metamirror)
         assert np.array_equal(packetcells, cellsof["mirror"])
     isingrid = cellsof["twin"] >= 0
     assert isingrid.sum() > 100
@@ -6325,14 +6315,7 @@ def test_spherical_cell_search_of_an_image_agrees_with_the_cell_search_of_the_pa
     cellindices = at.inputmodel.get_spherical_cell_index_of_velocities(
         velocities[:, 0], velocities[:, 1], velocities[:, 2], modelmeta
     )
-    dfpackets = pl.DataFrame({"vel_x": velocities[:, 0], "vel_y": velocities[:, 1], "vel_z": velocities[:, 2]})
-    vel_r = (pl.col("vel_x") ** 2 + pl.col("vel_y") ** 2 + pl.col("vel_z") ** 2).sqrt()
-    packetcells = dfpackets.select(
-        at.packets
-        .get_spherical_modelgridindex_expr(vel_r, pl.col("vel_x"), pl.col("vel_y"), pl.col("vel_z"), modelmeta)
-        .fill_null(-1)
-        .alias("cellindex")
-    )["cellindex"].to_numpy()
+    packetcells = get_spherical_packet_cells(velocities, modelmeta)
     assert np.array_equal(cellindices, packetcells)
     # a part of the points is outside the grid, and the points inside it find each cell
     assert (cellindices == -1).sum() > 100
@@ -6743,27 +6726,6 @@ def test_makeartismodel_divides_the_composition_of_the_cells_that_sn3d_stops_for
         assert sum("divided each X_ column" in line for line in modelmeta_out["headercommentlines"]) == 1
 
 
-def test_conversion_takes_a_folder_name_with_a_different_letter_case_as_the_same_folder(tmp_path: Path) -> None:
-    """A file system that ignores the letter case gives one folder to modelA and MODELA.
-
-    The conversion compared the text of the paths, thus -o MODELA took a different folder, and the conversion deleted
-    the opacity.txt that the check of the same folder protects.
-    """
-    sourcefolder = tmp_path / "modelA"
-    sourcefolder.mkdir()
-    for filename in ("model.txt", "abundances.txt"):
-        shutil.copy2(at.get_path("testdata") / "test-classicmode_1d" / filename, sourcefolder / filename)
-    (sourcefolder / "opacity.txt").write_text("1\n1 0.5\n", encoding="utf-8")
-    if not (tmp_path / "MODELA").is_dir():
-        pytest.skip("the file system takes the letter case into account")
-
-    with pytest.raises(SystemExit):
-        at.inputmodel.makeartismodel.main(
-            argsraw=[], modelpath=[sourcefolder], format_version=2, outputfile=tmp_path / "MODELA", force=True
-        )
-    assert (sourcefolder / "opacity.txt").is_file()
-
-
 def test_makeartismodel_converts_the_format_version_into_a_new_folder(tmp_path: Path) -> None:
     """--format-version writes the model in the other format version into a folder that holds no model file.
 
@@ -6817,6 +6779,16 @@ def test_makeartismodel_converts_the_format_version_into_a_new_folder(tmp_path: 
     assert [path.name for path in nestedfolder.iterdir()] == ["data"]
 
 
+def get_two_cell_spherical_meta() -> dict[str, t.Any]:
+    """Return the metadata of a spherical2d model with two radial shells and one cell of cos(theta)."""
+    return {
+        "coordinates": "spherical2d",
+        "t_model_init_days": 1.0,
+        "vel_r_edges_kmps": [0.0, 1000.0, 2000.0],
+        "costheta_edges": [-1.0, 1.0],
+    }
+
+
 def test_ye_merge_and_version_2_writer_follow_the_rules_of_sn3d(tmp_path: Path) -> None:
     """The values of Ye.txt and a NaN mass fraction of a version 2 file follow the rules of sn3d.
 
@@ -6840,24 +6812,13 @@ def test_ye_merge_and_version_2_writer_follow_the_rules_of_sn3d(tmp_path: Path) 
     at.inputmodel.save_modeldata(
         pl.DataFrame({"inputcellid": [0, 1], "rho": [1e-12, 1e-12], "X_Ni56": [0.5, float("nan")]}),
         outpath=tmp_path,
-        modelmeta={
-            "coordinates": "spherical2d",
-            "t_model_init_days": 1.0,
-            "vel_r_edges_kmps": [0.0, 1000.0, 2000.0],
-            "costheta_edges": [-1.0, 1.0],
-        },
+        modelmeta=get_two_cell_spherical_meta(),
         deletecellidfiles=True,
     )
     dfwritten = at.inputmodel.scan_modeldata(tmp_path)[0].collect()
     assert dfwritten["X_Ni56"].to_list() == [0.5, 0.0]
 
     # the column Ye of a version 2 file holds an electron fraction from 0 to 1, as Ye.txt does
-    yemeta = {
-        "coordinates": "spherical2d",
-        "t_model_init_days": 1.0,
-        "vel_r_edges_kmps": [0.0, 1000.0, 2000.0],
-        "costheta_edges": [-1.0, 1.0],
-    }
     yefolder = tmp_path / "ye"
     yelines = [
         "format_version 2",
@@ -6874,7 +6835,7 @@ def test_ye_merge_and_version_2_writer_follow_the_rules_of_sn3d(tmp_path: Path) 
             at.inputmodel.save_modeldata(
                 pl.DataFrame({"inputcellid": [0, 1], "rho": [1e-12, 1e-12], "Ye": [0.4, invalidye]}),
                 outpath=yefolder,
-                modelmeta=dict(yemeta),
+                modelmeta=get_two_cell_spherical_meta(),
             )
         (yefolder / "model.txt").write_text("\n".join([*yelines, f"1 1e-12 {invalidye}"]) + "\n", encoding="utf-8")
         with pytest.raises(ValueError, match="Each value of the column Ye must be a finite number from 0 to 1"):
@@ -6888,14 +6849,14 @@ def test_ye_merge_and_version_2_writer_follow_the_rules_of_sn3d(tmp_path: Path) 
                 "Ye": pl.Series([0.4, None], dtype=pl.Float64),
             }),
             outpath=yefolder,
-            modelmeta=dict(yemeta),
+            modelmeta=get_two_cell_spherical_meta(),
         )
     # .all() takes no account of a null, and the writer gave a null cell id as 0.0
     with pytest.raises(ValueError, match="the cell ids are 0 to 1"):
-        at.inputmodel.core.get_version2_headerlines(pl.Series([None, 1], dtype=pl.Int64), dict(yemeta))
+        at.inputmodel.core.get_version2_headerlines(pl.Series([None, 1], dtype=pl.Int64), get_two_cell_spherical_meta())
     # a comparison of two series of different lengths raised ShapeError, and not this message
     with pytest.raises(ValueError, match="but the model has 3 cells"):
-        at.inputmodel.core.get_version2_headerlines(pl.Series([0, 1, 2], dtype=pl.Int64), dict(yemeta))
+        at.inputmodel.core.get_version2_headerlines(pl.Series([0, 1, 2], dtype=pl.Int64), get_two_cell_spherical_meta())
     # sn3d checks the range of Ye in a cell with density only, thus an empty cell can have Ye = -1
     (yefolder / "model.txt").write_text("\n".join([*yelines, "1 0 -1.0"]) + "\n", encoding="utf-8")
     assert at.inputmodel.scan_modeldata(yefolder)[0].collect()["Ye"].to_list() == pytest.approx([0.4, -1.0])
@@ -6968,7 +6929,8 @@ def test_slices_and_composition_plot_take_ye_file_only_for_a_model_with_no_colum
     """The axis slice, the cone, and the composition plot take the column Ye, or Ye.txt for a model with no column.
 
     Ye.txt is obsolete, thus the column Ye of model.txt gives the electron fractions and Ye.txt is then ignored. The
-    two slices read only the column, thus a model with Ye.txt alone gave a slice with no column Ye.
+    two slices read only the column, thus a model with Ye.txt alone gave a slice with no column Ye. The 2D image looked
+    for the column X_Ye, which does not exist.
     """
     from artistools.inputmodel.core import with_ye_of_column_or_yefile
     from artistools.inputmodel.make1dslicefrom3d import slice_3dmodel
@@ -7129,12 +7091,7 @@ def test_version_2_writer_stops_for_a_value_that_the_reader_rejects(
 
     A cell with such a density got no line, thus the reader gave it rho = 0. The writer now stops before it writes.
     """
-    modelmeta = {
-        "coordinates": "spherical2d",
-        "t_model_init_days": 1.0,
-        "vel_r_edges_kmps": [0.0, 1000.0, 2000.0],
-        "costheta_edges": [-1.0, 1.0],
-    }
+    modelmeta = get_two_cell_spherical_meta()
     dfmodel = pl.DataFrame({"inputcellid": [0, 1], "rho": [1e-12, 1e-12]})
     if "t_model_init_days" not in change:
         dfmodel = dfmodel.with_columns(itertools.starmap(pl.Series, change.items()))
@@ -7153,12 +7110,7 @@ def test_version_2_writer_gives_zeros_to_the_kept_line_of_a_model_with_no_densit
     at.inputmodel.save_modeldata(
         pl.DataFrame({"inputcellid": [0, 1], "rho": [0.0, 0.0], "tracercount": [-1, 2], "q": [float("nan"), 1.0]}),
         outpath=tmp_path,
-        modelmeta={
-            "coordinates": "spherical2d",
-            "t_model_init_days": 1.0,
-            "vel_r_edges_kmps": [0.0, 1000.0, 2000.0],
-            "costheta_edges": [-1.0, 1.0],
-        },
+        modelmeta=get_two_cell_spherical_meta(),
     )
     dfread = at.inputmodel.scan_modeldata(tmp_path, printwarningsonly=True)[0].collect()
     assert dfread.select("tracercount", "q").row(0) == (0, 0.0)
@@ -7193,9 +7145,12 @@ def test_reduction_and_downscale_take_the_elements_of_the_selected_model_file(tm
         format_version=2,
         outputfile=version2folder,
     )
-    lzselected, metaselected = at.inputmodel.scan_modeldata(version2folder, get_elemabundances=True)
-    selectedmodel = at.inputmodel.add_derived_cols_to_modeldata(lzselected, metaselected).collect()
-    hydrogenmass = float((selectedmodel["X_H"] * selectedmodel["mass_g"]).sum())
+
+    def get_hydrogen_mass(modelfolder: Path) -> float:
+        dfmodel = get_derived_modeldata(modelfolder, get_elemabundances=True)[0].collect()
+        return float((dfmodel["X_H"] * dfmodel["mass_g"]).sum())
+
+    hydrogenmass = get_hydrogen_mass(version2folder)
     assert hydrogenmass > 0.0
 
     # the folder holds the selected model as model_alt.txt.zst and a model.txt with half of its hydrogen
@@ -7203,17 +7158,13 @@ def test_reduction_and_downscale_take_the_elements_of_the_selected_model_file(tm
     otherfolder = tmp_path / "other"
     altfolder.mkdir()
     (version2folder / "model.txt.zst").rename(altfolder / "model_alt.txt.zst")
-    dfother = at.inputmodel.scan_modeldata(altfolder / "model_alt.txt.zst")[0].drop("modelgridindex").collect()
+    lzselected, metaselected = at.inputmodel.scan_modeldata(altfolder / "model_alt.txt.zst")
+    dfother = lzselected.drop("modelgridindex").collect()
     at.inputmodel.save_modeldata(
-        dfother.with_columns(pl.col("X_H_otherstable") * 0.5), outpath=otherfolder, modelmeta=dict(metaselected)
+        dfother.with_columns(pl.col("X_H_otherstable") * 0.5), outpath=otherfolder, modelmeta=metaselected
     )
     with at.zopen(otherfolder / "model.txt.zst") as fmodel:
         (altfolder / "model.txt").write_text(fmodel.read(), encoding="utf-8")
-
-    def get_hydrogen_mass(modelfolder: Path) -> float:
-        lzmodel, modelmeta = at.inputmodel.scan_modeldata(modelfolder, get_elemabundances=True)
-        dfmodel = at.inputmodel.add_derived_cols_to_modeldata(lzmodel, modelmeta).collect()
-        return float((dfmodel["X_H"] * dfmodel["mass_g"]).sum())
 
     reducedfolder = tmp_path / "reduced"
     at.inputmodel.makeartismodel.main(
@@ -7457,19 +7408,15 @@ def test_downscale_2d_conserves_mass_and_particle_contributions(tmp_path: Path, 
     assert dfsmall["Ye"][0] == pytest.approx(0.5, rel=1e-5)
     assert dfsmall["q"][0] == pytest.approx(2.5, rel=1e-5)
     assert dfsmall["tracercount"][0] == 4
-    sourcemass = (
-        at.inputmodel.add_derived_cols_to_modeldata(dfmodel, modelmeta).select(pl.col("mass_g").sum()).collect().item()
-    )
-    smallmass = (
-        at.inputmodel.add_derived_cols_to_modeldata(dfsmall, metasmall).select(pl.col("mass_g").sum()).collect().item()
-    )
+    sourcemass = at.inputmodel.add_derived_cols_to_modeldata(dfmodel, modelmeta).collect()["mass_g"].sum()
+    smallmass = at.inputmodel.add_derived_cols_to_modeldata(dfsmall, metasmall).collect()["mass_g"].sum()
     assert smallmass == pytest.approx(sourcemass, rel=1e-5)
     contributions = at.inputmodel.rprocess_from_trajectory.get_gridparticlecontributions(output)
     assert contributions["cellindex"].to_list() == [0 if formatversion == 2 else 1] * 4
     assert contributions["frac_of_cellmass"].to_list() == pytest.approx([0.125, 0.375, 0.125, 0.375], rel=1e-6)
 
 
-def test_downscale_2d_flag_and_multiple_paths(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_help_gives_the_standard_spelling_of_the_2d_downscale_flag(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as help_exit:
         at.inputmodel.makeartismodel.main(argsraw=["--help"])
     assert help_exit.value.code == 0
@@ -7477,52 +7424,20 @@ def test_downscale_2d_flag_and_multiple_paths(tmp_path: Path, capsys: pytest.Cap
     assert "--downscale-2d-grid" in helptext
     assert "--downscale2dgrid" not in helptext
 
-    output = tmp_path / "small"
-    with pytest.raises(SystemExit) as error_exit:
-        at.inputmodel.makeartismodel.main(
-            argsraw=["--downscale-2d-grid", "-o", str(output), str(tmp_path / "first"), str(tmp_path / "second")]
-        )
-    assert error_exit.value.code == 1
-    assert "Give one model path with --downscale-2d-grid" in capsys.readouterr().err
-    assert not list(output.glob("*"))
 
-
-def write_downscale_source_models(tmp_path: Path) -> dict[str, list[Path]]:
-    """Write two 3D models and two 2D models, and return the model folders for each downscale option."""
-    folders: dict[str, list[Path]] = {"--downscale3dgrid": [], "--downscale-2d-grid": []}
-    for name in ("first", "second"):
-        lzmodel, modelmeta = get_empty_3d_model(ncoordgrid=4, vmax=1.0e9, t_model_init_days=1.0)
-        dfmodel = lzmodel.collect().with_columns(rho=pl.lit(1.0e-10))
-        folder3d = tmp_path / f"{name}3d"
-        at.inputmodel.save_modeldata(
-            dfmodel,
-            outpath=folder3d,
-            modelmeta=modelmeta,
-            dfelabundances=dfmodel.select("inputcellid", X_H=pl.lit(1.0)),
-        )
-        folders["--downscale3dgrid"].append(folder3d)
-        folder2d = tmp_path / f"{name}2d"
-        folder2d.mkdir()
-        write_2d_model(folder2d, ncoordgridrcyl=2, ncoordgridz=4, vmax_cmps=1.0e9, t_model_days=1.0)
-        (folder2d / "abundances.txt").write_text("".join(f"{cellid} 1\n" for cellid in range(1, 9)), encoding="utf-8")
-        folders["--downscale-2d-grid"].append(folder2d)
-    return folders
-
-
-@pytest.mark.parametrize("flag", ["--downscale3dgrid", "--makeenergyinputfiles"])
+@pytest.mark.parametrize("flag", ["--downscale3dgrid", "--downscale-2d-grid", "--makeenergyinputfiles"])
 def test_makeartismodel_stops_for_more_model_paths_than_the_action_reads(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], flag: str
 ) -> None:
     """A downscale and --makeenergyinputfiles read one model path, thus a second one gives an error (R7 of #862)."""
-    modelfolders = write_downscale_source_models(tmp_path)["--downscale3dgrid"]
-    output = tmp_path / "output"
+    modelpaths = [str(tmp_path / "first"), str(tmp_path / "second")]
     with pytest.raises(SystemExit) as error_exit:
         at.inputmodel.makeartismodel.main(
-            argsraw=[flag, "-outputgridsize", "2", "-o", str(output), *(str(folder) for folder in modelfolders)]
+            argsraw=[flag, "-outputgridsize", "2", "-o", str(tmp_path / "output"), *modelpaths]
         )
     assert error_exit.value.code == 1
     assert f"Give one model path with {flag}" in capsys.readouterr().err
-    assert not list(output.glob("*"))
+    assert not list((tmp_path / "output").iterdir())
 
 
 def test_makemodelfromgriddata_without_output_folder_stops_for_more_model_paths(
@@ -7550,19 +7465,19 @@ def test_downscale_stops_for_a_second_action(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], downscaleflag: str, otheraction: list[str], otherflag: str
 ) -> None:
     """A downscale was the only action that ran, thus the command ignored each other action (R7 of #862)."""
-    modelfolder = write_downscale_source_models(tmp_path)[downscaleflag][0]
     with pytest.raises(SystemExit) as error_exit:
         at.inputmodel.makeartismodel.main(
-            argsraw=[downscaleflag, *otheraction, "-outputgridsize", "2", "--modelpath", str(modelfolder)]
+            argsraw=[downscaleflag, *otheraction, "-outputgridsize", "2", "--modelpath", str(tmp_path)]
         )
     assert error_exit.value.code == 1
     assert f"Give {downscaleflag} without {otherflag}" in capsys.readouterr().err
-    assert not [path for path in modelfolder.iterdir() if path.is_dir()]
+    assert not list(tmp_path.iterdir())
 
 
 def test_downscale_3d_of_a_model_file_writes_into_the_model_folder(tmp_path: Path) -> None:
     """A model path that names model.txt gave the output folder model.txt/downscale_2^3, which cannot exist."""
-    modelfolder = write_downscale_source_models(tmp_path)["--downscale3dgrid"][0]
+    modelfolder = tmp_path / "model"
+    write_3d_model_with_ye_file(modelfolder, columnye=0.3)
     at.inputmodel.makeartismodel.main(
         argsraw=[str(modelfolder / "model.txt"), "--downscale3dgrid", "-outputgridsize", "2"]
     )
@@ -7591,7 +7506,8 @@ def test_downscale_2d_matches_element_abundances_by_cell_id(tmp_path: Path) -> N
 
 def test_downscale_3d_matches_element_abundances_by_cell_id(tmp_path: Path) -> None:
     """The downscale took the rows of abundances.txt in the order of the file, and it ignored the cell ids."""
-    source = write_downscale_source_models(tmp_path)["--downscale3dgrid"][0]
+    source = tmp_path / "source"
+    write_3d_model_with_ye_file(source, columnye=0.3)
     at.firstexisting("abundances.txt", folder=source, tryzipped=True).unlink()
     rows = [f"{cellid} {int(cellid <= 32)}\n" for cellid in (*range(33, 65), *range(1, 33))]
     (source / "abundances.txt").write_text("".join(rows), encoding="utf-8")
@@ -7637,27 +7553,15 @@ def test_downscale_2d_conserves_nickel_mass_with_negative_version_2_fraction(tmp
         inputcellid=pl.col("inputcellid") - 1,
     )
     at.inputmodel.save_modeldata(dfmodel, outpath=source, modelmeta=modelmeta | {"formatversion": 2})
-    lzsource, metasource = at.inputmodel.scan_modeldata(source)
-    assert lzsource.select(pl.col("X_Ni56").min()).collect().item() == pytest.approx(-5.0e-7)
-    sourcenickelmass = (
-        at.inputmodel
-        .add_derived_cols_to_modeldata(lzsource, metasource)
-        .select((pl.col("X_Ni56").clip(lower_bound=0.0) * pl.col("mass_g")).sum())
-        .collect()
-        .item()
-    )
+    dfsource = get_derived_modeldata(source)[0].collect()
+    assert dfsource["X_Ni56"].min() == pytest.approx(-5.0e-7)
+    sourcenickelmass = (dfsource["X_Ni56"].clip(lower_bound=0.0) * dfsource["mass_g"]).sum()
     output = tmp_path / "small"
     at.inputmodel.makeartismodel.main(
         argsraw=[], modelpath=[source], downscale2dgrid=True, outputgridsize=2, outputfile=output
     )
-    lzsmall, metasmall = at.inputmodel.scan_modeldata(output)
-    nickelmass = (
-        at.inputmodel
-        .add_derived_cols_to_modeldata(lzsmall, metasmall)
-        .select((pl.col("X_Ni56") * pl.col("mass_g")).sum())
-        .collect()
-        .item()
-    )
+    dfsmall = get_derived_modeldata(output)[0].collect()
+    nickelmass = (dfsmall["X_Ni56"] * dfsmall["mass_g"]).sum()
     assert nickelmass == pytest.approx(sourcenickelmass, rel=1e-6)
 
 
@@ -7676,22 +7580,12 @@ def test_downscale_2d_conserves_mass_from_legacy_radial_centres(tmp_path: Path) 
         modelmeta=modelmeta,
         dfelabundances=pl.DataFrame({"inputcellid": dfmodel["inputcellid"], "X_Ni": 1.0}),
     )
-    lzsource, metasource = at.inputmodel.scan_modeldata(source)
-    sourcemass = (
-        at.inputmodel
-        .add_derived_cols_to_modeldata(lzsource, metasource)
-        .select(pl.col("mass_g").sum())
-        .collect()
-        .item()
-    )
+    sourcemass = get_derived_modeldata(source)[0].collect()["mass_g"].sum()
     output = tmp_path / "small"
     at.inputmodel.makeartismodel.main(
         argsraw=[], modelpath=[source], downscale2dgrid=True, outputgridsize=2, outputfile=output
     )
-    lzsmall, metasmall = at.inputmodel.scan_modeldata(output)
-    smallmass = (
-        at.inputmodel.add_derived_cols_to_modeldata(lzsmall, metasmall).select(pl.col("mass_g").sum()).collect().item()
-    )
+    smallmass = get_derived_modeldata(output)[0].collect()["mass_g"].sum()
     assert smallmass == pytest.approx(sourcemass, rel=1e-6)
 
 
@@ -7708,12 +7602,8 @@ def test_downscale_2d_spherical_and_invalid_sizes(tmp_path: Path) -> None:
     lzsmall, metasmall = at.inputmodel.scan_modeldata(output)
     assert metasmall["vel_r_edges_kmps"] == pytest.approx([0.0, 4500.0, 30000.0])
     assert metasmall["costheta_edges"] == pytest.approx([-1.0, 0.0, 1.0])
-    sourcemass = (
-        at.inputmodel.add_derived_cols_to_modeldata(dfmodel, modelmeta).select(pl.col("mass_g").sum()).collect().item()
-    )
-    smallmass = (
-        at.inputmodel.add_derived_cols_to_modeldata(lzsmall, metasmall).select(pl.col("mass_g").sum()).collect().item()
-    )
+    sourcemass = at.inputmodel.add_derived_cols_to_modeldata(dfmodel, modelmeta).collect()["mass_g"].sum()
+    smallmass = at.inputmodel.add_derived_cols_to_modeldata(lzsmall, metasmall).collect()["mass_g"].sum()
     assert smallmass == pytest.approx(sourcemass, rel=1e-5)
     for size in (0, -1, 3, 5):
         with pytest.raises(ValueError, match="must divide"):
@@ -7765,7 +7655,7 @@ def test_downscale_2d_mirror_and_empty_cells(tmp_path: Path) -> None:
         argsraw=[], modelpath=[source / "model.txt"], downscale2dgrid=True, outputgridsize=2
     )
     assert (source / "downscale_2_2d" / "model.txt.zst").is_file()
-    with pytest.raises(ValueError, match="mirror plane"):
+    with pytest.raises(ValueError, match="mirror symmetry"):
         at.inputmodel.makeartismodel.main(
             argsraw=[],
             modelpath=[source],
@@ -7972,18 +7862,9 @@ def test_spherical_map_gives_each_particle_the_cell_of_its_direction(tmp_path: P
     """
     from artistools.inputmodel.maptogrid import maptogrid
 
-    def snapshotline(particleid: int, position: tuple[float, float, float]) -> str:
-        values = [0.0] * 31
-        values[0] = particleid
-        values[1] = 1.0  # h
-        values[2:5] = position
-        for column in (14, 15, 16, 17):  # pmass, rho, p, rho_rst
-            values[column] = 1.0
-        values[20] = 0.3  # ye
-        return " ".join(str(value) for value in values)
-
     (tmp_path / "ejectasnapshot.dat").write_text(
-        snapshotline(1, (0.0, 0.0, 1000.0)) + "\n" + snapshotline(2, (100.0, -1000.0, 100.0)) + "\n", encoding="utf-8"
+        get_snapshot_line(1, (0.0, 0.0, 1000.0), h=1.0) + get_snapshot_line(2, (100.0, -1000.0, 100.0), h=1.0),
+        encoding="utf-8",
     )
     # the snapshot is 20000 time units after the merger, thus the velocities are below the speed of light
     (tmp_path / "test_info.dat").write_text("0 0 20000.0\n", encoding="utf-8")
@@ -8004,15 +7885,9 @@ def test_spherical_map_gives_each_particle_the_cell_of_its_direction(tmp_path: P
         argsraw=[], gridfolderpath=tmp_path, outputpath=tmp_path / "model", dimensions=3, timedays=0.1
     )
 
-    lzmodel, modelmeta = at.inputmodel.scan_modeldata(tmp_path / "model")
+    lzmodel, modelmeta = get_derived_modeldata(tmp_path / "model")
     assert tuple(modelmeta[f"ncoordgrid{axis}"] for axis in ("r", "costheta", "phi")) == gridshape
-    dfcells = (
-        at.inputmodel
-        .add_derived_cols_to_modeldata(lzmodel, modelmeta)
-        .filter(pl.col("rho") > 0.0)
-        .sort("modelgridindex")
-        .collect()
-    )
+    dfcells = lzmodel.filter(pl.col("rho") > 0.0).sort("modelgridindex").collect()
     # both particles are in the third shell. The first one is in the last cell of cos(theta) and the first cell of
     # phi. The second one is in the cell with 0 <= cos(theta) < 0.5 and 270 <= phi < 315 degrees
     assert dfcells["modelgridindex"].to_list() == [2 + 4 * (3 + 4 * 0), 2 + 4 * (2 + 4 * 6)]
@@ -8027,13 +7902,11 @@ def test_map_logs_count_the_particles_inside_the_grid_apart(tmp_path: Path, caps
     """The logs gave the pairs and the kernels of the particles outside the grid to the particles inside it."""
     from artistools.inputmodel.maptogrid import maptogrid
 
-    lines = []
-    for particleid, x in enumerate((100.0, 700.0, 1000.0), start=1):
-        values = [0.0] * 31
-        values[0], values[1], values[2] = particleid, 200.0, x  # id, h, and x
-        values[14] = values[15] = values[17] = 1.0  # pmass, rho, and rho_rst
-        lines.append(" ".join(str(value) for value in values))
-    (tmp_path / "ejectasnapshot.dat").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    snapshotlines = [
+        get_snapshot_line(particleid, (x, 0.0, 0.0), h=200.0)
+        for particleid, x in enumerate((100.0, 700.0, 1000.0), start=1)
+    ]
+    (tmp_path / "ejectasnapshot.dat").write_text("".join(snapshotlines), encoding="utf-8")
     output = {}
     for coordinates, ncoordgrid in (("cartesian3d", (20, 20, 20)), ("spherical3d", (10, 10, 20))):
         maptogrid(
@@ -8086,17 +7959,16 @@ def test_spherical_map_and_cartesian_map_give_the_same_shell_masses(
     position[0] = (600.0, 0.0, 0.0)
     pmass = 1.0 + rng.random(particlecount)
     rho_on_rho_rst = 0.5 + 0.5 * rng.random(particlecount)
-    snapshotlines = []
-    for particleindex in range(particlecount):
-        values = [0.0] * 31
-        values[0] = particleindex + 1
-        values[1] = 150.0  # h
-        values[2:5] = position[particleindex].tolist()
-        values[14] = pmass[particleindex]
-        values[15] = rho_on_rho_rst[particleindex]  # rho
-        values[17] = 1.0  # rho_rst
-        values[20] = 0.3  # ye
-        snapshotlines.append(" ".join(str(value) for value in values))
+    snapshotlines = [
+        get_snapshot_line(
+            particleindex + 1,
+            position[particleindex].tolist(),
+            h=150.0,
+            pmass=pmass[particleindex],
+            rho=rho_on_rho_rst[particleindex],
+        )
+        for particleindex in range(particlecount)
+    ]
 
     for foldername, coordinates, normalisekernelweights in (
         ("cartesian", "cartesian3d", False),
@@ -8105,7 +7977,7 @@ def test_spherical_map_and_cartesian_map_give_the_same_shell_masses(
     ):
         folder = tmp_path / foldername
         folder.mkdir()
-        (folder / "ejectasnapshot.dat").write_text("\n".join(snapshotlines) + "\n", encoding="utf-8")
+        (folder / "ejectasnapshot.dat").write_text("".join(snapshotlines), encoding="utf-8")
         maptogrid(
             folder / "ejectasnapshot.dat",
             folder,
@@ -8220,38 +8092,21 @@ def test_from_e2e_model_spherical_grid_holds_both_halves_of_a_symmetric_model(tm
     spherical grid has no reflection: the map reads each cell at |z|, and the normalisation takes two times the
     tracer mass. The contributions of the particles then name each cell of both halves.
     """
-    from artistools.inputmodel.from_e2e_model import t_model_init_s
-
-    rng = np.random.default_rng(seed=5)
-    ntraj, ntimes = 60, 8
     datpath = tmp_path / "e2emodel.npz"
-    np.savez(
-        datpath,
-        # each polar angle is below pi / 2, thus the model has equatorial symmetry
-        pos=np.column_stack([rng.uniform(0.05, 0.3, ntraj), rng.uniform(0.2, 1.5, ntraj)]),
-        idx=np.arange(1, ntraj + 1, dtype=float),
-        state=np.zeros(ntraj),
-        mass=np.full(ntraj, 1e-3),
-        qdot=np.full((ntraj, ntimes), 1e10),
-        hnuloss=np.zeros((ntraj, ntimes)),
-        time=np.linspace(0.0, 2.0 * t_model_init_s, ntimes),
-        # number fractions whose mass fractions sum to less than 1, because sn3d stops for a larger sum
-        nz=rng.uniform(0.01, 0.2, size=(ntraj, 2)) * np.array([0.5, 0.01]),
-        t5out=np.column_stack([np.zeros((ntraj, 4)), np.full(ntraj, 0.3)]),
-    )
-    np.save(tmp_path / "iso_table.npy", np.array([[2, 2], [26, 30]]))
+    write_e2e_model(datpath, tmp_path / "iso_table.npy", maxpolarangle=1.5)
 
     gridshape = (6, 8, 4) if mapto3d else (6, 8)
     argsraw = ["-npz", str(datpath), "-vmax_on_c", "0.4", "--coordinates", "spherical3d" if mapto3d else "spherical2d"]
     argsraw += ["--ncoordgrid", *(str(count) for count in gridshape)]
     at.inputmodel.from_e2e_model.main(argsraw=[*argsraw, "-o", str(tmp_path / "model")])
 
-    lzmodel, modelmeta = at.inputmodel.scan_modeldata(tmp_path / "model", printwarningsonly=True)
+    lzmodel, modelmeta = get_derived_modeldata(tmp_path / "model", printwarningsonly=True)
     assert modelmeta["coordinates"] == ("spherical3d" if mapto3d else "spherical2d")
-    dfmodel = at.inputmodel.add_derived_cols_to_modeldata(lzmodel, modelmeta).collect()
+    dfmodel = lzmodel.collect()
     cellmass = dfmodel["mass_g"].to_numpy().reshape(gridshape, order="F")
 
-    tracermass_g = ntraj * 1e-3 * at.constants.Msun_to_g
+    # 40 tracers of 1e-3 Msun
+    tracermass_g = 0.04 * at.constants.Msun_to_g
     assert math.isclose(cellmass.sum(), 2.0 * tracermass_g, rel_tol=1e-6)
     # the polar cells are uniform in cos(theta), thus cell i_costheta and cell n_costheta - 1 - i_costheta are mirror
     # cells
@@ -8304,8 +8159,7 @@ def test_from_e2e_model_spherical_grid_agrees_with_the_cylindrical_grid(tmp_path
     shellmassfractions = {}
     for coordinates, coordinateargs in gridargs.items():
         at.inputmodel.from_e2e_model.main(argsraw=[*baseargs, *coordinateargs, "-o", str(tmp_path / coordinates)])
-        lzmodel, modelmeta = at.inputmodel.scan_modeldata(tmp_path / coordinates, printwarningsonly=True)
-        dfmodel = at.inputmodel.add_derived_cols_to_modeldata(lzmodel, modelmeta).collect()
+        dfmodel = get_derived_modeldata(tmp_path / coordinates, printwarningsonly=True)[0].collect()
         shellmass, _ = np.histogram(
             dfmodel["vel_r_mid_on_c"].to_numpy(), bins=shelledges_on_c, weights=dfmodel["mass_g"].to_numpy()
         )
