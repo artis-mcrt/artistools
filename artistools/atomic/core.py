@@ -29,6 +29,7 @@ from artistools.misc import firstexisting
 from artistools.misc import firstexisting_or_none
 from artistools.misc import get_artis_options
 from artistools.misc import get_file_identity
+from artistools.misc import get_older_text_warning
 from artistools.misc import get_parquet_cache_name
 from artistools.misc import modelpath_cache
 from artistools.misc import on_model_host
@@ -41,6 +42,7 @@ from artistools.misc import raise_if_no_final_line_end
 from artistools.misc import read_parquet_cache_metadata
 from artistools.misc import readnoncommentline
 from artistools.misc import resolve_modelpath
+from artistools.misc import text_is_older_than_stamp
 from artistools.misc import without_compressed_extension
 from artistools.misc import write_parquet_atomic
 from artistools.misc import zopen
@@ -1364,6 +1366,15 @@ def scan_linelist(modelpath: Path | str) -> pl.LazyFrame:
     _, stalereason = read_parquet_cache_metadata(
         parquetfile, LINELIST_CACHEVERSION, textsource_mtime, textsource=textsource
     )
+    if stalereason is not None:
+        # older text of the same file cannot hold newer data, thus the cache stays if the reader can read it
+        readablemetadata, _ = read_parquet_cache_metadata(
+            parquetfile, LINELIST_CACHEVERSION, None, textsource=textsource
+        )
+        stampedmtime = (readablemetadata or {}).get("textsource_mtime")
+        if stampedmtime is not None and text_is_older_than_stamp(stampedmtime, textsource_mtime):
+            print_warning(get_older_text_warning(parquetfile, textfile.name, textsource_mtime, stampedmtime))
+            stalereason = None
     if stalereason is not None:
         if outdatedparquet is not None:
             print(f"{parquetfile} is not a current cache of {textfile.name}, because {stalereason}")

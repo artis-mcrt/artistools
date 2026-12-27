@@ -5,6 +5,7 @@ import os
 import shutil
 import stat
 from collections.abc import Callable
+from collections.abc import Sequence
 from pathlib import Path
 from unittest import mock
 
@@ -242,10 +243,9 @@ def test_readfile_text_drops_trailing_null_column(tmp_path: Path) -> None:
 
 
 def test_packets_cache_goes_stale_when_any_rank_file_changes(tmp_path: Path) -> None:
-    """A change of the text file of a later rank makes the cache stale, also to a time before the stamp.
+    """A newer text file of a later rank makes the cache stale. An older text file of a later rank does not.
 
-    The check read only the file of the first rank, and it compared in one direction. Thus a cache from a batch
-    that a copy still wrote kept the partial data after the copy ended, e.g. a copy with cp -p.
+    The check read only the file of the first rank. Older text cannot hold newer packets, thus the cache stays.
     """
     sourcedir = at.get_path("testdata") / "test-classicmode_3d" / "packets"
     for rank in (0, 1):
@@ -267,7 +267,7 @@ def test_packets_cache_goes_stale_when_any_rank_file_changes(tmp_path: Path) -> 
 
     oldtime = newtime - 1000.0
     os.utime(laterrankfile, (oldtime, oldtime))
-    assert np.isclose(get_stamp(), textfiles[0].stat().st_mtime, rtol=0.0, atol=1e-3)
+    assert np.isclose(get_stamp(), newtime, rtol=0.0, atol=1e-3)
 
 
 def test_packets_cache_goes_stale_when_a_rank_file_changes_below_the_newest_time(tmp_path: Path) -> None:
@@ -1859,6 +1859,65 @@ def test_packets_reader_replaces_a_cache_with_no_record_only_with_newer_text_in_
             at.packets.get_packets_batch_parquet_paths(tmp_path)
 
     assert pl.read_parquet(cachepath)["e_rf"].unique().to_list() == pytest.approx([2e40 if textisnewer else 1e40])
+
+
+def write_older_packets_text(runfolder: Path, ranks: Sequence[int], age_seconds: float = 90000.0) -> None:
+    """Replace the text files of some ranks with text of a different e_rf value and an earlier time."""
+    for rank in ranks:
+        textfile = runfolder / f"packets00_{rank:04d}.out"
+        oldertime = textfile.stat().st_mtime - age_seconds
+        textfile.write_bytes(textfile.read_bytes().replace(b"1e+40", b"2e+40"))
+        os.utime(textfile, (oldertime, oldertime))
+
+
+@pytest.mark.parametrize("olderranks", [(0, 1), (0,)])
+def test_older_text_does_not_replace_a_packets_cache_with_a_record(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    write_packets_runfolder: Callable[[Path, str, float], None],
+    olderranks: tuple[int, ...],
+) -> None:
+    """The reader, cache delete, and filterpackets keep the cache. Newer text then replaces it."""
+    from artistools.cache import main as cachemain
+
+    write_packets_runfolder(tmp_path, "100.slurm", 1e40)
+    runfolder = tmp_path / "100.slurm"
+    _, (cachepath,) = at.packets.get_packets_batch_parquet_paths(tmp_path)
+    write_older_packets_text(runfolder, olderranks)
+    contents = {path: path.read_bytes() for path in (cachepath, *runfolder.iterdir())}
+    capsys.readouterr()
+
+    assert at.packets.get_packets_batch_parquet_paths(tmp_path)[1] == [cachepath]
+    warning = capsys.readouterr().err
+    assert str(cachepath) in warning
+    assert "100.slurm/packets00_0000.out" in warning
+    cachemain(argsraw=["delete", "-f", str(tmp_path)])
+    at.packets.filterpackets.main(argsraw=[str(tmp_path), "-f"])
+    assert {path: path.read_bytes() for path in (cachepath, *runfolder.iterdir())} == contents
+
+    newertime = float(pl.read_parquet_metadata(cachepath)["textsource_mtime"]) + 3600
+    os.utime(runfolder / "packets00_0000.out", (newertime, newertime))
+    assert at.packets.get_packets_batch_parquet_paths(tmp_path)[1] == [cachepath]
+    dfrank0 = pl.read_parquet(cachepath).filter(mpirank=0)
+    assert dfrank0["e_rf"].unique().to_list() == pytest.approx([2e40])
+
+
+def test_packets_reader_keeps_the_cache_of_a_different_folder_with_older_text(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], write_packets_runfolder: Callable[[Path, str, float], None]
+) -> None:
+    """A different run must not replace a cache in packets/ when the text files of its record are older."""
+    write_packets_runfolder(tmp_path, "200.slurm", 1e40)
+    _, (firstcache,) = at.packets.get_packets_batch_parquet_paths(tmp_path)
+    write_older_packets_text(tmp_path / "200.slurm", (0, 1))
+    write_packets_runfolder(tmp_path, "100.slurm", 3e40)
+    capsys.readouterr()
+
+    _, (secondcache,) = at.packets.get_packets_batch_parquet_paths(tmp_path)
+
+    assert secondcache == tmp_path / "100.slurm" / firstcache.name
+    assert pl.read_parquet(firstcache)["e_rf"].unique().to_list() == pytest.approx([1e40])
+    assert pl.read_parquet(secondcache)["e_rf"].unique().to_list() == pytest.approx([3e40])
+    assert "the text files in 200.slurm are older than the cache" in capsys.readouterr().err
 
 
 def test_filterpackets_keeps_a_file_with_no_escaped_rpkt(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

@@ -43,7 +43,6 @@ from artistools.misc import get_file_copies
 from artistools.misc import get_model_folder
 from artistools.misc import get_run_subfolders
 from artistools.misc import get_runfolders
-from artistools.misc import MTIME_TOLERANCE_S
 from artistools.misc import parse_cli_args
 from artistools.misc import path_is_dir
 from artistools.misc import print_detail
@@ -52,11 +51,13 @@ from artistools.misc import print_warning
 from artistools.misc import require_action
 from artistools.misc import resolve_table_outputfile
 from artistools.misc import SN3D_INPUT_FOLDERS
+from artistools.misc import text_is_older_than_stamp
 from artistools.misc import write_is_in_progress
 from artistools.nltepops import get_nltepops_cache_only_copy_state
 from artistools.nltepops import NLTE_CACHE_FILENAME
 from artistools.packets import get_packets_batch_parquet_paths
 from artistools.packets import get_packets_cache_missing_ranks
+from artistools.packets import packets_text_is_older_than_record
 
 if t.TYPE_CHECKING:
     from collections.abc import Callable
@@ -283,7 +284,8 @@ def get_cache_only_copy_state(
     """
     if cachepath.name.startswith(("packetsbatch", "vpacketsbatch")):
         missingranks, textfolder = get_packets_cache_missing_ranks(modelfolder, cachepath, folderlistings)
-        return CacheOnlyCopyState(missingranks, textfolder, text_is_older=False)
+        text_is_older = packets_text_is_older_than_record(modelfolder, cachepath, folderlistings)
+        return CacheOnlyCopyState(missingranks, textfolder, text_is_older)
     if cachepath.name.startswith(("estimbatch", "estimators_allranks")):
         missingranks, text_is_older = get_estimator_cache_only_copy_state(modelfolder, cachepath, rankfilestats)
         return CacheOnlyCopyState(missingranks, cachepath.parent, text_is_older)
@@ -305,9 +307,7 @@ def input_cache_only_copy_reason(cachepath: Path, source: str, metadata: dict[st
     stat = textfile.stat()
     if not stat.st_size:
         return f"the text file {source} is empty"
-    stamp = metadata.get("textsource_mtime")
-    # a copy tool can keep only the whole seconds of a time
-    if stamp is not None and stat.st_mtime < float(stamp) - MTIME_TOLERANCE_S:
+    if text_is_older_than_stamp(metadata.get("textsource_mtime"), stat.st_mtime):
         return f"the text file {source} is older than the text of the cache"
     return None
 

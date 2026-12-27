@@ -19,6 +19,9 @@ each job folder.
   model folder. Thus `cache delete` keeps it, and a warning names the ranks of the absent text files and their folder.
   Give `--include-only-copies` to delete such a cache too.
 
+  `cache delete` also keeps the cache of `model.txt`, `abundances.txt`, or `linelist.out` if its text file is absent,
+  empty, or older than the text of the cache.
+
   A user can move the packets text files with `mv`, e.g. into `packets/` for exspec. The cache then stays in use. When
   a model holds no packets text files, the readers take the caches of the run with the newest text files. A warning
   names the folders of the other caches. `cache delete` also keeps a cache that the user cannot read, because artistools
@@ -48,8 +51,18 @@ artistools makes a new NLTE cache only when the NLTE files hold 1 GiB of text or
 directly. A cache that exists is different: when the text changes, a reader replaces the cache for each size of
 text. Thus a model folder that holds a cache needs a current cache.
 
-A reader writes a new cache when the text file changes. Thus a model folder where the user cannot write a file needs
-current caches. Do these steps as a user who can write to the model folder:
+A reader writes a new cache when the text file is newer than the text of the cache. Older text does not replace a
+cache, because the cache can be the only copy of newer data. The reader then reads the cache, and a warning names the
+cache and the text file. The reader compares the modification times of the files. Some tools keep the old time of a
+file, e.g. `cp -p`, `mv`, `rsync -a`, and `tar`. If you put a different `model.txt` in a model folder with such a tool,
+do one of these steps:
+
+- Delete the cache that the warning names.
+- Run `touch model.txt`.
+
+If a text file changes and keeps its time, a reader of the input model or of the packets compares the size of the file.
+
+A model folder where the user cannot write a file needs current caches. Do these steps as a user who can write to the model folder:
 
 1. Run `artistools cache make mymodel`.
 2. If the model has NLTE populations, run the command above.

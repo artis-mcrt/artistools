@@ -3,6 +3,7 @@
 import contextlib
 import datetime as dt
 import errno
+import math
 import os
 import sys
 import time
@@ -164,6 +165,28 @@ def mtime_matches_stamp(foundmtime: str | None, textsource_mtime: float) -> bool
         return abs(float(foundmtime) - textsource_mtime) <= MTIME_TOLERANCE_S
     except ValueError:
         return foundmtime == str(textsource_mtime)
+
+
+def text_is_older_than_stamp(foundmtime: str | None, textsource_mtime: float) -> bool:
+    """Return True if the text source is older than the stamp of its cache, thus it cannot hold newer data.
+
+    A reader then keeps the cache, because the cache can be the only copy of the newer data. A cache with no valid
+    stamp gives False. The tolerance is the same as in mtime_matches_stamp.
+    """
+    try:
+        stampedmtime = float(foundmtime or "")
+    except ValueError:
+        return False
+    return math.isfinite(stampedmtime) and textsource_mtime < stampedmtime - MTIME_TOLERANCE_S
+
+
+def get_older_text_warning(cachepath: Path, textname: str, textsource_mtime: float, foundmtime: str | float) -> str:
+    """Return the warning for a cache that a reader keeps because the text is older."""
+    return (
+        f"The text file {textname} has the time {format_mtime(textsource_mtime)}, which is older than the text of the"
+        f" cache {cachepath}, {format_mtime(foundmtime)}. artistools keeps the cache and reads it. To read the text"
+        " file, delete the cache."
+    )
 
 
 def rankbatch_parquet_staleness(

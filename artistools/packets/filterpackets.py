@@ -31,6 +31,7 @@ from artistools.packets.core import get_packets_mpirank_groups
 from artistools.packets.core import get_packets_record_folder
 from artistools.packets.core import get_packets_text_columns
 from artistools.packets.core import get_packets_textfilename
+from artistools.packets.core import packets_text_is_older_than_record
 from artistools.packets.core import select_packets_rankbatch_parquetpath
 from artistools.packets.core import select_packets_textfolder
 from artistools.packets.core import type_ids
@@ -260,8 +261,8 @@ def write_filtered_packets_file(packetsfile: Path, modelfolder: Path) -> Path:
 def get_rebuildable_packets_caches(modelfolder: Path, packetsfiles: dict[int, Path]) -> dict[int, Path | None]:
     """Return each rank that the filter can change and the cache to remove, if applicable.
 
-    The reader continues to use the cache of an incomplete batch. A change to the text files has no effect on
-    the data that the reader returns.
+    The reader continues to use the cache of an incomplete batch, or a cache with older text files. The filter then
+    skips the batch. The new text files of the filter would be newer than the cache, thus they would replace it.
     """
     folderlistings: dict[Path, dict[str, os.DirEntry[str]]] = {}
     textfolder = next((path.parent for path in packetsfiles.values()), None)
@@ -286,6 +287,11 @@ def get_rebuildable_packets_caches(modelfolder: Path, packetsfiles: dict[int, Pa
                 )
                 continue
             caches.update(dict.fromkeys(ranks))
+        elif packets_text_is_older_than_record(modelfolder, cachepath, folderlistings):
+            print_warning(
+                f"The filter skips ranks {batch_mpiranks[0]} to {batch_mpiranks[-1]} because their text files are older"
+                f" than the cache {cachepath}. The reader continues to use the cache."
+            )
         else:
             caches.update(dict.fromkeys(ranks, cachepath))
     return caches

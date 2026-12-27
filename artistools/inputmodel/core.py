@@ -43,6 +43,7 @@ from artistools.misc import get_file_identity
 from artistools.misc import get_model_coordinates
 from artistools.misc import get_model_folder
 from artistools.misc import get_model_format_version
+from artistools.misc import get_older_text_warning
 from artistools.misc import get_parquet_cache_name
 from artistools.misc import get_phi_expr
 from artistools.misc import get_phibin_expr
@@ -68,6 +69,7 @@ from artistools.misc import resolve_modelpath
 from artistools.misc import resolve_outputfile
 from artistools.misc import SN3D_INPUT_FOLDERS
 from artistools.misc import SPHERICAL_EDGE_COORDINATES
+from artistools.misc import text_is_older_than_stamp
 from artistools.misc import UNIFORM_EDGE_COORDINATES
 from artistools.misc import validate_model_edges
 from artistools.misc import with_compressed_extension
@@ -801,6 +803,8 @@ def scan_parquet_cache(
     source must then show the edit. textsource_compression is the compression of the text source (see
     get_text_compression). zstd keeps the time of a file and changes its size, thus the size counts only for a cache
     with the same compression stamp. A cache with no such stamp uses the time alone.
+
+    A text source that is older than the stamp cannot hold newer data. The cache then stays in use, with a warning.
     """
     if not parquetfilepath.is_file():
         return None
@@ -810,6 +814,14 @@ def scan_parquet_cache(
         pqmetadata, stalereason = read_parquet_cache_metadata(
             parquetfilepath, CACHEVERSION, textsource_mtime, textsource_size=textsource_size
         )
+    textisolder = False
+    if pqmetadata is None:
+        # the reader cannot read a cache of a different format version, thus older text replaces such a cache
+        readablemetadata, _ = read_parquet_cache_metadata(parquetfilepath, CACHEVERSION, None)
+        if readablemetadata is not None and text_is_older_than_stamp(
+            readablemetadata.get("textsource_mtime"), textsource_mtime
+        ):
+            pqmetadata, textisolder = readablemetadata, True
     if pqmetadata is not None and (missingkey := next((key for key in metadatakeys if key not in pqmetadata), None)):
         pqmetadata, stalereason = None, f"the file has no {missingkey} stamp"
 
@@ -817,6 +829,11 @@ def scan_parquet_cache(
         print(f"{parquetfilepath} is not a current cache of the text source, because {stalereason}. Will regenerate.")
         return None
 
+    if textisolder:
+        textname = parquetfilepath.name.split(".parquet")[0]
+        print_warning(
+            get_older_text_warning(parquetfilepath, textname, textsource_mtime, pqmetadata["textsource_mtime"])
+        )
     if not printwarningsonly:
         print(f"Reading table from {parquetfilepath}")
 

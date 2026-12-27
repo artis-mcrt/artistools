@@ -228,6 +228,7 @@ from artistools.misc.parquetcache import CUT_MTIME_TOLERANCE_S as CUT_MTIME_TOLE
 from artistools.misc.parquetcache import format_mtime as format_mtime
 from artistools.misc.parquetcache import get_file_identity as get_file_identity
 from artistools.misc.parquetcache import get_file_state as get_file_state
+from artistools.misc.parquetcache import get_older_text_warning as get_older_text_warning
 from artistools.misc.parquetcache import get_parquet_cache_name as get_parquet_cache_name
 from artistools.misc.parquetcache import make_cache_folder as make_cache_folder
 from artistools.misc.parquetcache import mtime_matches_stamp as mtime_matches_stamp
@@ -237,6 +238,7 @@ from artistools.misc.parquetcache import rankbatch_parquet_staleness as rankbatc
 from artistools.misc.parquetcache import read_parquet_cache_metadata as read_parquet_cache_metadata
 from artistools.misc.parquetcache import read_parquet_metadata_or_none as read_parquet_metadata_or_none
 from artistools.misc.parquetcache import temporary_parts_folder as temporary_parts_folder
+from artistools.misc.parquetcache import text_is_older_than_stamp as text_is_older_than_stamp
 from artistools.misc.parquetcache import write_is_in_progress as write_is_in_progress
 from artistools.misc.parquetcache import write_parquet_atomic as write_parquet_atomic
 from artistools.misc.remote import check_local_path as check_local_path

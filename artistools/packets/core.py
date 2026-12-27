@@ -46,6 +46,7 @@ from artistools.misc import get_file_identity
 from artistools.misc import get_file_state
 from artistools.misc import get_model_coordinates
 from artistools.misc import get_nprocs
+from artistools.misc import get_older_text_warning
 from artistools.misc import get_parquet_cache_name
 from artistools.misc import get_phi_expr
 from artistools.misc import get_phibin_expr
@@ -71,7 +72,9 @@ from artistools.misc import print_warning
 from artistools.misc import raise_if_cut_line
 from artistools.misc import raise_if_no_final_line_end
 from artistools.misc import rankbatch_parquet_staleness
+from artistools.misc import read_parquet_cache_metadata
 from artistools.misc import SPHERICAL_EDGE_COORDINATES
+from artistools.misc import text_is_older_than_stamp
 from artistools.misc import without_compressed_extension
 from artistools.misc import write_parquet_atomic
 from artistools.misc import zopen
@@ -970,8 +973,9 @@ def get_packets_cache_missing_ranks(
     No conversion can make a cache with such a rank again. The record of the cache gives the text file of each rank. A
     different job folder can hold the files of the same ranks. These files do not hold the packets of the cache.
 
-    The check examines only whether each file exists. A file that changed at the same path is the usual cause of a
-    stale cache, thus it counts as present. A file that a user moved with no change also counts as present.
+    With a record, the check examines only whether each file exists. packets_text_is_older_than_record compares the
+    times, because a cache with older text files is also an only copy. A file that a user moved with no change counts
+    as present.
 
     A cache of an earlier artistools version has no record. The check then uses the folder that
     select_packets_textfolder gives for the ranks of input.txt, which is None for a model with no text file. The text
@@ -1050,6 +1054,59 @@ def get_packets_record_missing_ranks(
         recordfolder if recordfolder.is_dir() else None, [path.name for path in recordpaths], folderlistings
     )
     return [rank for rank, path in zip(ranks, recordpaths, strict=True) if path.name not in textsources], recordfolder
+
+
+def find_older_packets_text(
+    modelpath: Path, parquetfilepath: Path, folderlistings: dict[Path, dict[str, os.DirEntry[str]]]
+) -> tuple[PacketsTextState, float] | None:
+    """Return the record and the time of the first text file that is older than its record in a packets cache, or None.
+
+    Older text cannot hold newer packets, thus the cache can be the only copy of its packets. One text file that is
+    newer than its record shows a new run, thus the function then gives None. It also gives None if a text file is
+    absent, or if the reader cannot read the cache, e.g. a cache of a different format version.
+    """
+    virtual = parquetfilepath.name.startswith("vpackets")
+    pqmetadata, _ = read_parquet_cache_metadata(
+        parquetfilepath,
+        VIRTUAL_CACHEVERSION if virtual else CACHEVERSION,
+        None,
+        accept_unstamped=True,
+        oldversions=() if virtual else CACHE_OLDVERSIONS,
+    )
+    if pqmetadata is None:
+        return None
+    try:
+        recordstates = read_packets_text_record(parquetfilepath)
+    except ValueError:
+        return None
+    if not recordstates:
+        return None
+    recordfolder = (modelpath / recordstates[0].path).parent
+    textsources = find_packets_textsources(
+        recordfolder if recordfolder.is_dir() else None,
+        [Path(state.path).name for state in recordstates],
+        folderlistings,
+    )
+    if len(textsources) < len(recordstates):
+        return None
+    mtimes = [textsources[Path(state.path).name].stat().st_mtime for state in recordstates]
+    if any(mtime > state.mtime + MTIME_TOLERANCE_S for state, mtime in zip(recordstates, mtimes, strict=True)):
+        return None
+    return next(
+        (
+            (state, mtime)
+            for state, mtime in zip(recordstates, mtimes, strict=True)
+            if text_is_older_than_stamp(str(state.mtime), mtime)
+        ),
+        None,
+    )
+
+
+def packets_text_is_older_than_record(
+    modelpath: Path, parquetfilepath: Path, folderlistings: dict[Path, dict[str, os.DirEntry[str]]]
+) -> bool:
+    """Return True if the text files of a packets cache are older than its record, see find_older_packets_text."""
+    return find_older_packets_text(modelpath, parquetfilepath, folderlistings) is not None
 
 
 def get_packets_rankbatch_parquetname(batch_mpiranks: Sequence[int], batchindex: int, virtual: bool) -> str:
@@ -1146,13 +1203,9 @@ def select_packets_caches_without_text(
 
 
 def packets_text_is_older(cachepath: Path, textsources: Mapping[str, os.DirEntry[str]]) -> bool:
-    """Return True if the text files are older than the time stamp of a cache. A cache with no valid stamp is not."""
-    try:
-        stampedmtime = float(pl.read_parquet_metadata(cachepath)["textsource_mtime"])
-    except (KeyError, ValueError):
-        return False
+    """Return True if the text files are older than the time stamp of a cache with no usable record."""
     newestmtime = max((entry.stat().st_mtime for entry in textsources.values()), default=math.inf)
-    return math.isfinite(stampedmtime) and newestmtime < stampedmtime - MTIME_TOLERANCE_S
+    return text_is_older_than_stamp(pl.read_parquet_metadata(cachepath).get("textsource_mtime"), newestmtime)
 
 
 def get_packets_cache_protection_reason(
@@ -1165,7 +1218,8 @@ def get_packets_cache_protection_reason(
     """Return the reason to keep a cache of a different run, or None if the reader can use the path.
 
     A cache in textfolder with no usable record is from an earlier state of the text files there. A conversion can
-    replace it, unless these text files are older than the cache.
+    replace it, unless these text files are older than the cache. A cache in use for the text files in textfolder gives
+    None, and the reader then compares the times.
     """
     if not cachepath.is_file() or cachepath.stat().st_size == 0:
         return None
@@ -1182,6 +1236,8 @@ def get_packets_cache_protection_reason(
         return f"artistools cannot identify its text files. {exc}"
     if missingranks and recordfolder != textfolder:
         return f"one or more text files in {recordfolder} are absent"
+    if recordfolder != textfolder and packets_text_is_older_than_record(modelpath, cachepath, folderlistings):
+        return f"the text files in {recordfolder} are older than the cache"
     return None
 
 
@@ -1197,8 +1253,8 @@ def select_packets_rankbatch_parquetpath(
     """Return the path of the parquet cache of a batch of ranks for the text files in textfolder.
 
     The path is in the cache folder of the model, e.g. packets/. The cache there can be the only copy of the packets
-    of a different folder. Its record then names text files in that folder, and one of them is absent. A cache that
-    the user cannot read is also an only copy, because artistools cannot examine it.
+    of a different folder. Its record then names text files in that folder, and one of them is absent or they are
+    older than the cache. A cache that the user cannot read is also an only copy, because artistools cannot examine it.
 
     A conversion of the text files in textfolder must not replace such a cache. The cache of textfolder is then beside
     its text files, e.g. 200.slurm/packetsbatch00_0000_0099.out.parquet. The reader takes that cache also when the
@@ -1390,6 +1446,10 @@ def get_packets_rankbatch_parquetfile(
             )
         elif stalereason is None:
             conversion_needed = False
+        elif allranksfound and (oldertext := find_older_packets_text(modelpath, parquetfilepath, folderlistings)):
+            conversion_needed = False
+            olderstate, oldermtime = oldertext
+            print_warning(get_older_text_warning(parquetfilepath, olderstate.path, oldermtime, olderstate.mtime))
         elif allranksfound:
             # the identity comes from the stat that showed the file is outdated, so only that exact
             # file can be replaced by this rank's rewrite
@@ -1678,11 +1738,12 @@ def check_packets_batch_parquet_paths(
     ]
     if keptcaches and textfolder is not None:
         recordfolder = get_packets_record_folder(modelpath, keptcaches[0])
-        reason = (
-            f"one or more text files in {get_foldername(modelpath, recordfolder)} are absent"
-            if recordfolder is not None
-            else "artistools cannot identify its text files"
-        )
+        if recordfolder is None:
+            reason = "artistools cannot identify its text files"
+        elif packets_text_is_older_than_record(modelpath, keptcaches[0], folderlistings):
+            reason = f"the text files in {get_foldername(modelpath, recordfolder)} are older than the cache"
+        else:
+            reason = f"one or more text files in {get_foldername(modelpath, recordfolder)} are absent"
         print_warning(
             f"{keptcaches[0].relative_to(modelpath)} can be the only copy of its packets because {reason}."
             f" This applies to {len(keptcaches)} of {len(parquetpacketsfiles)} batches. artistools keeps each of"
