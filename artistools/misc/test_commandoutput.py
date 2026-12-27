@@ -135,6 +135,12 @@ def test_figures_of_one_command_print_one_document(tmp_path: Path, capsys: pytes
     tables = capsys.readouterr().out.split("\n\n")
     assert [{line.split('"')[1].split()[0] for line in table.splitlines()[1:]} for table in tables] == [{"Fe"}, {"Co"}]
 
+    # a Python call prints the CSV table of each figure at once, and an empty line gives an empty row
+    at.nltepops.plot(argsraw=[*argsraw[1:], "--output-format", "csv"])
+    csvlines = capsys.readouterr().out.splitlines()
+    assert csvlines.count(",".join(rows[0][:-1])) == 2
+    assert "" not in csvlines[csvlines.index(",".join(rows[0][:-1])) :]
+
 
 def test_default_output_names_follow_one_scheme(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Each command names its file <command>[_series][_cell.....][_ts...][_days] with one field width.

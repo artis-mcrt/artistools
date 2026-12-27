@@ -259,8 +259,9 @@ def output_data(args: argparse.Namespace, tables: "Mapping[str, pl.DataFrame]", 
         )
     elif getattr(args, "print_data", False):
         for dfdata in printedtables.values():
-            # a command calls this function for each figure, thus args remembers the tables of the earlier figures
-            if getattr(args, "hasprintedtable", False):
+            # a command calls this function for each figure, thus args remembers the tables of the earlier figures. A
+            # reader of CSV takes an empty line as a row
+            if outputformat != "csv" and getattr(args, "hasprintedtable", False):
                 print_product(args, "")
             print_product(args, dfdata)
             args.hasprintedtable = True
