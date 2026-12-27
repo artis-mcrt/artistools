@@ -6331,6 +6331,37 @@ def test_rate_of_an_ion_leaves_out_a_cell_with_none_of_the_element() -> None:
         assert np.isclose(line["yvalue_binned"].item(), mean, rtol=1e-9, atol=0.0)
 
 
+def test_product_of_an_ion_rate_and_a_density_takes_the_volume_in_each_order() -> None:
+    """The product of an ion rate and an ion density is a rate for each unit of volume, thus its weight is the volume.
+
+    The first column gave the weight. Thus gamma_NT_Fe_II * nnion_Fe_II counted the density two times, and the other
+    order of the factors gave a different mean. The product of a rate coefficient and nne is still a rate for each ion.
+    """
+    estimators = pl.LazyFrame({
+        "nnion_Fe_II": [1.0e6, 1.0e4],
+        "nne": [2.0e6, 1.0e6],
+        "gamma_NT_Fe_II": [1.0e-5, 3.0e-5],
+        "deltavol_deltat": 1.0,
+        "xvalue_binned": 0.5,
+    })
+    schema = estimators.collect_schema()
+    volumemean = (10.0 + 0.3) / 2
+    ionmean = (20.0 * 1.0e6 + 30.0 * 1.0e4) / 1.01e6
+    items: list[tuple[str | pl.Expr, float]] = [
+        ("=gamma_NT_Fe_II * nnion_Fe_II", volumemean),
+        ("=nnion_Fe_II * gamma_NT_Fe_II", volumemean),
+        (pl.col("gamma_NT_Fe_II") * pl.col("nnion_Fe_II"), volumemean),
+        ("=gamma_NT_Fe_II * nne", ionmean),
+    ]
+    for item, expected in items:
+        (colexpr,) = plotitems.normalise_plotitems([item], schema)
+        (plan,) = plotestimators.get_series_plans({}, colexpr, showlegend=False, estimators=estimators)
+        line = plotestimators.get_line_points(plan.dfseries, argparse.Namespace()).collect()
+        panels = plotestimators.get_image_panels([[colexpr]], schema, "absolute")
+        pixel = estimators.select(plotestimators.get_panel_means(panels)).collect()
+        assert np.allclose([line["yvalue_binned"].item(), pixel.item()], expected, rtol=1e-9, atol=0.0), str(item)
+
+
 def test_number_density_and_mass_fraction_of_an_ion_series_take_the_volume_and_the_mass() -> None:
     """A number density takes the volume as the weight, and a mass fraction takes the mass.
 

@@ -1368,16 +1368,31 @@ def get_ion_series_weight(
     return pl.lit(1.0), "cell volume times timestep duration"
 
 
-def get_series_weight(column: str, estimatorcolumns: Collection[str]) -> tuple[pl.Expr, str]:
-    """Return the same weight for a column such as gamma_NT_Fe_II and the ion series gamma_NT for Fe II."""
-    if split := split_species_suffix(column):
+def get_series_weight(
+    colexpr: pl.Expr, firstcolumn: str, estimatorcolumns: Collection[str]
+) -> tuple[pl.Expr, str, str]:
+    """Return the weight of a cell in the mean of an expression, its name, and the column that gives it.
+
+    The first column gives the weight. Thus gamma_NT_Fe_II takes the weight of the ion series gamma_NT for Fe II. The
+    product of such a rate and a density, e.g. gamma_NT_Fe_II * nnion_Fe_II, is a rate for each unit of volume. Thus
+    the density then gives the weight, in each order of the factors.
+    """
+    if split := split_species_suffix(firstcolumn):
         family, species = split
         atomic_number, ion_stage = get_iontuple(species)
         if isinstance(ion_stage, int):
-            return get_ion_series_weight(family, "absolute", atomic_number, ion_stage, estimatorcolumns)
-    if is_quantity_per_unit_mass(column):
-        return pl.col("rho"), "cell mass times timestep duration"
-    return pl.lit(1.0), "cell volume times timestep duration"
+            weight, weightname = get_ion_series_weight(family, "absolute", atomic_number, ion_stage, estimatorcolumns)
+            # a weight that reads a column is the number of the ions or the nuclei
+            inputcolumns = get_input_columns(colexpr, estimatorcolumns) if weight.meta.root_names() else []
+            densitycolumn = next(
+                (column for column in inputcolumns if get_units(column, latex=False) in {"cm^-3", "g/cm^3"}), None
+            )
+            if densitycolumn is None:
+                return weight, weightname, firstcolumn
+            return pl.lit(1.0), "cell volume times timestep duration", densitycolumn
+    if is_quantity_per_unit_mass(firstcolumn):
+        return pl.col("rho"), "cell mass times timestep duration", firstcolumn
+    return pl.lit(1.0), "cell volume times timestep duration", firstcolumn
 
 
 def get_cylindrical_velocity_expr(estimatorcolumns: Collection[str]) -> pl.Expr:
@@ -1596,7 +1611,7 @@ def get_series_plans(
             )
         colexpr = pl.col(variable)
 
-    seriesname, variablename, weightvariable = get_series_variables(colexpr, estimatorschema)
+    seriesname, variablename, firstcolumn = get_series_variables(colexpr, estimatorschema)
 
     serieslabel = get_series_label(seriesname)
     units_string = get_units_string(variablename)
@@ -1609,7 +1624,7 @@ def get_series_plans(
         settings["ylabel"] = serieslabel + units_string
         linelabel = None
 
-    weight, weightname = get_series_weight(weightvariable, estimatorschema)
+    weight, weightname, weightcolumn = get_series_weight(colexpr, firstcolumn, estimatorschema)
     series = estimators.with_columns(celltsweight=weight * pl.col("deltavol_deltat"), yvalue=colexpr)
 
     if variablename in (dictcolors := {"Te": "red", "heating_gamma": "blue", "cooling_adiabatic": "blue"}):
@@ -1617,8 +1632,9 @@ def get_series_plans(
     plotkwargs.setdefault("linewidth", 1.5)
 
     print(f"  Plotting {seriesname}")
-    if weightvariable != seriesname:
-        print(f"  The weight of the mean of {seriesname} is the weight of its first column, {weightvariable}")
+    if weightcolumn != seriesname:
+        role = "first" if weightcolumn == firstcolumn else "density"
+        print(f"  The weight of the mean of {seriesname} is the weight of its {role} column, {weightcolumn}")
     return [
         SeriesPlan(
             label=linelabel,
@@ -2577,9 +2593,9 @@ def get_image_panels(
                         or "Run with --listvariables to see the variables of this model",
                     )
                 colexpr = pl.col(plotitem) if isinstance(plotitem, str) else plotitem
-                seriesname, variablename, weightvariable = get_series_variables(colexpr, estimatorcolumns)
+                seriesname, variablename, firstcolumn = get_series_variables(colexpr, estimatorcolumns)
                 label = f"{get_series_label(seriesname)}{get_units_string(variablename)}"
-                weight, _ = get_series_weight(weightvariable, estimatorcolumns)
+                weight, _, _ = get_series_weight(colexpr, firstcolumn, estimatorcolumns)
                 columns.append((colexpr, label, weight))
             elif get_directive_name(plotitem[0]) is not None:
                 continue
