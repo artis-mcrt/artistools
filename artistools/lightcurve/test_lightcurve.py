@@ -4077,12 +4077,6 @@ def run_colour_at_peak_plot(
             for band in filternames
         }
 
-    def fit_that_keeps_the_magnitudes(
-        time: Sequence[float], magnitude: npt.NDArray[np.floating], *, fitwhitenoise: bool
-    ) -> tuple[npt.NDArray[np.floating], npt.NDArray[np.float64]]:
-        assert not fitwhitenoise
-        return magnitude, np.asarray(time, dtype=np.float64)
-
     with (
         mock.patch.object(
             viewingangleanalysis, "generate_band_lightcurve_data_for_args", side_effect=get_band_magnitudes_of_dirbin
