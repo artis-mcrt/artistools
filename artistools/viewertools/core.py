@@ -164,9 +164,16 @@ def parse_viewer_tokens(
     a folder. The tokens that no option takes are the paths, e.g. the path of "--notitle mymodel".
     """
     parser = make_parser(addargs)
-    usertokens = remove_options(parser, standardise_flags(parser, tokens), {"interactive"})
-    basetokens = remove_options(parser, separate_trailing_folders(usertokens), {*controlleddests, *WINDOW_DESTS})
-    otheroptions, positionaltokens = split_option_rows(parser, basetokens)
+    optiongroups = list(iter_option_tokens(parser, standardise_flags(parser, tokens)))
+    # a last --interactive hides the ARTIS folders at the end of the command. An earlier one stays, because it ends the
+    # list of the option in front of it, e.g. "--modelpath A --interactive B"
+    while optiongroups and (lastaction := optiongroups[-1][0]) is not None and lastaction.dest == "interactive":
+        optiongroups.pop()
+    usertokens = [token for _, optiontokens, _ in optiongroups for token in optiontokens]
+    rows, positionaltokens = split_option_rows(parser, separate_trailing_folders(usertokens))
+    actionsbyflag = get_actions_by_flag(parser)
+    hiddendests = {*controlleddests, *WINDOW_DESTS}
+    otheroptions = tuple(row for row in rows if actionsbyflag[row[0]].dest not in hiddendests)
     if "--" in positionaltokens:
         positionaltokens.remove("--")
     # KeepGivenPaths gives the path option priority over the positional paths in either order.

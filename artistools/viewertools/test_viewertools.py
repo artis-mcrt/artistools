@@ -1304,7 +1304,14 @@ def test_viewer_ignores_positional_paths_with_a_path_option(
     """The path option selects the model in either order of the arguments."""
     timetokens = ["-t", "300"] if kind == "spectra" else []
     option = [flag, str(modelpath), *timetokens]
-    for tokens in ([str(modelpath_classic_3d), *option], [*option, "--", str(modelpath_classic_3d)]):
+    otherpath = str(modelpath_classic_3d)
+    for tokens in (
+        [otherpath, *option],
+        [*option, "--", otherpath],
+        # an option of the window or of a control ends the list of the path option
+        [flag, str(modelpath), "--interactive", otherpath, *timetokens],
+        [flag, str(modelpath), "--xmin", "260", otherpath, *timetokens, "--notitle", "--interactive"],
+    ):
         viewer = make_viewer(kind, tokens)
         seriespaths = viewer.values.spectra if kind == "spectra" else viewer.values.lightcurves
         assert seriespaths == (str(modelpath),)
