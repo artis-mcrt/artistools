@@ -6,7 +6,7 @@ Each plot command has the options `--print-data` and `--write-data`. They give t
 
 | Format | Standard output | Files | Missing value |
 | --- | --- | --- | --- |
-| `text` (default) | each table, with an empty line between the tables of one figure | `.txt` | `nan` |
+| `text` (default) | each table, with an empty line between two tables | `.txt` | `nan` |
 | `csv` | the main table alone | `.csv` | an empty field |
 | `json` | one object with a key for each table | `.json`, with the keys `comments` and `rows` | `null`, also for NaN and infinity |
 
