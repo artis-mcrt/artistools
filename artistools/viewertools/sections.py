@@ -1,6 +1,7 @@
 """Make the sections of a viewer window for the viewing direction, the axes, and the time."""
 
 import contextlib
+import dataclasses as dc
 import typing as t
 from functools import partial
 from pathlib import Path
@@ -15,6 +16,7 @@ from artistools.viewertools.core import read_finite_number
 from artistools.viewertools.core import set_figscale_row
 from artistools.viewertools.widgets import add_row
 from artistools.viewertools.widgets import add_section
+from artistools.viewertools.widgets import add_tooltip_item
 from artistools.viewertools.widgets import make_fps_box
 from artistools.viewertools.widgets import make_play_button
 from artistools.viewertools.widgets import make_play_row
@@ -33,6 +35,7 @@ if t.TYPE_CHECKING:
     from PySide6 import QtCore
     from PySide6 import QtWidgets
 
+    from artistools.viewertools.core import PlotValues
     from artistools.viewertools.window import DrawQueue
 
 
@@ -48,11 +51,33 @@ ALL_DIRECTIONS_BIN: t.Final = -1
 
 
 class DirectionChoice(t.NamedTuple):
-    """The viewing direction of the values of a window: the kind, the bins, and the unit of the angles."""
+    """The viewing direction of the values of a window: the kind, the bins, and the unit of the angles.
+
+    The kind of viewing direction is:
+
+    - "" for all directions;
+    - "bin" for --plotviewingangle;
+    - "phi" and "theta" for the averages;
+    - "vpkt" for --plotvspecpol.
+    """
 
     kind: str
     bins: tuple[int, ...]
     usedegrees: bool
+
+
+def get_direction_tokens(direction: DirectionChoice) -> list[str]:
+    """Return the command tokens of a viewing direction, which is the opposite of get_direction_kind."""
+    if not direction.kind:
+        return []
+    averageflag = {"phi": "--average-over-phi-angle", "theta": "--average-over-theta-angle"}.get(direction.kind)
+    return [
+        *([averageflag] if averageflag else []),
+        # the angles of a direction go in the labels
+        *(["--usedegrees"] if direction.usedegrees else []),
+        "--plotvspecpol" if direction.kind == "vpkt" else "--plotviewingangle",
+        *(str(dirbin) for dirbin in direction.bins),
+    ]
 
 
 def get_direction_bins(modelfolder: Path | str, kind: str, *, usedegrees: bool) -> list[tuple[int, str]]:
@@ -145,7 +170,7 @@ def add_direction_section(
         " packets (--plotvspecpol)"
     )
     usedegreescheck = QtWidgets.QCheckBox("--usedegrees")
-    usedegreescheck.setToolTip(helptexts.get("usedegrees", ""))
+    usedegreescheck.setToolTip(helptexts["usedegrees"])
     add_row(directiongrid, 0, [kindbox])
     averagechecks = {
         "phi": QtWidgets.QCheckBox("--average-over-phi-angle"),
@@ -188,10 +213,7 @@ def add_direction_section(
             kindbox.clear()
             for kind, text, dest in DIRECTION_KINDS:
                 if kind in kinds:
-                    kindbox.addItem(text, kind)
-                    kindbox.setItemData(
-                        kindbox.count() - 1, f"{helptexts.get(dest, '')} (--{dest})", QtCore.Qt.ItemDataRole.ToolTipRole
-                    )
+                    add_tooltip_item(kindbox, text, f"{helptexts[dest]} (--{dest})", kind)
         # a model with no virtual packets has one kind, thus the box gives no choice
         kindbox.setVisible(kindbox.count() > 1)
 
@@ -222,8 +244,8 @@ def add_direction_section(
             binchecks[dirbin] = check
         checklayout.addStretch(1)
         # the list shows up to 12 bins, and a longer list scrolls
-        shownbins = min(max(len(binchecks), 1), 12)
-        lineheight = max((check.sizeHint().height() for check in binchecks.values()), default=20)
+        shownbins = min(len(binchecks), 12)
+        lineheight = max(check.sizeHint().height() for check in binchecks.values())
         binbox.setFixedHeight(shownbins * (lineheight + 2) + 10)
         binbox.setWidget(checklist)
         shownlist = (kind, usedegrees, onebin)
@@ -249,7 +271,7 @@ def add_direction_section(
         for averagekind, check in averagechecks.items():
             check.setEnabled(hasbins)
             check.setToolTip(
-                helptexts.get(f"average_over_{averagekind}_angle", "")
+                helptexts[f"average_over_{averagekind}_angle"]
                 if hasbins
                 else "The model and the data source give no plot of a direction bin, thus no average over an angle"
             )
@@ -369,33 +391,28 @@ def read_selected_range(
 ) -> tuple[str, str] | None:
     """Return the limits of a range that a drag across the plot selects, for a short command.
 
-    A range with no width gives the reason to show_error and None. Without a message, the user saw no change and no
-    reason.
+    A range with no width gives the reason to show_error and None.
     """
     if (limits := get_short_limits(low, high)) is None:
         show_error(f"The selected {axisname} range has no width. Drag across a wider range")
     return limits
 
 
-def make_select_y_handler(
-    plot_shows_values: "Callable[[], bool]",
-    set_limits: "Callable[[str, str], None]",
-    show_error: "Callable[[str], None]",
-) -> "Callable[[int, float, float], None]":
+def make_select_y_handler(queue: "DrawQueue[t.Any]") -> "Callable[[int, float, float], None]":
     """Return the handler of a Shift-drag that gives the first frame its y range, e.g. the frame of the spectra.
 
     The handler receives the index of the frame and the two y values of the drag. A panel below the first frame, e.g.
-    of the residuals, has its own range, thus a drag there changes nothing. set_limits receives --ymin and --ymax.
+    of the residuals, has its own range, thus a drag there changes nothing.
     """
 
     def on_select_y(frameindex: int, low: float, high: float) -> None:
         if frameindex != 0:
             return
-        if not plot_shows_values():
-            show_error(WAIT_FOR_PLOT_MESSAGE)
-            return
-        if (limits := read_selected_range(low, high, "y", show_error)) is not None:
-            set_limits(*limits)
+        values = queue.viewer.values
+        if queue.drawnvalues != values:
+            queue.show_error(WAIT_FOR_PLOT_MESSAGE)
+        elif (limits := read_selected_range(low, high, "y", queue.show_error)) is not None:
+            queue.apply(dc.replace(values, ymin=limits[0], ymax=limits[1]))
 
     return on_select_y
 
@@ -443,7 +460,7 @@ def add_y_limits_row(
     for edit, dest in ((yminedit, "ymin"), (ymaxedit, "ymax")):
         edit.setFixedWidth(110)
         edit.setPlaceholderText("auto")
-        edit.setToolTip(helptexts.get(dest, ""))
+        edit.setToolTip(helptexts[dest])
     setrangebutton = QtWidgets.QPushButton("Set current y range")
     setrangebutton.setToolTip(
         "Set y min and y max to the current range of the y axis. The axis then stays the same when a different option"
@@ -460,7 +477,7 @@ def add_y_limits_row(
             show_error(WAIT_FOR_PLOT_MESSAGE)
             return
         # the limits of the plot on the screen become the limits of the command, thus the plot does not change. An
-        # inverted axis, e.g. of a magnitude, gives the lower number to -ymin
+        # inverted axis, e.g. of a magnitude, gives the lower number to --ymin
         if (limits := get_short_limits(*sorted(drawnlimits))) is None:
             show_error("The y axis on the screen has no range. Give the limits in the fields")
             return
@@ -495,7 +512,7 @@ def make_figscale_box(
     figscalebox.setSingleStep(0.1)
     figscalebox.setDecimals(2)
     figscalebox.setKeyboardTracking(False)
-    figscalebox.setToolTip(helptexts.get("figscale", ""))
+    figscalebox.setToolTip(helptexts["figscale"])
 
     def on_figscale(figscale: float) -> None:
         apply_rows(set_figscale_row(get_rows(), figscale, defaultfigscale))
@@ -509,18 +526,35 @@ def make_figscale_box(
     return figscalebox, show_figscale
 
 
+def make_packet_box(helptexts: "Mapping[str, str]", plotname: str) -> "QtWidgets.QComboBox":
+    """Return a box with the choices UVOIR and gamma-rays for the packets of a plot, e.g. of a "spectrum".
+
+    The index 0 gives the r-packets, and the index 1 gives the gamma packets (--gamma).
+    """
+    from PySide6 import QtWidgets
+
+    packetbox = QtWidgets.QComboBox()
+    for text, tooltip in (
+        ("UVOIR", f"The ultraviolet, optical, and infrared (UVOIR) {plotname} of the radiation packets (r-packets)"),
+        ("\N{GREEK SMALL LETTER GAMMA}-rays", f"--gamma: {helptexts['gamma']}"),
+    ):
+        add_tooltip_item(packetbox, text, tooltip)
+    packetbox.setToolTip(
+        f"The {plotname} of the r-packets (UVOIR), or of the gamma packets (\N{GREEK SMALL LETTER GAMMA}-rays, --gamma)"
+    )
+    return packetbox
+
+
 def make_xscale_box(helptexts: "Mapping[str, str]") -> "QtWidgets.QComboBox":
     """Return a box with the choices Linear and Log for the x axis. The index 1 gives --logscalex.
 
-    The commands have no -xscale, thus the box has no automatic scale as the y scale box has.
+    The commands have no --xscale, thus the box has no automatic scale as the y scale box has.
     """
-    from PySide6 import QtCore
     from PySide6 import QtWidgets
 
     xscalebox = QtWidgets.QComboBox()
-    for text, tooltip in (("Linear", "A linear x axis"), ("Log", f"--logscalex: {helptexts.get('logscalex', '')}")):
-        xscalebox.addItem(text)
-        xscalebox.setItemData(xscalebox.count() - 1, tooltip, QtCore.Qt.ItemDataRole.ToolTipRole)
+    for text, tooltip in (("Linear", "A linear x axis"), ("Log", f"--logscalex: {helptexts['logscalex']}")):
+        add_tooltip_item(xscalebox, text, tooltip)
     xscalebox.setToolTip("The scale of the x axis. Log gives --logscalex")
     return xscalebox
 
@@ -537,7 +571,7 @@ def make_yscale_box(parser: "argparse.ArgumentParser", helptexts: "Mapping[str, 
         yscalebox.addItem(yscale.capitalize(), yscale)
     # the box keeps a width for the longest text of the item "auto"
     yscalebox.setSizeAdjustPolicy(QtWidgets.QComboBox.SizeAdjustPolicy.AdjustToContents)
-    yscalebox.setToolTip(helptexts.get("yscale", ""))
+    yscalebox.setToolTip(helptexts["yscale"])
     return yscalebox
 
 
@@ -669,7 +703,7 @@ def get_next_play_time[ValuesT](viewer: TimeRangeViewer[ValuesT]) -> ValuesT:
     return values if values is not None else viewer.move_to_end(last=False)
 
 
-def connect_play[ValuesT](
+def connect_play[ValuesT: PlotValues](
     window: "QtWidgets.QWidget",
     timecontrols: TimeControls,
     queue: "DrawQueue[ValuesT]",

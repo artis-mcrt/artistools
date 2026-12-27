@@ -10,8 +10,6 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from artistools.constants import C_cm_per_s
-from artistools.constants import km_to_cm
 from artistools.inputmodel import get_cell_direction_selection
 from artistools.inputmodel import get_cell_selection
 from artistools.inputmodel import resolve_cell_direction_range
@@ -63,6 +61,7 @@ from artistools.misc import positive_float_arg
 from artistools.misc import print_detail
 from artistools.misc import print_modelpath
 from artistools.misc import print_warning
+from artistools.plottools import KMPS_PER_VELOCITYUNIT
 from artistools.plottools import make_frame_figure
 from artistools.plottools import RESIDUALROWHEIGHT
 from artistools.plottools import save_figure
@@ -452,8 +451,7 @@ def plot_opacities(
     set_plot_title(ax, title, args)
     set_legend(ax, args, title=get_smoothing_text(dfopacities, args.movingaveragewidth), alignment="left")
 
-    if getattr(args, "print_data", False) or getattr(args, "write_data", False):
-        output_data(args, get_opacity_tables(dfopacities, dfmovingaverages, planckmean, ratios, args), args.outputfile)
+    output_data(args, get_opacity_tables(dfopacities, dfmovingaverages, planckmean, ratios, args), args.outputfile)
     save_figure(fig, args.outputfile, args=args)
 
 
@@ -478,8 +476,7 @@ def get_opacity_tables(
         *(pl.col(column).alias(f"{column}_cm2_per_g") for column in opacitycolumns),
         *(["linecount"] if args.showlinecount else []),
     )
-    # the Planck mean is a line of the plot only with --showplanckmean
-    if args.showplanckmean and math.isfinite(planckmean):
+    if math.isfinite(planckmean):
         dfbins = dfbins.with_columns(planckmean_exopac_cm2_per_g=pl.lit(planckmean))
     ratiocolumns = {f"ratio_{column}_to_exopac": values for column, values in ratios.items()}
     if dfmovingaverages is None:
@@ -512,14 +509,6 @@ def get_smoothing_text(dfopacities: pl.DataFrame, movingaveragewidth: float) -> 
     return rf"Lines: moving average of {windowbins * deltalambda:g} $\mathrm{{\AA}}$ ({windowbins} bins)"
 
 
-def get_velocity_bounds_text(
-    vmin: tuple[float, t.Literal["kmps", "c"]] | None, vmax: tuple[float, t.Literal["kmps", "c"]] | None
-) -> str:
-    """Return the bounds of the velocity range in the unit of the user, e.g. "vmin = 0.1c and vmax = 60000 km/s"."""
-    bounds = [f"{name} = {get_velocity_label(*v)}" for name, v in (("vmin", vmin), ("vmax", vmax)) if v is not None]
-    return " and ".join(bounds)
-
-
 def select_cells_in_ranges(
     dfestimators: pl.DataFrame,
     vmin: tuple[float, t.Literal["kmps", "c"]] | None,
@@ -532,11 +521,10 @@ def select_cells_in_ranges(
     """
     if vmin is None and vmax is None and directionrange is None:
         return dfestimators
-    speedoflight_kmps = C_cm_per_s / km_to_cm
     dfselected = dfestimators.filter(
         get_cell_selection(
-            vmin=None if vmin is None else vmin[0] / speedoflight_kmps,
-            vmax=None if vmax is None else vmax[0] / speedoflight_kmps,
+            vmin=None if vmin is None else vmin[0] / KMPS_PER_VELOCITYUNIT["c"],
+            vmax=None if vmax is None else vmax[0] / KMPS_PER_VELOCITYUNIT["c"],
         )
     )
     if directionrange is not None:
@@ -557,7 +545,7 @@ def get_selection_bounds_text(
     directionrange: CellDirectionRange | None,
 ) -> str:
     """Return the bounds of the velocity and the direction of the cells, e.g. "vmin = 0.1c and 0.8 ≤ cos θ ≤ 1"."""
-    bounds = [get_velocity_bounds_text(vmin, vmax)] if vmin is not None or vmax is not None else []
+    bounds = [f"{name} = {get_velocity_label(*v)}" for name, v in (("vmin", vmin), ("vmax", vmax)) if v is not None]
     if directionrange is not None:
         bounds.append(format_cell_direction_range(directionrange))
     return " and ".join(bounds)

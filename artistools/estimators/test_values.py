@@ -126,7 +126,7 @@ def test_values_name_a_remote_path_that_is_no_model(capsys: pytest.CaptureFixtur
 
     with (
         mock.patch.object(values, "folder_is_artis_model", return_value=False),
-        mock.patch.object(values, "artis_subfolders", return_value=[]),
+        mock.patch.object(at.estimators.core, "artis_subfolders", return_value=[]),
         pytest.raises(SystemExit),
     ):
         values.require_model_folder(Path("myhost:~/models/a"))

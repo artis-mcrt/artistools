@@ -41,8 +41,10 @@ def read_header_times(fileobj: t.TextIO) -> npt.NDArray[np.floating]:
     return np.array([float(x) for x in fileobj.readline().replace("#TIMES[d]:", "").split()])
 
 
-def get_timestep_times(modelpath: Path | str, loc: t.Literal["start", "mid", "end", "delta"] = "mid") -> list[float]:
-    """Return the timestep times [days] of a code comparison workshop model."""
+def read_timestep_times(
+    modelpath: Path | str,
+) -> tuple[npt.NDArray[np.floating], npt.NDArray[np.floating], npt.NDArray[np.floating]]:
+    """Return the mid-points, the starts, and the ends [days] of the timesteps of a code comparison workshop model."""
     inputmodelfolder, modelname, codename = split_codecomparison_path(modelpath)
 
     filepath = Path(inputmodelfolder, f"phys_{modelname}_{codename}.txt")
@@ -54,8 +56,7 @@ def get_timestep_times(modelpath: Path | str, loc: t.Literal["start", "mid", "en
     tstarts = np.zeros_like(tmids)
     tends = np.zeros_like(tmids)
     if len(tmids) == 1:
-        # one epoch gives no neighbour to halve the gap with. A width of zero made each cell weight zero, thus the
-        # epoch takes one day. The weight of a cell is its volume times this width, and any positive width cancels
+        # one epoch has no neighbour, thus it takes a width of one day. Any positive width cancels in the cell weights
         tstarts[0] = tmids[0] - 0.5
         tends[0] = tmids[0] + 0.5
     else:
@@ -65,17 +66,7 @@ def get_timestep_times(modelpath: Path | str, loc: t.Literal["start", "mid", "en
         tends[:-1] = (tmids[:-1] + tmids[1:]) / 2.0
         tends[-1] = tmids[-1] + (tmids[-1] - tstarts[-1])
 
-    if loc == "mid":
-        return list(tmids)
-    if loc == "start":
-        return list(tstarts)
-    if loc == "end":
-        return list(tends)
-    if loc == "delta":
-        return list(tends - tstarts)
-
-    msg = "loc must be one of 'mid', 'start', 'end', or 'delta'"
-    raise ValueError(msg)
+    return tmids, tstarts, tends
 
 
 def read_reference_estimators(modelpath: str | Path) -> dict[tuple[int, int], t.Any]:
@@ -187,7 +178,6 @@ def read_reference_estimators(modelpath: str | Path) -> dict[tuple[int, int], t.
                             f" NSTAGES gives {nstages} ion stages and the velocity"
                         )
                         raise ValueError(msg)
-                    assert len(iontuples) == nstages
                     rowholdsfraction = False
                     for (atomic_number, ion_stage), strionfrac in zip(iontuples, strionfracs, strict=True):
                         elsym = get_elsymbol(atomic_number)
@@ -212,7 +202,6 @@ def read_reference_estimators(modelpath: str | Path) -> dict[tuple[int, int], t.
                             estimators[tsmgi][f"nnelement_{get_elsymbol(atomic_number)}"] = math.nan
 
                     assert np.isclose(float(row[0]), estimators[tsmgi]["vel_mid"], rtol=0.01)
-                    assert estimators[tsmgi]["vel_mid"]
 
     return estimators
 
@@ -266,8 +255,6 @@ def read_reference_spectra(modelpath: str | Path) -> tuple[pl.DataFrame, npt.NDA
     return dfspectra, arr_timedays
 
 
-# the names before the readers took the prefix scan_ or read_. Each alias keeps the old signature, thus a script
-# of a user still runs, and it gives a DeprecationWarning that names the new function
 @warnings.deprecated("get_spectra is deprecated. Use read_reference_spectra.")
 def get_spectra(modelpath: str | Path) -> tuple[pl.DataFrame, npt.NDArray[np.floating]]:
     """Return the result of read_reference_spectra, the new name of this function."""

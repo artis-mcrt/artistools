@@ -44,6 +44,7 @@ from artistools.estimators.core import get_cells_along_axis
 from artistools.estimators.core import get_cells_of_slice
 from artistools.estimators.core import get_description
 from artistools.estimators.core import get_levelpop_modeldata
+from artistools.estimators.core import get_model_folder_hint
 from artistools.estimators.core import get_temperature_limits
 from artistools.estimators.core import get_units
 from artistools.estimators.core import get_units_string
@@ -106,7 +107,6 @@ from artistools.misc import addarg_timeminmax
 from artistools.misc import addarg_timestep
 from artistools.misc import addarg_verbose
 from artistools.misc import arggroup
-from artistools.misc import artis_subfolders
 from artistools.misc import dashes_arg
 from artistools.misc import exit_with_error
 from artistools.misc import folder_is_artis_model
@@ -146,9 +146,9 @@ from artistools.nltepops import read_nltepops
 from artistools.nltepops import texifyconfiguration
 from artistools.plottools import get_drawn_values
 from artistools.plottools import get_next_color
+from artistools.plottools import get_style_colors
 from artistools.plottools import get_summary_table
 from artistools.plottools import get_unused_colors
-from artistools.plottools import glasbey_category20_nogreys
 from artistools.plottools import log_axis_limit
 from artistools.plottools import make_frame_figure
 from artistools.plottools import plain_label
@@ -196,9 +196,7 @@ def get_elemcolor(atomic_number: int) -> t.Any:
     """Return the plot colour of an element, keyed on the element itself so that it never varies between plots.
 
     The three reserved elements keep their colour. Every other element takes one from a long palette indexed by
-    atomic number, so a given element gets the same colour in every figure of every run. Handing out colours in
-    call order instead made an element's colour depend on which plots preceded it in the same process, and ran
-    off the end of the ten-colour list once eleven elements had been seen.
+    atomic number, so a given element gets the same colour in every figure of every run.
     """
     # a group of elements, e.g. Fegroup or lanthanides, has the atomic number -1 and takes a colour of the palette
     if atomic_number >= 0 and (elsymbol := get_elsymbol(atomic_number)) in elementcolors:
@@ -213,11 +211,9 @@ def get_elemcolor(atomic_number: int) -> t.Any:
 def get_unreserved_elemcolors() -> tuple["mplt.ColorType", ...]:
     """Return the colours available to elements with no reserved colour, in a stable order.
 
-    get_unused_colors compares by value, thus a rounded copy of a reserved colour is also removed. A
-    comparison of the tuples let the rounded glasbey copies of the tab10 colours through, which gave
-    nitrogen the blue of iron and oxygen the orange of nickel in one figure.
+    get_unused_colors compares by value, because the glasbey palette holds rounded copies of the reserved colours.
     """
-    palette = [*colors_tab10, *glasbey_category20_nogreys]
+    palette = [*colors_tab10, *get_style_colors()]
 
     return tuple(get_unused_colors(palette, [mc.to_hex(rgba) for rgba in elementcolors.values()]))
 
@@ -381,7 +377,7 @@ def get_line_points(dfseries: pl.LazyFrame, args: argparse.Namespace) -> pl.Lazy
 
     filterfunc = get_filterfunc(args)
     if filterfunc is not None:
-        windowlength = int(args.filtersavgol[0]) if getattr(args, "filtersavgol", None) else 1
+        windowlength = int(args.filtersavgol[0]) if args.filtersavgol else 1
 
         def filter_run(yvalues: pl.Series) -> pl.Series:
             # a Savitzky-Golay filter needs at least one window of points, and each filter needs at least one point
@@ -470,12 +466,11 @@ def get_line_ends(figuredata: "LineFigureData", args: argparse.Namespace) -> tup
 
     get_zero_start_query gives the first x. With --logscalex, the width is in ln(x).
     """
-    logscalex = getattr(args, "logscalex", False)
     # get_xlist divides the range of the x axis into the bins
     xlow, xhigh = figuredata.xlimits
     if not args.xbins or xlow is None or xhigh is None:
         return figuredata.zerostartx, None
-    return figuredata.zerostartx, (math.log(xhigh) - math.log(xlow) if logscalex else xhigh - xlow) / args.xbins
+    return figuredata.zerostartx, (math.log(xhigh) - math.log(xlow) if args.logscalex else xhigh - xlow) / args.xbins
 
 
 def draw_series(
@@ -504,7 +499,7 @@ def draw_series(
     dflinepoints = (
         get_histogram_steps(dflinepoints)
         if "xbin_lower" in dflinepoints.columns
-        else extend_line_to_its_ends(dflinepoints, zerostartx, xbinwidth, logxbins=getattr(args, "logscalex", False))
+        else extend_line_to_its_ends(dflinepoints, zerostartx, xbinwidth, logxbins=args.logscalex)
     )
     xvalues_binned = dflinepoints.get_column("xvalue_binned")
     yvalues_binned = dflinepoints.get_column("yvalue_binned")
@@ -531,7 +526,7 @@ def draw_series(
 
 
 def get_subplot_queries(
-    plans: Sequence[SeriesPlan], args: argparse.Namespace, temperaturelimits: Mapping[str, float] | None = None
+    plans: Sequence[SeriesPlan], args: argparse.Namespace, temperaturelimits: Mapping[str, float]
 ) -> list[pl.LazyFrame]:
     """Return the queries of the average lines, of the points, and of the summaries of every series of the subplot."""
     # -xbins 0 draws the points alone, thus it needs no average line
@@ -539,7 +534,7 @@ def get_subplot_queries(
     pointqueries = [plan.dfseries.select("xvalue", "yvalue") for plan in plans] if args.markers else []
     summaryqueries = [
         get_series_summary_query(
-            plan.dfseries, plan.weightname, (temperaturelimits or {}) if plan.variablename in TEMPERATURENAMES else {}
+            plan.dfseries, plan.weightname, temperaturelimits if plan.variablename in TEMPERATURENAMES else {}
         )
         for plan in plans
     ]
@@ -683,7 +678,7 @@ def get_mass_of_each_x_point(estimators: pl.LazyFrame, cellmass: pl.Expr) -> pl.
 
 
 def get_init_abundance_plans(
-    settings: SubplotSettings, specieslist: list[str], estimators: pl.LazyFrame, seriestype: str, **plotkwargs: t.Any
+    settings: SubplotSettings, specieslist: list[str], estimators: pl.LazyFrame, seriestype: str
 ) -> list[SeriesPlan]:
     """Return the series of the initial abundance or mass of each species in specieslist.
 
@@ -770,16 +765,15 @@ def get_init_abundance_plans(
             else estimators.with_columns(celltsweight=pl.col("rho") * pl.col("deltavol_deltat"), yvalue=expr_yvalue)
         )
 
-        # each species takes its own copy of the arguments. A shared copy gave the dashed style of
-        # Ni56 to every species after it. The caller still sets the style of every species
-        speciesplotkwargs: dict[str, t.Any] = {"linewidth": 1.5, "linestyle": linestyle} | plotkwargs
-        speciesplotkwargs["color"] = get_elemcolor(atomic_number=atomic_number)
-
         plans.append(
             SeriesPlan(
                 label=linelabel,
                 dfseries=series,
-                plotkwargs=speciesplotkwargs,
+                plotkwargs={
+                    "linewidth": 1.5,
+                    "linestyle": linestyle,
+                    "color": get_elemcolor(atomic_number=atomic_number),
+                },
                 seriesname=speciesstr,
                 weightname=(
                     "equal weights for each x point"
@@ -816,7 +810,7 @@ def get_average_charge_expr(element: str, colnames: Collection[str]) -> tuple[pl
 
 
 def get_average_ionisation_plans(
-    settings: SubplotSettings, params: Sequence[str], estimators: pl.LazyFrame, **plotkwargs: t.Any
+    settings: SubplotSettings, params: Sequence[str], estimators: pl.LazyFrame
 ) -> list[SeriesPlan]:
     """Return the series of the mean ion charge of each element in params."""
     settings["ylabel"] = "Average ion charge"
@@ -843,7 +837,7 @@ def get_average_ionisation_plans(
             SeriesPlan(
                 label=paramvalue,
                 dfseries=dfplotdata,
-                plotkwargs={"color": color} | plotkwargs,
+                plotkwargs={"color": color},
                 seriesname=paramvalue,
                 weightname=f"number of {elsymb} nuclei in the cell times timestep duration",
             )
@@ -886,7 +880,6 @@ def get_average_excitation_plans(
     modelpath: str | Path,
     temperaturecolumn: str,
     colorbyion: bool = False,
-    **plotkwargs: t.Any,
 ) -> list[SeriesPlan]:
     """Return the series of the mean excitation energy of each requested ion, weighted by the level populations.
 
@@ -940,14 +933,11 @@ def get_average_excitation_plans(
         )
 
         color, dashes, linewidth = get_ion_series_style(atomic_number, ion_stage - 1, colorbyion)
-        seriesplotkwargs = {"linewidth": linewidth, "color": color} | plotkwargs
-        if seriesplotkwargs.get("linestyle", "solid") != "None":
-            seriesplotkwargs["dashes"] = dashes
         plans.append(
             SeriesPlan(
                 label=paramvalue,
                 dfseries=dfplotdata,
-                plotkwargs=seriesplotkwargs,
+                plotkwargs={"linewidth": linewidth, "color": color, "dashes": dashes},
                 seriesname=paramvalue,
                 weightname=weightname,
             )
@@ -990,7 +980,6 @@ def get_levelpop_plans(
     mgilist: Sequence[int],
     modelpath: str | Path,
     estimators: pl.LazyFrame,
-    **plotkwargs: t.Any,
 ) -> list[SeriesPlan]:
     """Return the series of the population of each level in params, directly or per unit velocity."""
     if seriestype == "levelpopulation_dn_on_dvel":
@@ -1057,12 +1046,9 @@ def get_levelpop_plans(
         deltav = pl.col("vel_r_max_kmps") - pl.col("vel_r_min_kmps")
         dfcellfactors = modeldata.select("modelgridindex", factor=pl.col("volume") / deltav, cellweight=deltav)
         cellweightname = "velocity width of the shell"
-    elif "volume" in modeldata.columns:
+    else:
         dfcellfactors = modeldata.select("modelgridindex", factor=pl.lit(1.0), cellweight=pl.col("volume"))
         cellweightname = "cell volume"
-    else:
-        dfcellfactors = pl.DataFrame({"modelgridindex": dfxofmgi["modelgridindex"], "factor": 1.0, "cellweight": 1.0})
-        cellweightname = "equal weights for each cell"
 
     # one read serves every series of the subplot
     dfnltepops_allions = read_nltepops(modelpath, timestep=timestepslist, modelgridindex=mgilist)
@@ -1143,7 +1129,7 @@ def get_levelpop_plans(
             SeriesPlan(
                 label=label,
                 dfseries=dfseries,
-                plotkwargs=plotkwargs.copy(),
+                plotkwargs={},
                 seriesname=paramvalue,
                 weightname=f"{cellweightname}, and the timestep duration for the mean of a cell",
             )
@@ -1237,7 +1223,7 @@ def get_default_ion_skip_reason(seriestype: str, ionstr: str, estimatorcolumns: 
 
 
 def get_default_plotitem_skip_reason(
-    plotitems: t.Any, estimatorcolumns: Collection[str], modelpath: str | Path | None = None
+    plotitems: t.Any, estimatorcolumns: pl.Schema, modelpath: str | Path
 ) -> str | None:
     """Return the reason that the default plot list leaves out a plot item for this model, or None to keep it.
 
@@ -1287,7 +1273,7 @@ def get_default_plotitem_skip_reason(
         if first in {"initabundances", "initmasses"} or first.startswith("levelpopulation"):
             return None
         # averageexcitation reads the NLTE population files, which a model need not have written
-        if first == "averageexcitation" and modelpath is not None and not has_nlte_populations(modelpath):
+        if first == "averageexcitation" and not has_nlte_populations(modelpath):
             return "the model has no NLTE population files (nlte_*.out)"
         reasons = [get_default_ion_skip_reason(first, ionstr, estimatorcolumns) for ionstr in plotitems[1]]
         if first in {"averageionisation", "averageexcitation"}:
@@ -1305,7 +1291,7 @@ def get_default_plotitem_skip_reason(
 
 
 def get_model_default_plotlist(
-    estimatorcolumns: Collection[str], modelpath: str | Path | None
+    estimatorcolumns: pl.Schema, modelpath: str | Path
 ) -> tuple[list[t.Any], list[tuple[t.Any, str]]]:
     """Return the default plot items that apply to this model, and each other default item with the reason."""
     plotlist: list[t.Any] = []
@@ -1389,7 +1375,6 @@ def get_multi_ion_series_plans(
     modelpath: str | Path,
     poptype: str,
     args: argparse.Namespace,
-    **plotkwargs: t.Any,
 ) -> list[SeriesPlan]:
     """Return the series of an ion-specific property, e.g. populations.
 
@@ -1509,9 +1494,9 @@ def get_multi_ion_series_plans(
             cs.starts_with("xvalue", "xbin_"),
         )
 
-        plotlabel = str(
+        plotlabel = (
             ion_stage
-            if hasattr(ion_stage, "lower") and ion_stage != "ALL"
+            if isinstance(ion_stage, str) and ion_stage != "ALL"
             else get_ionstring(atomic_number, ion_stage, style="chargelatex")
         )
 
@@ -1528,14 +1513,11 @@ def get_multi_ion_series_plans(
             atomic_number, variantindex, colorbyion, iselement=ion_stage == "ALL"
         )
 
-        if plotkwargs.get("linestyle", "solid") != "None":
-            plotkwargs["dashes"] = dashes
-
         plans.append(
             SeriesPlan(
                 label=plotlabel,
                 dfseries=dfseries,
-                plotkwargs={"linewidth": linewidth, "color": color} | plotkwargs,
+                plotkwargs={"linewidth": linewidth, "color": color, "dashes": dashes},
                 seriesname=seriesname,
                 weightname=weightname,
             )
@@ -1564,7 +1546,6 @@ def get_series_plans(
     showlegend: bool,
     estimators: pl.LazyFrame,
     nounits: bool = False,
-    **plotkwargs: t.Any,
 ) -> list[SeriesPlan]:
     """Return the series of an estimator variable such as Te or TR."""
     estimatorschema = estimators.collect_schema()
@@ -1598,9 +1579,9 @@ def get_series_plans(
         yvalue=colexpr,
     )
 
+    plotkwargs: dict[str, t.Any] = {"linewidth": 1.5}
     if variablename in (dictcolors := {"Te": "red", "heating_gamma": "blue", "cooling_adiabatic": "blue"}):
-        plotkwargs.setdefault("color", dictcolors[variablename])
-    plotkwargs.setdefault("linewidth", 1.5)
+        plotkwargs["color"] = dictcolors[variablename]
 
     print(f"  Plotting {seriesname}")
     if weightvariable != seriesname:
@@ -1632,7 +1613,7 @@ def get_xlist(
 
     With --logscalex, the bins have equal widths in ln(x), and the first frame leaves out each x value at or below zero.
     """
-    logscalex = getattr(args, "logscalex", False)
+    logscalex = args.logscalex
     if logscalex:
         args.xmin = log_axis_limit(args.xmin, logscale=True, argname="-xmin")
         args.xmax = log_axis_limit(args.xmax, logscale=True, argname="-xmax")
@@ -1666,8 +1647,8 @@ def get_xlist(
 
         estimators = estimators.with_columns(xvalue=pl.col(xvariable))
 
-    # a row with no finite x value has no place on the axis, e.g. tmid_days_prevtimestep at the first timestep. The
-    # minimum of such a list gave a TypeError, and set_xlim refuses a NaN or an infinite limit
+    # a row with no finite x value has no place on the axis, e.g. tmid_days_prevtimestep at the first timestep.
+    # set_xlim also refuses a NaN or an infinite limit
     hasxvalue = pl.col("xvalue").is_not_null() & pl.col("xvalue").cast(pl.Float64).is_finite()
     # cells at one x value need a fixed order, because a sum over them can stop between two of them
     fullrangeestimators = estimators.filter(hasxvalue).sort("xvalue", "modelgridindex")
@@ -1714,44 +1695,43 @@ def get_xlist(
     }
 
     stats = estimators.select(**statexprs, **uniqueexprs).collect().row(0, named=True)
-    xstats = {name: stats[name] for name in statexprs}
 
     # a selection with no rows has no minimum and no maximum, and the bins below need both
-    if xstats["rowcount"] == 0:
+    if stats["rowcount"] == 0:
         raise NoEstimatorRowsError(get_no_rows_message(timestepslist, args))
-    if xstats["noxvaluecount"] == xstats["rowcount"]:
+    if stats["noxvaluecount"] == stats["rowcount"]:
         msg = f"-x {xvariable} has no value in the timesteps and the cells of the plot"
         raise ValueError(msg)
-    if xstats["noxvaluecount"] > 0:
+    if stats["noxvaluecount"] > 0:
         print_warning(
-            f"{xstats['noxvaluecount']} of the {xstats['rowcount']} pairs of a cell and a timestep have no finite"
+            f"{stats['noxvaluecount']} of the {stats['rowcount']} pairs of a cell and a timestep have no finite"
             f" value of {xvariable}, thus the plot leaves them out"
         )
-    if xstats["offaxiscount"] > 0:
-        if xstats["offaxiscount"] == xstats["rowcount"] - xstats["noxvaluecount"]:
+    if stats["offaxiscount"] > 0:
+        if stats["offaxiscount"] == stats["rowcount"] - stats["noxvaluecount"]:
             exit_with_error(
                 f"-x {xvariable} has no value above zero in the timesteps and the cells of the plot,"
                 " thus a log axis cannot show it",
                 "Remove --logscalex, or choose a different -x",
             )
         print_warning(
-            f"{xstats['offaxiscount']} of the {xstats['rowcount']} pairs of a cell and a timestep have a value of"
+            f"{stats['offaxiscount']} of the {stats['rowcount']} pairs of a cell and a timestep have a value of"
             f" {xvariable} at or below zero. A log axis cannot show such a value, thus the plot leaves them out"
         )
 
-    xmin = xstats["xmin"] if args.xmin is None else args.xmin
-    xmax = xstats["xmax"] if args.xmax is None else args.xmax
+    xmin = stats["xmin"] if args.xmin is None else args.xmin
+    xmax = stats["xmax"] if args.xmax is None else args.xmax
 
     # -xbins 0 draws the points alone. The points reach the plot only with --markers, thus this turns it on
     if args.xbins == 0:
         args.markers = True
 
-    if xstats.get("multiple_points_per_xvalue"):
+    if stats.get("multiple_points_per_xvalue"):
         print("There are multiple plot points per x value. Using automatic bins (use --xbins N to change this)")
         args.xbins = -1
 
     if args.xbins is not None and args.xbins < 0:
-        xdeltamax = xstats["xdeltamax"]
+        xdeltamax = stats["xdeltamax"]
         if not xdeltamax:
             # a single row gives None, and a column that holds one x value gives 0.0
             print(f"The x values give no interval to bin by ({xdeltamax}). Setting xbins to 25")
@@ -1779,20 +1759,16 @@ def get_xlist(
         # the ions of an element have one colour and a different dash, and a shaded area or a marker of a bin has no
         # dash. Thus each ion of a plot with bins takes a colour of its own
         args.colorbyion = True
-        # -xbins gives the number of bins, thus the number of edges is one more than that. It gave
-        # the number of edges before, thus "-xbins 30" drew 29 bins and the help said 30
-        # a range of zero width gives equal edges, and equal edges give an error. Thus one bin holds all the x values
+        # --xbins gives the number of bins, thus there is one edge more. Equal edges of a range of zero width give an
+        # error, thus one bin then holds all the x values
         xbinedges = (np.geomspace if logscalex else np.linspace)(xmin, xmax, args.xbins + 1 if xmax > xmin else 2)
         xlower = xbinedges[:-1]
         xupper = xbinedges[1:]
         xmids = np.sqrt(xlower) * np.sqrt(xupper) if logscalex else (xlower + xupper) / 2
         # the function gets only the interior edges. Thus a value at an outer edge goes into the first or the last bin
         xbinindex = get_bin_index_expr(pl.col("xvalue"), xbinedges[1:-1], right_closed=True) + 1
-        estimators = (
-            estimators
-            .with_columns(xbinindex=xbinindex)
-            .filter(pl.col("xbinindex").is_between(0, len(xmids) - 1, closed="both"))
-            .with_columns(xvalue_binned=pl.lit(pl.Series(xmids)).gather(pl.col("xbinindex")))
+        estimators = estimators.with_columns(xbinindex=xbinindex).with_columns(
+            xvalue_binned=pl.lit(pl.Series(xmids)).gather(pl.col("xbinindex"))
         )
         if args.histogram and xmax > xmin:
             print_detail(f"--histogram draws each of the {args.xbins} bins from its lower edge to its upper edge")
@@ -1815,13 +1791,13 @@ def get_xlist(
         xlower, xupper, extentsource = cellextent
         print_detail(f"--histogram draws {extentsource}, thus each step gives the value across the full extent")
         estimators = estimators.with_columns(xbin_lower=xlower, xbin_upper=xupper)
-        extentmin = xstats["xextentmin"]
+        extentmin = stats["xextentmin"]
         # a log axis does not show a lower edge at zero, thus the midpoint of that cell keeps the cell on the axis
         if logscalex:
             extentmin = xmin if extentmin is None else min(extentmin, xmin)
         xlimits = (
             extentmin if args.xmin is None else args.xmin,
-            xstats["xextentmax"] if args.xmax is None else args.xmax,
+            stats["xextentmax"] if args.xmax is None else args.xmax,
         )
 
     estimators = estimators.filter(inxrange).sort("xvalue")
@@ -1915,7 +1891,6 @@ def get_subplot_plans(
     fullrangeestimators: pl.LazyFrame,
     args: argparse.Namespace,
     exctemperaturecolumn: str | None,
-    **plotkwargs: t.Any,
 ) -> tuple[list[SeriesPlan], SubplotSettings]:
     """Return the series of a subplot of the ARTIS estimators before the collection, and the settings of its axes.
 
@@ -1975,12 +1950,7 @@ def get_subplot_plans(
             showlegend = seriescount > 1 or len(variablename) > 35 or not sameylabel
             settings["showlegend"] = showlegend
             plans += get_series_plans(
-                settings=settings,
-                variable=plotitem,
-                showlegend=showlegend,
-                estimators=estimators,
-                nounits=sameylabel,
-                **plotkwargs,
+                settings=settings, variable=plotitem, showlegend=showlegend, estimators=estimators, nounits=sameylabel
             )
             if showlegend and sameylabel:
                 settings["ylabel"] = ylabels[0]
@@ -1991,14 +1961,14 @@ def get_subplot_plans(
             if seriestype in {"initabundances", "initmasses"}:
                 assert isinstance(params, list)
                 plans += get_init_abundance_plans(
-                    settings=settings, specieslist=params, estimators=estimators, seriestype=seriestype, **plotkwargs
+                    settings=settings, specieslist=params, estimators=estimators, seriestype=seriestype
                 )
 
             elif seriestype == "levelpopulation" or seriestype.startswith("levelpopulation_"):
                 plans += get_levelpop_plans(settings, seriestype, params, timestepslist, mgilist, modelpath, estimators)
 
             elif seriestype == "averageionisation":
-                plans += get_average_ionisation_plans(settings, params, estimators, **plotkwargs)
+                plans += get_average_ionisation_plans(settings, params, estimators)
 
             elif seriestype == "averageexcitation":
                 assert exctemperaturecolumn is not None, "a plot list with averageexcitation has a column of T_exc"
@@ -2011,7 +1981,6 @@ def get_subplot_plans(
                     modelpath,
                     exctemperaturecolumn,
                     colorbyion=args.colorbyion,
-                    **plotkwargs,
                 )
 
             else:
@@ -2031,7 +2000,6 @@ def get_subplot_plans(
                     modelpath=modelpath,
                     poptype=poptype,
                     args=args,
-                    **plotkwargs,
                 )
 
     return plans, settings
@@ -2041,9 +2009,9 @@ def finish_subplot(ax: mplax.Axes, args: argparse.Namespace, settings: SubplotSe
     """Apply the limits of the vertical axis and add the legend, after the draw of the data."""
     ymin = settings.get("ymin")
     ymax = settings.get("ymax")
-    # Apply the requested limits now that the data has set the range of the axis. A fixed limit of the
-    # plot list, e.g. the rho floor of the default list, suits one range of models. A limit outside the
-    # data of this model would give an empty panel, thus test each one against the data range first.
+    # Apply the requested limits now that the data has set the range of the axis. A fixed limit of a plot list
+    # suits one range of models. A limit outside the data of this model would give an empty panel, thus test
+    # each one against the data range first.
     # set_ylim also accepts a bottom above the top, which turns the axis upside down and stays that way
     # through a later autoscale, thus the test has to come before the call and not after it.
     if ymin is not None or ymax is not None:
@@ -2072,7 +2040,7 @@ def finish_subplot(ax: mplax.Axes, args: argparse.Namespace, settings: SubplotSe
             handlelength=2,
             frameon=False,
             numpoints=1,
-            # one column was the default. An ncols of None makes set_legend fit the columns
+            # an ncols of None makes set_legend fit the columns
             ncols=legendncols if (legendncols := settings.get("legendncols", 1)) > 1 else None,
             markerscale=3,
         )
@@ -2237,7 +2205,7 @@ def get_zero_start_query(xvariable: str, estimators: pl.LazyFrame, args: argpars
     can have eight inner cells. A line with no value in an inner cell stops at its first point. A log axis does not
     show zero.
     """
-    if getattr(args, "logscalex", False) or xvariable not in {"velocity", "beta"}:
+    if args.logscalex or xvariable not in {"velocity", "beta"}:
         return None
     # the edges of the inner cells of a 2D or a 3D grid can have rounding errors, e.g. a vel_r_min of 327 cm/s
     isinnercell = pl.col("vel_r_min") <= INNERCELL_EDGE_TOLERANCE * pl.col("vel_r_max")
@@ -2325,8 +2293,6 @@ def draw_line_figure(
     for emptyaxis in axesgrid.ravel()[len(figuredata.subplots) :]:
         emptyaxis.set_visible(False)
 
-    assert isinstance(axes, np.ndarray)
-
     # the lowest subplot of each column carries the x labels, also above an empty place of the last row
     for index, ax in enumerate(axes):
         if index + ncols >= len(axes):
@@ -2410,7 +2376,7 @@ def get_line_figure_table(figuredata: LineFigureData, args: argparse.Namespace) 
                         dfline.with_columns(bin_centre=pl.lit(value=True)),
                         zerostartx,
                         xbinwidth,
-                        logxbins=getattr(args, "logscalex", False),
+                        logxbins=args.logscalex,
                     )
                 dfdrawn.append((
                     "line",
@@ -2547,7 +2513,7 @@ def is_quantity_per_unit_mass(variablename: str) -> bool:
     return variablename.startswith("init_X_") or variablename in {"Ye", "init_Ye", "init_q"}
 
 
-def get_image_panels(plotlist: list[list[t.Any]], estimatorcolumns: Collection[str], poptype: str) -> list[ImagePanel]:
+def get_image_panels(plotlist: list[list[t.Any]], estimatorcolumns: pl.Schema, poptype: str) -> list[ImagePanel]:
     """Return one panel for each variable and each ion of the plot list.
 
     The directives yscale=, ymin=, and ymax= of a subplot apply to the colour scale of its panels, and
@@ -2652,12 +2618,11 @@ def get_shell_image_point_radii_cmps(modelmeta: dict[str, t.Any]) -> "npt.NDArra
 
 
 def get_shell_values_on_rz_grid(
-    estimators: pl.LazyFrame, panels: Sequence[ImagePanel], modelmeta: dict[str, t.Any], timesteps: Collection[int]
+    estimators: pl.LazyFrame, panels: Sequence[ImagePanel], modelmeta: dict[str, t.Any]
 ) -> "list[npt.NDArray[np.float64]]":
     """Return the grid of values of each panel for a 1D model, which gives each point the value of its shell."""
     shellquery = (
         estimators
-        .filter(pl.col("timestep").is_in(list(timesteps)))
         .group_by("modelgridindex")
         .agg(pl.col("vel_r_min").first(), pl.col("vel_r_max").first(), *get_panel_means(panels))
         .sort("vel_r_min")
@@ -2684,7 +2649,6 @@ def get_spherical_image_values(
     modelmeta: dict[str, t.Any],
     sliceaxis: str | None,
     slicevelocity_cmps: float,
-    timesteps: Collection[int],
 ) -> "tuple[list[npt.NDArray[np.float64]], tuple[str, str]]":
     """Return the grid of values of each panel for a model with spherical edges, and the two plot axes.
 
@@ -2701,13 +2665,7 @@ def get_spherical_image_values(
     ringcount = (len(modelmeta["vel_r_edges_kmps"]) - 1) * (len(modelmeta["costheta_edges"]) - 1)
     # the points of an image with no sliceaxis are in the first cell of phi, thus their cell index is a ring index
     imagecell = pl.col("modelgridindex") % ringcount if sliceaxis is None else pl.col("modelgridindex")
-    dfcells = (
-        estimators
-        .filter(pl.col("timestep").is_in(list(timesteps)))
-        .group_by(imagecell.alias("imagecell"))
-        .agg(get_panel_means(panels))
-        .collect()
-    )
+    dfcells = estimators.group_by(imagecell.alias("imagecell")).agg(get_panel_means(panels)).collect()
     print(
         f"  The image has {cellindices.shape[1]} x {cellindices.shape[0]} points with equal steps. Each point takes"
         f" the value of the cell that holds it, from {dfcells.height} cells or rings of cells with estimators. A cell"
@@ -2783,7 +2741,6 @@ def get_image_values(
     panels: Sequence[ImagePanel],
     modelmeta: dict[str, t.Any],
     sliceaxis: str | None,
-    timesteps: Collection[int],
     slicevelocity_cmps: float = 0.0,
 ) -> "tuple[list[npt.NDArray[np.float64]], tuple[str, str]]":
     """Return the grid of values of each panel, and the two plot axes.
@@ -2804,9 +2761,9 @@ def get_image_values(
     the sliceaxis.
     """
     if get_model_coordinates(modelmeta) in SPHERICAL_EDGE_COORDINATES:
-        return get_spherical_image_values(estimators, panels, modelmeta, sliceaxis, slicevelocity_cmps, timesteps)
+        return get_spherical_image_values(estimators, panels, modelmeta, sliceaxis, slicevelocity_cmps)
     if modelmeta["dimensions"] == 1:
-        return get_shell_values_on_rz_grid(estimators, panels, modelmeta, timesteps), ("rcyl", "z")
+        return get_shell_values_on_rz_grid(estimators, panels, modelmeta), ("rcyl", "z")
 
     # the image of a mirrored model has the rows of both halves, and the rows with z < 0 copy the rows of their mirror
     # cells
@@ -2819,7 +2776,6 @@ def get_image_values(
 
     cellquery = (
         estimators
-        .filter(pl.col("timestep").is_in(list(timesteps)))
         .with_columns(cellindex1=cellindex1, cellindex2=get_image_layer_index_expr(plotaxis2, modelmeta))
         # a cell in a corner of the cube lies outside the largest cylinder
         .filter(pl.col("cellindex1") < ncells1)
@@ -2951,7 +2907,7 @@ def get_image_figure_data(
     )
     panels = [panel._replace(colexpr=pl.col(f"panelvalue{index}")) for index, panel in enumerate(panels)]
     grids, (plotaxis1, plotaxis2) = get_image_values(
-        estimators, panels, modelmeta, args.sliceaxis, timestepslist, args.slicevelocity_cmps
+        estimators, panels, modelmeta, args.sliceaxis, args.slicevelocity_cmps
     )
     isplane = plotaxis1 != "rcyl"
 
@@ -3103,7 +3059,7 @@ def get_image_figsize(nrows: int, ncols: int, *, isplane: bool, args: argparse.N
     imageheight = IMAGE_HEIGHT_INCHES * args.figscale * SUBPLOT_FRAMESCALE
     imagewidth = imageheight if isplane else imageheight / 2.0
     labelwidth, labelheight = IMAGE_LABEL_INCHES
-    width = ncols * (imagewidth + labelwidth) * (getattr(args, "figwidthscale", None) or 1.0)
+    width = ncols * (imagewidth + labelwidth) * args.figwidthscale
     height = nrows * (imageheight + labelheight) + (0.0 if args.notitle else IMAGE_TITLE_INCHES)
     return width, height
 
@@ -3502,8 +3458,7 @@ def set_x_and_timesteps(args: argparse.Namespace, modelpath: Path) -> tuple[int,
         args.x = get_default_x(timegiven=not notimegiven, makegif=framepertimestep)
         print(f"Setting x variable to {args.x}")
 
-    # a frame of a gif or of --multiplot holds one timestep. A plot against time draws all the timesteps in one plot,
-    # thus such a command wrote one plot with no gif, and its title named the first timestep alone
+    # a plot against time draws all the timesteps in one plot, thus it has no frames
     if framepertimestep and args.x in TIME_XVARIABLES:
         flag = "--makegif" if args.makegif else "--multiplot"
         exit_with_error(
@@ -3519,7 +3474,6 @@ def set_x_and_timesteps(args: argparse.Namespace, modelpath: Path) -> tuple[int,
     )
 
     if timestepmin == timestepmax == -1:
-        # the reader then found no cell and named the model, which hid the time that the user gave
         given = " and ".join(
             f"{name} {value}"
             for name, value in (("--timemin", given_timemin), ("--timemax", given_timemax))
@@ -3593,7 +3547,7 @@ def resolve_snapshot_arguments(args: argparse.Namespace) -> None:
                 ("--filtersavgol", bool(args.filtersavgol)),
                 ("--markers", bool(args.markers)),
                 ("--histogram", bool(args.histogram)),
-                ("--logscalex", bool(getattr(args, "logscalex", False))),
+                ("--logscalex", bool(args.logscalex)),
             )
             if given
         ]
@@ -3609,7 +3563,7 @@ def resolve_snapshot_arguments(args: argparse.Namespace) -> None:
 
 
 def select_cells(args: argparse.Namespace, modelpath: Path) -> None:
-    """Select the cells of --slice or of --readonlymgi. The cells of the plot then come back with the data."""
+    """Set args.modelgridindex to the cells of --slice or of --readonlymgi."""
     if args.slice is not None:
         args.modelgridindex = get_cells_of_slice(modelpath, parse_slice_argument(args.slice))
         print(f"Getting the {len(args.modelgridindex)} cells that hold {args.slicelabel}")
@@ -3623,9 +3577,6 @@ def select_cells_along_axis(args: argparse.Namespace, modelpath: Path) -> None:
     The selection functions of slice1dfromconein3dmodel read these axis names from the arguments.
     """
     resolve_slice_axis(args)
-    otheraxes = [axisname for axisname in "xyz" if axisname != args.sliceaxis]
-    args.other_axis1, args.other_axis2 = otheraxes[0], otheraxes[1]
-
     args.modelgridindex = get_cells_along_axis(modelpath, args)
 
 
@@ -3671,22 +3622,11 @@ def get_default_plotlist() -> list[t.Any]:
         [["averageexcitation", ["Fe II", "Fe III"]]],
         # [["populations", ["Sr90", "Sr91", "Sr92", "Sr94"]]],
         [["populations", ["Sr I", "Sr II", "Sr III", "Sr IV"]]],
-        # [['populations', ['He I', 'He II', 'He III']]],
-        # [['populations', ['C I', 'C II', 'C III', 'C IV', 'C V']]],
-        # [['populations', ['O I', 'O II', 'O III', 'O IV']]],
-        # [['populations', ['Ne I', 'Ne II', 'Ne III', 'Ne IV', 'Ne V']]],
-        # [['populations', ['Si I', 'Si II', 'Si III', 'Si IV', 'Si V']]],
-        # [['populations', ['Cr I', 'Cr II', 'Cr III', 'Cr IV', 'Cr V']]],
-        # [['populations', ['Fe I', 'Fe II', 'Fe III', 'Fe IV', 'Fe V', 'Fe VI', 'Fe VII', 'Fe VIII']]],
-        # [['populations', ['Co I', 'Co II', 'Co III', 'Co IV', 'Co V', 'Co VI', 'Co VII']]],
-        # [['populations', ['Ni I', 'Ni II', 'Ni III', 'Ni IV', 'Ni V', 'Ni VI', 'Ni VII']]],
-        # [['populations', ['Fe II', 'Fe III', 'Co II', 'Co III', 'Ni II', 'Ni III']]],
-        # [['populations', ['Fe I', 'Fe II', 'Fe III', 'Fe IV', 'Fe V', 'Ni II']]],
         # [['gamma_NT', ['Fe I', 'Fe II', 'Fe III', 'Fe IV', 'Fe V', 'Ni II']]],
     ]
 
 
-def resolve_plotlist(args: argparse.Namespace, estimatorcolumns: Collection[str], modelpath: Path) -> list[list[t.Any]]:
+def resolve_plotlist(args: argparse.Namespace, estimatorcolumns: pl.Schema, modelpath: Path) -> list[list[t.Any]]:
     """Return the plot items of each subplot, with the aliases resolved and the directives at the end.
 
     The default list names particular elements and the NLTE populations, thus a model that holds no such data loses
@@ -3721,19 +3661,15 @@ def prepare_snapshot(
         if args.xmax is not None:
             args.xmax *= km_to_cm / C_cm_per_s
 
-    if args.readonlymgi or args.slice is not None:
-        estimators = estimators.filter(pl.col("modelgridindex").is_in(args.modelgridindex or []))
-
     panels: list[ImagePanel] = []
     if args.projection is not None:
         require_cartesian3d_model(
             modelmeta, "--projection needs", "Give --dimensionreduce 2 for the average around the z axis"
         )
     if args.dimensionreduce == 2:
-        panels = get_image_panels(plotlist, estimators.collect_schema().names(), args.poptype)
-        # an image reads a small number of the columns, and a set of frames writes a copy of the estimators
-        # a selector names no root column, e.g. pl.col("^heating_.*$"), thus the columns of the model resolve it
         estimatorschema = estimators.collect_schema()
+        panels = get_image_panels(plotlist, estimatorschema, args.poptype)
+        # a selector names no root column, e.g. pl.col("^heating_.*$"), thus the columns of the model resolve it
         panelcolumns = {
             name
             for panel in panels
@@ -3871,17 +3807,7 @@ def require_artis_folder(modelpath: Path, lastitems: Sequence[str] = ()) -> None
     if path_is_codecomparison(modelpath) or folder_is_artis_model(modelpath):
         return
 
-    # a user often runs the command one level above the model folders, thus name the folders that are near
-    nearby = artis_subfolders(modelpath)
-    helptext = (
-        f"Name one of these subfolders after the variables: {', '.join(nearby)}"
-        if nearby
-        else (
-            "An ARTIS model folder holds input.txt. Name one after the variables, e.g."
-            " `artistools plotestimators Te mymodel`"
-        )
-    )
-
+    helptext = get_model_folder_hint(modelpath, "artistools plotestimators Te mymodel")
     if modelpath == Path():
         if folderhint := next((hint for item in lastitems if (hint := get_missing_folder_hint(item))), ""):
             helptext = f"{folderhint} {helptext}"
@@ -4066,9 +3992,8 @@ def get_figures_data(
         print_detail(description)
     plotlist = resolve_plotlist(args, estimatorcolumns, modelpath)
 
-    assert args.x is not None
     # a colour image leaves out averageexcitation with a warning of its own
-    isimage = args.x not in TIME_XVARIABLES and args.dimensionreduce == 2
+    isimage = args.dimensionreduce == 2
     exctemperaturecolumn = None if isimage else get_averageexcitation_temperature_column(modelpath, plotlist)
     if args.x in TIME_XVARIABLES:
         try:
@@ -4083,7 +4008,7 @@ def get_figures_data(
     # get_xlist finds a line plot with no row in its statistics query, and gives the timesteps of the title. An image
     # has no such query, thus this query gives the timesteps that hold a row. Projection pushdown reads one column
     timestepswithrows: set[int] | None = None
-    if args.dimensionreduce == 2:
+    if isimage:
         timestepswithrows = set(estimators.select(pl.col("timestep").unique()).collect().get_column("timestep"))
         if not timestepswithrows:
             raise NoEstimatorRowsError(get_no_rows_message(timesteps_included, args))
@@ -4112,8 +4037,7 @@ def get_figures_data(
                 else get_line_figure_data(modelpath, frame, estimators, args.x, plotlist, args, exctemperaturecolumn)
             )
         except NoEstimatorRowsError:
-            # a run that stopped early has no estimators for its last timesteps. The frames of the other timesteps
-            # still give a product, thus a set of frames leaves out a frame that has no row
+            # a set of frames leaves out a frame that has no row
             if not args.multiplot:
                 raise
             skippedtimesteps.extend(frame)
@@ -4140,9 +4064,8 @@ def get_figures_data_from_host(
 ) -> FiguresData:
     """Select the cells, and return get_figures_data with the plot items of the host, which have no series styles.
 
-    The client draws the styles, see draw_line_figure. A host that runs an older release read a styled item as an
-    unknown directive, e.g. "'Te@color' is not a plot directive". That release also selected no cells. The selection is
-    a part of the data, thus a window that draws a new style with the same data selects no cells.
+    The client draws the styles, see draw_line_figure, and a host with an older release rejects a styled item. The
+    selection is a part of the data, thus a window that draws a new style selects no cells.
     """
     select_cells(args, modelpath)
     styledplotlist = args.plotlist

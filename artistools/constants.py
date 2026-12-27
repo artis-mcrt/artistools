@@ -16,7 +16,7 @@ K_B_erg_per_K = 1.38064852e-16  # Boltzmann constant [erg / K]
 amu_g = 1.66053906892e-24
 
 EV_to_erg = 1.6021772e-12  # Electronvolt [erg]
-MEV_to_erg = 1.6021772e-6  # Megaelectronvolt [erg]
+MEV_to_erg = 1e6 * EV_to_erg  # Megaelectronvolt [erg]
 
 km_to_cm = 1e5  # Kilometre [cm], also converts a velocity in km/s to cm/s
 megaparsec_to_cm = 3.085677581491367e24  # Megaparsec [cm]

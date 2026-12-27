@@ -32,16 +32,14 @@ from artistools.misc import addarg_timestep
 from artistools.misc import confirm_overwrite
 from artistools.misc import exit_with_error
 from artistools.misc import format_range_list
-from artistools.misc import get_bad_timestep_message
 from artistools.misc import get_column_description_lines
 from artistools.misc import get_model_logname
 from artistools.misc import get_progress_class
 from artistools.misc import get_provenance_lines
 from artistools.misc import get_timestep_of_timedays
 from artistools.misc import get_timestep_time
-from artistools.misc import get_timestep_times
 from artistools.misc import parse_cli_args
-from artistools.misc import parse_range_list
+from artistools.misc import parse_timesteps
 from artistools.misc import print_detail
 from artistools.misc import print_modelpath
 from artistools.misc import print_or_write_table
@@ -138,19 +136,12 @@ def get_selected_timesteps(
     --timestep reads the text of parse_range_list, in which "last" names the final timestep. Each time of --timedays
     selects the timestep that holds it.
     """
-    if timestep is not None and timedays is not None:
-        exit_with_error("Specify only one of --timestep and --timedays")
     if timedays is not None:
         return sorted({get_timestep_of_timedays(modelpath, item) for item in str(timedays).split(",")})
     if timestep is None:
         exit_with_error("The command has no time", "Give a time or a timestep, e.g. --timedays 5 or --timestep 30")
 
-    lasttimestep = len(get_timestep_times(modelpath, loc="mid")) - 1
-    timesteps = parse_range_list(str(timestep), dictvars={"last": lasttimestep})
-    if outsidetimesteps := [ts for ts in timesteps if not 0 <= ts <= lasttimestep]:
-        msg = get_bad_timestep_message(modelpath, outsidetimesteps[0])
-        raise ValueError(msg)
-    return timesteps
+    return parse_timesteps(modelpath, timestep)
 
 
 def get_bin_edges(
@@ -238,7 +229,7 @@ def get_binned_table(dfbinnedopacities: pl.DataFrame, lambda_bin_edges: Sequence
         lower.alias("lambda_angstroms_lower"),
         (lower + deltalambda).alias("lambda_angstroms_upper"),
         *(pl.col(column).alias(f"{column}_cm2_per_g") for column in get_opacity_columns(DEFAULT_TAUCAPS)),
-    ).select(get_binned_columns())
+    )
 
 
 def get_method_lines(temperaturecolumn: str, lambda_bin_edges: Sequence[float]) -> list[str]:

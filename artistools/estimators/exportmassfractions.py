@@ -1,12 +1,11 @@
 """Export elemental mass fractions from the ARTIS estimators to a text file."""
 
 import argparse
+import math
 import typing as t
 from collections.abc import Mapping
 from collections.abc import Sequence
 from pathlib import Path
-
-import numpy as np
 
 from artistools.atomic import get_atomic_masses
 from artistools.atomic import get_atomic_number
@@ -52,7 +51,7 @@ def get_massfraction_lines(
             numberdens[atomic_number] = val
             totaldens += val * elmass[atomic_number]
 
-    if totaldens <= 0.0:
+    if not 0.0 < totaldens < math.inf:
         msg = (
             f"The estimators of cell {modelgridindex} at timestep {timestep} give no element number density"
             " (nnelement_*). A model with no estimator files has none"
@@ -60,13 +59,9 @@ def get_massfraction_lines(
         raise ValueError(msg)
 
     lines = [f"{tdays}d shell {modelgridindex}\n"]
-    massfracsum = 0.0
     for atomic_number, numberdensity in numberdens.items():
         massfrac = numberdensity * elmass[atomic_number] / totaldens
-        massfracsum += massfrac
         lines.append(f"{atomic_number} {get_elsymbol(atomic_number)} {massfrac}\n")
-
-    assert np.isclose(massfracsum, 1.0)
     return lines
 
 

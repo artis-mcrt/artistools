@@ -18,6 +18,7 @@ from types import MappingProxyType
 import numpy as np
 import polars as pl
 
+from artistools.misc import COMPRESSED_EXTENSION_PATTERN
 from artistools.misc import COMPRESSED_EXTENSIONS
 from artistools.misc import firstexisting_or_none
 from artistools.misc import format_range_list
@@ -53,10 +54,10 @@ RE_CELL = re.compile(r"\b(?:modelcell|modelgridindex|cell|mgi) (\d+)")
 RE_MPIRANKS = re.compile(r"rank \d+ of \[0\.\.(\d+)\] in MPI_COMM_WORLD")
 
 
-RE_LOGFILENAME = re.compile(r"output_(\d+)-0\.txt(?:\.gz|\.xz|\.zst)?")
+RE_LOGFILENAME = re.compile(rf"output_(\d+)-0\.txt{COMPRESSED_EXTENSION_PATTERN}?")
 
 
-RE_THREADLOGFILENAME = re.compile(r"output_\d+-0*[1-9]\d*\.txt(?:\.gz|\.xz|\.zst)?")
+RE_THREADLOGFILENAME = re.compile(rf"output_\d+-0*[1-9]\d*\.txt{COMPRESSED_EXTENSION_PATTERN}?")
 
 
 RE_NUMBER = re.compile(r"[-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?")
@@ -92,10 +93,11 @@ def is_thread_log(logname: str) -> bool:
     return RE_THREADLOGFILENAME.fullmatch(posixpath.basename(logname)) is not None
 
 
-def read_log_messages(logpath: Path) -> pl.DataFrame:
-    """Return one row for each warning and error of a log file, as parse_log_messages does."""
-    with zopen(logpath) as flog:
-        return parse_log_messages(flog, get_log_rank(logpath.name))
+def read_log_messages(log: Path | tuple[str, bytes]) -> pl.DataFrame:
+    """Return one row for each warning and error of a log file or an archived log, as parse_log_messages does."""
+    logname = log[0] if isinstance(log, tuple) else log.name
+    with open_archived_log(*log) if isinstance(log, tuple) else zopen(log, encoding="utf-8") as flog:
+        return parse_log_messages(flog, get_log_rank(logname))
 
 
 def get_message_start_and_level(line: str) -> tuple[int, str] | None:
@@ -125,8 +127,7 @@ def parse_log_messages(lines: Iterable[str], rank: int | None) -> pl.DataFrame:
             continue
         messagestart, level = startandlevel
         message = line[messagestart:].strip()
-        # the progress text before the tag can name the cell, e.g. "Finding T_e in cell 4...[warning] ...". Thus
-        # the search reads the message first and then the whole line
+        # the progress text before the tag can name the cell, thus the search reads the message first and then the line
         cellmatch = RE_CELL.search(message) or RE_CELL.search(line)
         rows.append((
             level,
@@ -312,9 +313,8 @@ def list_archived_logs(
 def check_end_of_archive(archive: tarfile.TarFile) -> None:
     """Raise tarfile.ReadError if the members of a tar archive did not end at the end marker of the archive.
 
-    tarfile ends the list of the members with no error at a damaged header and at the end of a cut archive. The list
-    of the logs then left out each later log with no warning. The end marker is a block of zeros, and only zeros
-    follow it.
+    tarfile ends the list of the members with no error at a damaged header and at the end of a cut archive. The end
+    marker is a block of zeros, and only zeros follow it.
     """
     assert archive.fileobj is not None, "an open archive has a stream"
     hasendmarker = archive.fileobj.tell() - archive.offset == tarfile.BLOCKSIZE
@@ -464,7 +464,6 @@ def get_ranks_of_cells_in_run(modelpath: Path, folder: Path, cells: Sequence[int
             )
             return []
     if dfrankassignments is None:
-        # an ARTIS before 2022-03 writes no modelgridrankassignments.out, and a copy of a model can leave out the file
         print_warning(
             f"No modelgridrankassignments.out gives the cells of each rank of the run of {folder}. Thus the ranks come"
             f" from equal blocks of the cells for {nprocs} ranks, which are correct only for an ARTIS before 2022-03"
@@ -592,12 +591,6 @@ def open_archived_log(logname: str, logbytes: bytes) -> t.IO[str]:
     return io.TextIOWrapper(bytestream, encoding="utf-8")
 
 
-def parse_archived_log(logname: str, logbytes: bytes) -> pl.DataFrame:
-    """Return the messages of an archived log from its name and its bytes, as parse_log_messages does."""
-    with open_archived_log(logname, logbytes) as flog:
-        return parse_log_messages(flog, get_log_rank(logname))
-
-
 def is_copy_of_archived_log(logfile: Path, logname: str, logbytes: bytes) -> bool:
     """Return True if a log file has the name and the text of an archived log, after decompression."""
     if without_compressed_extension(Path(logname)).name != without_compressed_extension(logfile).name:
@@ -645,7 +638,7 @@ def read_log_summary(log: Path | tuple[str, bytes]) -> tuple[pl.DataFrame, str]:
     logs.
     """
     try:
-        dfmessages = read_log_messages(log) if isinstance(log, Path) else parse_archived_log(*log)
+        dfmessages = read_log_messages(log)
     except (OSError, EOFError, UnicodeDecodeError, *get_decompress_errors()) as exc:
         logsource = log if isinstance(log, Path) else f"{log[0]} in {LOG_ARCHIVE_NAME}"
         return (
@@ -734,8 +727,9 @@ def read_time_taken(logs: Iterable[Path | str | tuple[str, bytes]]) -> dict[str,
 
     for log in logs:
         logname = log[0] if isinstance(log, tuple) else str(log)
-        # the rank that wrote the file, e.g. output_12-0.txt -> 12
-        filerank = int(Path(logname).name.split("-")[0].split("_")[-1])
+        if (filerank := get_log_rank(logname)) is None:
+            msg = f"{logname} is not the name of the log of a rank, e.g. output_12-0.txt"
+            raise ValueError(msg)
         for line in read_log_lines(log):
             if "took" not in line:
                 continue

@@ -23,6 +23,7 @@ from artistools.constants import geometric_time_to_s
 from artistools.constants import Msun_to_g
 from artistools.estimators import scan_estimators
 from artistools.inputmodel import add_derived_cols_to_modeldata
+from artistools.inputmodel import add_mapped_cell_masses
 from artistools.inputmodel import get_gridcontributions_folder
 from artistools.inputmodel import scan_modeldata
 from artistools.inputmodel.modelfromhydro import get_merger_time_geomunits
@@ -109,25 +110,7 @@ def get_abundance_correction_factors(
     else:
         ncoordgridx = int(ncoordgridx_text)
         print(f" The propagation grid has {ncoordgridx}^3 cells, from CUBOID_NCOORDGRID_X in artisoptions.h")
-    xmax_tmodel = modelmeta["vmax_cmps"] * modelmeta["t_model_init_days"] * day_to_s
-    wid_init = 2.0 * xmax_tmodel / ncoordgridx
-
-    dfpropcellcounts = pl.LazyFrame(
-        {"modelgridindex": list(assoc_cells.keys()), "n_assoc_cells": [len(cells) for cells in assoc_cells.values()]},
-        schema={"modelgridindex": pl.Int32, "n_assoc_cells": pl.Int64},
-    )
-    lzdfmodel = (
-        lzdfmodel
-        .with_columns(pl.col("modelgridindex").cast(pl.Int32))
-        .join(dfpropcellcounts, on="modelgridindex", how="left", maintain_order="left")
-        .with_columns(pl.col("n_assoc_cells").fill_null(0))
-    )
-
-    # for spherical models, ARTIS mapping to a cubic grid introduces some errors in the cell volumes
-    # logrho is Float32, and the product can be more than the largest Float32 value before the density decreases it
-    lzdfmodel = lzdfmodel.with_columns(
-        mass_g_mapped=10 ** pl.col("logrho").cast(pl.Float64) * wid_init**3 * pl.col("n_assoc_cells")
-    )
+    lzdfmodel = add_mapped_cell_masses(lzdfmodel, modelmeta, assoc_cells, ncoordgridx)
     # Sr89 selects one isotope. Sr selects all the isotopes of strontium.
     nucisocols = [
         col
@@ -167,7 +150,7 @@ def get_mean_stable_masses_amu(modelpath: str | Path) -> dict[int, float] | None
     """
     try:
         compositiondata = get_composition_data(modelpath)
-    except (FileNotFoundError, ValueError):
+    except FileNotFoundError:
         return None
     return dict(zip(compositiondata["Z"].to_list(), compositiondata["mass"].to_list(), strict=True))
 
@@ -326,9 +309,8 @@ def output_drawn_series(args: argparse.Namespace, drawnseries: Sequence[pl.DataF
 
     The series of ARTIS and of GSINET have different times, thus the table has one row for each drawn point.
     """
-    if not (getattr(args, "print_data", False) or getattr(args, "write_data", False)) or not drawnseries:
-        return
-    output_data(args, {"": pl.concat(drawnseries).filter(is_in_range("time_days", None, args.timemax))}, figurepath)
+    if drawnseries:
+        output_data(args, {"": pl.concat(drawnseries).filter(is_in_range("time_days", None, args.timemax))}, figurepath)
 
 
 def plot_qdot(
@@ -341,7 +323,9 @@ def plot_qdot(
 ) -> None:
     """Plot the ARTIS radioactive heating rate against the rate from the nuclear network trajectories."""
     try:
-        depdata = df_filter_minmax_bracketed(scan_deposition(modelpath), "tmid_days", None, args.timemax).collect()
+        depdata = df_filter_minmax_bracketed(
+            scan_deposition(modelpath=modelpath), "tmid_days", None, args.timemax
+        ).collect()
 
     except (FileNotFoundError, ValueError) as exc:
         # a mismatched deposition.out belongs to a different model, thus the heating rate gives no plot, as with no file
@@ -391,7 +375,7 @@ def plot_qdot(
             axis.plot(time_days, rate, linewidth=2, color=colour, linestyle=linestyle, label=f"{label} {source}")
             drawnseries.append(get_series_table(source, channel, time_days, rate, "qdot_erg_per_s_per_g"))
 
-    set_legend(axis, args, ncol=3)
+    set_legend(axis, args, ncols=3)
 
     axis.autoscale(enable=True, axis="both")
     axis.set_xmargin(0.02)
@@ -689,14 +673,14 @@ def plot_qdot_abund_modelcells(
     mgiplotlist: Sequence[int],
     arr_species: list[str],
     args: argparse.Namespace,
-    outputfolder: Path | None = None,
+    outputfolder: Path | None,
 ) -> None:
     """Plot the heating rate and the abundance evolution of each cell in mgiplotlist.
 
     The plots go to outputfolder, or to the model folder if outputfolder is None.
     """
     outputfolder = modelpath if outputfolder is None else outputfolder
-    lzdfmodel, modelmeta = scan_modeldata(modelpath, get_elemabundances=True)
+    lzdfmodel, modelmeta = scan_modeldata(modelpath)
     lzdfmodel = add_derived_cols_to_modeldata(lzdfmodel, modelmeta=modelmeta)
 
     # default values, because early model.txt didn't specify this
@@ -812,8 +796,6 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     # --explain reads this value, because the command selects the exact days of the user
     parser.set_defaults(clamptimerange=False)
 
-    # the help named a list such as 4,5,6, and nargs="*" with the type int took "4 5 6" and refused
-    # that list. One builder gives every command the same text: a number, a range 3-7, or a list 4,5,6
     addarg_modelgridindex(parser, helptext="Model grid cell to plot, or a list such as 4,5,6")
 
     parser.add_argument(

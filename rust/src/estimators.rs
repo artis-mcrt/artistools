@@ -16,6 +16,7 @@ use std::ffi::CString;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
+/// The symbol of each element by atomic number. The table must agree with artistools/data/elements.csv
 const ELSYMBOLS: [&str; 119] = [
     "n", "H", "He", "Li", "Be", "B", "C", "N", "O", "F", "Ne", "Na", "Mg", "Al", "Si", "P", "S",
     "Cl", "Ar", "K", "Ca", "Sc", "Ti", "V", "Cr", "Mn", "Fe", "Co", "Ni", "Cu", "Zn", "Ga", "Ge",
@@ -272,12 +273,12 @@ impl EstimatorColumns {
             return Err(malformed(
                 "the line gives a value, but no cell header with values comes before it".into(),
             ));
-        } else if tokens
+        } else if let Some(ztoken) = tokens
             .clone()
             .next()
-            .is_some_and(|token| token.starts_with("Z="))
+            .and_then(|token| token.strip_prefix("Z="))
         {
-            self.parse_ion_line(firsttoken, tokens)?;
+            self.parse_ion_line(firsttoken, ztoken, tokens.skip(1))?;
         } else if let Some(prefix) = firsttoken.strip_suffix(':') {
             // emission_ana, deposition, heating, cooling
             for pair in token_pairs(tokens) {
@@ -335,13 +336,9 @@ impl EstimatorColumns {
     fn parse_ion_line<'a>(
         &mut self,
         variablename: &str,
+        ztoken: &'a str,
         mut tokens: impl Iterator<Item = &'a str>,
     ) -> PolarsResult<()> {
-        let firsttoken = tokens.next().unwrap_or_default();
-        let ztoken = firsttoken
-            .strip_prefix("Z=")
-            .ok_or_else(|| malformed(format!("{firsttoken:?} does not start with Z=")))?;
-
         let atomic_number = if ztoken.is_empty() {
             // the atomic number is a separate token: "Z= 26"
             tokens
@@ -652,34 +649,6 @@ where
     Ok(result.map_err(PyPolarsErr::from)?)
 }
 
-/// Read the estimator files from rankmin to rankmax and concatenate them into a single `DataFrame`
-///
-/// The parse runs without the GIL, thus other Python threads can run at the same time.
-#[pyfunction]
-#[expect(clippy::needless_pass_by_value)]
-pub fn estimparse(
-    py: Python<'_>,
-    folderpath: PathBuf,
-    rankmin: i32,
-    rankmax: i32,
-) -> PyResult<PyDataFrame> {
-    let (dfranks, warnings) = py
-        .detach(|| -> PolarsResult<(DataFrame, Vec<String>)> {
-            let mut dfranks = DataFrame::empty();
-            // a text batch of unlimited size holds the text of all the ranks
-            let warnings =
-                read_rankfile_textbatches(&folderpath, rankmin, rankmax, usize::MAX, |dfbatch| {
-                    dfranks = dfbatch;
-                    Ok(())
-                })?;
-            Ok((dfranks, warnings))
-        })
-        .map_err(PyPolarsErr::from)?;
-    give_warnings(py, warnings.iter())?;
-
-    Ok(PyDataFrame(dfranks))
-}
-
 /// Read the estimator files from rankmin to rankmax in text batches, and call `on_batch` with the `DataFrame` of each
 /// text batch in the order of the ranks
 ///
@@ -892,20 +861,6 @@ fn read_estimator_text(
     Ok((dfestimators, warning, textbytes))
 }
 
-/// Read the estimator file of all ranks, e.g. `estimators_allranks.out.zst`, and return a `DataFrame`
-///
-/// ARTIS writes this file in place of one file for each rank. The parse runs without the GIL.
-#[pyfunction]
-#[expect(clippy::needless_pass_by_value)]
-pub fn estimparse_allranks(py: Python<'_>, filepath: PathBuf) -> PyResult<PyDataFrame> {
-    let (dfallranks, warning, _) = py
-        .detach(|| read_estimator_text(&filepath, true))
-        .map_err(PyPolarsErr::from)?;
-    give_warnings(py, warning.iter())?;
-
-    Ok(PyDataFrame(dfallranks))
-}
-
 /// Read the estimator file of all ranks in text batches, and call `on_batch` with the `DataFrame` of each text batch
 ///
 /// A text batch ends after the part of the text that brings its text to `textbatchbytes` or more. The reader holds one
@@ -928,8 +883,7 @@ pub fn estimparse_allranks_textbatches(
 ///
 /// The scan parses only the timestep of each cell header, thus it is much faster than a full parse of the file. A
 /// header counts when its line is complete, i.e. a newline ends it. The end of a cut file can cut a header line,
-/// e.g. "timestep " or "timestep 1" of "timestep 11". Such a line gave an error, or it named a timestep that the file
-/// does not hold, thus the scan ignores it.
+/// e.g. "timestep 1" of "timestep 11". Thus the scan ignores a header line with no newline.
 #[pyfunction]
 #[expect(clippy::needless_pass_by_value)]
 pub fn estimtimesteps(py: Python<'_>, filepath: PathBuf) -> PyResult<Vec<i32>> {

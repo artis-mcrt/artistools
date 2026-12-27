@@ -92,7 +92,7 @@ CLASSICFORMATTEXT = " in the format of the classic ARTIS code"
 
 def get_reader_text(outputname: str) -> str:
     """Return the text that names the artistools command that reads an output."""
-    return f" (read with: artistools {READERCOMMANDS[outputname]})" if outputname in READERCOMMANDS else ""
+    return f" (read with: artistools {READERCOMMANDS[outputname]})"
 
 
 # the options of artisoptions.h that change the physics of a run or the meaning of an output, by topic. ARTIS renamed
@@ -845,7 +845,7 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
             f"The command got {len(modelfolders)} model folders, and it takes one or two",
             "Give two model folders to compare them, e.g. `artistools describe modelA modelB`",
         )
-    # each line of the summary gave its own [Errno 2] for a folder that does not exist, and the exit status was 0
+    # get_model_summary turns a FileNotFoundError of each part into a line, thus a wrong folder must stop here
     for modelfolder in modelfolders:
         if not folder_is_artis_model(modelfolder):
             exit_with_error(
