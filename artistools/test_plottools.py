@@ -26,6 +26,22 @@ modelpath = at.get_path("testdata") / "testmodel"
 modelpath_classic_3d = at.get_path("testdata") / "test-classicmode_3d"
 
 
+def test_velocity_bins_include_the_lower_edge_and_the_last_upper_edge() -> None:
+    edges = np.linspace(0.0, 12000.0, 51).tolist()
+    data = pl.DataFrame({"v": [-1.0, *edges, 12001.0, float("nan")]})
+    bins = data.select(at.plottools.get_velocity_bin_index_expr(pl.col("v"), edges))
+    assert bins.to_series().to_list() == [None, *range(50), 49, None, None]
+
+
+def test_velocity_bins_keep_a_float32_velocity_that_rounds_below_the_first_edge() -> None:
+    """Give the first bin, and not the index -1, to a Float32 velocity that is_between puts in the range."""
+    edges = np.linspace(0.7, 1.7, 6).tolist()
+    data = pl.DataFrame({"v": pl.Series([0.7], dtype=pl.Float32)})
+    assert float(data["v"].item()) < edges[0]
+    bins = data.select(at.plottools.get_velocity_bin_index_expr(pl.col("v"), edges))
+    assert bins.item() == 0
+
+
 def test_residuals_take_the_reference_at_each_model_point() -> None:
     """Keep the model points inside the panel and reference ranges, with gaps for non-finite values."""
     model = at.plottools.ResidualSeries(
@@ -828,7 +844,6 @@ def test_prune_log_ticks_follows_the_view() -> None:
     ax.set_ylim(1e2, 1e9)
     second = list(ax.yaxis.get_majorticklocs())
 
-    assert second != first, "the ticks must follow the new view"
     assert max(second) > max(first), f"the zoomed view needs its own high ticks: {second}"
 
 
