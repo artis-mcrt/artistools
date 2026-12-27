@@ -734,23 +734,6 @@ def test_scan_linelist_keeps_the_cache_after_a_compression(tmp_path: Path, capsy
     assert "linelist.out.zst" not in capsys.readouterr().out
 
 
-def test_scan_linelist_keeps_the_cache_if_the_text_is_older(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    """Older text cannot hold newer data, thus only newer text replaces the cache."""
-    textfile = tmp_path / "linelist.out"
-    write_linelistfile(textfile, TEST_LINES)
-    at.atomic.scan_linelist(tmp_path).collect()
-    mtime = textfile.stat().st_mtime
-    write_linelistfile(textfile, TEST_LINES[:1])
-    os.utime(textfile, (mtime - 3600, mtime - 3600))
-    capsys.readouterr()
-
-    assert at.atomic.scan_linelist(tmp_path).collect().height == 3
-    assert "older than the text of the cache" in capsys.readouterr().err
-
-    os.utime(textfile, (mtime + 3600, mtime + 3600))
-    assert at.atomic.scan_linelist(tmp_path).collect().height == 1
-
-
 NO_LINE_END_MESSAGE = "is empty or does not end with a line end"
 
 

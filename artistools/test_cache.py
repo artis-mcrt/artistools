@@ -27,12 +27,13 @@ def test_cache_delete_keeps_an_input_without_current_text(tmp_path: Path, filena
     assert cachepath.is_file()
 
     textfile = tmp_path / f"{filename}.zst"
-    textfile.write_bytes(b"some data")
-    os.utime(textfile, (1000, 1000))
+    textfile.touch()
     cachemain(argsraw=["delete", "-f", str(tmp_path)])
     assert cachepath.is_file()
-    # a copy tool can keep only the whole seconds of a time
-    os.utime(textfile, (9999, 9999))
+
+    # the reader also replaces the cache with older text
+    textfile.write_bytes(b"some data")
+    os.utime(textfile, (1000, 1000))
     cachemain(argsraw=["delete", "-f", str(tmp_path)])
     assert not cachepath.exists()
 

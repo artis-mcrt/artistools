@@ -46,7 +46,6 @@ from artistools.misc import get_file_identity
 from artistools.misc import get_file_state
 from artistools.misc import get_model_coordinates
 from artistools.misc import get_nprocs
-from artistools.misc import get_older_text_warning
 from artistools.misc import get_parquet_cache_name
 from artistools.misc import get_phi_expr
 from artistools.misc import get_phibin_expr
@@ -74,7 +73,6 @@ from artistools.misc import raise_if_no_final_line_end
 from artistools.misc import rankbatch_parquet_staleness
 from artistools.misc import read_parquet_cache_metadata
 from artistools.misc import SPHERICAL_EDGE_COORDINATES
-from artistools.misc import text_is_older_than_stamp
 from artistools.misc import without_compressed_extension
 from artistools.misc import write_parquet_atomic
 from artistools.misc import zopen
@@ -1096,7 +1094,7 @@ def find_older_packets_text(
         (
             (state, mtime)
             for state, mtime in zip(recordstates, mtimes, strict=True)
-            if text_is_older_than_stamp(str(state.mtime), mtime)
+            if mtime < state.mtime - MTIME_TOLERANCE_S
         ),
         None,
     )
@@ -1203,9 +1201,16 @@ def select_packets_caches_without_text(
 
 
 def packets_text_is_older(cachepath: Path, textsources: Mapping[str, os.DirEntry[str]]) -> bool:
-    """Return True if the text files are older than the time stamp of a cache with no usable record."""
+    """Return True if the text files are older than the time stamp of a cache with no usable record.
+
+    A cache with no valid stamp gives False.
+    """
+    try:
+        stampedmtime = float(pl.read_parquet_metadata(cachepath)["textsource_mtime"])
+    except (KeyError, ValueError):
+        return False
     newestmtime = max((entry.stat().st_mtime for entry in textsources.values()), default=math.inf)
-    return text_is_older_than_stamp(pl.read_parquet_metadata(cachepath).get("textsource_mtime"), newestmtime)
+    return math.isfinite(stampedmtime) and newestmtime < stampedmtime - MTIME_TOLERANCE_S
 
 
 def get_packets_cache_protection_reason(
@@ -1449,7 +1454,11 @@ def get_packets_rankbatch_parquetfile(
         elif allranksfound and (oldertext := find_older_packets_text(modelpath, parquetfilepath, folderlistings)):
             conversion_needed = False
             olderstate, oldermtime = oldertext
-            print_warning(get_older_text_warning(parquetfilepath, olderstate.path, oldermtime, olderstate.mtime))
+            print_warning(
+                f"The text file {olderstate.path} has the time {format_mtime(oldermtime)}, which is older than the text"
+                f" of the cache {parquetfilepath}, {format_mtime(olderstate.mtime)}. artistools keeps the cache and"
+                " reads it. To read the text file, delete the cache."
+            )
         elif allranksfound:
             # the identity comes from the stat that showed the file is outdated, so only that exact
             # file can be replaced by this rank's rewrite

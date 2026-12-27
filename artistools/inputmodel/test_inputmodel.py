@@ -454,35 +454,24 @@ def test_model_and_abundance_caches_find_an_edit_within_the_time_tolerance(tmp_p
     assert at.misc.get_file_identity(modelcachepath) == cacheidentity
 
 
-def test_older_text_does_not_replace_the_caches_of_the_input_model(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """The readers of model.txt and abundances.txt keep a cache of newer text, and they replace it with newer text."""
-    from artistools.inputmodel.core import CACHEVERSION
-    from artistools.inputmodel.core import get_text_source_cached
+def test_an_older_model_file_replaces_the_cache(tmp_path: Path) -> None:
+    """ARTIS reads a different model.txt that mv or cp -p puts in place with an old time, thus artistools must too."""
+    from artistools.inputmodel.core import get_parquet_cache_path
 
-    textfile = tmp_path / "model.txt"
-    cachepath = tmp_path / "model.txt.parquet"
-    cachepath.write_bytes(b"")
+    modelfile = tmp_path / "model.txt"
+    shutil.copy(modelpath / "model.txt", modelfile)
+    (tmp_path / "abundances.txt").write_text("1 0.2 0.8\n", encoding="utf-8")
+    # a text file below 2 MiB gets a cache only if a cache file exists
+    get_parquet_cache_path(modelfile).write_bytes(b"")
+    assert read_hydrogen_and_density(tmp_path) == pytest.approx((0.2, 10**-0.18), rel=1e-6)
 
-    def read_value(value: float, mtime: float) -> float:
-        textfile.write_text(str(value), encoding="utf-8")
-        os.utime(textfile, (mtime, mtime))
-        lzdf, _ = get_text_source_cached(textfile, lambda: (pl.LazyFrame({"value": [value]}), {}))
-        return float(lzdf.collect().item())
+    othermodelfile = tmp_path / "othermodel.txt"
+    othermodelfile.write_text(modelfile.read_text(encoding="utf-8").replace("-0.18", "-0.5"), encoding="utf-8")
+    oldertime = modelfile.stat().st_mtime - 86400
+    os.utime(othermodelfile, (oldertime, oldertime))
+    othermodelfile.replace(modelfile)
 
-    assert read_value(1.0, 1e9) == pytest.approx(1.0)
-    capsys.readouterr()
-    assert read_value(22.0, 1e9 - 3600) == pytest.approx(1.0)
-    warning = capsys.readouterr().err
-    assert str(cachepath) in warning
-    assert "model.txt has the time" in warning
-    assert read_value(3.0, 1e9 + 3600) == pytest.approx(3.0)
-
-    # the reader cannot read a cache of a different format version, thus older text replaces it
-    metadata = {"cacheversion": str(CACHEVERSION - 1), "textsource_mtime": str(1e9 + 3600)}
-    pl.DataFrame({"value": [3.0]}).write_parquet(cachepath, metadata=metadata)
-    assert read_value(4.0, 1e9) == pytest.approx(4.0)
+    assert read_hydrogen_and_density(tmp_path) == pytest.approx((0.2, 10**-0.5), rel=1e-6)
 
 
 def test_downscale_3dmodel(tmp_path: Path) -> None:

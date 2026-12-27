@@ -51,7 +51,6 @@ from artistools.misc import print_warning
 from artistools.misc import require_action
 from artistools.misc import resolve_table_outputfile
 from artistools.misc import SN3D_INPUT_FOLDERS
-from artistools.misc import text_is_older_than_stamp
 from artistools.misc import write_is_in_progress
 from artistools.nltepops import get_nltepops_cache_only_copy_state
 from artistools.nltepops import NLTE_CACHE_FILENAME
@@ -296,7 +295,11 @@ def get_cache_only_copy_state(
 
 
 def input_cache_only_copy_reason(cachepath: Path, source: str, metadata: dict[str, str]) -> str | None:
-    """Return the reason to keep an input cache if its text file is absent, empty, or older than the cache."""
+    """Return the reason to keep an input cache if its text file is absent or empty.
+
+    The time of the text file has no effect, because a reader replaces the cache with each different text. ARTIS reads
+    the text file, thus the cache of an earlier text must not stay in use.
+    """
     if source == "linelist.out":
         source = metadata.get("textsource", source)
         if source not in {"linelist.out", "linestat.out"}:
@@ -304,11 +307,8 @@ def input_cache_only_copy_reason(cachepath: Path, source: str, metadata: dict[st
     textfile = next((p for p in get_file_copies(cachepath.parent / source) if p.is_file()), None)
     if textfile is None:
         return f"the text file {source} is absent"
-    stat = textfile.stat()
-    if not stat.st_size:
+    if not textfile.stat().st_size:
         return f"the text file {source} is empty"
-    if text_is_older_than_stamp(metadata.get("textsource_mtime"), stat.st_mtime):
-        return f"the text file {source} is older than the text of the cache"
     return None
 
 
