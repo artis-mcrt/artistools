@@ -5,6 +5,7 @@ import os
 import shutil
 import stat
 from collections.abc import Callable
+from collections.abc import Sequence
 from pathlib import Path
 from unittest import mock
 
@@ -119,7 +120,6 @@ def test_directionbins_unequal_bincounts() -> None:
     for pkt in testdirections.iter_rows(named=True):
         assert 0 <= pkt["phibin"] < nphibins
         assert 0 <= pkt["costhetabin"] < ncosthetabins
-        assert 0 <= pkt["dirbin"] < nphibins * ncosthetabins
 
         # dirbin packs the costheta index in the high part and the phi index in the low part
         assert pkt["dirbin"] == pkt["costhetabin"] * nphibins + pkt["phibin"]
@@ -243,10 +243,9 @@ def test_readfile_text_drops_trailing_null_column(tmp_path: Path) -> None:
 
 
 def test_packets_cache_goes_stale_when_any_rank_file_changes(tmp_path: Path) -> None:
-    """A change of the text file of a later rank makes the cache stale, also to a time before the stamp.
+    """A newer text file of a later rank makes the cache stale. An older text file of a later rank does not.
 
-    The check read only the file of the first rank, and it compared in one direction. Thus a cache from a batch
-    that a copy still wrote kept the partial data after the copy ended, e.g. a copy with cp -p.
+    The check read only the file of the first rank. Older text cannot hold newer packets, thus the cache stays.
     """
     sourcedir = at.get_path("testdata") / "test-classicmode_3d" / "packets"
     for rank in (0, 1):
@@ -268,7 +267,7 @@ def test_packets_cache_goes_stale_when_any_rank_file_changes(tmp_path: Path) -> 
 
     oldtime = newtime - 1000.0
     os.utime(laterrankfile, (oldtime, oldtime))
-    assert np.isclose(get_stamp(), textfiles[0].stat().st_mtime, rtol=0.0, atol=1e-3)
+    assert np.isclose(get_stamp(), newtime, rtol=0.0, atol=1e-3)
 
 
 def test_packets_cache_goes_stale_when_a_rank_file_changes_below_the_newest_time(tmp_path: Path) -> None:
@@ -385,11 +384,8 @@ def test_read_of_absent_packets_makes_no_cache_folder(tmp_path: Path, virtual: b
     assert list(tmp_path.iterdir()) == []
 
 
-def test_packets_cache_without_stamps_is_stale_when_the_text_files_exist(tmp_path: Path) -> None:
-    """The reader replaces a cache with no stamp with a cache from the text files, as for a complete batch.
-
-    The check of the first rank compares in one direction, and that rule also kept a cache with no stamp.
-    """
+def test_packets_reader_keeps_a_cache_without_stamps(tmp_path: Path) -> None:
+    """Keep the original cache when you convert the text files again. A different run can own the cache."""
     sourcedir = at.get_path("testdata") / "test-classicmode_3d" / "packets"
     for rank in (0, 1):
         shutil.copy(sourcedir / f"packets00_{rank:04d}.out.zst", tmp_path)
@@ -401,8 +397,9 @@ def test_packets_cache_without_stamps_is_stale_when_the_text_files_exist(tmp_pat
         tmp_path, batch_mpiranks=[0, 1], batchindex=0, virtual=False, textfolder=tmp_path, folderlistings={}
     )
 
-    assert parquetpath == cachepath
+    assert parquetpath == tmp_path / cachepath.stem
     assert "unstampedcolumn" not in pl.read_parquet_schema(parquetpath)
+    assert "unstampedcolumn" in pl.read_parquet_schema(cachepath)
 
 
 @pytest.mark.parametrize("virtual", [False, True])
@@ -522,6 +519,38 @@ def test_packets_source_index_matches_the_reader(tmp_path: Path) -> None:
     assert {filename: Path(entry.path) for filename, entry in textsources.items()} == expected
 
 
+def test_packet_cache_survives_a_cut_in_the_last_number(
+    tmp_path: Path, write_packets_runfolder: Callable[[Path, str, float], None]
+) -> None:
+    write_packets_runfolder(tmp_path, "100.slurm", 1e40)
+    textfile = tmp_path / "100.slurm/packets00_0001.out"
+    textfile.write_bytes(textfile.read_bytes().rstrip().rsplit(maxsplit=1)[0] + b" 123\n")
+    _, (cachepath,) = at.packets.get_packets_batch_parquet_paths(tmp_path)
+    before = cachepath.read_bytes()
+    textfile.write_bytes(textfile.read_bytes()[:-2])
+    with pytest.raises(ValueError, match="line end"):
+        at.packets.get_packets_batch_parquet_paths(tmp_path)
+    assert cachepath.read_bytes() == before
+
+
+def test_packets_cache_keeps_a_rank_with_a_folder_in_place_of_its_text_file(
+    tmp_path: Path, write_packets_runfolder: Callable[[Path, str, float], None]
+) -> None:
+    """Keep the cache when a folder has the name of an absent text file."""
+    from artistools.cache import main as cachemain
+
+    write_packets_runfolder(tmp_path, "100.slurm", 1e40)
+    _, (cachepath,) = at.packets.get_packets_batch_parquet_paths(tmp_path)
+    textfile = tmp_path / "100.slurm" / "packets00_0001.out"
+    textfile.unlink()
+    textfile.mkdir()
+
+    cachemain(argsraw=["delete", "-f", str(tmp_path)])
+
+    assert cachepath.is_file()
+    assert at.packets.get_packets_cache_missing_ranks(tmp_path, cachepath, {}) == ([1], textfile.parent)
+
+
 def test_packets_folder_selection_omits_a_link_to_an_absent_file(tmp_path: Path) -> None:
     """Select the folder of the text files that exist.
 
@@ -544,12 +573,16 @@ def test_packets_folder_selection_omits_a_link_to_an_absent_file(tmp_path: Path)
     folderlistings: dict[Path, dict[str, os.DirEntry[str]]] = {}
     (tmp_path / "300.slurm").chmod(0)
     try:
+        canread = os.access(tmp_path / "300.slurm", os.R_OK | os.X_OK)
         textfolder, rankcounts = select_packets_textfolder(tmp_path, 2, virtual=False, folderlistings=folderlistings)
     finally:
         # pytest must delete the folder after the test
         (tmp_path / "300.slurm").chmod(0o700)
 
-    assert rankcounts == {tmp_path / "200.slurm": 2}
+    expected = {tmp_path / "200.slurm": 2}
+    if canread:
+        expected.update({tmp_path / "100.slurm": 1, tmp_path / "300.slurm": 1})
+    assert rankcounts == expected
     assert textfolder == tmp_path / "200.slurm"
     assert list(find_packets_textsources(textfolder, filenames, folderlistings)) == filenames
 
@@ -601,7 +634,7 @@ def test_packets_reader_and_filter_keep_the_only_cache_of_an_earlier_run(
     assert latercache == tmp_path / "200.slurm" / earliercache.name
     assert get_cache_energies(latercache) == pytest.approx([2e40], rel=1e-6)
     assert get_cache_energies(earliercache) == pytest.approx([1e40], rel=1e-6)
-    assert f"{earliercache.name} is the only copy" in capsys.readouterr().err
+    assert f"{earliercache.name} can be the only copy" in capsys.readouterr().err
 
     # a new check of the caches converts no text file
     find_first_rank_textfiles.cache_clear()
@@ -623,6 +656,56 @@ def test_packets_reader_and_filter_keep_the_only_cache_of_an_earlier_run(
     earliercache.unlink()
     assert at.packets.get_packets_batch_parquet_paths(tmp_path)[1] == [latercache]
     assert at.packets.core.has_packets_files(tmp_path)
+
+
+@pytest.mark.parametrize("read_first", [False, True])
+def test_packets_reader_and_filter_keep_an_earlier_cache_with_only_a_time_stamp(
+    tmp_path: Path, write_packets_runfolder: Callable[[Path, str, float], None], read_first: bool
+) -> None:
+    """Keep a cache with no record when the text files have a different time from the stamp."""
+    write_packets_runfolder(tmp_path, "100.slurm", 1e40)
+    _, (earliercache,) = at.packets.get_packets_batch_parquet_paths(tmp_path)
+    metadata = pl.read_parquet_metadata(earliercache)
+    dfpackets = pl.read_parquet(earliercache)
+    dfpackets.write_parquet(earliercache, metadata={key: metadata[key] for key in ("cacheversion", "textsource_mtime")})
+    earlierbytes = earliercache.read_bytes()
+    shutil.rmtree(tmp_path / "100.slurm")
+    write_packets_runfolder(tmp_path, "200.slurm", 2e40)
+    latertime = float(metadata["textsource_mtime"]) + 3600
+    for textfile in (tmp_path / "200.slurm").iterdir():
+        os.utime(textfile, (latertime, latertime))
+
+    if read_first:
+        _, (latercache,) = at.packets.get_packets_batch_parquet_paths(tmp_path)
+        assert latercache == tmp_path / "200.slurm" / earliercache.name
+        assert pl.read_parquet(latercache)["e_rf"].unique().to_list() == pytest.approx([2e40])
+        assert earliercache.read_bytes() == earlierbytes
+
+    at.packets.filterpackets.main(argsraw=[str(tmp_path), "-f"])
+
+    assert earliercache.read_bytes() == earlierbytes
+    assert (tmp_path / "200.slurm" / "packets00_0001.out.zst").is_file()
+    assert not (tmp_path / "200.slurm" / earliercache.name).exists()
+
+
+def test_packets_reader_keeps_both_caches_if_neither_has_its_text_files(
+    tmp_path: Path, write_packets_runfolder: Callable[[Path, str, float], None]
+) -> None:
+    """Check the cache beside the text files before a conversion replaces it."""
+    write_packets_runfolder(tmp_path, "100.slurm", 1e40)
+    _, (firstcache,) = at.packets.get_packets_batch_parquet_paths(tmp_path)
+    shutil.rmtree(tmp_path / "100.slurm")
+    write_packets_runfolder(tmp_path, "200.slurm", 2e40)
+    _, (secondcache,) = at.packets.get_packets_batch_parquet_paths(tmp_path)
+    write_packets_runfolder(tmp_path, "300.slurm", 3e40)
+    secondcache = secondcache.rename(tmp_path / "300.slurm" / secondcache.name)
+    shutil.rmtree(tmp_path / "200.slurm")
+
+    with pytest.raises(FileExistsError, match=secondcache.name):
+        at.packets.get_packets_batch_parquet_paths(tmp_path)
+
+    assert pl.read_parquet(firstcache)["e_rf"].unique().to_list() == pytest.approx([1e40])
+    assert pl.read_parquet(secondcache)["e_rf"].unique().to_list() == pytest.approx([2e40])
 
 
 def test_packets_reader_keeps_an_only_copy_whose_record_has_no_device_and_no_inode(
@@ -758,7 +841,7 @@ def test_packets_reader_takes_the_cache_beside_the_text_files_when_the_cache_fol
     assert at.packets.get_packets_batch_parquet_paths(tmp_path)[1] == [latercache]
     captured = capsys.readouterr()
     assert "Generating" not in captured.out
-    assert "is the only copy" not in captured.err
+    assert "the only copy" not in captured.err
     assert not earliercache.exists()
 
 
@@ -1095,7 +1178,6 @@ def test_lastpacketinteraction_groupby_gives_the_luminosity_of_each_group_in_eac
             f"luminosity_per_velocity_erg_per_s_per_{velocityunit}",
         ).iter_rows()
     }
-    # an absorption has no free-free label, thus its code joins Other as a code with no line
     expected = {("Fe IV", 0): 4e40, ("Fe IV", 5000): 2e40, ("Other", 0): 0.0, ("Other", 5000): 1.5e40}
     assert luminosities.keys() == expected.keys()
     binwidth = 5000.0 / kmps_per_unit
@@ -1697,6 +1779,145 @@ def test_filterpackets_dry_run_changes_no_file(tmp_path: Path, capsys: pytest.Ca
 
     assert {path.name: path.read_bytes() for path in packetsfolder.iterdir()} == contents_before
     assert "In 2 of 2 packets files, the filter removes" in capsys.readouterr().out
+
+
+def test_filterpackets_keeps_a_batch_with_an_absent_rank(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], write_packets_runfolder: Callable[[Path, str, float], None]
+) -> None:
+    """Keep the text files of an incomplete batch. The reader continues to use the cache."""
+    write_packets_runfolder(tmp_path, "100.slurm", 1e40)
+    _, (cachepath,) = at.packets.get_packets_batch_parquet_paths(tmp_path)
+    (tmp_path / "100.slurm" / "packets00_0001.out").unlink()
+    contents = {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
+
+    at.packets.filterpackets.main(argsraw=[str(tmp_path), "-f"])
+
+    assert {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()} == contents
+    assert cachepath.name in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("damagedcache", [False, True])
+def test_filterpackets_filters_an_incomplete_batch_whose_cache_no_reader_uses(
+    tmp_path: Path, write_packets_runfolder: Callable[[Path, str, float], None], damagedcache: bool
+) -> None:
+    """Filter the text files when the cache is damaged, or when it is the only copy of a different run."""
+    write_packets_runfolder(tmp_path, "100.slurm", 1e40)
+    _, (cachepath,) = at.packets.get_packets_batch_parquet_paths(tmp_path)
+    if damagedcache:
+        cachepath.write_bytes(b"damaged")
+    (tmp_path / "100.slurm" / "packets00_0001.out").unlink()
+    shutil.move(tmp_path / "100.slurm" / "packets00_0000.out", cachepath.parent)
+    cachebytes = cachepath.read_bytes()
+    with pytest.raises(FileNotFoundError):
+        at.packets.get_packets_batch_parquet_paths(tmp_path)
+
+    at.packets.filterpackets.main(argsraw=[str(tmp_path), "-f"])
+
+    assert (cachepath.parent / "packets00_0000.out.zst").is_file()
+    assert cachepath.read_bytes() == cachebytes
+
+
+def test_packets_reader_replaces_the_cache_after_a_new_simulation_with_fewer_packets(
+    tmp_path: Path, write_packets_runfolder: Callable[[Path, str, float], None]
+) -> None:
+    """Convert new text files with fewer packets of one rank. The number of escaped packets of a rank can change."""
+    write_packets_runfolder(tmp_path, "100.slurm", 1e40)
+    textfile = tmp_path / "100.slurm" / "packets00_0001.out"
+    lines = textfile.read_bytes().splitlines(keepends=True)
+    textfile.write_bytes(b"".join([*lines, lines[-1]]))
+    _, (cachepath,) = at.packets.get_packets_batch_parquet_paths(tmp_path)
+    earliercount = pl.read_parquet(cachepath).height
+    textfile.write_bytes(b"".join(lines).replace(b"1e+40", b"2e+40"))
+
+    assert at.packets.get_packets_batch_parquet_paths(tmp_path)[1] == [cachepath]
+
+    dfpackets = pl.read_parquet(cachepath)
+    assert dfpackets.height == earliercount - 1
+    assert dfpackets.filter(mpirank=1)["e_rf"].unique().to_list() == pytest.approx([2e40])
+
+
+@pytest.mark.parametrize("textisnewer", [True, False])
+def test_packets_reader_replaces_a_cache_with_no_record_only_with_newer_text_in_its_folder(
+    tmp_path: Path, write_packets_runfolder: Callable[[Path, str, float], None], textisnewer: bool
+) -> None:
+    """A user can keep the text files in packets/ for exspec, and the cache then has the same folder."""
+    write_packets_runfolder(tmp_path, "packets", 1e40)
+    _, (cachepath,) = at.packets.get_packets_batch_parquet_paths(tmp_path)
+    metadata = pl.read_parquet_metadata(cachepath)
+    pl.read_parquet(cachepath).write_parquet(
+        cachepath, metadata={key: metadata[key] for key in ("cacheversion", "textsource_mtime")}
+    )
+    newtime = float(metadata["textsource_mtime"]) + (3600 if textisnewer else -3600)
+    for textfile in (tmp_path / "packets").glob("packets00_*.out"):
+        textfile.write_bytes(textfile.read_bytes().replace(b"1e+40", b"2e+40"))
+        os.utime(textfile, (newtime, newtime))
+
+    if textisnewer:
+        assert at.packets.get_packets_batch_parquet_paths(tmp_path)[1] == [cachepath]
+    else:
+        with pytest.raises(FileExistsError, match=cachepath.name):
+            at.packets.get_packets_batch_parquet_paths(tmp_path)
+
+    assert pl.read_parquet(cachepath)["e_rf"].unique().to_list() == pytest.approx([2e40 if textisnewer else 1e40])
+
+
+def write_older_packets_text(runfolder: Path, ranks: Sequence[int], age_seconds: float = 90000.0) -> None:
+    """Replace the text files of some ranks with text of a different e_rf value and an earlier time."""
+    for rank in ranks:
+        textfile = runfolder / f"packets00_{rank:04d}.out"
+        oldertime = textfile.stat().st_mtime - age_seconds
+        textfile.write_bytes(textfile.read_bytes().replace(b"1e+40", b"2e+40"))
+        os.utime(textfile, (oldertime, oldertime))
+
+
+@pytest.mark.parametrize("olderranks", [(0, 1), (0,)])
+def test_older_text_does_not_replace_a_packets_cache_with_a_record(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    write_packets_runfolder: Callable[[Path, str, float], None],
+    olderranks: tuple[int, ...],
+) -> None:
+    """The reader, cache delete, and filterpackets keep the cache. Newer text then replaces it."""
+    from artistools.cache import main as cachemain
+
+    write_packets_runfolder(tmp_path, "100.slurm", 1e40)
+    runfolder = tmp_path / "100.slurm"
+    _, (cachepath,) = at.packets.get_packets_batch_parquet_paths(tmp_path)
+    write_older_packets_text(runfolder, olderranks)
+    contents = {path: path.read_bytes() for path in (cachepath, *runfolder.iterdir())}
+    capsys.readouterr()
+
+    assert at.packets.get_packets_batch_parquet_paths(tmp_path)[1] == [cachepath]
+    warning = capsys.readouterr().err
+    assert str(cachepath) in warning
+    assert "100.slurm/packets00_0000.out" in warning
+    cachemain(argsraw=["delete", "-f", str(tmp_path)])
+    at.packets.filterpackets.main(argsraw=[str(tmp_path), "-f"])
+    assert {path: path.read_bytes() for path in (cachepath, *runfolder.iterdir())} == contents
+
+    newertime = float(pl.read_parquet_metadata(cachepath)["textsource_mtime"]) + 3600
+    os.utime(runfolder / "packets00_0000.out", (newertime, newertime))
+    assert at.packets.get_packets_batch_parquet_paths(tmp_path)[1] == [cachepath]
+    dfrank0 = pl.read_parquet(cachepath).filter(mpirank=0)
+    assert dfrank0["e_rf"].unique().to_list() == pytest.approx([2e40])
+
+
+def test_packets_reader_keeps_the_cache_of_a_different_folder_with_older_text(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], write_packets_runfolder: Callable[[Path, str, float], None]
+) -> None:
+    """A different run must not replace a cache in packets/ when the text files of its record are older."""
+    write_packets_runfolder(tmp_path, "200.slurm", 1e40)
+    _, (firstcache,) = at.packets.get_packets_batch_parquet_paths(tmp_path)
+    write_older_packets_text(tmp_path / "200.slurm", (0, 1))
+    write_packets_runfolder(tmp_path, "100.slurm", 3e40)
+    capsys.readouterr()
+
+    _, (secondcache,) = at.packets.get_packets_batch_parquet_paths(tmp_path)
+
+    assert secondcache == tmp_path / "100.slurm" / firstcache.name
+    assert pl.read_parquet(firstcache)["e_rf"].unique().to_list() == pytest.approx([1e40])
+    assert pl.read_parquet(secondcache)["e_rf"].unique().to_list() == pytest.approx([3e40])
+    assert "the text files in 200.slurm are older than the cache" in capsys.readouterr().err
 
 
 def test_filterpackets_keeps_a_file_with_no_escaped_rpkt(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

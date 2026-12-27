@@ -458,6 +458,26 @@ def test_model_and_abundance_caches_find_an_edit_within_the_time_tolerance(tmp_p
     assert at.misc.get_file_identity(modelcachepath) == cacheidentity
 
 
+def test_an_older_model_file_replaces_the_cache(tmp_path: Path) -> None:
+    """ARTIS reads a different model.txt that mv or cp -p puts in place with an old time, thus artistools must too."""
+    from artistools.inputmodel.core import get_parquet_cache_path
+
+    modelfile = tmp_path / "model.txt"
+    shutil.copy(modelpath / "model.txt", modelfile)
+    (tmp_path / "abundances.txt").write_text("1 0.2 0.8\n", encoding="utf-8")
+    # a text file below 2 MiB gets a cache only if a cache file exists
+    get_parquet_cache_path(modelfile).write_bytes(b"")
+    assert read_hydrogen_and_density(tmp_path) == pytest.approx((0.2, 10**-0.18), rel=1e-6)
+
+    othermodelfile = tmp_path / "othermodel.txt"
+    othermodelfile.write_text(modelfile.read_text(encoding="utf-8").replace("-0.18", "-0.5"), encoding="utf-8")
+    oldertime = modelfile.stat().st_mtime - 86400
+    os.utime(othermodelfile, (oldertime, oldertime))
+    othermodelfile.replace(modelfile)
+
+    assert read_hydrogen_and_density(tmp_path) == pytest.approx((0.2, 10**-0.5), rel=1e-6)
+
+
 def test_downscale_3dmodel(tmp_path: Path) -> None:
     lzdfmodel, modelmeta = get_derived_modeldata(modelpath_3d, get_elemabundances=True)
     modelpath_3d_small = at.inputmodel.downscale3dgrid.make_downscaled_3d_grid(

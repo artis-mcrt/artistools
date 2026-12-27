@@ -19,6 +19,9 @@ each job folder.
   model folder. Thus `cache delete` keeps it, and a warning names the ranks of the absent text files and their folder.
   Give `--include-only-copies` to delete such a cache too.
 
+  `cache delete` also keeps the cache of `model.txt`, `abundances.txt`, or `linelist.out` if its text file is absent
+  or empty.
+
   A user can move the packets text files with `mv`, e.g. into `packets/` for exspec. The cache then stays in use. When
   a model holds no packets text files, the readers take the caches of the run with the newest text files. A warning
   names the folders of the other caches. `cache delete` also keeps a cache that the user cannot read, because artistools
@@ -48,8 +51,16 @@ artistools makes a new NLTE cache only when the NLTE files hold 1 GiB of text or
 directly. A cache that exists is different: when the text changes, a reader replaces the cache for each size of
 text. Thus a model folder that holds a cache needs a current cache.
 
-A reader writes a new cache when the text file changes. Thus a model folder where the user cannot write a file needs
-current caches. Do these steps as a user who can write to the model folder:
+A reader writes a new cache when the text file changes. For `model.txt`, `abundances.txt`, and `linelist.out`, the new
+text can be older or newer than the text of the cache.
+
+Older text does not replace a cache of the packets, the estimators, or the NLTE populations, because the cache can be
+the only copy of newer data. The reader then reads the cache, and a warning names it. Some tools keep the old time of a
+file, e.g. `cp -p`, `rsync -a`, and `tar`. If you want the data of the older packets text files, delete the cache that
+the warning names.
+
+A model folder where the user cannot write a file needs current caches. Do these steps as a user who can write to the
+model folder:
 
 1. Run `artistools cache make mymodel`.
 2. If the model has NLTE populations, run the command above.

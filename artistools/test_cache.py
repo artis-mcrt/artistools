@@ -18,6 +18,42 @@ from artistools.cache import make_inputmodel_caches
 from artistools.cache import make_packet_caches
 
 
+@pytest.mark.parametrize("filename", ["model.txt", "abundances.txt", "linelist.out"])
+def test_cache_delete_keeps_an_input_without_current_text(tmp_path: Path, filename: str) -> None:
+    """Keep the only copy of an input table until the user gives --include-only-copies."""
+    cachepath = tmp_path / f"{filename}.parquet"
+    pl.DataFrame({"cell": [1]}).write_parquet(cachepath, metadata={"textsource_mtime": "10000"})
+    cachemain(argsraw=["delete", "-f", str(tmp_path)])
+    assert cachepath.is_file()
+
+    textfile = tmp_path / f"{filename}.zst"
+    textfile.touch()
+    cachemain(argsraw=["delete", "-f", str(tmp_path)])
+    assert cachepath.is_file()
+
+    # the reader also replaces the cache with older text
+    textfile.write_bytes(b"some data")
+    os.utime(textfile, (1000, 1000))
+    cachemain(argsraw=["delete", "-f", str(tmp_path)])
+    assert not cachepath.exists()
+
+
+def test_cache_delete_refuses_a_remote_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check that the cache command protects the local folder when the model path names a remote file."""
+    from artistools import cache
+    from artistools.misc import modelpaths
+
+    monkeypatch.chdir(tmp_path)
+    with (
+        mock.patch.object(modelpaths, "get_remote_path_kind", return_value=(False, True, False)),
+        mock.patch.object(cache, "delete_caches") as delete,
+    ):
+        with pytest.raises(ValueError, match="the file is on a different host"):
+            cache.main(argsraw=["delete", "-f", "host:light_curve.out"])
+        assert at.misc.get_model_folder("host:light_curve.out") == Path("host:~")
+    delete.assert_not_called()
+
+
 def test_cache_delete_keeps_the_lock_files_and_other_parquet_files(tmp_path: Path) -> None:
     """Delete the caches and the leftover files of a stopped conversion, and keep each file that is not a cache.
 
@@ -176,12 +212,15 @@ def test_cache_delete_keeps_the_only_copy_of_the_estimators_and_the_nlte_populat
     os.utime(tmp_path / "job0" / "estimators_allranks.out", (1e9, 1e9))
     nltecache = tmp_path / "job1" / "nltepops_allranks.out.parquet"
     pl.DataFrame({"timestep": [0]}).write_parquet(nltecache)
+    oldname = nltecache.with_suffix(".parquet.tmp")
+    shutil.copy(nltecache, oldname)
 
     cachemain(argsraw=["delete", "-f", str(tmp_path)])
 
     assert estimatorcaches[0].is_file()
     assert not estimatorcaches[1].exists()
     assert nltecache.is_file()
+    assert oldname.is_file()
     stderr = capsys.readouterr().err
     assert "the text files of rank 1 are absent from job0" in stderr
     assert "the text files of ranks 0-1 are absent from job1" in stderr

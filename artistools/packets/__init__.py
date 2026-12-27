@@ -22,6 +22,7 @@ from artistools.packets.core import get_virtual_packets as get_virtual_packets
 from artistools.packets.core import get_vpkt_in_spectrum_range_expr as get_vpkt_in_spectrum_range_expr
 from artistools.packets.core import has_emission_record_expr as has_emission_record_expr
 from artistools.packets.core import has_packets_files as has_packets_files
+from artistools.packets.core import packets_text_is_older_than_record as packets_text_is_older_than_record
 from artistools.packets.core import scan_packets as scan_packets
 from artistools.packets.core import scan_virtual_packets as scan_virtual_packets
 from artistools.packets.core import sum_packets_by_dirbin as sum_packets_by_dirbin

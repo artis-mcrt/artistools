@@ -986,17 +986,23 @@ def get_first_estimator_file(folderpath: Path, foldermtime_ns: int) -> Path | No
     del foldermtime_ns
     try:
         with os.scandir(folderpath) as entries:
-            # a leftover sibling, e.g. estimators_0000.out.bak, shows no new timestep
-            names = [
-                entry.name
-                for entry in entries
-                if entry.name.startswith("estim")
-                and Path(entry.name).suffix in {".out", ".parquet", *COMPRESSED_EXTENSIONS}
-            ]
+            # A backup can have a compression extension. Only a file that the reader uses shows a new timestep.
+            names = {entry.name for entry in entries if entry.name.startswith("estim")}
     except PermissionError:
         print_warning(f"The user cannot read the folder {folderpath}, thus artistools reads no estimator file in it")
         return None
-    return folderpath / min(names) if names else None
+    stems = {without_compressed_extension(Path(name)).name for name in names}
+    for stem in sorted(stems):
+        if re.fullmatch(r"estimators_(?:\d+|allranks)\.out", stem):
+            return firstexisting_or_none(stem, folder=folderpath, search_subfolders=False)
+    return next(
+        (
+            folderpath / name
+            for name in sorted(names)
+            if re.fullmatch(r"(?:estimbatch\d+_\d+_\d+|estimators_allranks)\.out\.parquet", name)
+        ),
+        None,
+    )
 
 
 @clear_at_reload("estimators")
@@ -1188,11 +1194,11 @@ def iter_complete_line_batches(textfile: Path, tempfolder: Path) -> Iterator[pl.
     complete lines, at the first line that it did not read.
     """
     completelinecount: int | None = None
-    if textfile.suffix not in COMPRESSED_EXTENSIONS and plain_file_has_cut_line(textfile):
-        print_warning(get_cut_line_warning(textfile))
-        completelinecount = normalised_lines(textfile).select(pl.len()).collect().item() - 1
     readrows = 0
     try:
+        if rank_file_has_cut_line(textfile):
+            print_warning(get_cut_line_warning(textfile))
+            completelinecount = normalised_lines(textfile).select(pl.len()).collect().item() - 1
         for dflines in (
             normalised_lines(textfile).slice(0, completelinecount).collect_batches(chunk_size=TEXT_BATCH_ROWS)
         ):
@@ -1315,14 +1321,18 @@ def rank_text_is_older_than_cache(pqmetadata: "Mapping[str, str] | None", textfi
     """Return True if the text is older than the text of the cache, thus it cannot hold newer data.
 
     A cache of the other form of the text has only the tolerance CUT_MTIME_TOLERANCE_S, as for the estimators. The
-    files of the ranks can hold one more timestep than a file of all ranks that is a few seconds older.
+    files of the ranks can hold one more timestep than a file of all ranks that is a few seconds older. A cache with no
+    valid time gives False.
     """
-    stampedmtime = (pqmetadata or {}).get("textsource_mtime")
-    if pqmetadata is None or stampedmtime is None:
+    if pqmetadata is None:
+        return False
+    try:
+        stampedmtime = float(pqmetadata["textsource_mtime"])
+    except (KeyError, ValueError):
         return False
     issameform = pqmetadata.get("textsource") == get_rank_textsource_name(textfiles)
     tolerance_s = MTIME_TOLERANCE_S if issameform else CUT_MTIME_TOLERANCE_S
-    return get_rank_text_state(textfiles)[0] < float(stampedmtime) - tolerance_s
+    return math.isfinite(stampedmtime) and get_rank_text_state(textfiles)[0] < stampedmtime - tolerance_s
 
 
 def get_ranks_with_matter(modelpath: Path | str, modelgridindex: Sequence[int] | int | None = None) -> list[int]:
@@ -1427,6 +1437,13 @@ def scan_rank_text_cache(
             return None
         if identity_of_stale_file is not None:
             print(f"  {parquetfilepath} is not a current cache of the text, because {stalereason}")
+            stampedsize = (pqmetadata or {}).get("textsource_size", "")
+            if comparesize and stampedsize.isdecimal() and textsize < int(stampedsize):
+                # a new simulation in the same folder can also write less text, thus the text replaces the cache
+                print_warning(
+                    f"The text in {folderpath} has {textsize} bytes, but it had {stampedsize} bytes when artistools"
+                    f" wrote {cachefilename}. artistools replaces the cache with the new text"
+                )
         print(f"  Write {parquetfilepath} from {len(textfiles)} text files...")
         metadata = {
             "cacheversion": str(RANK_CACHE_VERSION),
@@ -1462,6 +1479,8 @@ def read_rank_outputfiles(
 
     reducerows makes a smaller frame from the rows of each file or cache, e.g. one row for each element of a cell. The
     memory then never holds all the rows of a large model. The smaller frame must keep the timestep and the cell.
+    Its column sourcerowcount gives the number of original rows of each row. The choice between two job folders of a
+    repeated timestep then agrees with a read of all the rows.
 
     With the option WRITE_COMBINED_ALLRANK_OUT_FILES, ARTIS writes the rows of all ranks into one file of a job
     folder, e.g. radfield_allranks.out. The script scripts/combine_allrank_out_files.py of ARTIS makes the same file
@@ -1663,7 +1682,7 @@ def read_rank_outputfiles(
                 dfout
                 .filter(pl.col("timestep").is_in(repeatedtimesteps.implode()))
                 .group_by("folderindex", "timestep", "modelgridindex")
-                .len("rowcount")
+                .agg(rowcount=pl.col("sourcerowcount").sum() if "sourcerowcount" in dfout.columns else pl.len())
                 .join(
                     pl.DataFrame(
                         completepairs, schema={"folderindex": pl.Int32, "timestep": pl.Int64}, orient="row"
@@ -1731,20 +1750,18 @@ def read_rank_file(filepath: Path, line_filter: pl.Expr | None = None) -> pl.Dat
 def read_complete_lines_of_rank_file(filepath: Path, line_filter: pl.Expr | None) -> pl.DataFrame:
     """Read a rank file without a cut last line, which a job that stops during a write leaves.
 
-    A cut inside the last value gives a valid number, thus the missing line end of a plain file shows the cut. ARTIS
-    ends a zstd frame at the flush of each timestep, thus a cut compressed file has a cut frame, and its read fails.
-    The function then reads a copy of the complete lines.
+    A cut inside the last value can give a valid number. Only the absent line end shows the cut.
+    A user can compress the file after the job stops. Thus a complete stream can also have a cut line.
     """
-    if filepath.suffix not in COMPRESSED_EXTENSIONS:
-        if plain_file_has_cut_line(filepath):
+    try:
+        if rank_file_has_cut_line(filepath):
             print_warning(get_cut_line_warning(filepath))
             droplastline = pl.int_range(pl.len()) < pl.len() - 1
             line_filter = droplastline if line_filter is None else line_filter & droplastline
         return read_wsv(filepath, line_filter=line_filter)
-
-    try:
-        return read_wsv(filepath, line_filter=line_filter)
     except (OSError, pl.exceptions.PanicException, *get_decompress_errors()):
+        if filepath.suffix not in COMPRESSED_EXTENSIONS:
+            raise
         # the text of a file of all ranks can be larger than the temporary folder of a compute node
         with temporary_parts_folder(filepath) as tempfolder:
             completepath = tempfolder / without_compressed_extension(filepath).name
@@ -1762,14 +1779,31 @@ def get_cut_line_warning(filepath: Path) -> str:
     )
 
 
-def plain_file_has_cut_line(filepath: Path) -> bool:
-    """Return True if a text file that is not compressed holds text after its last line end.
+def rank_file_has_cut_line(filepath: Path) -> bool:
+    """Return True if a rank file holds text after its last line end.
 
     The readers drop a blank line. Thus a last line of spaces is no cut line, and the line before it is complete.
     """
+    if filepath.suffix in COMPRESSED_EXTENSIONS:
+        return compressed_rank_file_has_cut_line(filepath, get_file_state(filepath))
     with filepath.open("rb") as fin:
         fin.seek(max(0, fin.seek(0, os.SEEK_END) - 4096))
         return bool(fin.read().rpartition(b"\n")[2].strip())
+
+
+@clear_at_reload("estimators")
+@lru_cache(maxsize=16384)
+def compressed_rank_file_has_cut_line(filepath: Path, filestate: tuple[int, int, int, int]) -> bool:
+    """Check the line end once for each state of the file. Each check must decompress the full file."""
+    del filestate
+    hastext = False
+    with polars_error_note(filepath):
+        for chunk in iter_decompressed_chunks(filepath):
+            if (lineend := chunk.rfind(b"\n")) >= 0:
+                hastext = bool(chunk[lineend + 1 :].strip())
+            elif chunk.strip():
+                hastext = True
+    return hastext
 
 
 def write_complete_lines_of_cut_file(filepath: Path, destpath: Path) -> bool:
@@ -1894,7 +1928,7 @@ def get_ranks_of_cells_in_layout(
         dfranks = dfrankassignments.filter(pl.col("ndo") > 0).sort("nstart")
         nstart = dfranks["nstart"].to_numpy()
         blockindex = np.searchsorted(nstart, cells, side="right") - 1
-        if (cells >= nstart[blockindex] + dfranks["ndo"].to_numpy()[blockindex]).any():
+        if (blockindex < 0).any() or (cells >= nstart[blockindex] + dfranks["ndo"].to_numpy()[blockindex]).any():
             msg = "modelgridrankassignments.out gives no rank to some of the cells"
             raise ValueError(msg)
         return dfranks["rank"].to_numpy().astype(np.int64)[blockindex]

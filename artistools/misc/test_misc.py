@@ -2726,6 +2726,36 @@ def test_read_rank_outputfiles_takes_the_earlier_of_two_complete_folders(tmp_pat
     assert read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out", timestep=0).rows() == [(0, 0, 0.5)]
 
 
+@pytest.mark.parametrize("cache", [False, True])
+@pytest.mark.parametrize("laterlevels", ["1 -1\n1 0 26 2 -1", "0 2\n1 0 26 1 -1", "0 2\n1 0 28 0 3"])
+def test_nlte_solution_states_select_the_same_job_as_the_level_populations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cache: bool, laterlevels: str
+) -> None:
+    """Check that solution states and level populations come from the same job at a partial timestep."""
+    from artistools.nltepops.core import read_nlte_solution_states
+    from artistools.nltepops.core import read_nltepops_cached
+
+    if cache:
+        monkeypatch.setattr(modelinfo, "MIN_TEXT_BYTES_FOR_RANK_CACHE", 1)
+    write_rank_output_model(tmp_path, {job: [(0, 0, 1.0), (1, 0, 1.0)] for job in ("job0", "job1")})
+    for job, levels in (("job0", "1 2"), ("job1", laterlevels)):
+        (tmp_path / job / "nlte_0000.out").write_text(
+            f"timestep modelgridindex Z level n_NLTE\n0 0 26 1 1\n1 0 26 {levels}\n", encoding="utf-8"
+        )
+    # read_nltepops leaves out each element with no solution
+    populations = read_nltepops_cached(tmp_path, None, None)
+    assert populations.filter(timestep=1).height == 2
+    expected = (
+        populations
+        .lazy()
+        .filter(pl.col("level") != 0)
+        .group_by("timestep", "modelgridindex", "Z")
+        .agg(holdssolution=(pl.col("n_NLTE") >= 0).all())
+        .collect()
+    )
+    pltest.assert_frame_equal(read_nlte_solution_states(tmp_path), expected, check_row_order=False)
+
+
 def test_the_cache_of_the_rank_files_keeps_the_type_of_a_column_that_ends_with_nan(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2993,6 +3023,67 @@ def test_parquet_cache_of_the_rank_text_warns_of_newer_text_with_absent_ranks(
     assert "uses the cache as it is" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(
+    ("newrows", "expectedrows", "warning"),
+    [
+        (("0 0 1.55\n1 0 2.55\n", ""), [(0, 0, 1.55), (1, 0, 2.55)], None),
+        (("0 0 1.5\n1 0 2.5\n1 1 2.", "0 4 4.5\n"), [(0, 0, 1.5), (0, 4, 4.5), (1, 0, 2.5)], "cut line"),
+        (("0 0 7.5\n", "0 4 8.5\n"), [(0, 0, 7.5), (0, 4, 8.5)], "replaces the cache"),
+    ],
+    ids=["header-only-rank", "cut-line", "less-text"],
+)
+def test_newer_rank_text_replaces_the_cache(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    newrows: tuple[str, str],
+    expectedrows: list[tuple[int, int, float]],
+    warning: str | None,
+) -> None:
+    """Check that the reader shows the new rows of a job that continues, and of a new simulation in the same folder.
+
+    ARTIS writes the header at the start of a job, thus a rank file with only a header is usual.
+    """
+    from artistools.cache import main as cachemain
+    from artistools.nltepops.core import NLTE_CACHE_FILENAME
+    from artistools.nltepops.core import NLTE_RANK_FILENAME_FORMAT
+
+    monkeypatch.setattr(modelinfo, "MIN_TEXT_BYTES_FOR_RANK_CACHE", 1)
+    write_rank_output_model(tmp_path, {"job0": []})
+    (tmp_path / "input.txt").write_text("0\n" * 21 + "2\n", encoding="utf-8")
+
+    def read_rows_of_text(ranktexts: tuple[str, str], mtime: float) -> list[tuple[t.Any, ...]]:
+        for rank, ranktext in enumerate(ranktexts):
+            textfile = tmp_path / "job0" / NLTE_RANK_FILENAME_FORMAT.format(mpirank=rank)
+            textfile.write_text(f"timestep modelgridindex n_NLTE\n{ranktext}", encoding="utf-8")
+            os.utime(textfile, (mtime, mtime))
+        rows = modelinfo.read_rank_outputfiles(tmp_path, NLTE_RANK_FILENAME_FORMAT, cachefilename=NLTE_CACHE_FILENAME)
+        return sorted(rows.rows())
+
+    assert read_rows_of_text(("0 0 1.55\n", "0 4 4.55\n"), 1e9) == [(0, 0, 1.55), (0, 4, 4.55)]
+    assert read_rows_of_text(newrows, 1e9 + 3600) == expectedrows
+    stderr = capsys.readouterr().err
+    assert warning in stderr if warning is not None else not stderr
+
+    cachefile = tmp_path / "job0" / NLTE_CACHE_FILENAME
+    assert cachefile.is_file()
+    cachemain(argsraw=["delete", "-f", str(tmp_path)])
+    assert not cachefile.exists()
+
+
+@pytest.mark.parametrize("stamp", [None, "invalid", "inf"])
+def test_rank_text_cache_with_an_invalid_time_uses_the_text(tmp_path: Path, stamp: str | None) -> None:
+    """Check that the reader uses the complete text files when the cache has no valid time."""
+    write_rank_output_model(tmp_path, {".": [(0, 0, 0.5)]})
+    cachefile = tmp_path / "nltecache.parquet"
+    metadata = {"cacheversion": str(modelinfo.RANK_CACHE_VERSION), "textsource": "nlte_0000.out"}
+    if stamp is not None:
+        metadata["textsource_mtime"] = stamp
+    pl.DataFrame({"timestep": [0], "modelgridindex": [0], "n_NLTE": [2.5]}).write_parquet(cachefile, metadata=metadata)
+    rows = modelinfo.read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out", cachefilename=cachefile.name)
+    assert rows["n_NLTE"].to_list() == pytest.approx([0.5])
+
+
 def test_parquet_cache_of_the_rank_text_stays_after_a_compression_of_the_text(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -3229,6 +3320,17 @@ def test_out_of_range_cell_names_the_cells_of_the_model() -> None:
 
     # the one cell of the test model still resolves
     assert get_mpirankofcell(0, modelpath=modelpath) == 0
+
+
+@pytest.mark.parametrize("blocks", ["0 1 2\n1 3 2\n", "0 0 0\n"])
+def test_the_rank_search_rejects_a_cell_before_the_first_block(tmp_path: Path, blocks: str) -> None:
+    """Reject a cell before the first block. An index of -1 selects the last block."""
+    from artistools.misc.modelinfo import get_mpirankofcell
+
+    write_rank_output_model(tmp_path, {})
+    (tmp_path / "modelgridrankassignments.out").write_text(f"#rank nstart ndo\n{blocks}", encoding="utf-8")
+    with pytest.raises(ValueError, match="gives no rank"):
+        get_mpirankofcell(0, tmp_path)
 
 
 def test_the_rank_search_of_many_cells_agrees_with_the_blocks_of_each_rank(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -4183,6 +4285,7 @@ def test_get_runfolders_finds_a_job_folder_after_its_first_timestep_appears(
 
     # a leftover file with a name in front of the estimator file shows no new timestep
     (jobfolder / "estimators_0000.out.bak").touch()
+    (jobfolder / "estimators_0000.out.bak.gz").touch()
     estimatorfile = jobfolder / "estimators_0000.out.zst"
     estimatorfile.touch()
     # a file system with a time resolution of one second can give the folder the same time after the write
@@ -4298,6 +4401,25 @@ def test_read_rank_outputfiles_drops_the_cut_last_line_of_a_stopped_job(
         assert rows[:3] == completerows[:3], "the timesteps before the cut give each row"
         assert rows == completerows[: len(rows)], "no row comes from the cut line"
         assert f"{filename} ends with a cut line" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("stem", ["nlte_0000.out", "nlte_allranks.out"])
+@pytest.mark.parametrize("suffix", [".gz", ".xz", ".zst"])
+def test_read_rank_outputfiles_drops_a_cut_line_in_a_complete_compressed_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stem: str, suffix: str
+) -> None:
+    """Check that the reader omits a cut line after compression of the file."""
+    write_rank_output_model(tmp_path, {".": [(0, 0, 0.5)]})
+    textfile = tmp_path / "nlte_0000.out"
+    with at.misc.get_decompress_open(suffix)(tmp_path / (stem + suffix), "wb") as compressed:
+        compressed.write(textfile.read_bytes() + b"0 1 41")
+    textfile.unlink()
+    monkeypatch.setattr(modelinfo, "MIN_TEXT_BYTES_FOR_RANK_CACHE", 1)
+    monkeypatch.setattr(modelinfo, "TEXT_BATCH_ROWS", 2)
+    for cachefilename in (None, "nltecache.parquet"):
+        rows = modelinfo.read_rank_outputfiles(tmp_path, "nlte_{mpirank:04d}.out", cachefilename=cachefilename)
+        assert rows["n_NLTE"].to_list() == pytest.approx([0.5])
+    assert pl.read_parquet(tmp_path / "nltecache.parquet")["modelgridindex"].to_list() == [0]
 
 
 @pytest.mark.parametrize(
