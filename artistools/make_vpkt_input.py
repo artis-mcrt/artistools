@@ -199,9 +199,6 @@ def lambda_range_is_covered(lambdarange: tuple[float, float], coveringranges: li
 
 def format_vpkt_input(config: VpktConfig) -> str:
     """Return the contents of a vpkt.txt file."""
-    if fatalerror := fatal_config_error(config):
-        raise ValueError(fatalerror)
-
     str_opacityexclusions = (
         f"{len(config.opacityexclusions)} " + " ".join(str(x) for x in config.opacityexclusions)
         if config.opacityexclusions

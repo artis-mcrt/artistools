@@ -296,7 +296,7 @@ def start_application(
     def widget_uses_key(event: QtGui.QKeyEvent) -> bool:
         """Return True if the widget with the focus uses the key, e.g. the Up key of a spin box.
 
-        These widgets use the keys, but the shortcuts of the window took the keys from them:
+        A shortcut of the window must not take these keys from these widgets:
 
         - a spin box;
         - a combo box;
@@ -306,9 +306,6 @@ def start_application(
         - a text field or a text box, which uses the arrow keys, Home, End, and the page keys;
         - a button, which uses only the space key;
         - a text field or a text box with selected text, which uses the Copy key.
-
-        For example, the Up key in --maxseriescount or in the field of --xmin made the time range wider, and the Copy
-        key in the Command box copied the figure.
         """
         focuswidget = QtWidgets.QApplication.focusWidget()
         # the field of a completer keeps the focus while its popup shows, and the popup takes the keys
@@ -496,7 +493,7 @@ def make_window(applicationname: str) -> "QtWidgets.QMainWindow":
 
 def get_dropped_paths(mimedata: "QtCore.QMimeData") -> list[str]:
     """Return the local paths of the folders and the files of a drop, e.g. from the Finder."""
-    return [url.toLocalFile() for url in mimedata.urls() if url.isLocalFile()] if mimedata.hasUrls() else []
+    return [url.toLocalFile() for url in mimedata.urls() if url.isLocalFile()]
 
 
 def set_drop_handler(window: "QtWidgets.QMainWindow", handler: "Callable[[list[str]], None]") -> None:
@@ -700,8 +697,8 @@ def quit_at_interrupt(app: "QtWidgets.QApplication") -> "Generator[None]":
 
     Python runs the handler of a signal only between two of its own instructions. The event loop of Qt runs no such
     instruction while the window waits, thus a socket gives the event loop an event for each signal. That event
-    then quits the application. When the handler quit the application, a window could not open fully, and the session
-    lost that window.
+    then quits the application. The handler does not quit the application itself, because a quit while a window opens
+    loses that window from the session.
 
     A second Ctrl-C stops the process at once if the application did not quit. The end of the block restores the old
     handler, because a Python session can open a viewer and then continue. A shell script starts a background job
@@ -817,7 +814,7 @@ def get_window_setting_keys(window: "QtWidgets.QMainWindow") -> tuple[str, str]:
 
 def make_central_splitter(
     window: "QtWidgets.QMainWindow", plotarea: "QtWidgets.QWidget", sidebar: "QtWidgets.QWidget"
-) -> "QtWidgets.QSplitter":
+) -> None:
     """Put the plot area and the sidebar side by side at the centre of the window, with a handle between them.
 
     A drag of the handle changes the width of the sidebar, and a drag to the edge hides it. The plot area takes the
@@ -833,7 +830,6 @@ def make_central_splitter(
     splitter.setStretchFactor(0, 1)
     splitter.setCollapsible(0, False)  # ruff:ignore[boolean-positional-value-in-call]
     window.setCentralWidget(splitter)
-    return splitter
 
 
 # the choices of the appearance in the Settings window, as the Settings of macOS and Xcode name them

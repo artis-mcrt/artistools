@@ -12,12 +12,12 @@ The main entry points are:
 - `at.packets.scan_packets`, which reads the packets files;
 - the `plot` function of a package, e.g. `at.spectra.plot`, which runs the command of that package.
 
-docs/data.md gives the columns and the units of each reader.
+docs/data.md gives the columns and the units of the main readers.
 """
 
 # ruff:file-ignore[non-empty-init-module]
 # pydoc lists only the names of __all__, because the functions of the top level come from the packages. A star
-# import also takes __all__, thus it holds the deprecated aliases and the modules, as the star import gave before
+# import also takes __all__, thus the list also holds the deprecated aliases and the modules
 __all__ = (
     "add_derived_cols_to_modeldata",
     "atomic",
@@ -95,12 +95,7 @@ if "polars._dependencies" in sys.modules:
 
 # PySide6 breaks a pending lazy import, see artistools/lazyimports.py. Thus a process that loaded the Qt bindings
 # first keeps eager imports. Otherwise, QtImportGuard resolves each lazy import before the Qt bindings load
-if (
-    sys.version_info >= (3, 15)
-    and hasattr(sys, "set_lazy_imports_filter")
-    and hasattr(sys, "set_lazy_imports")
-    and not lazyimports.qt_is_loaded()
-):
+if sys.version_info >= (3, 15) and not lazyimports.qt_is_loaded():
     sys.set_lazy_imports_filter(lazyimports.can_import_lazily)
     sys.set_lazy_imports("all")
     sys.meta_path.insert(0, lazyimports.QtImportGuard())

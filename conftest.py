@@ -33,9 +33,7 @@ def pytest_configure(config: t.Any) -> None:
         return
 
     outputpath = get_path("testoutput")
-    assert isinstance(outputpath, Path)
     repopath = get_path("artistools_repository")
-    assert isinstance(repopath, Path)
 
     if outputpath.exists():
         # a command that writes a folder of frames keeps that folder, thus this loop reads
@@ -62,10 +60,8 @@ def close_figures() -> "Generator[None]":
     """Close pyplot figures after each test that requests this fixture."""
     import matplotlib.pyplot as plt
 
-    try:
-        yield
-    finally:
-        plt.close("all")
+    yield
+    plt.close("all")
 
 
 @pytest.fixture
@@ -80,7 +76,6 @@ def trajectory_copy(tmp_path: Path) -> Path:
     from artistools.paths import get_path
 
     testdatapath = get_path("testdata")
-    assert isinstance(testdatapath, Path)
     trajectorypath = tmp_path / "trajectories"
     # CodSpeed runs a benchmark test more than one time in one process, with the same tmp_path
     trajectorypath.mkdir(exist_ok=True)
@@ -130,6 +125,36 @@ def read_data_file() -> "Callable[[Path | io.StringIO], pl.DataFrame]":
 
 
 @pytest.fixture
+def read_rank_estimators() -> "Callable[[Path, int, int], pl.DataFrame]":
+    """Return a function that reads the estimator files of a range of ranks in one text batch."""
+    import sys
+
+    from artistools.rustext import estimparse_textbatches
+
+    def read_rank_estimators(folderpath: Path, rankmin: int, rankmax: int) -> "pl.DataFrame":
+        textbatches: list[pl.DataFrame] = []
+        estimparse_textbatches(folderpath, rankmin, rankmax, sys.maxsize, textbatches.append)
+        return textbatches[0]
+
+    return read_rank_estimators
+
+
+@pytest.fixture
+def read_allranks_estimators() -> "Callable[[Path], pl.DataFrame]":
+    """Return a function that reads the estimator file of all ranks in one text batch."""
+    import sys
+
+    from artistools.rustext import estimparse_allranks_textbatches
+
+    def read_allranks_estimators(filepath: Path) -> "pl.DataFrame":
+        textbatches: list[pl.DataFrame] = []
+        estimparse_allranks_textbatches(filepath, sys.maxsize, textbatches.append)
+        return textbatches[0]
+
+    return read_allranks_estimators
+
+
+@pytest.fixture
 def copy_model_inputs() -> "Callable[[Path, Path, Sequence[str]], None]":
     """Return a function that copies the input files and the extra files of a model folder to a folder.
 
@@ -142,6 +167,22 @@ def copy_model_inputs() -> "Callable[[Path, Path, Sequence[str]], None]":
             shutil.copy(source / name, folder / name)
 
     return copy_model_inputs
+
+
+@pytest.fixture
+def link_model_files() -> "Callable[[Path, Path, tuple[str, ...]], None]":
+    """Return a function that makes a folder with a link to each file of a model folder.
+
+    The function leaves out each file whose name starts with one of the excluded prefixes.
+    """
+
+    def link_model_files(source: Path, folder: Path, excludedprefixes: tuple[str, ...]) -> None:
+        folder.mkdir()
+        for path in source.iterdir():
+            if not path.name.startswith(excludedprefixes):
+                (folder / path.name).symlink_to(path)
+
+    return link_model_files
 
 
 @pytest.fixture
@@ -159,7 +200,6 @@ def write_packets_runfolder() -> "Callable[[Path, str, float], None]":
 
     def write_packets_runfolder(modelfolder: Path, runfolder: str, energy: float) -> None:
         testdatapath = get_path("testdata")
-        assert isinstance(testdatapath, Path)
         sourcemodel = testdatapath / "test-classicmode_3d"
         if not (modelfolder / "input.txt").exists():
             shutil.copy(sourcemodel / "input.txt", modelfolder)
@@ -192,7 +232,6 @@ def copy_vpktcontrib_model() -> "Callable[[Path, str, str], Path]":
 
     def copy_vpktcontrib_model(modelfolder: Path, timewindowline: str, rangesline: str) -> Path:
         testdatapath = get_path("testdata")
-        assert isinstance(testdatapath, Path)
         sourcedir = testdatapath / "vpktcontrib"
         modelfolder.mkdir()
         for filename in ("input.txt", "vpackets_0000.out.zst", "vpackets_0001.out.zst"):
@@ -231,17 +270,12 @@ def write_zstd_frames() -> "Callable[[Path, Sequence[str]], None]":
 
     ARTIS writes the estimator file of all ranks in this form, one frame after the other.
     """
-    from artistools.misc import get_decompress_open
+    from artistools.misc import write_zstd_lines
 
     def write_zstd_frames(filepath: Path, texts: "Sequence[str]") -> None:
-        frames: list[bytes] = []
-        for index, text in enumerate(texts):
-            framepath = filepath.with_name(f"{filepath.name}.frame{index}")
-            with get_decompress_open(".zst")(framepath, "wt", encoding="utf-8") as framefile:
-                framefile.write(text)
-            frames.append(framepath.read_bytes())
-            framepath.unlink()
-        filepath.write_bytes(b"".join(frames))
+        with filepath.open("wb") as framefile:
+            for text in texts:
+                write_zstd_lines(framefile, text.splitlines())
 
     return write_zstd_frames
 
@@ -358,6 +392,35 @@ def make_viewer() -> "Callable[[str, list[str]], t.Any]":
         return viewer
 
     return make_viewer
+
+
+@pytest.fixture
+def run_window_check() -> "Callable[[str, Sequence[str]], str]":
+    """Return a function that runs code in a new interpreter with the offscreen platform of Qt, and gives its output.
+
+    A QCoreApplication of a different test in this process cannot show a widget.
+    """
+    import os
+    import subprocess  # ruff:ignore[suspicious-subprocess-import]
+    import sys
+
+    from artistools.viewertools.core import MACOS_BUNDLE_VARIABLE
+
+    pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
+
+    def run_window_check(code: str, arguments: "Sequence[str]") -> str:
+        result = subprocess.run(  # ruff:ignore[subprocess-without-shell-equals-true]
+            [sys.executable, "-c", code, *arguments],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=os.environ | {"QT_QPA_PLATFORM": "offscreen", MACOS_BUNDLE_VARIABLE: "1"},
+            timeout=300,
+        )
+        assert result.returncode == 0, result.stderr[-3000:]
+        return result.stdout
+
+    return run_window_check
 
 
 @pytest.fixture
