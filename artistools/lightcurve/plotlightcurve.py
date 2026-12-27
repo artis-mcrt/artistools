@@ -29,7 +29,6 @@ from artistools.lightcurve.core import FILTERNAME_ALIASES
 from artistools.lightcurve.core import get_band_gap_times
 from artistools.lightcurve.core import get_band_lightcurve
 from artistools.lightcurve.core import get_colour_delta_mag
-from artistools.lightcurve.core import get_filename_part
 from artistools.lightcurve.core import get_filter_data
 from artistools.lightcurve.core import get_katz_integral
 from artistools.lightcurve.core import get_named_file_with_packets_error
@@ -78,6 +77,7 @@ from artistools.misc import color_arg
 from artistools.misc import df_filter_minmax_bracketed
 from artistools.misc import exit_with_error
 from artistools.misc import get_dirbins
+from artistools.misc import get_filename_part
 from artistools.misc import get_filterfunc
 from artistools.misc import get_metadata_label
 from artistools.misc import get_model_folder
@@ -144,7 +144,6 @@ ENERGYPARTICLES: t.Final = ("gamma", "betaminus", "betaplus", "alpha", "fission"
 # -deposition also takes the sum of the deposition rates of all the particles
 DEPOSITIONCHOICES: t.Final = (*ENERGYPARTICLES, "total")
 
-# the symbol of each particle in the legend
 PARTICLESYMBOLS: t.Final = MappingProxyType({
     "gamma": r"\gamma",
     "betaminus": r"\beta^-",
@@ -198,7 +197,6 @@ CURVESCHEMA: t.Final = MappingProxyType({
     "value": pl.Float64,
 })
 
-# the arguments that name the particles of the energy rates
 ENERGYRATEDESTS: t.Final = ("deposition", "emission", "analyticemission", "thermalisation")
 
 # the height of the thermalisation panel as a part of the height of the light curve frame
@@ -891,7 +889,10 @@ def draw_artis_lightcurve(
     assert isinstance(lctimemax, float)
 
     print_detail(f"Range of the light curve: {lctimemin:.2f} to {lctimemax:.2f} days")
-    validrange_start_days, validrange_end_days = get_valid_range_days(modelpath)
+    # the valid range applies to the arrival times. draw_plot gives a warning about the late end of the decay times
+    validrange_start_days, validrange_end_days = (
+        (-math.inf, math.inf) if args.use_pellet_decay_time else get_valid_range_days(modelpath)
+    )
 
     if any(dirbin != -1 for dirbin in dirbins):
         print_theta_phi_definitions()
@@ -947,7 +948,7 @@ def draw_artis_lightcurve(
         # the line of the luminosity shows only the valid range, and -plotinvalidpart and --plotcmf show each row.
         # Thus the table keeps each row only with these options, and a column names the rows of the line
         cmfcolumn = ycolumn.replace("luminosity_", "luminosity_cmf_")
-        showseachrow = args.plotinvalidpart or (args.plotcmf and cmfcolumn in lcdata.columns)
+        showseachrow = args.plotinvalidpart or args.plotcmf
         # a direction bin of a colour bar has no legend entry, thus its name holds the number of the bin
         summaryname = label_with_tags or f"{linelabel or get_model_name(modelpath)} direction bin {dirbin}"
         dfplotted = lcdata.with_columns(
@@ -1011,11 +1012,7 @@ def draw_artis_lightcurve(
             lcdata_valid["time_days"].to_numpy(),
             lcdata_valid[ycolumn].to_numpy(),
         )
-        if args.plotcmf and cmfcolumn not in lcdata.columns:
-            print_warning(
-                f"The light curve of {linelabel} has no comoving frame luminosity, thus --plotcmf draws no curve"
-            )
-        elif args.plotcmf:
+        if args.plotcmf:
             # a copy, because the next direction bin keeps the rest-frame style and the -linewidth value
             plotkwargs_cmf: dict[str, t.Any] = plotkwargs | {"linewidth": 1, "linestyle": "dashed"}
             # a colour bar leaves the series with no label, thus there is no label to mark as comoving frame
@@ -1110,6 +1107,12 @@ def draw_plot(
                 raise get_named_file_with_packets_error(
                     Path(modelpath).name, "--topnucs" if args.topnucs > 0 else "--frompackets"
                 )
+
+    if args.use_pellet_decay_time:
+        print_warning(
+            "The light curve against the decay time holds only the packets that escaped before the end of the"
+            " simulation. Many packets of the late decays did not escape, thus the luminosity near the end is too low"
+        )
 
     plottedsomething = False
     plotteddeposition = False
@@ -1361,16 +1364,11 @@ def create_axes(args: argparse.Namespace) -> tuple[mplfig.Figure, npt.NDArray[np
 
 
 def get_linelabel(
-    modelname: str,
-    modelnumber: int,
-    angle: int | None,
-    angle_definition: dict[int, str] | None,
-    args: argparse.Namespace,
+    modelname: str, modelnumber: int, angle: int, angle_definition: dict[int, str], args: argparse.Namespace
 ) -> str:
     """Return the legend label for one series, from the model name and viewing angle."""
     serieslabel = get_series_label(args.label, modelnumber, modelname)
-    if angle is not None and angle != -1:
-        assert angle_definition is not None
+    if angle != -1:
         return angle_definition[angle] if args.nomodelname else f"{serieslabel} {angle_definition[angle]}"
     return serieslabel
 
@@ -2329,7 +2327,6 @@ def resolve_brightnessattime_args(args: argparse.Namespace) -> None:
             )
     if args.timedays is None:
         exit_with_error("Specify a single time with --timedays")
-    # this plot takes one time rather than a range
     try:
         args.timedays = float(args.timedays)
     except ValueError:
@@ -2337,8 +2334,6 @@ def resolve_brightnessattime_args(args: argparse.Namespace) -> None:
             f"--brightnessattime takes one time, and --timedays gives {args.timedays}",
             "Give one time in days, e.g. --timedays 5",
         )
-    if not args.plotviewingangle:
-        args.plotviewingangle = [-1]
     if not args.colorbarcostheta and not args.colorbarphi:
         args.colorbarphi = True
 
@@ -2513,14 +2508,6 @@ def get_refused_average_options(args: argparse.Namespace) -> list[RefusedOption]
             for flag, isgiven, _ in averageflags
             if isgiven
         ]
-    if args.colouratpeak:
-        return [
-            RefusedOption(
-                flag, f"--colouratpeak plots each direction bin, and it does not read {flag}", f"Remove {flag}"
-            )
-            for flag, isgiven, _ in averageflags
-            if isgiven
-        ]
     refused: list[RefusedOption] = []
     # the virtual packet observers are no direction bins, thus an average does not group them
     if args.plotvspecpol is None:
@@ -2610,7 +2597,6 @@ def resolve_plot_args(args: argparse.Namespace) -> None:
     ]
 
     if args.rpkt is False and not args.gamma:
-        # if we're not plotting gamma, then we want to plot the r-packets by default
         args.rpkt = True
     if args.topnucs > 0:
         print("Enabling --frompackets because topnucs > 0")

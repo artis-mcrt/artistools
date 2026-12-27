@@ -64,7 +64,11 @@ def test_hesma_vspecfiles_hold_each_virtual_spectrum(tmp_path: Path) -> None:
 
     The ten observers of the model have the same cos(theta). The file held five spectra with equal labels.
     """
-    at.hesma_scripts.main(argsraw=["vspecfiles", str(at.get_path("testdata") / "vspecpolmodel"), "-o", str(tmp_path)])
+    with mock.patch.object(at.hesma_scripts, "get_model_name", return_value="Ni/Fe"):
+        at.hesma_scripts.main(
+            argsraw=["vspecfiles", str(at.get_path("testdata") / "vspecpolmodel"), "-o", str(tmp_path)]
+        )
+    assert (tmp_path / "Ni_Fe_vspec_res.dat").is_file()
     (hesmafile,) = tmp_path.glob("*_vspec_res.dat")
     lines = hesmafile.read_text(encoding="utf-8").splitlines()
     labels = re.findall(r"'([^']+)'", lines[0])
@@ -129,3 +133,25 @@ def test_hesma_width_luminosity_roundtrip(tmp_path: Path) -> None:
     plotfile = tmp_path / "widthlum.pdf"
     at.hesma_scripts.main(argsraw=["plotwidthluminosity", "-pathtofiles", str(tmp_path), "-plotfile", str(plotfile)])
     assert plotfile.is_file()
+
+
+def test_hesma_width_luminosity_reads_the_fits_of_virtual_observers(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The fits of the virtual observers have a _vpkt file, and the fits of the direction bins come first."""
+
+    def write_fit_and_get_peakmag(datafile: str, peakmag: float) -> float:
+        (tmp_path / datafile).write_text(
+            f"dirbin peak_mag_polyfit risetime_polyfit deltam15_polyfit\n3 {peakmag} 17.0 1.1\n", encoding="utf-8"
+        )
+        at.hesma_scripts.main(
+            argsraw=["widthluminosity", "-modelname", "m", "-pathtofiles", str(tmp_path), "-o", str(tmp_path), "-f"]
+        )
+        return float(at.misc.read_wsv(tmp_path / "m_width-luminosity.dat")["peakmag"].item())
+
+    observerfile = "Bband_m_vpkt_viewing_angle_data.txt"
+    assert np.isclose(write_fit_and_get_peakmag(observerfile, -18.5), -18.5)
+    assert observerfile in capsys.readouterr().out
+
+    assert np.isclose(write_fit_and_get_peakmag("Bband_m_viewing_angle_data.txt", -19.5), -19.5)
+    assert "--modelname m_vpkt" in capsys.readouterr().err

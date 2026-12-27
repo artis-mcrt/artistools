@@ -13,6 +13,7 @@ import polars as pl
 
 from artistools.atomic import get_composition_data
 from artistools.atomic import get_elsymbol
+from artistools.atomic import get_elsymbolset
 from artistools.atomic import get_ionstring
 from artistools.constants import c_ang_per_s
 from artistools.constants import km_to_cm
@@ -138,6 +139,7 @@ def read_cell_estimators(
         {"timestep": range(len(times)), "time_days": times}, schema={"timestep": pl.Int32, "time_days": pl.Float64}
     )
 
+    # A cell can first appear after the first timestep. The inner join selects its rows at each timestep.
     return (
         modeldata
         .lazy()
@@ -380,11 +382,13 @@ def get_comparison_files(outputfolder: Path, model_id: str) -> dict[Path, str]:
     ignores the letter case, and the file system decides if the export name opens the same file.
     """
     comparisonfilename = re.compile(
-        rf"(edep|lbol_edep|phys|spectra|ionfrac_[a-z]+)_{re.escape(model_id)}_artisnebular\.txt", re.IGNORECASE
+        rf"(edep|lbol_edep|phys|spectra|ionfrac_([a-z]+))_{re.escape(model_id)}_artisnebular\.txt", re.IGNORECASE
     )
     comparisonfiles: dict[Path, str] = {}
     for path in sorted(outputfolder.iterdir()):
         if (match := comparisonfilename.fullmatch(path.name)) is None or not path.is_file():
+            continue
+        if match[2] and match[2].capitalize() not in get_elsymbolset():
             continue
         exportname = f"{match[1].lower()}_{model_id}_artisnebular.txt"
         # on a case-sensitive file system, a name in a different letter case is the file of a different identifier
@@ -446,7 +450,6 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
             "Run the command for one model at a time, with a different output folder for each model",
         )
 
-    args.outputfile.mkdir(parents=True, exist_ok=True)
     # the export overwrites or removes each code comparison file of its identifiers, thus the question lists these files
     confirm_overwrite_of_files(
         [path for model_id in modelids for path in get_comparison_files(args.outputfile, model_id)], force=args.force

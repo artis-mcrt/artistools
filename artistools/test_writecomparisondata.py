@@ -33,6 +33,8 @@ def test_writecomparisondata(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     # a file of a different model identifier, and a file that the export does not write, must stay
     keptfiles = {
         "phys_testmodelb_artisnebular.txt": "a different model\n",
+        "ionfrac_notes_testmodel_artisnebular.txt": "notes on ion fractions\n",
+        "ionfrac_zz_testmodel_artisnebular.txt": "no such element\n",
         "notes_testmodel_artisnebular.txt": "notes\n",
     }
     for keptname, text in keptfiles.items():
@@ -78,6 +80,8 @@ def test_writecomparisondata(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     assert any(lowermost > 1 for lowermost in lowermost_of_elsymbol.values())
 
     for ionfracfile in sorted(tmp_path.glob("ionfrac_*_artisnebular.txt")):
+        if ionfracfile.name in keptfiles:
+            continue
         elsymbol = ionfracfile.name.split("_")[1]
         lines = ionfracfile.read_text(encoding="utf-8").splitlines()
         nstages = int(next(line for line in lines if line.startswith("#NSTAGES:")).split()[1])
@@ -150,6 +154,32 @@ def test_write_spectra_leaves_out_a_timestep_with_no_spectrum(tmp_path: Path) ->
     assert outputpath.read_text(encoding="utf-8").splitlines() == lines
 
 
+def test_comparison_export_keeps_a_cell_that_first_appears_later(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Check the cell count and the temperature of each cell in the two blocks of the file."""
+
+    def scan_rows(*, timestep: tuple[int, ...], **_kwargs: object) -> pl.LazyFrame:
+        return pl.LazyFrame({
+            "timestep": [0, 1, 1],
+            "modelgridindex": [0, 0, 1],
+            "Te": [3000.0, 4000.0, 5000.0],
+            "nne": 1.0,
+            "nntot": 2.0,
+        }).filter(pl.col("timestep").is_in(timestep))
+
+    monkeypatch.setattr(at.writecomparisondata, "scan_estimators", scan_rows)
+    at.writecomparisondata.main(
+        argsraw=[], modelpath=[modelpath_classic_3d], outputfile=tmp_path, selected_timesteps=[0, 1]
+    )
+    physfile = next(tmp_path.glob("phys_*.txt"))
+    assert [line for line in physfile.read_text(encoding="utf-8").splitlines() if line.startswith("#NVEL")] == [
+        "#NVEL: 1",
+        "#NVEL: 2",
+    ]
+    np.testing.assert_allclose(np.loadtxt(physfile)[:, 1], [3000.0, 4000.0, 5000.0])
+
+
 def test_writecomparisondata_keeps_a_tiny_ion_fraction(tmp_path: Path) -> None:
     """An ion fraction below 1e-38 must keep its digits.
 
@@ -216,7 +246,6 @@ def write_edep_of_model_with_deposition(
     modeldir.mkdir(exist_ok=True)
     copy_model_inputs(modelpath, modeldir, [])
     lines = []
-    currenttimestep = 0
     for line in (modelpath / "estimators_0000.out").read_text(encoding="utf-8").splitlines():
         lines.append(line)
         if line.startswith("timestep "):

@@ -23,9 +23,11 @@ from artistools.misc import addarg_show
 from artistools.misc import exit_with_error
 from artistools.misc import format_frame_path
 from artistools.misc import format_range_list
+from artistools.misc import get_filename_part
 from artistools.misc import get_model_folder
 from artistools.misc import get_model_logname
 from artistools.misc import get_model_name
+from artistools.misc import make_output_folder
 from artistools.misc import natural_sort_key
 from artistools.misc import normalize_path_list
 from artistools.misc import open_file
@@ -173,7 +175,8 @@ def get_model_output_files(outputfile: Path | str, modelnames: Sequence[str]) ->
             "Give a name with the field {modelname}, e.g. -o plotlogfiles_{modelname}.pdf",
         )
     # {0} is the field of the earlier default name
-    modeloutputfiles = [format_frame_path(outputfile, modelname, modelname=modelname) for modelname in modelnames]
+    names = [get_filename_part(name) for name in modelnames]
+    modeloutputfiles = [format_frame_path(outputfile, name, modelname=name) for name in names]
     raise_if_frame_paths_repeat(
         modeloutputfiles,
         "Two models have the same name. Plot each model with its own command, or give each model a different name in"
@@ -217,6 +220,7 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
     modelnames = [get_model_name(modelpath) for modelpath in modelpaths]
     modeloutputfiles = get_model_output_files(args.outputfile, modelnames)
     for modelpath, modelname, modeloutputfile in zip(modelpaths, modelnames, modeloutputfiles, strict=True):
+        make_output_folder(Path(modeloutputfile).parent, "needs")
         make_plot(
             read_model_time_taken(get_model_folder(modelpath)),
             outputfile=modeloutputfile,

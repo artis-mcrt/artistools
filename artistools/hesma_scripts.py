@@ -10,7 +10,6 @@ import polars as pl
 import polars.selectors as cs
 
 from artistools.constants import c_ang_per_s
-from artistools.lightcurve import get_filename_part
 from artistools.lightcurve.viewingangleanalysis import get_viewing_angle_data_filename
 from artistools.lightcurve.writebollightcurvedata import get_bol_lc_from_lightcurveout
 from artistools.misc import addarg_action
@@ -26,6 +25,7 @@ from artistools.misc import addarg_timeminmax
 from artistools.misc import addarg_unsupported
 from artistools.misc import confirm_overwrite
 from artistools.misc import exit_with_error
+from artistools.misc import get_filename_part
 from artistools.misc import get_model_name
 from artistools.misc import get_standard_flag
 from artistools.misc import get_viewingdirectionbincount
@@ -190,6 +190,18 @@ def make_hesma_peakmag_dm15_dm40(
     """
     # plotlightcurves writes the file under this name, with a _ in place of each / of the band and of the model name
     viewinganglefilename = get_viewing_angle_data_filename(band, modelname)
+    # plotlightcurves --plotvspecpol writes the fits of the virtual observers to a separate file
+    observermodelname = f"{modelname}_vpkt"
+    observerfilename = get_viewing_angle_data_filename(band, observermodelname)
+    if (pathtofiles / observerfilename).is_file():
+        if (pathtofiles / viewinganglefilename).is_file():
+            print_warning(
+                f"{pathtofiles} also holds the fits of the virtual observers in {observerfilename}."
+                f" To read them, give {get_standard_flag('-modelname')} {observermodelname}"
+            )
+        else:
+            viewinganglefilename = observerfilename
+    print(f"Reading {pathtofiles / viewinganglefilename}")
     dfviewingangle = read_wsv(pathtofiles / viewinganglefilename, comment_prefix="#")
     columns = dfviewingangle.columns
 

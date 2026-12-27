@@ -18,7 +18,6 @@ from artistools.lightcurve.core import FILTERNAME_ALIASES
 from artistools.lightcurve.core import find_lightcurve_file
 from artistools.lightcurve.core import generate_band_lightcurve_data
 from artistools.lightcurve.core import get_band_lightcurve
-from artistools.lightcurve.core import get_filename_part
 from artistools.lightcurve.core import get_phillips_relation_data
 from artistools.lightcurve.core import get_valid_range_days
 from artistools.lightcurve.core import print_band_integration_method
@@ -29,6 +28,7 @@ from artistools.misc import folder_holds_match
 from artistools.misc import get_costhetabin_phibin_labels
 from artistools.misc import get_dirbin_definitions
 from artistools.misc import get_dirbins
+from artistools.misc import get_filename_part
 from artistools.misc import get_model_logname
 from artistools.misc import get_model_name
 from artistools.misc import get_series_label
@@ -129,7 +129,6 @@ def parse_directionbin_args(modelpath: Path | str, args: argparse.Namespace) -> 
     """Return the direction bins selected by args, and a label for each of them."""
     modelpath = Path(modelpath)
     viewing_angle_data_exists = args.frompackets or folder_holds_match(modelpath, "*_res.out*")
-    dirbins: list[int] = []
     if args.plotvspecpol and path_is_file(modelpath / "vpkt.txt"):
         dirbins = args.plotvspecpol
     elif args.plotviewingangle and args.plotviewingangle[0] == -2 and viewing_angle_data_exists:
@@ -176,45 +175,55 @@ def get_viewing_angle_data_names(modelpaths: Sequence[Path | str]) -> list[str]:
     """Return the name of each model in the names of its viewing angle data files.
 
     A model takes its model name. Two folders with one model name also take the last parts of their paths that differ,
-    e.g. "model (run1)", thus each model writes its own files. A later run with the same models then finds the same
-    files. Folders of one folder name leave that name out, and a plotlabel.txt can give one name to sibling folders.
+    e.g. "model (run1)", thus each model writes its own files. Two names that give one file name count as one name. A
+    later run with the same models then finds the same files. Folders of one folder name leave that name out, and a
+    plotlabel.txt can give one name to sibling folders.
     """
     modelnames = [get_model_name(modelpath) for modelpath in modelpaths]
     datanames = list(modelnames)
-    for modelname in set(modelnames):
-        indices = [index for index, name in enumerate(modelnames) if name == modelname]
+
+    def get_filekey(name: str) -> str:
+        # some file systems ignore the letter case, thus "Model" and "model" can be one file
+        return get_filename_part(name).casefold()
+
+    filekeys = [get_filekey(modelname) for modelname in modelnames]
+    for filekey in set(filekeys):
+        indices = [index for index, key in enumerate(filekeys) if key == filekey]
         folders = [resolve_modelpath(modelpaths[index]) for index in indices]
         # one folder given two times gives the same data two times, thus it needs no other name
         if len(set(folders)) < 2:
             continue
         # the folder name is the model name when the folders have no plotlabel.txt, thus it says nothing then
-        hasonefoldername = len({folder.name for folder in folders}) == 1
+        hasonefoldername = len({get_filekey(folder.name) for folder in folders}) == 1
         reversedparents = [(folder.parent if hasonefoldername else folder).parts[::-1] for folder in folders]
         depth = next(
             (
                 depth
                 for depth in range(1, max(len(parts) for parts in reversedparents) + 1)
-                if len({parts[:depth] for parts in reversedparents}) == len(set(folders))
+                if len({get_filekey("/".join(parts[:depth])) for parts in reversedparents}) == len(set(folders))
             ),
             max(len(parts) for parts in reversedparents),
         )
         for index, parts in zip(indices, reversedparents, strict=True):
-            datanames[index] = f"{modelname} ({'/'.join(parts[:depth][::-1])})"
+            datanames[index] = f"{modelnames[index]} ({'/'.join(parts[:depth][::-1])})"
     return datanames
 
 
 def get_viewing_angle_data_filename(band_name: str, modelname: str, args: argparse.Namespace | None = None) -> str:
     """Return the name of the file that holds the peak magnitudes of each direction bin of one band and one model.
 
-    The fits of an average over an angle get their own file. Thus they do not replace the fits of the direction bins,
-    which take a long time.
+    The fits of the virtual observers and the fits of an average over an angle each get their own file. Thus they do not
+    replace the fits of the direction bins, which take a long time.
     """
-    average = ""
-    if args is not None and args.average_over_phi_angle:
-        average = "_phiaverage"
+    directionkind = ""
+    # parse_directionbin_args selects the observers before the direction bins, and an average does not group observers
+    if args is not None and getattr(args, "plotvspecpol", None):
+        directionkind = "_vpkt"
+    elif args is not None and args.average_over_phi_angle:
+        directionkind = "_phiaverage"
     elif args is not None and args.average_over_theta_angle:
-        average = "_thetaaverage"
-    return f"{get_filename_part(band_name)}band_{get_filename_part(modelname)}{average}_viewing_angle_data.txt"
+        directionkind = "_thetaaverage"
+    return f"{get_filename_part(band_name)}band_{get_filename_part(modelname)}{directionkind}_viewing_angle_data.txt"
 
 
 def write_fit_table(args: argparse.Namespace, dftable: pl.DataFrame, datafile: Path, outputformat: str | None) -> None:
@@ -314,21 +323,17 @@ def calculate_peak_time_mag_deltam15(
     tmax_polyfit = float(arr_xfit[np.argmin(fxfit)])
     peakmag_polyfit = float(np.min(fxfit))
 
-    def index_of_days_after_peak(days: float) -> int:
-        """Return the index of the fitted point closest to days after the peak, and warn if the fit stops before it."""
-        index = int(np.abs(arr_xfit - (tmax_polyfit + days)).argmin())
+    def magnitude_after_peak(days: int) -> float:
+        """Interpolate the magnitude only inside the fit."""
         if arr_xfit[-1] < tmax_polyfit + days:
             print_warning(
-                f"The fitted range ends at {arr_xfit[-1]:.1f} d, which is before {days:.0f} d after the"
-                f" peak at {tmax_polyfit:.1f} d. deltam{days:.0f} is really the decline to"
-                f" {arr_xfit[-1] - tmax_polyfit:.1f} d after peak. Widen --timemax to cover the full range."
+                f"The fit ends at {arr_xfit[-1]:.1f} d. The peak occurs at {tmax_polyfit:.1f} d."
+                f" Increase --timemax to measure the decline after {days} d."
             )
-        return index
+            return math.nan
+        return float(np.interp(tmax_polyfit + days, arr_xfit, fxfit))
 
-    index_after_15_days = index_of_days_after_peak(15)
-    time_after15days_polyfit = float(arr_xfit[index_after_15_days])
-    mag_after15days_polyfit = fxfit[index_after_15_days]
-
+    mag_after15days_polyfit = magnitude_after_peak(15)
     print(f"{key}_max polyfit = {peakmag_polyfit} at time = {tmax_polyfit}")
     # a decline rate is the magnitude after the peak minus the peak magnitude, thus it is positive for a fainter source
     deltam15_polyfit = mag_after15days_polyfit - peakmag_polyfit
@@ -337,7 +342,7 @@ def calculate_peak_time_mag_deltam15(
     # the keys are the columns of the viewing angle data file, in the order of the file
     fit = {"peak_mag_polyfit": peakmag_polyfit, "risetime_polyfit": tmax_polyfit, "deltam15_polyfit": deltam15_polyfit}
     if args.include_delta_m40:
-        fit["deltam40_polyfit"] = fxfit[index_of_days_after_peak(40)] - peakmag_polyfit
+        fit["deltam40_polyfit"] = magnitude_after_peak(40) - peakmag_polyfit
         print(f"deltam40 polyfit = {fit['deltam40_polyfit']}")
 
     if args.test_viewing_angle_fit:
@@ -349,7 +354,7 @@ def calculate_peak_time_mag_deltam15(
             key,
             mag_after15days_polyfit,
             tmax_polyfit,
-            time_after15days_polyfit,
+            tmax_polyfit + 15,
             modelname,
             angle,
             args,
@@ -381,6 +386,7 @@ def print_lightcurve_fit_method(fitwhitenoise: bool) -> None:
         "The fit of each light curve is a Gaussian process (george) with a Matern-3/2 kernel, with the maximum"
         f" likelihood. {methodtext}"
     )
+    print_detail("The decline uses linear interpolation between the points of the fit.")
 
 
 def lightcurve_polyfit(
@@ -472,9 +478,10 @@ def make_plot_test_viewing_angle_fit(
     set_axis_properties(axis, args, xlimits=(args.timemin / 1.05, args.timemax * 1.05, "-timemin"))
     invert_magnitude_yaxis(axis)
     axis.axhline(y=min(fxfit), color="black", linestyle="--")
-    axis.axhline(y=mag_after15days_polyfit, color="black", linestyle="--")
     axis.axvline(x=tmax_polyfit, color="black", linestyle="--")
-    axis.axvline(x=time_after15days_polyfit, color="black", linestyle="--")
+    if math.isfinite(mag_after15days_polyfit):
+        axis.axhline(y=mag_after15days_polyfit, color="black", linestyle="--")
+        axis.axvline(x=time_after15days_polyfit, color="black", linestyle="--")
     plotname = (
         get_viewing_angle_data_folder(args)
         / f"{get_filename_part(key)}_band_{get_filename_part(modelname)}_viewing_angle{angle!s}.png"
@@ -535,7 +542,6 @@ def get_datafile_dirbins(dfdata: pl.DataFrame, datafilename: Path, args: argpars
         dirbins = dfdata["dirbin"].cast(pl.Int64).to_list()
     else:
         selection = args.plotvspecpol or args.plotviewingangle
-        selection = [selection] if isinstance(selection, int) else selection
         if selection and selection[0] != -2:
             dirbins = list(selection)
         else:
@@ -712,15 +718,11 @@ def make_peak_colour_viewing_angle_plot(args: argparse.Namespace) -> None:
         modelname = get_model_name(modelpath)
 
         datafilename = get_viewing_angle_data_folder(args) / get_viewing_angle_data_filename(
-            bands[0], datanames[modelnumber]
+            bands[0], datanames[modelnumber], args
         )
         viewing_angle_plot_data = read_wsv(datafilename, comment_prefix="#")
         data = {f"{bands[0]}max": viewing_angle_plot_data["peak_mag_polyfit"].cast(pl.Float64).to_numpy()}
         data[f"time_{bands[0]}max"] = viewing_angle_plot_data["risetime_polyfit"].cast(pl.Float64).to_numpy()
-
-        # Get brightness in second band at time of peak in first band
-        if len(data[f"time_{bands[0]}max"]) != 100:
-            exit_with_error(f"{datafilename} does not hold all 100 direction bins")
 
         # the rows of the file can have a different order from the direction bins
         dirbins = get_datafile_dirbins(viewing_angle_plot_data, datafilename, args)
@@ -868,7 +870,7 @@ def peakmag_risetime_declinerate_init(
                 exit_with_error(
                     f"The scatter plot needs the fits of the direction bins in {datafile}, and no such file exists",
                     "First run the command with --save-viewing-angle-peakmag-risetime-delta-m15-to-file and the same"
-                    " models, bands, and average options",
+                    " models, bands, average options, and --plotvspecpol observers",
                 )
     if args.filter:
         print_band_integration_method(args.filter)
@@ -902,8 +904,6 @@ def peakmag_risetime_declinerate_init(
             # light_curve_res.out holds the bins 0 to 99, thus the angle average of bin -1 comes from light_curve.out
             if directionresolved and -1 in dirbins:
                 lcdataframes[-1] = scan_lightcurve(find_lightcurve_file(modelpath))[-1]
-            # scan_lightcurve slices one scan of the file. Thus one collect_all parses it one time for
-            # every direction bin, in place of one parse for each bin
             lazyplans = [
                 lcdataframes[dirbin].filter(is_in_range("time_days", *timerange_days)).select("time_days", "mag")
                 for dirbin in dirbins
@@ -981,7 +981,6 @@ def plot_viewanglebrightness_at_fixed_time(modelpath: Path, args: argparse.Names
 
     lcdataframes_lazy = scan_lightcurve(find_lightcurve_file(modelpath, directionresolved=True), directionresolved=True)
 
-    # one collect_all call parses light_curve_res.out one time for all the direction bins
     lcdataframes = dict(zip(lcdataframes_lazy.keys(), pl.collect_all(list(lcdataframes_lazy.values())), strict=True))
 
     times_days = lcdataframes[0]["time_days"].to_list()

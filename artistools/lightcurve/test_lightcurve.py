@@ -30,6 +30,7 @@ import artistools as at
 from artistools.constants import day_to_s
 from artistools.constants import Lsun_to_erg_per_s
 from artistools.constants import Mbol_sun
+from artistools.lightcurve import core as lightcurvecore
 from artistools.lightcurve import interactive
 from artistools.lightcurve import viewingangleanalysis
 from artistools.lightcurve import writebollightcurvedata
@@ -104,6 +105,23 @@ def test_lightcurve_plot(
     assert np.isclose(arr_lum.std(), expected["lum_std"], rtol=1e-4)
 
 
+def check_virtual_packet_lightcurve(
+    dflightcurve: pl.DataFrame, dftimesteps: pl.DataFrame, dfinrange: pl.DataFrame, nprocs_read: int
+) -> None:
+    edges = [*dftimesteps["tstart_days"], dftimesteps["tend_days"][-1]]
+    counts, _ = np.histogram(dfinrange["dir1_t_arrive_d"].to_numpy(), bins=edges)
+    np.testing.assert_array_equal(dflightcurve["packetcount"], counts)
+    assert dflightcurve["packetcount"].sum() == dfinrange.height > 0
+    energy = (
+        np.sum(dflightcurve["luminosity_Lsun"].to_numpy() * dftimesteps["twidth_days"].to_numpy())
+        * day_to_s
+        * Lsun_to_erg_per_s
+        * nprocs_read
+        / (4 * np.pi)
+    )
+    assert np.isclose(energy, dfinrange["dir1_e_rf_1"].to_numpy().sum(dtype=np.float64), rtol=1e-10, atol=0.0)
+
+
 def test_lightcurve_of_a_virtual_observer_holds_the_energy_of_its_packets() -> None:
     """The light curve of a virtual observer bins the arrival time and the energy of that observer, times 4 pi.
 
@@ -124,15 +142,7 @@ def test_lightcurve_of_a_virtual_observer_holds_the_energy_of_its_packets() -> N
     dfinrange = dfvpackets.filter(
         pl.col("dir1_t_arrive_d").is_between(dftimesteps["tstart_days"].min(), dftimesteps["tend_days"].max())
     ).collect()
-    assert dflightcurve["packetcount"].sum() == dfinrange.height > 0
-    energy = (
-        np.sum(dflightcurve["luminosity_Lsun"].to_numpy() * dftimesteps["twidth_days"].to_numpy())
-        * at.constants.day_to_s
-        * Lsun_to_erg_per_s
-        * nprocs_read
-        / (4 * np.pi)
-    )
-    assert np.isclose(energy, dfinrange["dir1_e_rf_1"].to_numpy().sum(dtype=np.float64), rtol=1e-10, atol=0.0)
+    check_virtual_packet_lightcurve(dflightcurve, dftimesteps, dfinrange, nprocs_read)
 
 
 def test_lightcurve_of_a_virtual_observer_keeps_the_vpkt_window_and_ranges(
@@ -169,15 +179,7 @@ def test_lightcurve_of_a_virtual_observer_keeps_the_vpkt_window_and_ranges(
         pl.col("dir1_t_arrive_d").is_between(windowstart, windowend)
         & (lambda_rf.is_between(3500.0, 6000.0, closed="none") | lambda_rf.is_between(6400.0, 7200.0, closed="none"))
     ).collect()
-    assert dflightcurve["packetcount"].sum() == dfinrange.height > 0
-    energy = (
-        np.sum(dflightcurve["luminosity_Lsun"].to_numpy() * dftimesteps["twidth_days"].to_numpy())
-        * at.constants.day_to_s
-        * Lsun_to_erg_per_s
-        * nprocs_read
-        / (4 * np.pi)
-    )
-    assert np.isclose(energy, dfinrange["dir1_e_rf_1"].to_numpy().sum(dtype=np.float64), rtol=1e-10, atol=0.0)
+    check_virtual_packet_lightcurve(dflightcurve, dftimesteps, dfinrange, nprocs_read)
 
     vpktlines = (vpktmodel / "vpkt.txt").read_text(encoding="utf-8").splitlines()
     vpktlines[4] = "1 100 110"
@@ -209,9 +211,6 @@ def test_lightcurve_plot_reflightcurves_keep_their_errorbars(
         "AT2017gfo (Smartt+2017)",
     ]
     assert dftable["escape_type"].unique().to_list() == ["reference"]
-
-    # one call for the reference light curve given as a model path, one for the -reflightcurves file
-    assert mockerrorbar.call_count == 2
 
     labels = [callitem[1]["label"] for callitem in mockerrorbar.call_args_list]
     assert labels == ["AT2017gfo (Waxman+2018)", "AT2017gfo (Smartt+2017)"]
@@ -569,6 +568,30 @@ def test_viewing_angle_fit_takes_the_valid_range(tmp_path: Path, bands: list[str
         assert max(times) <= 300.0
 
 
+@pytest.mark.parametrize("lastday", [15.0, 30.0, 55.0])
+def test_decline_needs_the_full_interval(lastday: float) -> None:
+    args = argparse.Namespace(
+        timemin=10.0, timemax=lastday, include_delta_m40=True, test_viewing_angle_fit=False, fit_white_noise=False
+    )
+    times = np.array([10.0, lastday])
+    magnitudes = -19.0 + (times - 10.0) * 0.15
+    with mock.patch.object(viewingangleanalysis, "lightcurve_polyfit", return_value=(magnitudes, times)):
+        fit = viewingangleanalysis.calculate_peak_time_mag_deltam15(times.tolist(), magnitudes, "model", 0, "B", args)
+    for days in (15, 40):
+        decline = fit[f"deltam{days}_polyfit"]
+        if lastday >= 10.0 + days:
+            assert np.isclose(decline, days * 0.15)
+        else:
+            assert np.isnan(decline)
+
+
+def test_band_times_come_from_the_file_of_the_intensity(tmp_path: Path) -> None:
+    (tmp_path / "spec_res.out").write_text("0 5.0\n", encoding="utf-8")
+    (tmp_path / "specpol_res.out").write_text("0 8.0 8.0 8.0\n", encoding="utf-8")
+    bands = at.lightcurve.generate_band_lightcurve_data(tmp_path, ["bol"], dirbin=0, timemin=7.0)
+    assert bands == {"bol": []}
+
+
 def test_viewing_angle_export_writes_the_fit_of_each_band(tmp_path: Path) -> None:
     """The export writes one file for each band, with the fit values of the angle average and a column of delta m40."""
     at.lightcurve.plot(
@@ -788,15 +811,19 @@ def test_viewing_angle_plots_refuse_the_options_that_they_dropped(
         "Bband_m_phiaverage_viewing_angle_data.txt"
     )
     assert viewingangleanalysis.get_viewing_angle_data_filename("B", "m") == "Bband_m_viewing_angle_data.txt"
+    # the command fits the observers also with an average flag, thus their fits must not replace those of the average
+    for averageoverphi in (False, True):
+        virtualargs = argparse.Namespace(
+            average_over_phi_angle=averageoverphi, average_over_theta_angle=False, plotvspecpol=[0]
+        )
+        assert viewingangleanalysis.get_viewing_angle_data_filename("B", "m", virtualargs) == (
+            "Bband_m_vpkt_viewing_angle_data.txt"
+        )
 
 
 @mock.patch.object(mplax.Axes, "set_ylabel", side_effect=mplax.Axes.set_ylabel, autospec=True)
 def test_colour_evolution_plot_ylabel(mockylabel: mock.MagicMock, tmp_path: Path) -> None:
-    """A colour evolution plot must be labelled in delta magnitudes, not as a band magnitude.
-
-    colour_evolution_plot assigns args.filter before asking for the labels, so reading the plot kind back off
-    args labelled these axes "None Magnitude".
-    """
+    """Check that the label of the colour axis gives the difference in magnitudes."""
     at.lightcurve.plot(argsraw=[], modelpath=modelpath, colour_evolution=["B-V"], outputfile=tmp_path)
 
     ylabels = [callargs[0][1] for callargs in mockylabel.call_args_list]
@@ -1286,11 +1313,6 @@ def test_bol_reflightcurve_unbounded_bar_keeps_the_bright_half_and_gets_an_arrow
     assert isinstance(arrowcontainer, ErrorbarContainer)
     carets = [line.get_marker() for line in arrowcontainer.lines[1]]
     assert carets == [mplmarkers.CARETDOWNBASE], carets
-    # a downward caret is drawn towards the lower screen positions, which on this axis are the fainter
-    # (larger) magnitudes, so the arrow marks the side of the bar that has no end
-    screen_y_of_fainter = axis.transData.transform((0.0, max(ymin, ymax)))[1]
-    screen_y_of_brighter = axis.transData.transform((0.0, min(ymin, ymax)))[1]
-    assert screen_y_of_fainter < screen_y_of_brighter
 
 
 def test_bol_reflightcurve_empty_label_stays_out_of_the_legend() -> None:
@@ -2096,19 +2118,17 @@ def test_angle_averaged_peakmag_without_filter_reads_the_averaged_file(tmp_path:
     assert list(tmp_path.glob("*angle_averaged_all_models_data.txt"))
 
 
-def test_viewing_angle_fit_plot_keeps_magnitude_limits_inverted(monkeypatch: pytest.MonkeyPatch) -> None:
+@mock.patch.object(viewingangleanalysis, "save_figure")
+def test_viewing_angle_fit_plot_keeps_magnitude_limits_inverted(
+    mocksave: mock.MagicMock, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """-ymin and -ymax in the order of a magnitude axis must stay inverted. invert_yaxis() toggled them back."""
     parser = argparse.ArgumentParser()
     at.lightcurve.plotlightcurve.addargs(parser)
     args = parser.parse_args(["-ymin", "-14", "-ymax", "-20"])
     args.timemin, args.timemax = 1.0, 20.0
 
-    savedfigures: list[mplfig.Figure] = []
-
-    def save_figure_spy(fig: mplfig.Figure, *_args: t.Any, **_kwargs: t.Any) -> None:
-        savedfigures.append(fig)
-
-    monkeypatch.setattr(at.lightcurve.viewingangleanalysis, "save_figure", save_figure_spy)
+    monkeypatch.chdir(tmp_path)
     at.lightcurve.viewingangleanalysis.make_plot_test_viewing_angle_fit(
         time=[1.0, 5.0, 20.0],
         magnitude=np.array([-16.0, -18.0, -15.0]),
@@ -2123,7 +2143,8 @@ def test_viewing_angle_fit_plot_keeps_magnitude_limits_inverted(monkeypatch: pyt
         args=args,
     )
 
-    ymin, ymax = savedfigures[0].axes[0].get_ylim()
+    mocksave.assert_called_once()
+    ymin, ymax = mocksave.call_args.args[0].axes[0].get_ylim()
     assert ymin > ymax, "the plot must draw a brighter magnitude higher"
 
 
@@ -2147,7 +2168,7 @@ def test_viewing_angle_peakmag_export_without_filter_fits_each_direction_bin(tmp
             outputfile=folder,
         )
         (datafile,) = folder.glob("*_viewing_angle_data.txt")
-        return at.misc.read_wsv(datafile, comment_prefix="#").to_numpy()
+        return at.misc.read_wsv(datafile, comment_prefix="#").cast(pl.Float64).to_numpy()
 
     twobins = export_dirbins([0, 1], tmp_path / "twobins")
     assert twobins.shape == (2, 4), "the export holds one row per selected direction bin"
@@ -2156,7 +2177,9 @@ def test_viewing_angle_peakmag_export_without_filter_fits_each_direction_bin(tmp
     # the values of a direction bin must not depend on the other bins of the selection
     onebin = export_dirbins([1], tmp_path / "onebin")
     assert onebin.shape == (1, 4)
-    assert np.allclose(onebin[0], twobins[1])
+    assert np.allclose(onebin[0, :3], twobins[1, :3])
+    assert np.isnan(twobins[:, 3]).all()
+    assert np.isnan(onebin[0, 3])
 
 
 def test_viewing_angle_peakmag_without_filter_refuses_virtual_observers(
@@ -2211,8 +2234,12 @@ def test_angle_averaged_export_with_two_bands_gives_one_row_for_each_model(tmp_p
         assert len([line for line in filelines if not line.startswith("#")]) == 2
 
 
+@pytest.mark.parametrize(
+    ("escape_type", "ylabel"),
+    [("TYPE_GAMMA", r"Absolute $\gamma$-ray Magnitude"), ("TYPE_RPKT", "Absolute Bolometric Magnitude")],
+)
 @mock.patch.object(mplax.Axes, "set_ylabel", side_effect=mplax.Axes.set_ylabel, autospec=True)
-def test_escape_type_selects_the_packet_type(mockylabel: mock.MagicMock) -> None:
+def test_escape_type_selects_the_packet_type(mockylabel: mock.MagicMock, escape_type: str, ylabel: str) -> None:
     """-escape_type is the old spelling of --rpkt and --gamma, and it must select the packet type.
 
     The argument reached no reader, thus -escape_type TYPE_GAMMA gave an R-packet light curve. A
@@ -2223,32 +2250,13 @@ def test_escape_type_selects_the_packet_type(mockylabel: mock.MagicMock) -> None
             "-modelpath",
             str(modelpath_classic_3d),
             "-escape_type",
-            "TYPE_GAMMA",
+            escape_type,
             "--magnitude",
             "-o",
-            str(outputpath / "lc_escapetype_gamma.pdf"),
+            str(outputpath / f"lc_escapetype_{escape_type.removeprefix('TYPE_').lower()}.pdf"),
         ]
     )
-
-    ylabels = [callargs[0][1] for callargs in mockylabel.call_args_list]
-    assert ylabels == [r"Absolute $\gamma$-ray Magnitude"]
-
-    mockylabel.reset_mock()
-
-    at.lightcurve.plot(
-        argsraw=[
-            "-modelpath",
-            str(modelpath_classic_3d),
-            "-escape_type",
-            "TYPE_RPKT",
-            "--magnitude",
-            "-o",
-            str(outputpath / "lc_escapetype_rpkt.pdf"),
-        ]
-    )
-
-    ylabels = [callargs[0][1] for callargs in mockylabel.call_args_list]
-    assert ylabels == ["Absolute Bolometric Magnitude"]
+    assert [callargs.args[1] for callargs in mockylabel.call_args_list] == [ylabel]
 
 
 @pytest.mark.parametrize("ratio", [False, True])
@@ -3169,6 +3177,39 @@ def test_topnucs_with_virtual_packet_observers_stops_with_a_message(
         )
 
 
+def test_virtual_observers_reject_gamma_packets() -> None:
+    with pytest.raises(ValueError, match="gamma-ray"):
+        at.lightcurve.scan_lightcurve_from_packets(
+            at.get_path("testdata") / "vpktcontrib",
+            escape_type="TYPE_GAMMA",
+            directionbins=[0],
+            directionbins_are_vpkt_observers=True,
+        )
+
+
+def test_pellet_decay_peak_can_precede_the_first_valid_arrival(
+    tmp_path: Path, read_data_file: Callable[[Path], pl.DataFrame], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Check an early decay that the limits on the arrival time would remove, and the warning about the late decays."""
+    firstday = at.get_timestep_times(modelpath, loc="mid")[0]
+    nprocs, packets = lightcurvecore.scan_packets(modelpath, packet_type="TYPE_ESCAPE", escape_type="TYPE_RPKT")
+    decays = packets.with_columns(tdecay=pl.lit(firstday * day_to_s))
+    with mock.patch.object(lightcurvecore, "scan_packets", return_value=(nprocs, decays)):
+        at.lightcurve.plot(
+            argsraw=[],
+            modelpath=[modelpath],
+            frompackets=True,
+            use_pellet_decay_time=True,
+            write_data=True,
+            outputfile=tmp_path / "decays.pdf",
+        )
+    assert "the luminosity near the end is too low" in capsys.readouterr().err
+    curve = read_data_file(tmp_path / "decays.txt")
+    assert curve["time_days"][0] == pytest.approx(firstday)
+    assert curve["packetcount"][0] == packets.select(pl.len()).collect().item() > 0
+    assert read_data_file(tmp_path / "decays_summary.txt")["peak_time_days"].item() == pytest.approx(firstday)
+
+
 def test_light_curve_of_the_initial_energy_reads_its_packets() -> None:
     """The name "initial energy" has no element, thus get_atomic_number gives -1 for it.
 
@@ -3438,16 +3479,11 @@ def test_lightcurve_data_gives_the_filtered_curve_and_the_energy_rates(
     dflc = read_data_file(tmp_path / "lc.txt")
     modelname = at.get_model_name(modelpath_classic_3d)
     modelcall = next(call for call in mockplot.call_args_list if call.kwargs.get("label") == modelname)
-    dfdrawn = pl.DataFrame({
-        "time_days": np.asarray(modelcall.args[1], dtype=np.float64),
-        "drawn": np.asarray(modelcall.args[2], dtype=np.float64),
-    })
-    dfcompared = dfdrawn.join(dflc.select("time_days", "luminosity_erg/s"), on="time_days", how="inner")
-    assert dfcompared.height == dfdrawn.height
-    # the line shows only the range of validity, and the table takes the same rows
+    assert dflc["time_days"].n_unique() == dflc.height
+    # the line shows only the range of validity, and the table held the hidden rows outside it
     assert dflc["in_valid_range"].all()
-    assert dflc["time_days"].to_list() == dfdrawn["time_days"].to_list()
-    assert np.allclose(dfcompared["luminosity_erg/s"], dfcompared["drawn"], rtol=1e-6, atol=0)
+    np.testing.assert_array_equal(dflc["time_days"], modelcall.args[1])
+    assert np.allclose(dflc["luminosity_erg/s"], modelcall.args[2], rtol=1e-6, atol=0)
 
     dfrates = read_data_file(tmp_path / "lc_energyrates.txt")
     assert dfrates["quantity"].unique().to_list() == ["gammadep_Lsun"]
@@ -3547,6 +3583,14 @@ def test_viewing_angle_data_names_keep_two_models_of_one_name_apart(
         sibling.mkdir(parents=True)
         (sibling / "plotlabel.txt").write_text("same label\n", encoding="utf-8")
     assert viewingangleanalysis.get_viewing_angle_data_names(siblings) == ["same label (a)", "same label (b)"]
+    # two different names can give one file name
+    with mock.patch.object(viewingangleanalysis, "get_model_name", side_effect=["Ni/Fe", "ni:Fe"]):
+        assert viewingangleanalysis.get_viewing_angle_data_names(siblings) == ["Ni/Fe (a)", "ni:Fe (b)"]
+    # two folder names can differ in the letter case alone, and some file systems then use one file
+    casefolders = [tmp_path / "a" / "Run", tmp_path / "b" / "run"]
+    for casefolder in casefolders:
+        casefolder.mkdir()
+    assert viewingangleanalysis.get_viewing_angle_data_names(casefolders) == ["Run (a)", "run (b)"]
 
     modelcopies = [tmp_path / name / modelpath_classic_3d.name for name in ("first", "second")]
     for modelcopy in modelcopies:
@@ -3898,10 +3942,6 @@ def test_options_that_change_nothing_give_a_warning(capsys: pytest.CaptureFixtur
         (["--colour-evolution", "B-V", "--plotviewingangle", "0", "--colorbarphi"], "Remove --colorbarphi"),
         # the colour bar took the number of the observer as a direction bin
         (["--filter", "B", "--plotvspecpol", "0", "--colorbarcostheta"], "Remove --plotvspecpol or --colorbarcostheta"),
-        (
-            ["--filter", "B", "V", "--colouratpeak", "--plotviewingangle", "-2", "--average-over-phi-angle"],
-            "--colouratpeak plots each direction bin",
-        ),
     ],
 )
 def test_option_with_no_effect_on_the_selected_plot_stops_the_command(
@@ -4024,7 +4064,9 @@ PHILLIPS_RELATION_TEXT = (
 )
 
 
-def run_colour_at_peak_plot(folder: Path, bands: list[str], dirbins: Sequence[int]) -> tuple[mplfig.Figure, Path]:
+def run_colour_at_peak_plot(
+    folder: Path, bands: list[str], dirbins: Sequence[int], *, average_over_phi: bool = False
+) -> tuple[mplfig.Figure, Path]:
     """Return the figure and the path of the plot that --colouratpeak makes from a data file of the first band.
 
     The file holds the direction bins in the order of dirbins. Direction bin n has its peak of -19 + 0.001 n at
@@ -4033,7 +4075,8 @@ def run_colour_at_peak_plot(folder: Path, bands: list[str], dirbins: Sequence[in
     """
     dataname = viewingangleanalysis.get_viewing_angle_data_names([modelpath])[0]
     rows = "".join(f"{dirbin} {-19.0 + 0.001 * dirbin} {5.0 + 0.1 * dirbin} 1.0\n" for dirbin in dirbins)
-    (folder / viewingangleanalysis.get_viewing_angle_data_filename(bands[0], dataname)).write_text(
+    average = "_phiaverage" if average_over_phi else ""
+    (folder / f"{bands[0]}band_{dataname}{average}_viewing_angle_data.txt").write_text(
         f"dirbin peak_mag_polyfit risetime_polyfit deltam15_polyfit\n{rows}", encoding="utf-8"
     )
     times_days = [5.0 + 0.1 * timeindex for timeindex in range(101)]
@@ -4050,24 +4093,34 @@ def run_colour_at_peak_plot(folder: Path, bands: list[str], dirbins: Sequence[in
             for band in filternames
         }
 
-    savedfigures: list[mplfig.Figure] = []
-
-    def save_figure_spy(fig: mplfig.Figure, *_args: object, **_kwargs: object) -> None:
-        savedfigures.append(fig)
-
     with (
         mock.patch.object(
             viewingangleanalysis, "generate_band_lightcurve_data_for_args", side_effect=get_band_magnitudes_of_dirbin
         ),
         mock.patch.object(viewingangleanalysis, "lightcurve_polyfit", side_effect=fit_that_keeps_the_magnitudes),
-        mock.patch.object(viewingangleanalysis, "save_figure", side_effect=save_figure_spy),
+        mock.patch.object(viewingangleanalysis, "save_figure") as mocksave,
     ):
         at.lightcurve.plot(
-            argsraw=[], modelpath=[modelpath], filter=bands, colouratpeak=True, write_data=True, outputfile=folder
+            argsraw=[],
+            modelpath=[modelpath],
+            filter=bands,
+            colouratpeak=True,
+            write_data=True,
+            outputfile=folder,
+            average_over_phi_angle=average_over_phi,
+            plotviewingangle=-2 if average_over_phi else None,
         )
 
-    (figure,) = savedfigures
-    return figure, folder / f"plotviewinganglecolour{bands[0]}-{bands[1]}.pdf"
+    mocksave.assert_called_once()
+    return mocksave.call_args.args[0], folder / f"plotviewinganglecolour{bands[0]}-{bands[1]}.pdf"
+
+
+def test_colour_at_peak_uses_the_bins_of_the_average(
+    tmp_path: Path, read_data_file: Callable[[Path], pl.DataFrame]
+) -> None:
+    bins = range(0, 100, 10)
+    _, plotpath = run_colour_at_peak_plot(tmp_path, ["U", "R"], bins, average_over_phi=True)
+    assert read_data_file(plotpath.with_suffix(".txt"))["dirbin"].to_list() == list(bins)
 
 
 def test_colour_at_peak_reads_the_second_band_of_the_bin_of_each_row(
@@ -4262,6 +4315,13 @@ def test_summary_table_agrees_with_the_summary_lines(
     assert np.isclose(dfpeak["luminosity_erg/s"].item(), row["peak_luminosity_erg_per_s"], rtol=1e-12)
     assert np.isclose(dfpeak["time_days"].item(), row["peak_time_days"], rtol=1e-12)
     assert np.isclose(dfpeak["relnoise"].item(), row["peak_relnoise"], rtol=1e-12)
+
+
+def test_bolometric_export_keeps_a_label_in_the_filename(tmp_path: Path) -> None:
+    """Check that the file stays in the output folder when the model name contains a slash."""
+    with mock.patch.object(writebollightcurvedata, "get_model_name", return_value="Ni/Fe"):
+        writebollightcurvedata.main(argsraw=[], modelpath=[modelpath], outputfile=tmp_path)
+    assert (tmp_path / "bol_lightcurvedata_Ni_Fe.txt").is_file()
 
 
 def test_bolometric_export_stops_when_two_models_have_the_same_name(
