@@ -54,10 +54,7 @@ from artistools.misc import zopen
 
 
 def read_ejectasnapshot(
-    pathtosnapshot: str | Path,
-    usecols: list[str] | None,
-    downsamplefactor: int | None,
-    logprint: Callable[..., None] = print,
+    pathtosnapshot: str | Path, usecols: list[str], downsamplefactor: int, logprint: Callable[..., None] = print
 ) -> pl.DataFrame:
     """Read an SPH ejecta snapshot.
 
@@ -98,14 +95,14 @@ def read_ejectasnapshot(
         "iwasequil(i, 3)",
     ]
     dfsnapshot = read_wsv(
-        Path(pathtosnapshot) / "ejectasnapshot.dat" if Path(pathtosnapshot).is_dir() else pathtosnapshot,
+        pathtosnapshot,
         has_header=False,
         new_columns=column_names,
         columns=usecols,
-        schema_overrides={col: pl.Int64 if col == "id" else pl.Float64 for col in (usecols or column_names)},
+        schema_overrides={col: pl.Int64 if col == "id" else pl.Float64 for col in usecols},
     )
 
-    if downsamplefactor is not None and downsamplefactor > 1:
+    if downsamplefactor > 1:
         if downsamplefactor > dfsnapshot.height:
             exit_with_error(
                 f"--downsamplefactor {downsamplefactor} keeps no particle of the {dfsnapshot.height} particles of the"
@@ -192,7 +189,7 @@ SPHERICAL_GRIDDAT_EDGE_KEYS = ("r_edges_geomunits", "costheta_edges", "phi_edges
 
 def read_spherical_griddat_file(
     pathtogriddata: str | Path, targetmodeltime_days: float | None = None
-) -> tuple[pl.DataFrame, float, float, float, dict[str, t.Any]]:
+) -> tuple[pl.DataFrame, float, dict[str, t.Any]]:
     """Read the grid_spherical.dat of a spherical map, and return the same values as read_griddat_file.
 
     The header gives the key coordinates, the extra time, and the cell edges in r, cos(theta), and phi. The cells have
@@ -305,13 +302,13 @@ def read_spherical_griddat_file(
     )
     print(f"Max tracers in a cell {griddata['tracercount'].max()}")
 
-    return griddata, t_model_days, t_mergertime_s, vmax, modelmeta
+    return griddata, t_mergertime_s, modelmeta
 
 
 def read_griddat_file(
     pathtogriddata: str | Path, targetmodeltime_days: float | None = None
-) -> tuple[pl.DataFrame, float, float, float, dict[str, t.Any]]:
-    """Read the grid file of a map, and return the cell data, the model and merger times, vmax, and the metadata.
+) -> tuple[pl.DataFrame, float, dict[str, t.Any]]:
+    """Read the grid file of a map, and return the cell data, the merger time [s], and the metadata.
 
     When targetmodeltime_days is given, the grid is expanded homologously to that time. A Cartesian map has the file
     grid.dat. A spherical map has the file grid_spherical.dat, and read_spherical_griddat_file reads it.
@@ -326,7 +323,6 @@ def read_griddat_file(
     if hassphericalmap:
         return read_spherical_griddat_file(pathtogriddata, targetmodeltime_days)
 
-    # Get simulation time for ejecta snapshot
     simulation_end_time_geomunits, mergertime_geomunits = get_snapshot_time_geomunits(pathtogriddata)
 
     with zopen(griddatfilepath) as gridfile:
@@ -358,7 +354,8 @@ def read_griddat_file(
 
     griddata = griddata.with_columns(
         # griddata in geom units
-        cs.by_name("rho", "Ye", require_all=False).fill_null(0.0)
+        pl.col("rho").fill_null(0.0),
+        cs.by_name("Ye", require_all=False).fill_null(0.0),
     ).with_columns(
         cs.starts_with("pos_") * geometric_length_to_km * km_to_cm, pl.col("rho") * geometric_density_to_g_per_cm3
     )
@@ -395,9 +392,7 @@ def read_griddat_file(
     print(f"Grid model is {ncoordgridx} x {ncoordgridx} x {ncoordgridx} = {len(griddata)} cells")
     griddata = griddata.with_columns(mass_g=pl.col("rho") * wid_init**3)
 
-    max_tracercount = griddata["tracercount"].max()
-    assert isinstance(max_tracercount, int | float)
-    print(f"Max tracers in a cell {max_tracercount}")
+    print(f"Max tracers in a cell {griddata['tracercount'].max()}")
 
     modelmeta = {
         "coordinates": "cartesian3d",
@@ -413,7 +408,7 @@ def read_griddat_file(
         "headercommentlines": [f"gridfolder: {Path(pathtogriddata).resolve().parts[-1]}"],
     }
 
-    return griddata, t_model_days, t_mergertime_s, vmax, modelmeta
+    return griddata, t_mergertime_s, modelmeta
 
 
 def add_mass_to_center(griddata: pl.DataFrame, modelmeta: dict[str, t.Any]) -> pl.DataFrame:
@@ -424,8 +419,7 @@ def add_mass_to_center(griddata: pl.DataFrame, modelmeta: dict[str, t.Any]) -> p
     """
     print(griddata)
 
-    # m(v) is the ejecta mass with a velocity above v, thus the mass below 0.1 c is m(0) - m(0.1 c). The integral of
-    # m(v) over v/c is not a mass, and it gave 1.8e-5 Msun in place of 3e-4 Msun
+    # m(v) is the ejecta mass with a velocity above v, thus the mass below 0.1 c is m(0) - m(0.1 c)
     mass_above_zero_msun = 3e-4
     mass_above_0p1c_msun = 1e-9
     mass_hole_msun = mass_above_zero_msun - mass_above_0p1c_msun
@@ -497,7 +491,7 @@ def makemodelfromgriddata(
     The grid file is grid.dat (Cartesian) or grid_spherical.dat. Without traj_root, the model has no abundances.
     subcells_per_axis is that of dimension_reduce_model, for a Cartesian map and dimensions = 2.
     """
-    dfmodel, t_model_days, t_mergertime_s, _vmax, modelmeta = read_griddat_file(
+    dfmodel, t_mergertime_s, modelmeta = read_griddat_file(
         pathtogriddata=gridfolderpath, targetmodeltime_days=targetmodeltime_days
     )
     if subcells_per_axis > 1 and (dimensions != 2 or get_model_coordinates(modelmeta) != "cartesian3d"):
@@ -523,7 +517,7 @@ def makemodelfromgriddata(
     dfmodel = dfmodel.with_columns(pl.col("inputcellid").cast(pl.Int32))
     if scalemass != 1.0:
         origmass_msun = float(dfmodel["mass_g"].sum()) / MSUN
-        dfmodel = dfmodel.with_columns(cs.by_name("rho", "mass_g", require_all=False) * scalemass)
+        dfmodel = dfmodel.with_columns(pl.col("rho", "mass_g") * scalemass)
         newmass_msun = float(dfmodel["mass_g"].sum()) / MSUN
         operationmsg = (
             f"densities are scaled by factor of {scalemass} to increase total mass"
@@ -536,7 +530,7 @@ def makemodelfromgriddata(
         # the width of a cell grows by the same factor, thus the mass of a cell does not change.
         # Only the density takes the factor
         dfmodel = dfmodel.with_columns(
-            cs.starts_with("pos_", "vel_") * scalevelocity, cs.by_name("rho", require_all=False) * (scalevelocity**-3)
+            cs.starts_with("pos_", "vel_") * scalevelocity, pl.col("rho") * scalevelocity**-3
         )
         vmax_cmps_old = modelmeta["vmax_cmps"]
         for key in modelmeta:
@@ -557,7 +551,7 @@ def makemodelfromgriddata(
     if traj_root is not None:
         print(f"Nuclear network abundances from {traj_root} will be used")
         modelmeta["headercommentlines"].append(f"trajfolder: {Path(traj_root).resolve().parts[-1]}")
-        t_model_days_incpremerger = t_model_days + (t_mergertime_s / day_to_s)
+        t_model_days_incpremerger = modelmeta["t_model_init_days"] + (t_mergertime_s / day_to_s)
         assert dfgridcontributions is not None, (
             "gridcontributions.txt is required to set abundances from trajectories."
             " Run `artistools inputmodel maptogrid`"
@@ -602,8 +596,7 @@ def makemodelfromgriddata(
             dfelabundances=dfelabundances, outpath=outputpath, headercommentlines=modelmeta["headercommentlines"]
         )
 
-    if "tracercount" in dfmodel:
-        dfmodel = dfmodel.with_columns(pl.col("tracercount").cast(pl.Int32))
+    dfmodel = dfmodel.with_columns(pl.col("tracercount").cast(pl.Int32))
 
     if dfelabundances is None and not hasabundancefile:
         # A model with no trajectories has no element mass fractions, thus the nuclide columns alone give each element.
@@ -679,7 +672,7 @@ def addargs(parser: argparse.ArgumentParser) -> None:
 
 
 def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None = None, **kwargs: t.Any) -> None:
-    """Create ARTIS format model from grid.dat."""
+    """Create an ARTIS model from the grid.dat or the grid_spherical.dat of maptogrid."""
     args = parse_cli_args(addargs, __doc__, args, argsraw, kwargs)
 
     gridfolderpath = args.gridfolderpath

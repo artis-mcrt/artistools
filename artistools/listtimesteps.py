@@ -11,13 +11,12 @@ from artistools.misc import addarg_modelpath
 from artistools.misc import addarg_output_format
 from artistools.misc import addarg_timedays
 from artistools.misc import addarg_timestep
-from artistools.misc import get_bad_timestep_message
 from artistools.misc import get_model_folder
 from artistools.misc import get_model_logname
 from artistools.misc import get_timestep_of_timedays
 from artistools.misc import get_timestep_times
 from artistools.misc import parse_cli_args
-from artistools.misc import parse_range_list
+from artistools.misc import parse_timesteps
 from artistools.misc import print_product
 
 
@@ -76,13 +75,7 @@ def get_selected_timesteps(
     if timestep is None:
         return None
 
-    lasttimestep = len(get_timestep_times(modelpath, loc="mid")) - 1
-    # -timestep takes a range on every command, and a caller of the API can give a number
-    timesteps = parse_range_list(str(timestep), dictvars={"last": lasttimestep})
-    if badtimesteps := [selected for selected in timesteps if not 0 <= selected <= lasttimestep]:
-        msg = get_bad_timestep_message(modelpath, badtimesteps[0])
-        raise ValueError(msg)
-    return timesteps
+    return parse_timesteps(modelpath, timestep)
 
 
 def print_timesteps(args: argparse.Namespace, timesteps: list[int] | None) -> None:

@@ -1,7 +1,5 @@
 """Read the radiation field estimators of the cells, and give the binned field and the fitted field."""
 
-import math
-import sys
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -22,28 +20,14 @@ def read_radfield(modelpath: Path | str, modelgridindex: int | Sequence[int] | N
     return read_rank_outputfiles(modelpath, "radfield_{mpirank:04d}.out", modelgridindex=modelgridindex)
 
 
-def select_radfield_subset(
-    radfielddata: pl.DataFrame, binfilter: pl.Expr, modelgridindex: int | None, timestep: int | None
-) -> pl.DataFrame:
-    """Filter radfield rows by a bin_num condition and optionally by modelgridindex and timestep."""
-    subset = radfielddata.filter(binfilter)
-    if modelgridindex is not None:
-        subset = subset.filter(pl.col("modelgridindex") == modelgridindex)
-    if timestep is not None:
-        subset = subset.filter(pl.col("timestep") == timestep)
-    return subset
-
-
-def get_binaverage_field(
-    radfielddata: pl.DataFrame, modelgridindex: int | None = None, timestep: int | None = None
-) -> tuple[npt.NDArray[np.floating], npt.NDArray[np.floating]]:
-    """Get the dJ/dlambda constant average estimators of each bin.
+def get_binaverage_field(radfielddata: pl.DataFrame) -> tuple[npt.NDArray[np.floating], npt.NDArray[np.floating]]:
+    """Get the dJ/dlambda constant average estimators of each bin. radfielddata holds one cell and one timestep.
 
     The estimator J of a bin does not depend on the fit of the bin, thus a bin with no fit (T_R < 0) still gives
     its J.
     """
     # exclude the global fit parameters and detailed lines with negative "bin_num"
-    bindata = select_radfield_subset(radfielddata, pl.col("bin_num") >= 0, modelgridindex, timestep)
+    bindata = radfielddata.filter(pl.col("bin_num") >= 0)
 
     arr_lambda = np.array(get_binedges(bindata))
 
@@ -59,48 +43,22 @@ def get_binaverage_field(
     return arr_lambda, np.insert(yvalues, 0, 0.0)
 
 
-def j_nu_dbb(arr_nu_hz: Sequence[float] | npt.NDArray[np.floating], W: float, T: float) -> list[float]:
-    """Calculate the spectral energy density of a dilute blackbody radiation field.
+def j_nu_dbb(arr_nu_hz: npt.NDArray[np.floating], W: float, T: float) -> npt.NDArray[np.floating]:
+    """Return the mean intensity J_nu [erg/s/cm^2/Hz/sr] of a dilute blackbody.
 
-    Parameters
-    ----------
-    arr_nu_hz : list
-        A list of frequencies (in Hz) at which to calculate the spectral energy density.
-    W : float
-        The dilution factor of the blackbody radiation field.
-    T : float
-        The temperature of the blackbody radiation field (in Kelvin).
-
-    Returns
-    -------
-    list
-        A list of spectral energy density values (in CGS units) corresponding to the input frequencies.
-
+    W is the dilution factor, and T is the temperature [K].
     """
     if W <= 0.0:
-        return [0.0 for _ in arr_nu_hz]
+        return np.zeros_like(arr_nu_hz)
 
-    # hnu/kT above this overflows math.expm1, and the Wien tail there is far below any plotted value, so those
-    # frequencies contribute zero. Catching OverflowError around the whole comprehension instead would discard
-    # every frequency's value, not just the ones that overflowed
-    max_exponent = math.log(sys.float_info.max)
-    two_h_over_c_squared = 2.0 * h_erg_s / C_cm_per_s**2
-
-    def j_nu(nu_hz: float) -> float:
-        exponent = h_erg_s * nu_hz / T / K_B_erg_per_K
-        if exponent >= max_exponent:
-            return 0.0
-        return W * two_h_over_c_squared * pow(nu_hz, 3) / math.expm1(exponent)
-
-    # iterate Python floats, since math.expm1 on numpy scalars is much slower
-    return [j_nu(nu_hz) for nu_hz in np.asarray(arr_nu_hz, dtype=float).tolist()]
+    # an overflow gives infinity and thus zero flux, because the Wien tail there is far below any plotted value
+    with np.errstate(over="ignore"):
+        return W * 2.0 * h_erg_s / C_cm_per_s**2 * arr_nu_hz**3 / np.expm1(h_erg_s * arr_nu_hz / (K_B_erg_per_K * T))
 
 
-def get_fullspec_fit(
-    radfielddata: pl.DataFrame, modelgridindex: int | None, timestep: int | None
-) -> tuple[float, float]:
-    """Return W and T_R of the full-spectrum dilute blackbody fit, which is bin -1 of the file."""
-    fullspecfit = select_radfield_subset(radfielddata, pl.col("bin_num") == -1, modelgridindex, timestep)
+def get_fullspec_fit(radfielddata: pl.DataFrame) -> tuple[float, float]:
+    """Return W and T_R of the full-spectrum dilute blackbody fit of one cell and timestep, which is bin -1."""
+    fullspecfit = radfielddata.filter(pl.col("bin_num") == -1)
     return float(fullspecfit.item(0, "W")), float(fullspecfit.item(0, "T_R"))
 
 
@@ -113,21 +71,20 @@ def get_dbb_j_lambda(
 
 
 def get_fullspecfittedfield(
-    radfielddata: pl.DataFrame, xmin: float, xmax: float, modelgridindex: int | None = None, timestep: int | None = None
+    radfielddata: pl.DataFrame, xmin: float, xmax: float
 ) -> tuple[npt.NDArray[np.floating], npt.NDArray[np.floating]]:
     """Return the wavelengths and J_lambda of the full-spectrum dilute blackbody fit for one cell and timestep."""
-    W, T_R = get_fullspec_fit(radfielddata, modelgridindex, timestep)
+    W, T_R = get_fullspec_fit(radfielddata)
     # equal steps of the frequency leave almost no points at long wavelengths when xmin is small
     arr_lambda = np.linspace(xmin, xmax, num=500, dtype=np.float64)
     # no photon has a wavelength of zero, thus --xmin 0 starts at the next point
     return get_dbb_j_lambda(c_ang_per_s / arr_lambda[arr_lambda > 0.0], W, T_R)
 
 
-def get_fitted_field(
-    radfielddata: pl.DataFrame, modelgridindex: int | None = None, timestep: int | None = None, usebinfits: bool = True
-) -> tuple[list[float], list[float]]:
+def get_fitted_field(radfielddata: pl.DataFrame, usebinfits: bool = True) -> tuple[list[float], list[float]]:
     """Return the radiation field model of ARTIS (list of lambda, list of J_lambda) made up of all bins.
 
+    radfielddata holds one cell and one timestep.
     ARTIS radfield() takes the dilute blackbody fit of the bin. A bin with a negative W has no fit, and ARTIS
     then takes the full-spectrum dilute blackbody fit, which is bin -1 of the file. usebinfits=False gives every
     bin the full-spectrum fit, as ARTIS does before MULTIBIN_RADFIELD_FIRST_TIMESTEP.
@@ -135,8 +92,8 @@ def get_fitted_field(
     arr_lambda: list[float] = []
     j_lambda_fitted: list[float] = []
 
-    W_fullspec, T_R_fullspec = get_fullspec_fit(radfielddata, modelgridindex, timestep)
-    radfielddata_subset = select_radfield_subset(radfielddata, pl.col("bin_num") >= 0, modelgridindex, timestep)
+    W_fullspec, T_R_fullspec = get_fullspec_fit(radfielddata)
+    radfielddata_subset = radfielddata.filter(pl.col("bin_num") >= 0)
 
     for nu_lower, nu_upper, W_bin, T_R_bin in radfielddata_subset.select(
         "nu_lower", "nu_upper", "W", "T_R"

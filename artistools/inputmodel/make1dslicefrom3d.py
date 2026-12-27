@@ -66,7 +66,13 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     # the earlier name of -o
     parser.add_argument("-outputfolder", dest="outputfile", type=output_path_from_text, help=argparse.SUPPRESS)
 
-    parser.add_argument("-opdf", action="store", dest="pdfoutputfile", help="Path/filename for PDF plot")
+    parser.add_argument(
+        "-opdf",
+        action="store",
+        dest="pdfoutputfile",
+        help="Path/filename for PDF plot. --show and --open also make the plot (default: 1dslice.pdf in the output"
+        " folder)",
+    )
     addarg_force(parser)
 
 
@@ -77,10 +83,11 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
     if args.pdfoutputfile:
         check_slice_plot_paths(args)
     dfplotted = slice_3dmodel(args.modelpath, Path(args.outputfile), args.axis, force=args.force)
-    if args.pdfoutputfile:
-        make_plot(dfplotted, args.pdfoutputfile, args)
+    plotfile = args.pdfoutputfile or Path(args.outputfile, "1dslice.pdf")
+    if args.pdfoutputfile or args.show or args.open:
+        make_plot(dfplotted, plotfile, args)
 
-    output_data(args, {"": dfplotted}, args.pdfoutputfile or Path(args.outputfile, "1dslice.pdf"))
+    output_data(args, {"": dfplotted}, plotfile)
 
 
 def check_slice_plot_paths(args: argparse.Namespace) -> None:
@@ -198,7 +205,7 @@ def get_slice_abundances(
     return dfelabundances
 
 
-def make_plot(dfplotted: pl.DataFrame, pdfoutputfile: str, args: argparse.Namespace) -> None:
+def make_plot(dfplotted: pl.DataFrame, pdfoutputfile: Path | str, args: argparse.Namespace) -> None:
     """Plot the density and the mass fractions of Ni56 and Co56 against velocity."""
     fig, axesgrid = make_frame_figure()
     axis = axesgrid[0][0]

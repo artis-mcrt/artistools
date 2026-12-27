@@ -9,11 +9,11 @@ import polars as pl
 from artistools.atomic import get_elsymbol
 from artistools.atomic import get_ionstages_from_outputfile
 from artistools.atomic import get_ionstring
+from artistools.estimators.core import RANK_TEXTFILENAME_FORMAT
 from artistools.inputmodel import scan_modeldata
 from artistools.misc import clear_at_reload
-from artistools.misc import COMPRESSED_EXTENSIONS
-from artistools.misc import firstexisting
 from artistools.misc import firstexisting_or_none
+from artistools.misc import get_rank_outputfiles
 from artistools.misc import get_run_subfolders
 from artistools.misc import get_runfolders
 from artistools.misc import is_remote_path
@@ -78,7 +78,7 @@ def get_classic_row_layouts(nions: int) -> dict[int, tuple[bool, bool]]:
     }
 
 
-def get_first_ts_in_run_directory(modelpath: str | Path) -> dict[str, int]:
+def get_first_ts_in_run_directory(modelpath: str | Path) -> dict[Path, int]:
     """Return the first timestep contained in each job folder, since classic estimator files restart their numbering."""
     first_timesteps_in_dir = {}
 
@@ -86,15 +86,14 @@ def get_first_ts_in_run_directory(modelpath: str | Path) -> dict[str, int]:
         outputfile = firstexisting_or_none("output_0-0.txt", folder=folder, tryzipped=True, search_subfolders=False)
         if outputfile is not None:
             with zopen(outputfile, encoding="utf-8") as output_0:
-                timesteps_in_dir = [
-                    line.strip(".\n").split(" ")[-1]
-                    for line in output_0
-                    if "[debug] update_packets: updating packet 0 for timestep" in line
-                ]
+                firstline = next(
+                    (line for line in output_0 if "[debug] update_packets: updating packet 0 for timestep" in line),
+                    None,
+                )
             # a log that records no packet update gives no first timestep, thus the folder is left out and
             # the caller starts it at zero
-            if timesteps_in_dir:
-                first_timesteps_in_dir[str(folder)] = int(timesteps_in_dir[0])
+            if firstline is not None:
+                first_timesteps_in_dir[folder] = int(firstline.strip(".\n").split(" ")[-1])
 
     return first_timesteps_in_dir
 
@@ -114,19 +113,13 @@ def get_modelgridindex_of_classic_index(modelpath: Path) -> list[int] | None:
 def get_classic_estimator_files(modelpath: Path) -> list[Path]:
     """Return one file for each rank, from the model folder and its job folders.
 
-    The trailing wildcard accepts a compressed file, and also a sibling such as .bak, thus only zopen's
-    own formats take part. Two forms of one rank file share a stem, and firstexisting picks between
-    them, thus its order rules here as it does in every other reader.
+    get_rank_outputfiles selects one form of the file of a rank, in the order of zopen. It ignores a sibling such as
+    .bak.
     """
-    stems = {
-        path.with_suffix("") if path.suffix != ".out" else path
-        for folder in get_run_subfolders(modelpath)
-        for path in folder.glob("estimators_????.out*")
-        if path.suffix == ".out" or path.suffix in COMPRESSED_EXTENSIONS
-    }
-
     return sorted(
-        firstexisting(stem.name, folder=stem.parent, tryzipped=True, search_subfolders=False) for stem in stems
+        path
+        for folder in get_run_subfolders(modelpath)
+        for path in get_rank_outputfiles(folder, RANK_TEXTFILENAME_FORMAT).values()
     )
 
 
@@ -162,20 +155,20 @@ def get_classic_job_folders(modelpath: Path) -> list[Path]:
     return [folder for folder in get_run_subfolders(modelpath) if folder in estimatorfolders]
 
 
-def read_classic_estimators(modelpath: Path) -> dict[tuple[int, int], t.Any] | None:
-    """Return the classic estimators keyed by (timestep, modelgridindex), or None when no files exist.
+def read_classic_estimators(modelpath: Path) -> dict[tuple[int, int], t.Any]:
+    """Return the classic estimators keyed by (timestep, modelgridindex).
 
     The copy of the dictionary and of the dictionary of each cell keeps a caller that changes one of
     them from changing what the next caller reads.
     """
     estimators = read_classic_estimators_cached(resolve_modelpath(modelpath))
 
-    return None if estimators is None else {key: dict(estimcell) for key, estimcell in estimators.items()}
+    return {key: dict(estimcell) for key, estimcell in estimators.items()}
 
 
 @clear_at_reload("estimators")
 @lru_cache(maxsize=2)
-def read_classic_estimators_cached(modelpath: Path) -> dict[tuple[int, int], t.Any] | None:
+def read_classic_estimators_cached(modelpath: Path) -> dict[tuple[int, int], t.Any]:
     """Return the classic estimators of a model, and keep them for the next caller.
 
     The cache serves the no-data report, which reads the model a second time. Do not change the dict
@@ -183,8 +176,10 @@ def read_classic_estimators_cached(modelpath: Path) -> dict[tuple[int, int], t.A
     """
     estimfiles = get_classic_estimator_files(modelpath)
     if not estimfiles:
-        print("No estimator files found")
-        return None
+        msg = (
+            f"{modelpath} and its job folders hold no estimators_????.out file, thus --classicartis has no data to read"
+        )
+        raise FileNotFoundError(msg)
     print(f"Reading {len(estimfiles)} estimator files...")
 
     first_timesteps_in_dir = get_first_ts_in_run_directory(modelpath)
@@ -201,22 +196,19 @@ def read_classic_estimators_cached(modelpath: Path) -> dict[tuple[int, int], t.A
         return str(rowlength) if rowlength is not None else f"one of {', '.join(map(str, sorted(rowlayouts)))}"
 
     estimators: dict[tuple[int, int], t.Any] = {}
-    # a classic estimator file numbers its timesteps from zero, thus a folder of a restarted run needs
-    # the offset that its log gives. Two folders that both start at zero write the same keys, and the
-    # later one takes the place of the earlier. folderofkey names the folder that wrote each key, so
-    # that this reports the loss rather than passing wrong data to a plot
+    # the folder that wrote each key, because two job folders can give the same timestep and cell
     folderofkey: dict[tuple[int, int], Path] = {}
     lasttimestep_of_folder: dict[Path, int] = {}
     folderorder = {folder: index for index, folder in enumerate(get_run_subfolders(modelpath))}
     # the first timestep where the rows of the later job replace the rows of the earlier job, for each pair of folders
     firstreplacedtimestep: dict[tuple[Path, Path], int] = {}
     for folder in dict.fromkeys(estfilepath.parent for estfilepath in estimfiles):
-        if str(folder) not in first_timesteps_in_dir:
+        if folder not in first_timesteps_in_dir:
             print_warning(f"No first timestep found for {folder}, assuming the run starts at timestep 0")
     # a restarted job writes its first timestep again, as sn3d does, and the check of a repeated key below decides
     # which row stays
     for estfilepath in estimfiles:
-        timestep = first_timesteps_in_dir.get(str(estfilepath.parent), 0)
+        timestep = first_timesteps_in_dir.get(estfilepath.parent, 0)
         with zopen(estfilepath) as estfile:
             previousclassicindex = -1
             # a stopped job can cut only the last row of a file, because sn3d writes a row in one operation. A cut in
@@ -239,9 +231,6 @@ def read_classic_estimators_cached(modelpath: Path) -> dict[tuple[int, int], t.A
                     )
                     raise ValueError(msg)
 
-                # a classic ARTIS run writes a row of numbers that starts with the cell index. A modern
-                # run writes "timestep 0 modelgridindex 0 ...", and it does so even with the options of
-                # the classic code, thus the name of --classicartis misleads
                 if row[0] == "timestep":
                     msg = (
                         f"{estfilepath} holds the estimator format of a modern ARTIS run, thus "
@@ -282,8 +271,8 @@ def read_classic_estimators_cached(modelpath: Path) -> dict[tuple[int, int], t.A
                 estimcell: dict[str, t.Any] = {}
                 previousfolder = folderofkey.get((timestep, modelgridindex))
                 if previousfolder is not None and previousfolder != estfilepath.parent:
-                    previousfirst = first_timesteps_in_dir.get(str(previousfolder))
-                    thisfirst = first_timesteps_in_dir.get(str(estfilepath.parent))
+                    previousfirst = first_timesteps_in_dir.get(previousfolder)
+                    thisfirst = first_timesteps_in_dir.get(estfilepath.parent)
                     if previousfirst is None or thisfirst is None:
                         msg = (
                             f"{estfilepath.parent} and {previousfolder} both give timestep {timestep} of cell "
@@ -356,7 +345,7 @@ def read_classic_estimators_cached(modelpath: Path) -> dict[tuple[int, int], t.A
         raise ValueError(msg)
 
     for (earlierfolder, laterfolder), timestep in firstreplacedtimestep.items():
-        laterfirst = first_timesteps_in_dir[str(laterfolder)]
+        laterfirst = first_timesteps_in_dir[laterfolder]
         earlierlast = lasttimestep_of_folder[earlierfolder]
         if earlierlast > laterfirst + 1:
             msg = (

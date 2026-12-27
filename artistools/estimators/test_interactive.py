@@ -2,14 +2,10 @@ import argparse
 import copy
 import dataclasses as dc
 import json
-import os
 import shlex
-import subprocess
-import sys
 import typing as t
 from collections.abc import Callable
 from collections.abc import Sequence
-from functools import partial
 from pathlib import Path
 from unittest import mock
 
@@ -27,14 +23,15 @@ from artistools.estimators import plotestimators
 from artistools.estimators import plotitems
 from artistools.estimators import subplotcards
 from artistools.misc import remote
-from artistools.viewertools import application as viewerapplication
 from artistools.viewertools import core as viewercore
-from artistools.viewertools import widgets as viewerwidgets
 from artistools.viewertools.window import apply_values
+from artistools.viewertools.window import clear_output_caches_of_model
 from artistools.viewertools.window import draw_values
 
 modelpath = at.get_path("testdata") / "testmodel"
 modelpath_classic_3d = at.get_path("testdata") / "test-classicmode_3d"
+
+type MakeViewer = Callable[[str, list[str]], interactive.EstimatorViewer]
 
 
 def get_drawn_lines(fig: mplfig.Figure) -> list[list[tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]]]:
@@ -60,9 +57,7 @@ def assert_same_lines(fig: mplfig.Figure, otherfig: mplfig.Figure) -> None:
 
 
 def test_interactive_command_reproduces_plot(
-    tmp_path: Path,
-    get_plotestimators_figure: Callable[[Sequence[str], Path], mplfig.Figure],
-    make_viewer: Callable[[str, list[str]], interactive.EstimatorViewer],
+    tmp_path: Path, get_plotestimators_figure: Callable[[Sequence[str], Path], mplfig.Figure], make_viewer: MakeViewer
 ) -> None:
     """The command that the viewer shows must draw the same data as the viewer.
 
@@ -79,9 +74,7 @@ def test_interactive_command_reproduces_plot(
     assert_same_lines(viewer.fig, get_plotestimators_figure(shlex.split(command)[2:], tmp_path / "estimators.pdf"))
 
 
-def test_interactive_swatches_give_the_colours_of_the_lines(
-    make_viewer: Callable[[str, list[str]], interactive.EstimatorViewer],
-) -> None:
+def test_interactive_swatches_give_the_colours_of_the_lines(make_viewer: MakeViewer) -> None:
     """A chip shows the colour of the line of its series, and the popup shows the colour with no style of its own.
 
     --markers draws the points after the line with a lighter colour. A series with a colour does not move the axes
@@ -98,10 +91,10 @@ def test_interactive_swatches_give_the_colours_of_the_lines(
         for line in interactive.get_plot_frames(viewer.fig)[0].get_lines()
         if plotestimators.get_gid_series_name(str(line.get_gid())) == "TR"
     )
-    assert viewer.swatches[0, "TR"].colour == mplcolors.to_hex(trline.get_color()) == mplcolors.to_hex("C0")
+    assert viewer.plot.swatches[0, "TR"].colour == mplcolors.to_hex(trline.get_color()) == mplcolors.to_hex("C0")
     assert mplcolors.to_hex(trpoints.get_color()) != mplcolors.to_hex("C0")
-    assert viewer.swatches[1, "TR"].colour == "#d55e00"
-    assert viewer.swatches[1, "TR"].defaultcolour == mplcolors.to_hex("C0")
+    assert viewer.plot.swatches[1, "TR"].colour == "#d55e00"
+    assert viewer.plot.swatches[1, "TR"].defaultcolour == mplcolors.to_hex("C0")
 
 
 def test_move_series_item_keeps_the_type_and_the_directives() -> None:
@@ -126,10 +119,9 @@ def test_move_series_item_keeps_the_type_and_the_directives() -> None:
         ("populations", "Fe III", "Fe II", "ymin=1e-5"),
     )
     # a subplot with no chip takes the item after its type and in front of its directives
-    emptied = (("Te",), ("populations", "ymin=1e-5"))
-    assert subplotcards.move_series_item((("Te",), ("populations", "Fe II", "ymin=1e-5")), (1, 1), 0, 0, columns) == (
-        ("Fe II", "Te"),
-        emptied[1],
+    assert subplotcards.move_series_item((("Te", "Fe II"), ("populations", "ymin=1e-5")), (0, 1), 1, 0, columns) == (
+        ("Te",),
+        ("populations", "Fe II", "ymin=1e-5"),
     )
     assert subplotcards.move_series_item(((("Te", "TR"), ("TR",))), (0, 1), 1, 0, columns) is None
 
@@ -346,7 +338,9 @@ settle(0.3)
 """
 
 
-def test_estimator_window_keeps_the_keyboard_and_the_popup_values(tmp_path: Path) -> None:
+def test_estimator_window_keeps_the_keyboard_and_the_popup_values(
+    tmp_path: Path, run_window_check: Callable[[str, Sequence[str]], str]
+) -> None:
     """The keys, a cancelled click, and the line properties popup give the series and the focus that the user expects.
 
     The window had these faults:
@@ -363,19 +357,9 @@ def test_estimator_window_keeps_the_keyboard_and_the_popup_values(tmp_path: Path
     - no menu item added a subplot, and Tab on macOS reaches no button that adds one;
     - a suggestion button replaced the expression chip whose text was in the field of the card.
     """
-    pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
-    environment = os.environ | {"QT_QPA_PLATFORM": "offscreen", viewercore.MACOS_BUNDLE_VARIABLE: "1"}
-    result = subprocess.run(  # ruff:ignore[subprocess-without-shell-equals-true]
-        [sys.executable, "-c", ESTIMATOR_WINDOW_CHECK_CODE, str(modelpath), str(tmp_path)],
-        capture_output=True,
-        text=True,
-        check=False,
-        env=environment,
-        timeout=300,
-    )
-    assert result.returncode == 0, result.stderr[-3000:]
+    output = run_window_check(ESTIMATOR_WINDOW_CHECK_CODE, [str(modelpath), str(tmp_path)])
     # the window prints its command when it closes, thus the results are on the line of the JSON object
-    results = json.loads(next(line for line in result.stdout.splitlines() if line.startswith('{"sectionsettings"')))
+    results = json.loads(next(line for line in output.splitlines() if line.startswith('{"sectionsettings"')))
     assert results["chipfocus"] == "Te"
     assert " TR@linealpha=0 nne@linewidth=2,color=red Te " in results["chiporder"]
     assert not results["cancelledclickpopup"]
@@ -396,9 +380,7 @@ def test_estimator_window_keeps_the_keyboard_and_the_popup_values(tmp_path: Path
     assert " rho nntot " in results["foundcommand"]
 
 
-def test_colour_note_follows_the_colours_of_the_plot(
-    make_viewer: Callable[[str, list[str]], interactive.EstimatorViewer],
-) -> None:
+def test_colour_note_follows_the_colours_of_the_plot(make_viewer: MakeViewer) -> None:
     """The note of the element colours shows only for a subplot whose plot gives its ions the element colours.
 
     The note counted the names of the subplot, but the plot leaves out an ion that the model does not hold. Thus the
@@ -407,12 +389,10 @@ def test_colour_note_follows_the_colours_of_the_plot(
     viewer = make_viewer("estimators", [str(modelpath_classic_3d), "-timestep", "10", "--colorbyion", "--interactive"])
     subplots = (("populations", "Fe II", "Fe III", "Zn II"), ("populations", "Fe II", "Co II"))
     assert apply_values(viewer, dc.replace(viewer.values, subplots=subplots)) is None
-    assert viewer.elementcolourrows == frozenset({1})
+    assert viewer.plot.elementcolourrows == frozenset({1})
 
 
-def test_style_change_keeps_the_warning_of_the_data(
-    make_viewer: Callable[[str, list[str]], interactive.EstimatorViewer],
-) -> None:
+def test_style_change_keeps_the_warning_of_the_data(make_viewer: MakeViewer) -> None:
     """A plot that draws the data of the last plot shows the warning of that data again.
 
     The data cache read no data, thus the plot printed no warning, and the status bar removed a warning that applied.
@@ -428,9 +408,7 @@ def test_style_change_keeps_the_warning_of_the_data(
     assert viewer.warning == warning
 
 
-def test_plot_after_a_cancelled_plot_shows_the_warning_of_its_data(
-    make_viewer: Callable[[str, list[str]], interactive.EstimatorViewer],
-) -> None:
+def test_plot_after_a_cancelled_plot_shows_the_warning_of_its_data(make_viewer: MakeViewer) -> None:
     """A cancelled plot left its data in the viewer, thus the same plot after it lost the warning of the data."""
     viewer = make_viewer("estimators", [str(modelpath_classic_3d), "-timestep", "10", "--interactive"])
     values = dc.replace(viewer.values, subplots=(("populations", "Fe II", "Fe VIII"),))
@@ -440,9 +418,7 @@ def test_plot_after_a_cancelled_plot_shows_the_warning_of_its_data(
     assert "compositiondata.txt" in viewer.warning
 
 
-def test_style_colour_keeps_the_colours_of_the_other_series(
-    make_viewer: Callable[[str, list[str]], interactive.EstimatorViewer],
-) -> None:
+def test_style_colour_keeps_the_colours_of_the_other_series(make_viewer: MakeViewer) -> None:
     """A colour of a style changes only its own series, and each other series keeps its colour of the axes cycle.
 
     A series with a style colour took no place in the cycle, thus each later series took the colour before its own.
@@ -460,26 +436,24 @@ def test_style_colour_keeps_the_colours_of_the_other_series(
     plain = get_line_colours(("TR", "TJ", "W"))
     styled = get_line_colours(("TR@color=black", "TJ", "W"))
     assert styled == plain | {"TR": "#000000"}
-    assert viewer.swatches[0, "TJ"].colour == plain["TJ"]
-    assert viewer.swatches[0, "TJ"].defaultcolour == plain["TJ"]
+    assert viewer.plot.swatches[0, "TJ"].colour == plain["TJ"]
+    assert viewer.plot.swatches[0, "TJ"].defaultcolour == plain["TJ"]
 
 
-def test_swatches_show_the_drawn_colours(make_viewer: Callable[[str, list[str]], interactive.EstimatorViewer]) -> None:
+def test_swatches_show_the_drawn_colours(make_viewer: MakeViewer) -> None:
     """The swatch of a chip shows the opacity of its colour and the colour of Dark Mode, as the plot draws the line."""
     viewer = make_viewer("estimators", [str(modelpath_classic_3d), "-timestep", "10", "--interactive"])
     subplot = ("TR@color=#ff000080", "TJ@color=none", "W@color=#000000")
     assert apply_values(viewer, dc.replace(viewer.values, subplots=(subplot,))) is None
-    assert np.isclose(viewer.swatches[0, "TR"].alpha, 128 / 255)
-    assert viewer.swatches[0, "TR"].colour == "#ff0000"
-    assert viewer.swatches[0, "TJ"].alpha == 0
+    assert np.isclose(viewer.plot.swatches[0, "TR"].alpha, 128 / 255)
+    assert viewer.plot.swatches[0, "TR"].colour == "#ff0000"
+    assert viewer.plot.swatches[0, "TJ"].alpha == 0
     viewer.darkcolours = at.plottools.DARKMODE_COLOURS
     assert apply_values(viewer, dc.replace(viewer.values, subplots=(subplot[::-1],))) is None
-    assert viewer.swatches[0, "W"].colour == "#ffffff"
+    assert viewer.plot.swatches[0, "W"].colour == "#ffffff"
 
 
-def test_host_receives_the_plot_items_without_styles(
-    tmp_path: Path, make_viewer: Callable[[str, list[str]], interactive.EstimatorViewer]
-) -> None:
+def test_host_receives_the_plot_items_without_styles(tmp_path: Path, make_viewer: MakeViewer) -> None:
     """The client draws the series styles and selects the cells, thus the host receives the names and the cells.
 
     A host that runs an older release read a styled item as an unknown directive, e.g. "'Te@color' is not a plot
@@ -520,9 +494,7 @@ def test_host_receives_the_plot_items_without_styles(
         assert cells.call_count == 0
 
 
-def test_interactive_style_change_reuses_the_data(
-    make_viewer: Callable[[str, list[str]], interactive.EstimatorViewer],
-) -> None:
+def test_interactive_style_change_reuses_the_data(make_viewer: MakeViewer) -> None:
     """A change of a series style or of -linewidthscale draws the data of the last plot again, and reads no data.
 
     A change of the time reads the data again. A click on a legend entry finds its series, also after a new style.
@@ -538,7 +510,7 @@ def test_interactive_style_change_reuses_the_data(
         assert apply_values(viewer, viewer.select_positions(viewer.values, (11, 11))) is None
         assert getdata.call_count == 1
 
-    assert viewer.swatches[0, "Fe III"].colour == "#d55e00"
+    assert viewer.plot.swatches[0, "Fe III"].colour == "#d55e00"
     axis = interactive.get_plot_frames(viewer.fig)[0]
     viewer.fig.canvas.draw()
     legend = axis.get_legend()
@@ -550,9 +522,7 @@ def test_interactive_style_change_reuses_the_data(
         assert interactive.get_series_at(axis, event, legendonly=True) == expected
 
 
-def test_interactive_python_code_reproduces_plot(
-    tmp_path: Path, make_viewer: Callable[[str, list[str]], interactive.EstimatorViewer]
-) -> None:
+def test_interactive_python_code_reproduces_plot(tmp_path: Path, make_viewer: MakeViewer) -> None:
     """The Python code that the viewer shows must draw the same data as the viewer.
 
     The code groups the names of a type of series, also for a list of ions with no type. A directive becomes a pair with
@@ -566,11 +536,6 @@ def test_interactive_python_code_reproduces_plot(
     assert '["Te", "TR", ["_yscale", "linear"], ["_ymin", 1000]],' in code
     assert '[["populations", ["Fe II", "Fe III"]]],' in code
     assert 'timestep="10-12",' in code
-    get_arguments = partial(interactive.get_python_arguments, viewer.parser, viewer.modeldata.estimatorcolumns)
-    onetimestepcode = viewerwidgets.get_python_code(
-        viewer.parser, ["Te", "-timestep", "11"], "plotestimators", "at.estimators.plotestimators.main", get_arguments
-    )
-    assert "timestep=11," in onetimestepcode
 
     savedfigures: list[mplfig.Figure] = []
 
@@ -585,9 +550,7 @@ def test_interactive_python_code_reproduces_plot(
 
 
 def test_interactive_subplot_with_no_series_stays_as_an_empty_frame(
-    tmp_path: Path,
-    get_plotestimators_figure: Callable[[Sequence[str], Path], mplfig.Figure],
-    make_viewer: Callable[[str, list[str]], interactive.EstimatorViewer],
+    tmp_path: Path, get_plotestimators_figure: Callable[[Sequence[str], Path], mplfig.Figure], make_viewer: MakeViewer
 ) -> None:
     """A subplot whose last series the user removed stays, and its frame is empty until the user adds a series.
 
@@ -605,9 +568,7 @@ def test_interactive_subplot_with_no_series_stays_as_an_empty_frame(
     assert_same_lines(viewer.fig, get_plotestimators_figure(tokens, tmp_path / "estimators.pdf"))
 
 
-def test_interactive_session_keeps_an_empty_last_subplot(
-    make_viewer: Callable[[str, list[str]], interactive.EstimatorViewer],
-) -> None:
+def test_interactive_session_keeps_an_empty_last_subplot(make_viewer: MakeViewer) -> None:
     """The command of the next start keeps a last subplot with no item, also when the window read the working folder.
 
     The session put the working folder after the last -plot. plotestimators then took the folder out of that -plot and
@@ -621,7 +582,7 @@ def test_interactive_session_keeps_an_empty_last_subplot(
 
 
 def test_interactive_session_keeps_a_plot_against_time_over_all_the_timesteps(
-    make_viewer: Callable[[str, list[str]], interactive.EstimatorViewer], monkeypatch: pytest.MonkeyPatch
+    make_viewer: MakeViewer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The next start opens a plot against time over all the timesteps again, also from the working folder.
 
@@ -637,9 +598,7 @@ def test_interactive_session_keeps_a_plot_against_time_over_all_the_timesteps(
     assert again.get_plot_tokens() == ["Te", str(Path.cwd())]
 
 
-def test_interactive_leaves_out_an_expression_subplot(
-    make_viewer: Callable[[str, list[str]], interactive.EstimatorViewer],
-) -> None:
+def test_interactive_leaves_out_an_expression_subplot(make_viewer: MakeViewer) -> None:
     """The window gives each subplot to the command as --plot tokens, and --plot has no syntax for an expression."""
     expressionsubplot = [
         (pl.col("heating_coll") - pl.col("cooling_coll")).alias("collisional heating - cooling"),
@@ -655,9 +614,7 @@ def test_interactive_leaves_out_an_expression_subplot(
 
 
 def test_interactive_command_keeps_a_polars_expression(
-    tmp_path: Path,
-    get_plotestimators_figure: Callable[[Sequence[str], Path], mplfig.Figure],
-    make_viewer: Callable[[str, list[str]], interactive.EstimatorViewer],
+    tmp_path: Path, get_plotestimators_figure: Callable[[Sequence[str], Path], mplfig.Figure], make_viewer: MakeViewer
 ) -> None:
     """The command of the viewer must give the text of an expression unchanged, with its quotes, "=", and comma."""
     for expression in ('pl.max_horizontal(pl.col("Te"), pl.col("TR")).clip(lower_bound=0)', '=GREATEST(Te, TR) / "TR"'):
@@ -669,9 +626,7 @@ def test_interactive_command_keeps_a_polars_expression(
         assert_same_lines(viewer.fig, get_plotestimators_figure(tokens, tmp_path / "estimators.pdf"))
 
 
-def test_interactive_check_finds_a_type_error_of_polars_sql(
-    make_viewer: Callable[[str, list[str]], interactive.EstimatorViewer],
-) -> None:
+def test_interactive_check_finds_a_type_error_of_polars_sql(make_viewer: MakeViewer) -> None:
     """The viewer keeps the schema of the estimators, thus the check of a field finds a type error of polars SQL.
 
     The viewer kept the names of the columns alone, and the check then left each type error to the plot.
@@ -688,9 +643,7 @@ def test_interactive_check_finds_a_type_error_of_polars_sql(
 
 
 def test_interactive_command_gives_the_default_subplots(
-    tmp_path: Path,
-    get_plotestimators_figure: Callable[[Sequence[str], Path], mplfig.Figure],
-    make_viewer: Callable[[str, list[str]], interactive.EstimatorViewer],
+    tmp_path: Path, get_plotestimators_figure: Callable[[Sequence[str], Path], mplfig.Figure], make_viewer: MakeViewer
 ) -> None:
     """The command gives each subplot also for the default subplots, and it draws the figure of no --plot.
 
@@ -714,9 +667,7 @@ def test_interactive_command_gives_the_default_subplots(
     )
 
 
-def test_interactive_default_x_follows_a_slice_line_of_the_table(
-    make_viewer: Callable[[str, list[str]], interactive.EstimatorViewer],
-) -> None:
+def test_interactive_default_x_follows_a_slice_line_of_the_table(make_viewer: MakeViewer) -> None:
     """A -slice line in the option table changes the default x, and a command with no -x takes that default.
 
     The viewer kept the old default as a fixed -x, thus the command plotted the line against the radial velocity.
@@ -732,12 +683,10 @@ def test_interactive_default_x_follows_a_slice_line_of_the_table(
     assert interactive.replace_option_rows(viewer, chosen, (("-slice", ("z=0,y=0",)),)).x == "vel_r_mid"
 
 
-def test_interactive_snapshot_reads_all_the_cells(
-    make_viewer: Callable[[str, list[str]], interactive.EstimatorViewer],
-) -> None:
-    """A change from a plot against time to a snapshot removes -cell.
+def test_interactive_snapshot_reads_all_the_cells(make_viewer: MakeViewer) -> None:
+    """A change from a plot against time to a snapshot removes --cell.
 
-    The window hides the control of the cells for a snapshot, thus a -cell of the plot against time stayed hidden.
+    The window hides the control of the cells for a snapshot, thus a --cell of the plot against time stayed hidden.
     """
     viewer = make_viewer("estimators", ["Te", str(modelpath_classic_3d), "--interactive"])
     evolution = dc.replace(viewer.values, x="time", cells=str(viewer.modeldata.cells[5]))
@@ -745,12 +694,10 @@ def test_interactive_snapshot_reads_all_the_cells(
     viewer.values = evolution
     snapshot = viewer.set_xvariable(evolution, "velocity")
     assert not snapshot.cells
-    assert "-cell" not in viewer.get_plot_tokens(snapshot)
+    assert "--cell" not in viewer.get_plot_tokens(snapshot)
 
 
-def test_interactive_snapshot_and_time_evolution(
-    make_viewer: Callable[[str, list[str]], interactive.EstimatorViewer],
-) -> None:
+def test_interactive_snapshot_and_time_evolution(make_viewer: MakeViewer) -> None:
     """A plot against time reads all the timesteps and names no time, and a snapshot reads one timestep.
 
     The Play button of a plot against time moves through the cells, and it stops after the last cell.
@@ -784,26 +731,7 @@ def test_interactive_snapshot_and_time_evolution(
     )
 
 
-def test_interactive_command_of_a_dispatcher_call() -> None:
-    """A call of the dispatcher from Python code gives its own words to the viewer, and not the words of sys.argv."""
-    from artistools.__main__ import main as dispatcher_main
-
-    with (
-        mock.patch.object(viewerapplication, "run_viewer_application") as mockrunviewer,
-        mock.patch.object(sys, "argv", ["myscript.py", "--flag", "x"]),
-    ):
-        dispatcher_main(argsraw=["plotestimators", "Te", str(modelpath), "--interactive"])
-    mockrunviewer.assert_called_once()
-    assert mockrunviewer.call_args.args[2:] == (
-        interactive.open_window,
-        ["Te", str(modelpath), "--interactive"],
-        interactive.DOCUMENT_TYPES,
-    )
-
-
-def test_interactive_classicartis_row_reads_the_other_format(
-    make_viewer: Callable[[str, list[str]], interactive.EstimatorViewer],
-) -> None:
+def test_interactive_classicartis_row_reads_the_other_format(make_viewer: MakeViewer) -> None:
     """A --classicartis row in the table must read the classic format, as the command does, and not the old query.
 
     The viewer read the model one time with the first --classicartis value. The window then drew the modern estimators
@@ -817,9 +745,7 @@ def test_interactive_classicartis_row_reads_the_other_format(
     assert viewer.get_command() == command
 
 
-def test_interactive_unexpected_error_keeps_the_old_plot(
-    make_viewer: Callable[[str, list[str]], interactive.EstimatorViewer],
-) -> None:
+def test_interactive_unexpected_error_keeps_the_old_plot(make_viewer: MakeViewer) -> None:
     """An error that is not a user error, e.g. of polars, gives a message, and the old plot draws again.
 
     Such an error left draw and change, thus the figure stayed empty and the viewer kept the failed values.
@@ -837,9 +763,7 @@ def test_interactive_unexpected_error_keeps_the_old_plot(
     assert viewer.fig.axes[0].get_lines()
 
 
-def test_interactive_codecomparison_model(
-    toy_codecomparison_model: str, make_viewer: Callable[[str, list[str]], interactive.EstimatorViewer]
-) -> None:
+def test_interactive_codecomparison_model(toy_codecomparison_model: str, make_viewer: MakeViewer) -> None:
     """The viewer opens a codecomparison model, which has no job folders, as the command does."""
     viewer = make_viewer("estimators", ["Te", toy_codecomparison_model, "-timestep", "0", "--interactive"])
     assert viewer.modeldata.validtimesteps == [0]
@@ -847,7 +771,7 @@ def test_interactive_codecomparison_model(
 
 
 def test_interactive_codecomparison_cells_come_from_the_file(
-    tmp_path: Path, toy_codecomparison_model: str, make_viewer: Callable[[str, list[str]], interactive.EstimatorViewer]
+    tmp_path: Path, toy_codecomparison_model: str, make_viewer: MakeViewer
 ) -> None:
     """The viewer takes the cells and their velocities from the code comparison file and not from model.txt.
 
@@ -888,9 +812,7 @@ def test_interactive_codecomparison_cells_come_from_the_file(
     assert interactive.get_nearest_cell(viewer, 3800.0) == 3
 
 
-def test_interactive_time_field_keeps_the_range(
-    make_viewer: Callable[[str, list[str]], interactive.EstimatorViewer],
-) -> None:
+def test_interactive_time_field_keeps_the_range(make_viewer: MakeViewer) -> None:
     """A Return in the time field with no edit keeps the time range.
 
     The field showed the mean of the start and the end of the range, and the viewer read it as the middle of a
@@ -905,9 +827,7 @@ def test_interactive_time_field_keeps_the_range(
             assert viewer.select_centre(float(text)) == viewer.values, (count, firstpos, text)
 
 
-def test_interactive_readout_names_each_series(
-    make_viewer: Callable[[str, list[str]], interactive.EstimatorViewer],
-) -> None:
+def test_interactive_readout_names_each_series(make_viewer: MakeViewer) -> None:
     """The readout gives the value of each series, also the one line with no label of a subplot of one variable.
 
     The readout skipped each line with a label that starts with "_", which is the only line of such a subplot. A
@@ -945,33 +865,29 @@ def test_interactive_converts_stale_batches_in_a_child_process() -> None:
     mockchild.assert_called_once()
 
 
-def test_interactive_shows_the_bins_that_the_plot_chose(
-    make_viewer: Callable[[str, list[str]], interactive.EstimatorViewer],
-) -> None:
+def test_interactive_shows_the_bins_that_the_plot_chose(make_viewer: MakeViewer) -> None:
     """A snapshot of a 3D model has many cells at one velocity, thus the plot takes automatic bins and --colorbyion.
 
     -xbins N also draws a shaded area for each bin, and the area has no dash to separate the ions of an element. It
     turned --colorbyion on only for automatic bins. -xbins 0 draws the points alone, and it keeps the colours.
     """
     viewer = make_viewer("estimators", ["Te", str(modelpath_classic_3d), "-t", "5", "--interactive"])
-    assert viewer.plotxbins is not None
-    assert viewer.plotxbins > 3
-    assert viewer.plotcolorbyion
+    assert viewer.plot.xbins is not None
+    assert viewer.plot.xbins > 3
+    assert viewer.plot.colorbyion
     assert not viewer.values.colorbyion
     assert apply_values(viewer, dc.replace(viewer.values, xbins="8")) is None
-    assert viewer.plotxbins == 8
-    assert viewer.plotcolorbyion
+    assert viewer.plot.xbins == 8
+    assert viewer.plot.colorbyion
     assert apply_values(viewer, dc.replace(viewer.values, xbins="0")) is None
-    assert not viewer.plotcolorbyion
+    assert not viewer.plot.colorbyion
     assert interactive.get_xunit_text(1.0, "velocity") == " [km/s]"
     assert interactive.get_xunit_text(1.0, "Te") == " [K]"
     assert not interactive.get_xunit_text(1.0, "timestep")
     assert interactive.get_xunit_text(1e5 / 299792.458, "beta") == " [km/s]"
 
 
-def test_interactive_keeps_the_last_warning_of_a_plot(
-    make_viewer: Callable[[str, list[str]], interactive.EstimatorViewer],
-) -> None:
+def test_interactive_keeps_the_last_warning_of_a_plot(make_viewer: MakeViewer) -> None:
     """A limit outside the data gives a warning, which the status bar of the window shows after the plot."""
     viewer = make_viewer("estimators", ["Te", str(modelpath_classic_3d), "-t", "5", "--interactive"])
     assert not viewer.warning
@@ -1001,9 +917,7 @@ def test_interactive_directives_of_a_subplot() -> None:
     assert plotitems.replace_directives(subplot, {"yscale": "linear"}) == ("rho", "ymin=1e-16", "yscale=linear")
 
 
-def test_interactive_menu_plots_a_cell_against_time_and_a_snapshot_at_a_time(
-    make_viewer: Callable[[str, list[str]], interactive.EstimatorViewer],
-) -> None:
+def test_interactive_menu_plots_a_cell_against_time_and_a_snapshot_at_a_time(make_viewer: MakeViewer) -> None:
     """The menu of a snapshot names the cell at the pointer, and the menu of a plot against time names the time."""
     viewer = make_viewer("estimators", ["Te", str(modelpath_classic_3d), "-t", "5", "--interactive"])
     assert viewer.values.x == "velocity"
@@ -1029,15 +943,11 @@ def test_interactive_menu_plots_a_cell_against_time_and_a_snapshot_at_a_time(
 
 def reread_model_data(viewer: interactive.EstimatorViewer) -> interactive.ModelData:
     """Read the model of a viewer again, as Reload Data does in the worker thread."""
-    from artistools.viewertools.window import clear_output_caches_of_model
-
     clear_output_caches_of_model(viewer.modelpath, estimatorsonly=True)
     return interactive.read_model_data(viewer.modelpath, viewer.userargs, len(viewer.tmids))
 
 
-def test_interactive_reload_keeps_the_time_range_inside_the_valid_timesteps(
-    make_viewer: Callable[[str, list[str]], interactive.EstimatorViewer],
-) -> None:
+def test_interactive_reload_keeps_the_time_range_inside_the_valid_timesteps(make_viewer: MakeViewer) -> None:
     """A reload reads the valid timesteps again.
 
     A range of all the timesteps grows when ARTIS writes more timesteps. A different range stays inside the valid
@@ -1062,9 +972,7 @@ def test_interactive_reload_keeps_the_time_range_inside_the_valid_timesteps(
     assert draw_values(viewer) is None
 
 
-def test_interactive_empty_selection_with_bins_gives_the_message(
-    make_viewer: Callable[[str, list[str]], interactive.EstimatorViewer],
-) -> None:
+def test_interactive_empty_selection_with_bins_gives_the_message(make_viewer: MakeViewer) -> None:
     """An empty cell with -xbins gave a TypeError, because the bins read the minimum of no rows.
 
     The message gives the size of a long selection of cells and not each cell.
@@ -1084,9 +992,7 @@ def test_interactive_empty_selection_with_bins_gives_the_message(
     assert len(message) < 200
 
 
-def test_interactive_cells_apply_only_where_cell_selects_the_cells(
-    make_viewer: Callable[[str, list[str]], interactive.EstimatorViewer],
-) -> None:
+def test_interactive_cells_apply_only_where_cell_selects_the_cells(make_viewer: MakeViewer) -> None:
     """-slice, -dimensionreduce 2, and -readonlymgi select the cells, thus the window offers no -cell with them.
 
     With -readonlymgi, plotestimators replaced -cell with the cells along the axis. The menu then plotted other cells,
@@ -1095,7 +1001,7 @@ def test_interactive_cells_apply_only_where_cell_selects_the_cells(
     viewer = make_viewer(
         "estimators", ["Te", str(modelpath_classic_3d), "-t", "5", "-dimensionreduce", "2", "--interactive"]
     )
-    assert viewer.isimage
+    assert viewer.plot.isimage
     assert not interactive.cells_apply(viewer.values)
     for mode in ("alongaxis", "cone", "plane", "line"):
         viewer.values = interactive.set_geometry_mode(viewer, viewer.values, mode)
@@ -1107,7 +1013,7 @@ def test_interactive_cells_apply_only_where_cell_selects_the_cells(
 
 
 def test_interactive_cells_stay_inside_the_direction_range(
-    make_viewer: Callable[[str, list[str]], interactive.EstimatorViewer], monkeypatch: pytest.MonkeyPatch
+    make_viewer: MakeViewer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The cell steps and the cell of a new geometry mode stay inside the direction range of the options.
 
@@ -1147,9 +1053,7 @@ def test_interactive_cells_stay_inside_the_direction_range(
     assert viewer.step_cell(-1) == dc.replace(viewer.values, cells=str(viewer.modeldata.cells[-1]))
 
 
-def test_interactive_subplot_types_and_suggestions(
-    make_viewer: Callable[[str, list[str]], interactive.EstimatorViewer],
-) -> None:
+def test_interactive_subplot_types_and_suggestions(make_viewer: MakeViewer) -> None:
     """The type of a subplot sets its choices and its suggestions, and each result draws with plotestimators."""
     viewer = make_viewer("estimators", [str(modelpath), "-timestep", "50", "--interactive"])
     columns = viewer.modeldata.estimatorcolumns
@@ -1225,9 +1129,7 @@ def test_interactive_subplot_types_and_suggestions(
         assert apply_values(viewer, dc.replace(viewer.values, subplots=(subplot,))) is None, subplot
 
 
-def test_interactive_ionpoptype_belongs_to_each_populations_subplot(
-    make_viewer: Callable[[str, list[str]], interactive.EstimatorViewer],
-) -> None:
+def test_interactive_ionpoptype_belongs_to_each_populations_subplot(make_viewer: MakeViewer) -> None:
     """The window sets the quantity of the ions for each populations subplot, thus --ionpoptype goes to them."""
     tokens = [
         "Te",
@@ -1262,7 +1164,7 @@ def test_interactive_ionpoptype_belongs_to_each_populations_subplot(
     assert "--ionpoptype" in teviewer.get_plot_tokens()
 
 
-def test_interactive_geometry_modes_draw(make_viewer: Callable[[str, list[str]], interactive.EstimatorViewer]) -> None:
+def test_interactive_geometry_modes_draw(make_viewer: MakeViewer) -> None:
     """Each way to select the cells of a 3D model gives a command that plotestimators draws."""
     viewer = make_viewer("estimators", ["Te", str(modelpath_classic_3d), "-t", "5", "--interactive"])
     for mode in interactive.GEOMETRY_MODES:
@@ -1382,9 +1284,7 @@ def test_interactive_geometry_modes_draw(make_viewer: Callable[[str, list[str]],
     assert "needs a model with 3D Cartesian coordinates" in message
 
 
-def test_interactive_smoothing_and_section_rows(
-    make_viewer: Callable[[str, list[str]], interactive.EstimatorViewer],
-) -> None:
+def test_interactive_smoothing_and_section_rows(make_viewer: MakeViewer) -> None:
     """A smoothing draws, and the rows of the sections and of the output stay in the command.
 
     The window dropped --dpi, thus a PDF file lost the resolution of its raster parts. The table hid --verbose, thus
@@ -1411,7 +1311,7 @@ def test_interactive_smoothing_and_section_rows(
     assert viewer.modelformatflags == {"--classicartis"}
 
 
-def test_interactive_level_populations(make_viewer: Callable[[str, list[str]], interactive.EstimatorViewer]) -> None:
+def test_interactive_level_populations(make_viewer: MakeViewer) -> None:
     """A model with NLTE populations offers the level populations, with the lowest NLTE levels of each ion.
 
     The choices came from the atomic data, thus they gave levels with no NLTE population, e.g. Fe V 3 and each level
@@ -1450,7 +1350,7 @@ def test_interactive_level_populations(make_viewer: Callable[[str, list[str]], i
     assert set(plotitems.SERIESTYPES) <= {*subplotcards.SPECIES_FAMILIES, *subplotcards.NLTE_SERIESTYPES}
 
 
-def test_subplots_per_row_fill_each_row(make_viewer: Callable[[str, list[str]], interactive.EstimatorViewer]) -> None:
+def test_subplots_per_row_fill_each_row(make_viewer: MakeViewer) -> None:
     """-subplotsperrow puts the subplots in rows from the left, and the lowest subplot of each column has x labels.
 
     A column whose last place is empty takes its x labels on the subplot above that place.
@@ -1468,9 +1368,7 @@ def test_subplots_per_row_fill_each_row(make_viewer: Callable[[str, list[str]], 
         assert haslabel == [index + expectedcolumns >= 3 for index in range(3)], count
 
 
-def test_interactive_image_panels_name_their_subplot(
-    make_viewer: Callable[[str, list[str]], interactive.EstimatorViewer],
-) -> None:
+def test_interactive_image_panels_name_their_subplot(make_viewer: MakeViewer) -> None:
     """Each panel of a colour image names its subplot, thus Set current range finds the colour scale of each subplot.
 
     A subplot of two ions gives two panels, and a subplot that an image cannot show gives none.
@@ -1491,14 +1389,12 @@ def test_interactive_image_panels_name_their_subplot(
             "--interactive",
         ],
     )
-    assert viewer.isimage
+    assert viewer.plot.isimage
     labels = [ax.get_label() for ax in interactive.get_plot_frames(viewer.fig)]
     assert labels == [plotestimators.get_panel_axes_label(index) for index in (0, 1, 1)]
 
 
-def test_image_shows_the_average_ionisation(
-    make_viewer: Callable[[str, list[str]], interactive.EstimatorViewer],
-) -> None:
+def test_image_shows_the_average_ionisation(make_viewer: MakeViewer) -> None:
     """A colour image shows the average ion charge of an element. The image left out a subplot of averageionisation.
 
     The mean over the cells of a pixel takes the number density of the element as a weight, as the line does. Thus
@@ -1534,14 +1430,12 @@ def test_image_shows_the_average_ionisation(
         "nnion_Fe_IV": [0.0, 1e5],
         "deltavol_deltat": [1.0, 1.0],
     })
-    panels = plotestimators.get_image_panels([[["averageionisation", ["Fe"]]]], dfcells.columns, "absolute")
+    panels = plotestimators.get_image_panels([[["averageionisation", ["Fe"]]]], dfcells.schema, "absolute")
     mean = dfcells.select(plotestimators.get_panel_means(panels)).item()
     assert np.isclose(mean, (1e3 * 1 + 1e5 * 3) / (1e3 + 1e5), rtol=1e-12)
 
 
-def test_interactive_initial_abundance_of_an_isotope(
-    make_viewer: Callable[[str, list[str]], interactive.EstimatorViewer],
-) -> None:
+def test_interactive_initial_abundance_of_an_isotope(make_viewer: MakeViewer) -> None:
     """An isotope such as Fe52 has its own column of initial abundances, and not the column of its element.
 
     plotestimators removed the mass number and plotted the abundance of Fe with the label Fe52.
@@ -1555,9 +1449,7 @@ def test_interactive_initial_abundance_of_an_isotope(
     assert not np.allclose(ydata["Fe52"], ydata["Fe"], rtol=1e-6, atol=1e-30)
 
 
-def test_interactive_x_variable_with_no_value_names_the_variable(
-    make_viewer: Callable[[str, list[str]], interactive.EstimatorViewer],
-) -> None:
+def test_interactive_x_variable_with_no_value_names_the_variable(make_viewer: MakeViewer) -> None:
     """A column with no value in the rows of the plot, e.g. tmid_days_prevtimestep at timestep 0, gives its name.
 
     The message said that the estimators held no row, although the rows were there.

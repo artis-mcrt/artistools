@@ -24,9 +24,8 @@ from artistools.inputmodel.core import scan_initelemabundances
 from artistools.inputmodel.core import scan_modeldata
 from artistools.inputmodel.core import with_ye_of_column_or_yefile
 from artistools.inputmodel.core import with_zero_for_negative_massfracs
-from artistools.inputmodel.rprocess_from_trajectory import delete_gridparticlecontributions
 from artistools.inputmodel.rprocess_from_trajectory import get_gridparticlecontributions_or_none
-from artistools.inputmodel.rprocess_from_trajectory import save_gridparticlecontributions
+from artistools.inputmodel.rprocess_from_trajectory import save_or_delete_gridparticlecontributions
 from artistools.misc import get_model_folder
 from artistools.misc import require_cartesian3d_model
 from artistools.plottools import save_figure
@@ -34,41 +33,42 @@ from artistools.plottools import set_mpl_style
 
 
 def downscale_cell_sums(values: npt.NDArray[np.float64], merge: int) -> npt.NDArray[np.float64]:
-    """Sum an array indexed [x, y, z, ...] over each block of merge^3 cells."""
-    nx, ny, nz = (n // merge for n in values.shape[:3])
-    blocks = values.reshape((nx, merge, ny, merge, nz, merge, *values.shape[3:]))
-    return blocks.sum(axis=(1, 3, 5))
+    """Sum the values of the cells of a grid over each block, which has merge cells on each axis."""
+    # one axis for each sum is 2.5 times faster than one sum over all the axes for 100^3 cells
+    for axis, axislength in enumerate(values.shape):
+        blockshape = (*values.shape[:axis], axislength // merge, merge, *values.shape[axis + 1 :])
+        values = values.reshape(blockshape).sum(axis=axis + 1)
+    return values
 
 
-def downscale_mass_fractions(
-    massfracs: npt.NDArray[np.float64], rho: npt.NDArray[np.float64], merge: int
+def downscale_weighted_mean(
+    values: npt.NDArray[np.float64], weights: npt.NDArray[np.float64], merge: int
 ) -> npt.NDArray[np.float64]:
-    """Return the density-weighted mean of the mass fractions [x, y, z, i] over each block of merge^3 cells."""
-    # An empty cell can have an unknown mass fraction. Zero times NaN gives NaN.
-    density = rho[..., np.newaxis]
-    weighted = np.multiply(massfracs, density, out=np.zeros_like(massfracs), where=density > 0)
-    mass_small = downscale_cell_sums(weighted, merge)
-    rho_small = downscale_cell_sums(rho, merge)[..., np.newaxis]
-    return np.divide(mass_small, rho_small, out=np.zeros_like(mass_small), where=rho_small > 0)
+    """Return the weighted mean of the values of the cells of a grid over each block. A block with no weight gives 0.
+
+    A cell with no weight can have the value NaN, e.g. a mass fraction of an empty cell.
+    """
+    weightedvalues = np.multiply(values, weights, out=np.zeros_like(weights), where=weights > 0.0)
+    weightedsums = downscale_cell_sums(weightedvalues, merge)
+    weightsums = downscale_cell_sums(weights, merge)
+    return np.divide(weightedsums, weightsums, out=np.zeros_like(weightedsums), where=weightsums > 0.0)
 
 
 def downscaled_columns(
     dfsource: pl.DataFrame,
     cols: Sequence[str],
-    grid: int,
+    gridshape: tuple[int, ...],
     reduce: t.Callable[[npt.NDArray[np.float64]], npt.NDArray[np.float64]],
 ) -> list[pl.Series]:
-    """Return one downscaled Series for each named column, with the dtype of the source column."""
-    if not cols:
-        return []
+    """Return one downscaled Series for each named column, with the dtype of the source column.
 
-    # the flat cell lists vary x fastest, so a Fortran-order reshape gives arrays indexed [x, y, z, i]
-    values = dfsource.select(cols).to_numpy().astype(np.float64).reshape((grid, grid, grid, -1), order="F")
-    values_small = reduce(values)
-
+    gridshape gives the count of the cells on each axis, with the axis that varies fastest in the rows as the last one.
+    """
     return [
-        pl.Series(col, values_small[:, :, :, i].ravel(order="F")).cast(dfsource.schema[col])
-        for i, col in enumerate(cols)
+        pl.Series(col, reduce(dfsource[col].to_numpy().astype(np.float64).reshape(gridshape)).ravel()).cast(
+            dfsource.schema[col]
+        )
+        for col in cols
     ]
 
 
@@ -130,11 +130,40 @@ def get_downscale_parent_folder(modelpath: Path | str) -> Path:
     return path if path.is_dir() else get_model_folder(get_model_file_path(path) or path)
 
 
-def get_downscale_outputfolder(modelpath: Path | str, outputgridsize: int, outputfolder: Path | str | None) -> Path:
+def get_downscale_outputfolder(
+    modelpath: Path | str, outputgridsize: int, outputfolder: Path | str | None, suffix: t.Literal["^3", "_2d"]
+) -> Path:
     """Return the output folder of a downscaled model, which by default is a subfolder of the model folder."""
     if outputfolder is not None:
         return Path(outputfolder)
-    return get_downscale_parent_folder(modelpath) / f"downscale_{outputgridsize}^3"
+    return get_downscale_parent_folder(modelpath) / f"downscale_{outputgridsize}{suffix}"
+
+
+def plot_downscaled_density(
+    densities: tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]],
+    xaxisname: str,
+    yaxisname: str,
+    outputfolder: Path,
+    args: argparse.Namespace | None,
+) -> None:
+    """Plot the density on a plane of the original grid and of the downscaled grid, with the cell index on each axis.
+
+    densities holds one array [y, x] for each of the two grids.
+    """
+    import matplotlib.pyplot as plt
+    from mpl_toolkits.axes_grid1 import make_axes_locatable
+
+    set_mpl_style()
+    fig, axes = plt.subplots(nrows=1, ncols=2, figsize=(10.2, 4.8))
+    for ax, density, title in zip(axes, densities, ("Original resolution", "Downscaled resolution"), strict=True):
+        image = ax.imshow(density, origin="lower")
+        cbar = fig.colorbar(image, cax=make_axes_locatable(ax).append_axes("right", size="5%", pad=0.05))
+        ax.set_xlabel(f"Cell index of {xaxisname}")
+        ax.set_ylabel(f"Cell index of {yaxisname}")
+        ax.set_title(title)
+        cbar.set_label(r"$\rho$ (g/cm$^3$)")
+    fig.tight_layout()
+    save_figure(fig, outputfolder / "downscaled_density_diagnostic.png", dpi=300, args=args)
 
 
 def make_downscaled_3d_grid(
@@ -147,8 +176,8 @@ def make_downscaled_3d_grid(
 ) -> Path:
     """Get a 3D model with smallgrid^3 cells from a 3D model with grid^3 cells.
 
-    Should be same as downscale_3d_grid.pro. args gives the options of the diagnostic plot, e.g. --darkmode.
-    formatversion is the format version of the small model.txt, and None keeps the version of the model.
+    args gives the options of the diagnostic plot, e.g. --darkmode. formatversion is the format version of the small
+    model.txt, and None keeps the version of the model.
 
     The small model keeps the column Ye of the model. A model with no column Ye gives the electron fractions of its
     Ye.txt to the column Ye of the small model, because Ye.txt has the cells of the model. For a small model of
@@ -171,11 +200,9 @@ def make_downscaled_3d_grid(
         raise ValueError(msg)
     if formatversion is None:
         formatversion = int(modelmeta.get("formatversion", 1))
-    outputfolder = get_downscale_outputfolder(modelpath, outputgridsize, outputfolder)
+    outputfolder = get_downscale_outputfolder(modelpath, outputgridsize, outputfolder, "^3")
     if formatversion == 1:
         require_no_ye_file_of_earlier_model(outputfolder, modelpath)
-    # the Ye.txt of a model with no column Ye has the cells of the source model, thus the small model gets its values
-    # in the column Ye of model.txt
     pldfmodel = with_ye_of_column_or_yefile(pldfmodel, modelpath, modelmeta)
     require_valid_cell_densities(pldfmodel, str(modelpath))
     # save_modeldata also writes Ye, q, and tracercount, thus the downscaled model must keep them
@@ -198,26 +225,24 @@ def make_downscaled_3d_grid(
     abundcols = [x for x in dfmodel.columns if x.startswith("X_")]
     elemcolnames = [col for col in dfelemabund.columns if col.startswith("X_")]
 
-    print("Reading model file")
     t_model_days = modelmeta["t_model_init_days"]
     vmax = modelmeta["vmax_cmps"]
 
-    # the flat cell lists vary x fastest, so a Fortran-order reshape gives an array indexed [x, y, z]
-    rho = dfmodel["rho"].to_numpy().astype(np.float64).reshape((grid, grid, grid), order="F")
+    # x varies fastest in the rows of the cells, thus the arrays have the indices [z, y, x]
+    gridshape = (grid, grid, grid)
+    rho = dfmodel["rho"].to_numpy().astype(np.float64).reshape(gridshape)
     rho_small = downscale_cell_sums(rho, merge) / merge**3
 
-    massweightedmean = functools.partial(downscale_mass_fractions, rho=rho, merge=merge)
+    massweightedmean = functools.partial(downscale_weighted_mean, weights=rho, merge=merge)
     blocksum = functools.partial(downscale_cell_sums, merge=merge)
 
     # Ye and q are per unit mass, thus each block takes the mean over its mass. tracercount counts the
     # trajectories of a cell, thus each block takes the sum
     modelcols_small = [
-        *downscaled_columns(dfmodel, abundcols, grid, massweightedmean),
-        *downscaled_columns(dfmodel, massweightedcols, grid, massweightedmean),
-        *downscaled_columns(dfmodel, summedcols, grid, blocksum),
+        *downscaled_columns(dfmodel, [*abundcols, *massweightedcols], gridshape, massweightedmean),
+        *downscaled_columns(dfmodel, summedcols, gridshape, blocksum),
     ]
 
-    # the cell order of an ARTIS 3D file varies x fastest, which is the Fortran order of the arrays above
     xmax = vmax * t_model_days * day_to_s
     axispos = -xmax + 2 * xmax * np.arange(smallgrid) / smallgrid
     # the cell ids of format version 2 start at 0
@@ -229,11 +254,11 @@ def make_downscaled_3d_grid(
         "pos_x_min": np.tile(axispos, smallgrid**2),
         "pos_y_min": np.tile(np.repeat(axispos, smallgrid), smallgrid),
         "pos_z_min": np.repeat(axispos, smallgrid**2),
-        "rho": rho_small.ravel(order="F"),
+        "rho": rho_small.ravel(),
     }).with_columns(modelcols_small)
 
     dfelemabund_small = pl.DataFrame({"inputcellid": inputcellid}).with_columns(
-        downscaled_columns(dfelemabund, elemcolnames, grid, massweightedmean)
+        downscaled_columns(dfelemabund, elemcolnames, gridshape, massweightedmean)
     )
     dfmodel_small, dfelemabund_small, divisioncomment = renormalise_composition(
         dfmodel_small, dfelemabund_small, formatversion, outputfolder
@@ -268,35 +293,13 @@ def make_downscaled_3d_grid(
         dfelabundances=dfelemabund_small,
         deletecellidfiles=True,
     )
-    if dfgridcontributions_small is not None:
-        save_gridparticlecontributions(dfgridcontributions_small, outputfolder / "gridcontributions.txt")
-    else:
-        delete_gridparticlecontributions(outputfolder)
+    save_or_delete_gridparticlecontributions(dfgridcontributions_small, outputfolder)
 
     if plot:
         print("Making diagnostic plot")
-        # no ModuleNotFoundError fallback here: artistools.plottools imports matplotlib at module scope, so
-        # this module cannot be imported at all without it
-        import matplotlib.pyplot as plt
-        from mpl_toolkits.axes_grid1 import make_axes_locatable
-
-        set_mpl_style()
-        fig, axes = plt.subplots(nrows=1, ncols=2, figsize=(6.8 * 1.5, 4.8))
-        assert isinstance(axes, np.ndarray)
-
-        for ax, rhogrid, title in zip(
-            axes, (rho, rho_small), ("Original resolution", "Downscaled resolution"), strict=True
-        ):
-            im = ax.imshow(rhogrid[int(rhogrid.shape[0] / 2), :, :], origin="lower")
-            cbar = fig.colorbar(im, cax=make_axes_locatable(ax).append_axes("right", size="5%", pad=0.05))
-            ax.set_xlabel("Cell index of z")
-            ax.set_ylabel("Cell index of y")
-            ax.set_title(title)
-            cbar.set_label(r"$\rho$ (g/cm$^3$)")
-
-        fig.tight_layout()
-
-        diagnosticpath = outputfolder / "downscaled_density_diagnostic.png"
-        save_figure(fig, diagnosticpath, dpi=300, args=args)
+        # the plane at the middle of the x axis, with z on the horizontal axis
+        plot_downscaled_density(
+            (rho[:, :, grid // 2].T, rho_small[:, :, smallgrid // 2].T), "z", "y", outputfolder, args
+        )
 
     return outputfolder

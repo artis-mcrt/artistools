@@ -81,8 +81,7 @@ def get_isotope_massfracs(
 ) -> dict[str, npt.NDArray[np.floating]]:
     """Return the per-cell mass fraction column of each (CMFGEN species name, mass number) nuclide.
 
-    The isotope table is looked up by name and mass number rather than by a hardcoded column index, so the
-    result does not depend on the isotope ordering of one particular snapshot.
+    The order of the isotopes can differ between snapshots, thus the name and the mass number select the column.
     """
     colof_nuclide: dict[tuple[str, int], int] = {}
     for i, (name, massnumber) in enumerate(zip(isonames, massnumbers, strict=True)):
@@ -142,8 +141,7 @@ def convert_cmfgen_snapshot(snapshot: str, outputpath: Path, *, force: bool) -> 
 
     inputcellid = np.arange(1, a["nd"] + 1)
 
-    # ARTIS reads model.txt by column position, so build the frame by name and let save_modeldata place the
-    # columns rather than relying on the order they are written in
+    # ARTIS reads model.txt by column position, and save_modeldata sets that order
     dfmodel = pl.DataFrame(
         {
             "inputcellid": inputcellid,

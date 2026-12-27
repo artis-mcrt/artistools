@@ -81,7 +81,7 @@ def test_kurucz_transitions(
     )
     monkeypatch.chdir(tmp_path)
 
-    dftransitions, ionlist = at.plottransitions.get_kurucz_transitions()
+    dftransitions, ionlist = at.plottransitions.get_kurucz_transitions([(26, 2)])
 
     assert ionlist == [(26, 2)]
     assert "skipped 1 lines" in capsys.readouterr().err
@@ -228,21 +228,24 @@ def test_plottransitions_writes_the_drawn_values(
         assert np.allclose(dfseries["f_lambda_arbitrary"].to_numpy(), drawny, rtol=1e-12, atol=0.0)
 
 
-def test_normalised_spectrum_of_an_ion_with_no_line_stays_zero(tmp_path: Path) -> None:
+@mock.patch.object(mplax.Axes, "plot", side_effect=mplax.Axes.plot, autospec=True)
+def test_normalised_spectrum_of_an_ion_with_no_line_stays_zero(
+    mockplot: mock.MagicMock, tmp_path: Path, get_plot_xy: Callable[[t.Any], tuple[np.ndarray, np.ndarray]]
+) -> None:
     """An ion with no line in the x range has a spectrum of zeros, and --normalised divided it by zero."""
-    import warnings
-
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", RuntimeWarning)
-        at.plottransitions.main(
-            argsraw=[],
-            modelpath=modelpath,
-            timedays=300,
-            normalised=True,
-            xmin=7140,
-            xmax=7170,
-            outputfile=tmp_path / "trans.pdf",
-        )
+    at.plottransitions.main(
+        argsraw=[],
+        modelpath=modelpath,
+        timedays=300,
+        normalised=True,
+        xmin=3500,
+        xmax=3502,
+        outputfile=tmp_path / "trans.pdf",
+    )
+    peaks = np.array([get_plot_xy(call)[1].max() for call in mockplot.call_args_list])
+    assert np.isclose(peaks.min(), 0.0, rtol=0.0, atol=1e-12)
+    assert np.allclose(peaks[peaks > 0.0], 1.0)
+    assert (peaks > 0.0).any()
 
 
 @pytest.mark.parametrize("temperature", [3000.0, 8000.0])
@@ -311,7 +314,15 @@ def test_transition_superlevel_uses_only_the_kept_levels(tmp_path: Path) -> None
 @pytest.mark.parametrize(("option", "expected"), [("true", 8000.0), ("false", 5000.0)])
 def test_transitions_take_the_model_excitation_temperature(tmp_path: Path, option: str, expected: float) -> None:
     (tmp_path / "artisoptions.h").write_text(f"constexpr bool LTEPOP_EXCITATION_USE_TJ = {option};\n", encoding="utf-8")
-    nltepops = pl.DataFrame({"modelgridindex": [0], "Z": [26], "ion_stage": [2], "level": [0], "n_NLTE": [10.0]})
+    (tmp_path / "nlte_0000.out").touch()
+    nltepops = pl.DataFrame({
+        "timestep": [0],
+        "modelgridindex": [0],
+        "Z": [26],
+        "ion_stage": [2],
+        "level": [0],
+        "n_NLTE": [10.0],
+    })
     cell = at.plottransitions.CellConditions(
         modelgridindex=0,
         timestep=0,
@@ -319,7 +330,7 @@ def test_transitions_take_the_model_excitation_temperature(tmp_path: Path, optio
         velocity=1000.0,
         estimators={"Te": 5000.0, "TR": 6000.0, "TJ": 8000.0},
     )
-    with mock.patch.object(at.plottransitions, "read_nltepops", return_value=nltepops):
+    with mock.patch.object(at.lines.linecontributions, "read_nltepops", return_value=nltepops):
         conditions = at.plottransitions.get_model_conditions(tmp_path, cell, [(26, 2)], [])
     assert conditions.vardict["T_exc"] == pytest.approx(expected)
 
@@ -331,7 +342,9 @@ def test_transitions_of_an_ion_with_no_nlte_row_take_the_ion_density_estimator(t
     no NLTE solution in the cell. Thus the population of such an ion was zero, and its lines were not in the plot.
     """
     (tmp_path / "artisoptions.h").write_text("constexpr bool LTEPOP_EXCITATION_USE_TJ = true;\n", encoding="utf-8")
+    (tmp_path / "nlte_0000.out").touch()
     nltepops = pl.DataFrame({
+        "timestep": [0, 0],
         "modelgridindex": [0, 0],
         "Z": [28, 28],
         "ion_stage": [2, 2],
@@ -345,7 +358,7 @@ def test_transitions_of_an_ion_with_no_nlte_row_take_the_ion_density_estimator(t
         velocity=1000.0,
         estimators={"Te": 5000.0, "TR": 6000.0, "TJ": 8000.0, "nnion_Fe_II": 100.0, "nnion_Ni_II": 7.0},
     )
-    with mock.patch.object(at.plottransitions, "read_nltepops", return_value=nltepops):
+    with mock.patch.object(at.lines.linecontributions, "read_nltepops", return_value=nltepops):
         conditions = at.plottransitions.get_model_conditions(tmp_path, cell, [(26, 2), (28, 2)], [])
     # Ni II keeps the sum of its NLTE rows, and not its estimator
     assert conditions.ionpopdict == pytest.approx({(26, 2): 100.0, (28, 2): 6.0})
@@ -370,6 +383,7 @@ def test_transitions_of_an_lte_timestep_take_the_ion_density_estimators(tmp_path
     with no NLTE row still stops, because the NLTE output then lacks data.
     """
     # the NLTE file of a run with only LTE timesteps holds only its header line, thus each column is text
+    (tmp_path / "nlte_0000.out").touch()
     headeronly = pl.DataFrame(schema=dict.fromkeys(["modelgridindex", "Z", "ion_stage", "level", "n_NLTE"], pl.String))
     estimators = {"Te": 5000.0, "TR": 6000.0, "TJ": 8000.0, "nnion_Fe_II": 100.0}
     ltecell = at.plottransitions.CellConditions(
@@ -379,8 +393,8 @@ def test_transitions_of_an_lte_timestep_take_the_ion_density_estimators(tmp_path
         modelgridindex=3, timestep=10, time_days=5.0, velocity=1000.0, estimators=estimators
     )
     with (
-        mock.patch.object(at.plottransitions, "read_nltepops", return_value=headeronly),
-        mock.patch.object(at.plottransitions, "get_num_lte_timesteps", return_value=10),
+        mock.patch.object(at.lines.linecontributions, "read_nltepops", return_value=headeronly),
+        mock.patch.object(at.lines.linecontributions, "get_num_lte_timesteps", return_value=10),
     ):
         conditions = at.plottransitions.get_model_conditions(tmp_path, ltecell, [(26, 2)], [])
         with pytest.raises(SystemExit):

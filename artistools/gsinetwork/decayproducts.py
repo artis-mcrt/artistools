@@ -19,11 +19,11 @@ from artistools.constants import amu_g
 from artistools.constants import day_to_s
 from artistools.constants import MEV_to_erg
 from artistools.constants import Msun_to_g
-from artistools.inputmodel.rprocess_from_trajectory import describe_leftout_files
 from artistools.inputmodel.rprocess_from_trajectory import get_closest_network_timesteps
 from artistools.inputmodel.rprocess_from_trajectory import get_network_timesteps_table
 from artistools.inputmodel.rprocess_from_trajectory import get_trajectory_timestepfiles_nuc_abund
 from artistools.inputmodel.rprocess_from_trajectory import get_trajectory_timesteps
+from artistools.inputmodel.rprocess_from_trajectory import require_trajectory_columns
 from artistools.misc import addarg_darkmode
 from artistools.misc import addarg_data_output
 from artistools.misc import addarg_figscale
@@ -112,7 +112,7 @@ def append_electroncapture_betaplus_nuclei(df: pl.DataFrame, nuc_dataset: str) -
         "A": [48, 48, 52, 56, 56, 57, 57],
         "Z": [23, 24, 25, 27, 28, 27, 28],
         "Q[MeV]": [4.015, 1.657, 4.711, 4.566, 2.136, 0.836, 3.264],
-        # the Mn52 gamma energy is Q - Eelec - Eneutrino, like every other row. A value of 5.857 was above Q
+        # Egamma is Q - Eelec - Eneutrino
         "Egamma[MeV]": [2.919, 0.416, 3.600, 3.566, 1.728, 0.120, 1.928],
         "Eelec[MeV]": [0.147, 0.001365, 0.071, 0.122, 0.0, 0.0, 0.154],
         "Eneutrino[MeV]": [0.949, 1.240, 1.040, 0.878, 0.408, 0.716, 1.182],
@@ -173,9 +173,8 @@ def set_zero_neutrino_energy_of_alpha_emitters(dfnuc: pl.DataFrame) -> pl.DataFr
     )
 
 
-def get_nuc_data(nuc_dataset: str) -> pl.DataFrame:
+def get_nuc_data(nuc_dataset: t.Literal["Hotokezaka", "ENSDF"]) -> pl.DataFrame:
     """Return the decay energy per channel for every nuclide, from either the Hotokezaka or ENSDF dataset."""
-    assert nuc_dataset in {"Hotokezaka", "ENSDF"}
     hotokezaka_betaminus = (
         pl
         .read_csv(
@@ -285,12 +284,7 @@ def get_nearest_network_timesteps(
     FileNotFoundError, as a trajectory with no network data does.
     """
     dftimesteps = get_trajectory_timesteps(traj_root, traj_ID)
-    if "Qdot" not in dftimesteps.columns:
-        msg = (
-            f"The network data of particle {traj_ID} in {traj_root} has no column Qdot."
-            f" {describe_leftout_files(traj_root, traj_ID)}"
-        )
-        raise FileNotFoundError(msg)
+    require_trajectory_columns(dftimesteps, ("Qdot",), traj_root, traj_ID)
     # the Qdot of a heating row can be null, thus it comes from a join and not from the table of the rows
     dfheatingthermo = get_network_timesteps_table(traj_root, traj_ID, ("hbeta", "htot")).join(
         dftimesteps.select("nstep", "Qdot", "abundancefile"), on="nstep", how="left", maintain_order="left"
@@ -369,24 +363,15 @@ def process_trajectory(
         print_warning(f"Trajectory {traj_ID} has no network data, thus the sums leave it out ({exc})")
         return None
 
-    decay_powers: dict[str, npt.NDArray[np.floating]]
-    decay_powers = {
+    decay_powers: dict[str, npt.NDArray[np.floating]] = {
         key: np.zeros(len(arr_t_day))
-        for key in (
-            "abundweighted_nu",
-            "abundweighted_elec",
-            "abundweighted_gamma",
-            "hbeta",
-            "htot",
-            "Qdot",
-            "abundweighted_Qdot",
-        )
+        for key in ("abundweighted_nu", "abundweighted_elec", "abundweighted_gamma", "abundweighted_Qdot")
     }
     decay_powers |= {
         col: np.where(hasnetworkstep, dfheatingthermo[col].to_numpy()[arr_safeheatingrow], 0.0) * traj_mass_grams
         for col in ("hbeta", "htot", "Qdot")
     }
-    decay_powers |= {"timedays": np.array(arr_t_day)}
+    decay_powers["timedays"] = np.array(arr_t_day)
 
     if nuclide_contrib:
         for A, Z in nuc_data.select("A", "Z").iter_rows():
@@ -447,7 +432,6 @@ def process_trajectory(
             decay_powers[col][plottimesteps_with_network] = global_sums[col].to_numpy()
 
         if nuclide_contrib:
-            # store all nuclide contributions in detail
             plottimesteps_of_nstep: dict[int, list[int]] = {}
             for plottimestep in plottimesteps_with_network.tolist():
                 plottimesteps_of_nstep.setdefault(int(arr_abundancestep[plottimestep]), []).append(plottimestep)
@@ -464,7 +448,6 @@ def process_trajectory(
                 decay_powers[f"({A},{Z})_gam"][plottimesteps] = Qg
                 decay_powers[f"({A},{Z})_nu"][plottimesteps] = Qn
 
-    # dump to parquet
     if traj_parquet_dir is not None:
         traj_df = pl.DataFrame(decay_powers)
 
@@ -513,8 +496,10 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
         npz_types = np.asarray(npz_dict["state"])
         trajids_of_ejectastate = {state: set(npz_idcs[npz_types == state].tolist()) for state in (-1, 0, 1)}
 
-    # get beta decay data
     nuc_data = get_nuc_data(nuc_dataset)
+    print("The total decay power sums the tabulated Q values times the decay rates of the nuclides.")
+    if nuc_dataset == "Hotokezaka":
+        print("Q in betaminusdecays.txt includes all branches. The particle fractions exclude alpha particles.")
     parquet_dir: Path | None = None
     if args.parquet or args.trajparquet:
         parquet_dir = Path(args.outputfile) / "parquet"
@@ -524,16 +509,14 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
 
     arr_t_day = get_plot_times_days(args.timemin, args.timemax, args.nsteps)
 
-    # get masses of trajectories
     summarypath = Path(args.trajectoryroot, "summary-all.dat")
     traj_summ_data = read_wsv(summarypath, comment_prefix="#", header_from_comment=True)
     if "Ye" not in traj_summ_data.collect_schema().names():
         msg = f"{summarypath} has no Ye column. The first line must be a header line that starts with #."
         raise ValueError(msg)
 
-    traj_summ_data = traj_summ_data.filter(
-        pl.any_horizontal(pl.col("Ye").is_between(Ye_lower, Ye_upper) for _, Ye_lower, Ye_upper in Ye_bins)
-    )
+    # the sums with --npz take every trajectory that stays, thus a null, NaN, or negative Ye must go here
+    traj_summ_data = traj_summ_data.filter(pl.col("Ye").is_between(0.0, math.inf))
 
     print(traj_summ_data)
 
@@ -637,18 +620,23 @@ def plot_decay_powers(
     for _, barnesfraction, colour, label in particles:
         ax0.axhline(y=barnesfraction, color=colour, linestyle="dotted", label=f"Barnes+16 {label}")
     for particle, _, colour, label in particles:
-        ax0.plot(arr_t_day, fractions[particle], color=colour, linestyle="-", label=f"Traj {labelfull} {label}")
-    ax0.set_ylabel("Fraction of the beta-decay power")
+        ax0.plot(arr_t_day, fractions[particle], color=colour, linestyle="-", label=f"{labelfull}, {label}")
+    ax0.set_ylabel(r"Fraction of the power in $\gamma$, $e^{-}$ and $\nu$")
     ax1 = axes[1]
-    ax1.plot(arr_t_day, decay_powers["Qdot"], linestyle="-", linewidth=3, label=f"Traj {labelfull} Qdot")
+    ax1.plot(arr_t_day, decay_powers["Qdot"], linestyle="-", linewidth=3, label=f"{labelfull}, network power")
     ax1.plot(
         arr_t_day,
         decay_powers["abundweighted_gammanuelec"],
         linestyle="-",
         linewidth=2,
-        label=f"Traj {labelfull} abund -> beta + gamma + nu",
+        label=f"{labelfull}, power from electrons, gamma rays and neutrinos",
     )
-    ax1.plot(arr_t_day, decay_powers["abundweighted_Qdot"], linestyle="-", label=f"Traj {labelfull} abund -> Qdot_beta")
+    ax1.plot(
+        arr_t_day,
+        decay_powers["abundweighted_Qdot"],
+        linestyle="-",
+        label=f"{labelfull}, total decay power from abundances",
+    )
     ax1.set_ylabel("Energy release rate [erg/s]")
     ax1.set_yscale("log")
     for ax in axes:

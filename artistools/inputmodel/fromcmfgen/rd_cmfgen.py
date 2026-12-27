@@ -6,6 +6,7 @@ import sys
 import typing as t
 
 import numpy as np
+import numpy.typing as npt
 
 
 def readline_or_stop(fileobj: t.IO[str], filename: str, expected: str) -> str:
@@ -27,17 +28,38 @@ def parse_mass_fractions(entries: list[str]) -> list[float]:
     return [0.0 if re.fullmatch(r"[0-9.]+-\d+", entry) else float(entry) for entry in entries]
 
 
+def read_mass_fractions(
+    fileobj: t.IO[str], filename: str, line: str, nzones: int, blocklabel: str, quiet: bool
+) -> tuple[list[str], npt.NDArray[np.float64]]:
+    """Return the words of the next heading with "mass fraction", and the mass fraction of each zone below it.
+
+    line is the last line that the caller read, because that line can be the heading.
+    """
+    while "mass fraction" not in line:
+        line = readline_or_stop(fileobj, filename, f"the mass fractions of {blocklabel}")
+    headingwords = line.split()
+    name = " ".join(line.partition("mass fraction")[0].split())
+    ncol = 8
+    massfracs = np.zeros(nzones)
+    for firstzone in range(0, nzones, ncol):
+        line = readline_or_stop(fileobj, filename, f"row {firstzone // ncol + 1} of the mass fractions of {name}")
+        if "*0." in line:
+            if not quiet:
+                print(f" INFO - set mass fraction = 0.0 everywhere for {name}")
+            return headingwords, np.zeros(nzones)
+        entries = line.split()
+        massfracs[firstzone : firstzone + len(entries)] = parse_mass_fractions(entries)
+    return headingwords, massfracs
+
+
 def rd_sn_hydro_data(file: str, quiet: bool = False) -> dict[str, t.Any]:
     """Read an SN_HYDRO_DATA or SN_HYDRO_FOR_NEXT_MODEL file into a dict of arrays, in order from vmin to vmax.
 
     Set quiet=True to disable verbose output.
     """
     MAX_POP_DIFF = 1e-5  # maximum absolute difference between sum(isofrac) and corresponding specfrac
-    ncol = 8
 
-    # open file
     with pathlib.Path(file).open(encoding="utf-8") as f:
-        # read in header
         nd, nspec, niso = 0, 0, 0
         time = 0.0
         while True:
@@ -54,7 +76,6 @@ def rd_sn_hydro_data(file: str, quiet: bool = False) -> dict[str, t.Any]:
                 if 0 in {nd, nspec, niso, time}:
                     sys.exit("nd, nspec, niso or model time undefined")
                 break
-        nrow = int(np.ceil(nd / float(ncol)))
         if not quiet:
             print(" *** INPUT FILE: " + file)
             print(" Number of data points:          " + str(nd))
@@ -62,7 +83,6 @@ def rd_sn_hydro_data(file: str, quiet: bool = False) -> dict[str, t.Any]:
             print(" Number of isotopes:             " + str(niso))
             print(" Time(days) since explosion:     " + str(time))
 
-        # read in hydro grid vectors
         rad = np.zeros(nd)  # radius grid (10^10 cm)
         temp = np.zeros(nd)  # temperature (10^4 K)
         dens = np.zeros(nd)  # mass density (g/cm^3)
@@ -86,89 +106,56 @@ def rd_sn_hydro_data(file: str, quiet: bool = False) -> dict[str, t.Any]:
                 if len(dens) != nd or not np.all(np.isfinite(dens) & (dens > 0.0)):
                     msg = f"The Density section of {file} must give a finite mass density above zero for each shell"
                     raise ValueError(msg)
-                if 0.0 in {rad[0], temp[0], atomdens[0], ed[0]}:
-                    sys.exit("Error reading SN hydro data: R or T is zero")
-                else:
-                    okhydro = 1
+                for quantity, values in (
+                    ("radius", rad),
+                    ("temperature", temp),
+                    ("atom density", atomdens),
+                    ("electron density", ed),
+                ):
+                    if values[0] == 0.0:
+                        sys.exit(f"Error reading SN hydro data: the first value of the {quantity} is zero")
+                okhydro = 1
             if okhydro == 0:
                 line = ""
         if not quiet:
             print(" INFO - Read in hydro grid vectors")
 
-        # compute shell volumes and masses
-        dvol = np.zeros(nd)  # cm^3
-        dmass = np.zeros(nd)  # g
         rad_cgs = rad * 1e10  # rad in cm
-        dvol[0] = rad_cgs[0] ** 3 - (0.5 * (rad_cgs[1] + rad_cgs[0])) ** 3
-        dvol[nd - 1] = (0.5 * (rad_cgs[nd - 1] + rad_cgs[nd - 2])) ** 3 - rad_cgs[nd - 1] ** 3
-        for i in range(1, nd - 1):
-            rmin = 0.5 * (rad_cgs[i + 1] + rad_cgs[i])
-            rmax = 0.5 * (rad_cgs[i] + rad_cgs[i - 1])
-            dvol[i] = rmax**3 - rmin**3
-        dvol = dvol * 4.0 / 3.0 * np.pi
-        dmass = dens * dvol
+        # a shell goes from one mid-point between two radii to the next. The first and the last radius are also edges
+        shelledges = np.concatenate([rad_cgs[:1], 0.5 * (rad_cgs[1:] + rad_cgs[:-1]), rad_cgs[-1:]])
+        # the radii decrease, thus the difference of the cubes is negative
+        dmass = -np.diff(shelledges**3) * 4.0 / 3.0 * np.pi * dens  # g
         if not quiet:
             print(" INFO - Computed shell volumes and masses")
 
-        # read in mass fractions
         spec = []
         specfrac = np.zeros((nd, nspec))
         for ispec in range(nspec):
-            while "mass fraction" not in line:
-                line = readline_or_stop(f, file, f"the mass fractions of species {ispec + 1} of {nspec}")
-            spec.append(line.split()[0])
-            for ii in range(nrow):
-                line = readline_or_stop(f, file, f"row {ii + 1} of the mass fractions of {spec[ispec]}")
-                if "*0." in line:
-                    specfrac[:, ispec] = 0.0
-                    if not quiet:
-                        print(" INFO - set mass fraction = 0.0 everywhere for " + spec[ispec])
-                    break
-                entries = line.split()
-                idx0 = ii * ncol
-                idx1 = idx0 + len(entries)
-                specfrac[idx0:idx1, ispec] = np.array(parse_mass_fractions(entries))
+            (name, *_), specfrac[:, ispec] = read_mass_fractions(
+                f, file, line, nd, f"species {ispec + 1} of {nspec}", quiet
+            )
+            spec.append(name)
             line = ""
         if not quiet:
             print(" INFO - Read in species mass fractions")
 
-        # read in isotope mass fractions
         iso = []
         aiso = np.zeros(niso, dtype="int32")
         isofrac = np.zeros((nd, niso))
         for iiso in range(niso):
-            while "mass fraction" not in line:
-                line = readline_or_stop(f, file, f"the mass fractions of isotope {iiso + 1} of {niso}")
-            iso.append(line.split()[0])
-            aiso[iiso] = int(line.split()[1])
-            for ii in range(nrow):
-                line = readline_or_stop(f, file, f"row {ii + 1} of the mass fractions of {iso[iiso]}")
-                if "*0." in line:
-                    isofrac[:, iiso] = 0.0
-                    if not quiet:
-                        print(" INFO - set mass fraction = 0.0 everywhere for " + iso[iiso] + " " + str(aiso[iiso]))
-                    break
-                entries = line.split()
-                idx0 = ii * ncol
-                idx1 = idx0 + len(entries)
-                isofrac[idx0:idx1, iiso] = np.array(parse_mass_fractions(entries))
-            line = ""
+            (name, massnumber, *_), isofrac[:, iiso] = read_mass_fractions(
+                f, file, line, nd, f"isotope {iiso + 1} of {niso}", quiet
+            )
+            iso.append(name)
+            aiso[iiso] = int(massnumber)
         if not quiet:
             print(" INFO - Read in isotope mass fractions")
 
     # check sum isotope mass fractions = species mass fractions
-    for s in list(set(iso)):
-        # find all indices of species name in iso list
-        idx = [i for i, x in enumerate(iso) if x == s]
-        # sum isotope mass fractions
-        sumisofrac = np.zeros(nd)
-        for iiso in range(len(idx)):
-            sumisofrac += isofrac[:, idx[iiso]]
-        # compare to corresponding species mass fraction
+    for s in set(iso):
+        sumisofrac = isofrac[:, [name == s for name in iso]].sum(axis=1)
         absdiff = np.abs(specfrac[:, spec.index(s)] - sumisofrac)
-        # a zone that holds no isotope of this species gives 0/0, which is NaN. np.max returns NaN
-        # then, and "NaN > MAX_POP_DIFF" is False, thus the check passed whatever the columns held.
-        # Such a zone compares the absolute difference, because a relative one has no meaning there
+        # 0/0 gives NaN, which passes the check, thus a zone with no isotope compares the absolute difference
         relabsdiff = np.divide(absdiff, sumisofrac, out=absdiff.copy(), where=sumisofrac > 0)
         if np.max(relabsdiff) > MAX_POP_DIFF:
             sys.exit(f"ERROR - Maximum relative difference > MAX_POP_DIFF for species {s:s}")
