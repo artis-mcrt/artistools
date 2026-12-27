@@ -14,7 +14,6 @@ from artistools.misc.argparser import arggroup
 SERIES_DEFAULT: t.Final = "default"
 
 
-# the help text of each list of series styles gives the token
 SERIES_DEFAULT_HELP: t.Final = f"An entry {SERIES_DEFAULT} keeps the default of its series"
 
 
@@ -22,7 +21,6 @@ SERIES_DEFAULT_HELP: t.Final = f"An entry {SERIES_DEFAULT} keeps the default of 
 LINESTYLE_NAMES: t.Final = ("solid", "dashed", "dotted", "dashdot")
 
 
-# the short names of the line styles of matplotlib, which a command can also give
 LINESTYLE_ALIASES: t.Final = MappingProxyType({"-": "solid", "--": "dashed", ":": "dotted", "-.": "dashdot"})
 
 

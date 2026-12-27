@@ -892,10 +892,7 @@ def get_series_full_path(reference: ReferenceData, path: str) -> Path:
 
 
 def get_series_item_text(reference: ReferenceData, path: str) -> str:
-    """Return the text of a path in the list of series: the kind and the full path.
-
-    The list shortens a long path in the middle, thus the text keeps the start and the end of the path.
-    """
+    """Return the text of a path in the list of series: the kind and the full path."""
     if reference.is_reference(path):
         return f"Reference: {(reference.find(path) or Path(path)).absolute()}"
     return f"Model: {path if is_remote_path(path) else Path(path).absolute()}"

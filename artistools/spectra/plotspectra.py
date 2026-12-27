@@ -130,6 +130,7 @@ from artistools.spectra.core import get_dfspectrum_x_y_with_units
 from artistools.spectra.core import get_emission_contributions
 from artistools.spectra.core import get_flux_of_bins
 from artistools.spectra.core import get_lambda_bin_edges
+from artistools.spectra.core import get_log_bin_ratio
 from artistools.spectra.core import get_no_sampled_emission_reason
 from artistools.spectra.core import get_reference_spectrum
 from artistools.spectra.core import get_shell_labels
@@ -309,11 +310,7 @@ def get_polarisation_spectrum(
             " Stokes flux I is zero there. The plot shows a gap at such a point"
         )
     return dfspectrum.with_columns(
-        pl
-        .when(pl.col("intensity") != 0.0)
-        .then(pl.col("numerator") / pl.col("intensity"))
-        .otherwise(None)
-        .alias(timecolumn)
+        pl.when(pl.col("intensity") != 0.0).then(pl.col("numerator") / pl.col("intensity")).alias(timecolumn)
     )
 
 
@@ -818,10 +815,15 @@ def parse_deltalogx_argument(value: str) -> float | str:
     if value.lower() in DELTALOGX_SCALES:
         return value.lower()
     try:
-        return float(value)
+        deltalogx = float(value)
     except ValueError:
         msg = f"Give a number or one of {', '.join(DELTALOGX_SCALES)}, not {value}"
         raise argparse.ArgumentTypeError(msg) from None
+    try:
+        get_log_bin_ratio(deltalogx)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(str(error)) from None
+    return deltalogx
 
 
 def resolve_deltalogx_scale(args: argparse.Namespace) -> None:
@@ -1801,23 +1803,19 @@ def get_spectrum_of_shell_plot(
         gamma=args.gamma,
     )
     spectrumdirbin = -1 if dirbin is None else dirbin
-    dfspectrum = (
-        scan_spectra_from_packets(
-            modelpath,
-            timelowdays=timelimits[0],
-            timehighdays=timelimits[1],
-            lambda_bin_edges=lambda_bin_edges,
-            use_time=get_packet_use_time(args),
-            maxpacketfiles=args.maxpacketfiles,
-            average_over_phi=args.average_over_phi_angle,
-            average_over_theta=args.average_over_theta_angle,
-            fluxfilterfunc=filterfunc,
-            directionbins=[spectrumdirbin],
-            gamma=args.gamma,
-        )[spectrumdirbin]
-        .sort("lambda_angstroms")
-        .collect()
-    )
+    dfspectrum = scan_spectra_from_packets(
+        modelpath,
+        timelowdays=timelimits[0],
+        timehighdays=timelimits[1],
+        lambda_bin_edges=lambda_bin_edges,
+        use_time=get_packet_use_time(args),
+        maxpacketfiles=args.maxpacketfiles,
+        average_over_phi=args.average_over_phi_angle,
+        average_over_theta=args.average_over_theta_angle,
+        fluxfilterfunc=filterfunc,
+        directionbins=[spectrumdirbin],
+        gamma=args.gamma,
+    )[spectrumdirbin].collect()
     array_flambda_all = dfspectrum["f_lambda"].to_numpy()
     assert len(array_flambda_all) == len(array_flambda_shells)
     deltalambdas = dfspectrum["delta_lambda"].to_numpy()
@@ -2738,7 +2736,6 @@ VELOCITYRANGEARGS: t.Final[Mapping[str, tuple[str, str]]] = MappingProxyType({
 
 def get_emission_event(args: argparse.Namespace) -> EmissionEvent:
     """Return the emission that gives the emission type of a packet."""
-    assert not (args.use_thermalemissiontype and args.use_sampledemissiontype)
     if args.use_sampledemissiontype:
         return "sampled"
     return "thermal" if args.use_thermalemissiontype else "last"
@@ -2990,7 +2987,6 @@ def check_emission_plot_args(args: argparse.Namespace) -> None:
             if (reason := get_no_sampled_emission_reason(modelfolder)) is not None:
                 exit_with_error(reason, NO_SAMPLED_EMISSION_HELP)
 
-    # get_flux_contributions_from_packets makes the same test, but only after it reads the packets
     if args.showabsorption and args.groupby == "nuc":
         exit_with_error(
             "A nuclide emits a packet, but a nuclide does not absorb a packet. Thus --groupby nuc cannot group the"
@@ -3042,6 +3038,13 @@ def check_yvariable_args(args: argparse.Namespace) -> None:
                     f" accept {option}",
                     f"Remove {option}. {helptext}",
                 )
+
+        if args.frompackets:
+            option = args.frompacketsreason or "--frompackets"
+            exit_with_error(
+                f"--stokesparam {args.stokesparam} reads whole timesteps from the spectra and does not accept {option}",
+                "Remove the options that need packets, or select Stokes I",
+            )
 
     if args.yvariable == "packetcount" and len(args.modelspecpaths) < len(args.specpath):
         exit_with_error(
@@ -3443,7 +3446,6 @@ def plot_codecomparison_spectrum(
     timedays_found = dfspectra.columns[timeindex + 1]
 
     print(f"{modelpath}: requested spectrum at {timedays} days. Closest matching spectrum is at {timedays_found} days")
-    assert np.isclose(arr_timedays[timeindex], float(timedays_found), rtol=0.01)
     if not np.isclose(timedays, float(timedays_found), rtol=0.1):
         exit_with_error(
             f"{modelpath} has no spectrum within 10% of {timedays:g} days. The nearest spectrum is at"

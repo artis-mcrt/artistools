@@ -198,7 +198,6 @@ def get_dfspectrum_x_y_with_units(
             dfspectrum = dfspectrum.with_columns(y=pl.col("dflux_on_dx_onempc") * 4 * math.pi * megaparsec_to_cm**2)
 
         case "flux":
-            # adjust flux to required distance
             # [erg/s/cm^2/xunit]
             dfspectrum = dfspectrum.with_columns(y=pl.col("dflux_on_dx_onempc") / fluxdistance_mpc**2)
 
@@ -232,7 +231,6 @@ def get_dfspectrum_x_y_with_units(
             )
 
         case "packetcount":
-            # Monte Carlo packet count is stored separately
             dfspectrum = dfspectrum.with_columns(y=pl.col("packetcount"))
 
         case _:
@@ -295,6 +293,15 @@ def get_exspec_lambda_bin_edges(modelpath: Path, gamma: bool = False) -> npt.NDA
     return constants.c_ang_per_s / np.flip(nu_bin_edges)
 
 
+def get_log_bin_ratio(deltalogx: float) -> float:
+    """Return the ratio of two successive edges of a logarithmic bin grid."""
+    ratio = 1.0 + deltalogx
+    if not 1.0 < ratio < math.inf:
+        msg = f"Give --deltalogx a finite value that makes 1 + deltalogx greater than 1. You gave {deltalogx}."
+        raise ValueError(msg)
+    return ratio
+
+
 def get_lambda_bin_edges(
     xmin_plot: float,
     xmax_plot: float,
@@ -310,20 +317,27 @@ def get_lambda_bin_edges(
         "Options deltax, deltalogx, and deltalambda are mutually exclusive, but more than one was provided."
     )
     if deltalogx is not None:
-        if not deltalogx > 0:
-            msg = f"deltalogx must be positive, got {deltalogx}"
+        ratio = get_log_bin_ratio(deltalogx)
+        # The first bin has its centre at xmin_plot.
+        xbin_lower = xmin_plot / math.sqrt(ratio)
+        xmax = xmax_plot * math.sqrt(ratio)
+        if not 0 < xbin_lower <= xmax < math.inf or xmin_plot > xmax_plot:
+            msg = (
+                f"--deltalogx {deltalogx} needs positive finite bin edges. Check the limits {xmin_plot} and {xmax_plot}"
+            )
             raise ValueError(msg)
-        if not xmin_plot > 0:
-            # a bin edge of zero stays at zero after each multiplication, thus the loop below does not stop
-            msg = f"deltalogx needs a positive lower x limit, got {xmin_plot}"
+        # A spectrum needs far fewer bins, and a much larger grid can use all of the memory.
+        maxbins = 10_000_000
+        if (math.log(xmax) - math.log(xbin_lower)) / math.log(ratio) > maxbins:
+            msg = f"--deltalogx {deltalogx} gives more than {maxbins} bins. Give a larger width or a smaller x range"
             raise ValueError(msg)
-        # xmin_plot is the centre of the first bin. Subtract half a bin width to get its lower edge
-        xbin_lower = xmin_plot / (1 + deltalogx) ** 0.5
-        xmax = xmax_plot * (1 + deltalogx) ** 0.5
         list_x_bin_edges = [xbin_lower]
-        while xbin_lower <= xmax:
-            xbin_lower *= 1 + deltalogx
-            list_x_bin_edges.append(xbin_lower)
+        while list_x_bin_edges[-1] <= xmax:
+            nextedge = list_x_bin_edges[-1] * ratio
+            if not list_x_bin_edges[-1] < nextedge < math.inf:
+                msg = f"--deltalogx {deltalogx} cannot give a larger finite bin edge after {list_x_bin_edges[-1]}"
+                raise ValueError(msg)
+            list_x_bin_edges.append(nextedge)
         x_bin_edges = np.array(list_x_bin_edges)
         lambda_bin_edges = np.sort(convert_unit_to_angstroms(x_bin_edges, xunit))
     elif deltax is not None:
@@ -474,7 +488,6 @@ def scan_spectrum_at_time(
     return scan_spectra(
         modelpath=modelpath,
         timestepmin=timestep,
-        timestepmax=timestep,
         average_over_phi=average_over_phi,
         average_over_theta=average_over_theta,
         directionbins=[dirbin],
@@ -496,6 +509,9 @@ def get_frequency_bin_exprs() -> list[pl.Expr]:
 def get_binned_lambda_frame(lambda_bin_edges: npt.NDArray[np.floating]) -> pl.DataFrame:
     """Return the centre and the width of each bin, in wavelength and in frequency."""
     edges = np.asarray(lambda_bin_edges, dtype=np.float64)
+    if not np.isfinite(edges).all():
+        msg = "Each wavelength bin edge must be finite"
+        raise ValueError(msg)
     if not (edges > 0).all():
         # a frequency edge of a bin is c / lambda, thus an edge at or below zero gives a negative or an infinite value
         msg = f"each wavelength bin edge must be above zero, got {edges.min():.4g} Å"
@@ -952,6 +968,21 @@ def scan_spectra(
     return specdataout
 
 
+def check_vspecpol_grid(
+    values: npt.NDArray[np.float64], reference: npt.NDArray[np.float64], path: Path, referencepath: Path
+) -> None:
+    """Check the times in the first row and the frequencies in the first column before a sum or an average."""
+    # ARTIS writes times with six significant figures. Adjacent bins differ by more than 1e-3.
+    grid_rtol = 1e-5
+    if (
+        values.shape != reference.shape
+        or not np.allclose(values[0], reference[0], rtol=grid_rtol, atol=0.0)
+        or not np.allclose(values[:, 0], reference[:, 0], rtol=grid_rtol, atol=0.0)
+    ):
+        msg = f"The time or frequency grid of {path} differs from {referencepath} (relative tolerance {grid_rtol:g})"
+        raise ValueError(msg)
+
+
 @on_model_host
 def make_virtual_spectra_summed_file(modelpath: Path | str) -> None:
     """Sum the per-rank virtual packet spectra into one vspecpol_total file per observer direction."""
@@ -964,9 +995,9 @@ def make_virtual_spectra_summed_file(modelpath: Path | str) -> None:
         f" {nvirtual_spectra})"
     )
     # one running sum for each observer, thus the frames of every rank do not stay in memory together
-    fluxsum_of_spec: dict[int, npt.NDArray[np.floating]] = {}
-    firstrank_of_spec: dict[int, pl.DataFrame] = {}
-    for mpirank, vspecpolpath in enumerate(get_vspecpol_rank_files(modelpath)):
+    fluxsum_of_spec: dict[int, npt.NDArray[np.float64]] = {}
+    rankfiles = get_vspecpol_rank_files(modelpath)
+    for mpirank, vspecpolpath in enumerate(rankfiles):
         print(f"Reading rank {mpirank} filename {vspecpolpath}")
 
         # infer no schema, because a column can hold only integers in the first rows and fluxes below them
@@ -974,27 +1005,22 @@ def make_virtual_spectra_summed_file(modelpath: Path | str) -> None:
             pl.read_csv(polars_source(vspecpolpath), separator=" ", has_header=False, infer_schema=False, glob=False)
         ).cast(pl.Float64)
 
-        vspecpol_data = {k: v.collect() for k, v in split_multitable_dataframe(vspecpol_data_alldirs).items()}
+        vspecpol_data = split_multitable_dataframe(vspecpol_data_alldirs, source=vspecpolpath)
         assert len(vspecpol_data) == nvirtual_spectra
 
         for specindex, dfrank in vspecpol_data.items():
-            # the first row holds the times and the first column holds the frequencies, thus the sum
-            # takes the flux block below and right of them
-            fluxblock = dfrank[1:, 1:].to_numpy()
-            if specindex in fluxsum_of_spec:
-                fluxsum_of_spec[specindex] += fluxblock
+            values = dfrank.collect().to_numpy()
+            if mpirank == 0:
+                fluxsum_of_spec[specindex] = values.copy()
             else:
-                fluxsum_of_spec[specindex] = fluxblock.copy()
-                firstrank_of_spec[specindex] = dfrank
+                fluxsum = fluxsum_of_spec[specindex]
+                check_vspecpol_grid(values, fluxsum, vspecpolpath, rankfiles[0])
+                fluxsum[1:, 1:] += values[1:, 1:]
 
     for spec_index, fluxsum in fluxsum_of_spec.items():
-        dffirst = firstrank_of_spec[spec_index]
-        dfflux = pl.DataFrame(fluxsum, schema=list(dffirst.schema.items())[1:]).insert_column(0, dffirst[1:, 0])
-        dfvspecpol = pl.concat([dffirst[0], dfflux])
-
         outfile = Path(modelpath, f"vspecpol_total-{spec_index}.out")
         # a write that stops early must not leave a short file, which a later read takes with no error
-        write_file_atomic(outfile, partial(dfvspecpol.write_csv, separator=" ", include_header=False))
+        write_file_atomic(outfile, partial(pl.DataFrame(fluxsum).write_csv, separator=" ", include_header=False))
         for oldfile in get_file_copies(outfile):
             if oldfile != outfile and oldfile.is_file():
                 oldfile.unlink()
@@ -1115,20 +1141,20 @@ def check_models_have_the_same_observers(modelpaths: Sequence[Path]) -> None:
             " observer directions and opacity choices in the same order"
         )
 
-    config_of_model = {
-        str(modelpath): get_vpkt_config(Path(modelpath))
-        for modelpath in modelpaths
-        if str(modelpath) not in modelpaths_noconfig
-    }
-    for (previouspath, previousconfig), (modelpath, config) in itertools.pairwise(config_of_model.items()):
-        previoussettings = get_vpkt_settings_of_average(previousconfig)
+    configured_paths = [path for path in modelpaths if str(path) not in modelpaths_noconfig]
+    if len(configured_paths) < 2:
+        return
+    firstpath = configured_paths[0]
+    firstsettings = get_vpkt_settings_of_average(get_vpkt_config(firstpath))
+    for modelpath in configured_paths[1:]:
+        config = get_vpkt_config(modelpath)
         for description, values in get_vpkt_settings_of_average(config).items():
             # a difference of 1e-3 comes from the rounding of the same value
-            if values.shape != previoussettings[description].shape or not np.allclose(
-                values, previoussettings[description], rtol=0.0, atol=1e-3
+            if values.shape != firstsettings[description].shape or not np.allclose(
+                values, firstsettings[description], rtol=0.0, atol=1e-3
             ):
                 msg = (
-                    f"The vpkt.txt files of {previouspath} and {modelpath} give different {description}."
+                    f"The vpkt.txt files of {firstpath} and {modelpath} give different {description}."
                     " The average needs the same settings in each model"
                 )
                 raise ValueError(msg)
@@ -1198,10 +1224,6 @@ def make_averaged_vspecfiles(modelpaths: Sequence[Path]) -> None:
         msg = "No observer has a vspecpol_total file in each model folder, thus the command writes no average"
         raise FileNotFoundError(msg)
 
-    # the times have 6 significant figures in the file, thus two equal grids can differ by 5e-6.
-    # Two adjacent bins of a grid differ by more than 1e-3
-    grid_rtol = 1e-5
-
     averaged_of_observer: dict[int, npt.NDArray[np.float64]] = {}
     for observer_index in sorted(observer_indices):
         # read_wsv reads a compressed sibling only when the plain file does not exist
@@ -1209,16 +1231,7 @@ def make_averaged_vspecfiles(modelpaths: Sequence[Path]) -> None:
         vspecarrays = [read_wsv(vspecpath, has_header=False).cast(pl.Float64).to_numpy() for vspecpath in vspecpaths]
         averaged = vspecarrays[0].copy()
         for vspecpath, values in zip(vspecpaths[1:], vspecarrays[1:], strict=True):
-            if (
-                values.shape != averaged.shape
-                or not np.allclose(values[0], averaged[0], rtol=grid_rtol, atol=0.0)
-                or not np.allclose(values[:, 0], averaged[:, 0], rtol=grid_rtol, atol=0.0)
-            ):
-                msg = (
-                    f"The time or frequency grid of {vspecpath} differs from {vspecpaths[0]} "
-                    f"(relative tolerance {grid_rtol:g})"
-                )
-                raise ValueError(msg)
+            check_vspecpol_grid(values, averaged, vspecpath, vspecpaths[0])
         # the first row (times) and first column (frequencies) are labels shared by all models, so average the rest
         averaged[1:, 1:] = np.mean([arr[1:, 1:] for arr in vspecarrays], axis=0)
         averaged_of_observer[observer_index] = averaged
@@ -2000,7 +2013,6 @@ def get_flux_contribution_tuples(
                 linelabel=linelabel,
                 array_flambda_emission=array_flambda_emission,
                 array_flambda_absorption=array_flambda_absorption,
-                color=None,
             )
         )
 
@@ -2601,7 +2613,6 @@ def get_flux_contributions_from_packets(
             pl.when(inspectrumrange).then(pl.col(dirbin_nu_column)).alias(dirbin_nu_column),
         )
 
-        cols |= {dirbin_nu_column, f"dir{obsdirindex}_t_arrive_d", f"dir{obsdirindex}_e_rf_{opacchoiceindex}"}
         lzdfpackets = lzdfpackets.filter(pl.col(f"dir{obsdirindex}_t_arrive_d").is_between(timelowdays, timehighdays))
 
     else:
@@ -2688,14 +2699,6 @@ def get_flux_contributions_from_packets(
         cols |= {"absorption_type", "absorption_freq"}
         if groupby in SHELLCOLUMNS:
             cols.add(SHELLCOLUMNS[groupby][0])
-
-    if directionbin != -1:
-        if average_over_phi:
-            cols.add("costhetabin")
-        elif average_over_theta:
-            cols.add("phibin")
-        else:
-            cols.add("dirbin")
 
     dfpackets = lzdfpackets.select(cs.by_name(cols, require_all=False)).collect()
 
@@ -2918,7 +2921,6 @@ def get_flux_contributions_from_packets(
                     linelabel=groupname,
                     array_flambda_emission=array_flambda_emission,
                     array_flambda_absorption=array_flambda_absorption,
-                    color=None,
                 )
             )
 
@@ -3513,7 +3515,6 @@ def read_dirbin_spectra(
             nprocs_read_dfpackets=nprocs_read_dfpackets,
             directionbins_are_vpkt_observers=vpkt_observers,
             gamma=gamma,
-            # the packets of each requested bin take a pass of the Rust kernel, thus the plot asks only for its bins
             directionbins=directionbins,
             # the squared energies of the packets give the noise of --shownoise and of the summary line. On a model
             # with 4e8 packets, the sums of the squares did not change the time of the command
@@ -3521,7 +3522,6 @@ def read_dirbin_spectra(
         )
 
     elif vpkt_observers:
-        # read virtual packet files (after running plotartisspectrum --makevspecpol)
         timeavg = (timemin + timemax) / 2.0
         viewinganglespectra = {
             dirbin: scan_vspecpol_spectrum(

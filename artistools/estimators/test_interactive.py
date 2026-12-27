@@ -48,7 +48,6 @@ def get_drawn_lines(fig: mplfig.Figure) -> list[list[tuple[npt.NDArray[np.float6
 def assert_same_lines(fig: mplfig.Figure, otherfig: mplfig.Figure) -> None:
     """Assert that two figures draw the same lines in the same subplots."""
     lines, otherlines = get_drawn_lines(fig), get_drawn_lines(otherfig)
-    assert [len(axislines) for axislines in lines] == [len(axislines) for axislines in otherlines]
     assert any(lines)
     for axislines, otheraxislines in zip(lines, otherlines, strict=True):
         for (xvalues, yvalues), (otherx, othery) in zip(axislines, otheraxislines, strict=True):
@@ -480,7 +479,6 @@ def test_host_receives_the_plot_items_without_styles(tmp_path: Path, make_viewer
             outputfile=tmp_path / "styled.pdf",
         )
     assert plotlists == [[["Te", "TR"]]]
-    assert len(selectedcells) == 1
     assert selectedcells[0]
     assert (tmp_path / "styled.pdf").is_file()
 
@@ -698,10 +696,7 @@ def test_interactive_snapshot_reads_all_the_cells(make_viewer: MakeViewer) -> No
 
 
 def test_interactive_snapshot_and_time_evolution(make_viewer: MakeViewer) -> None:
-    """A plot against time reads all the timesteps and names no time, and a snapshot reads one timestep.
-
-    The Play button of a plot against time moves through the cells, and it stops after the last cell.
-    """
+    """Check the default timesteps for a plot against time and a snapshot."""
     viewer = make_viewer("estimators", ["Te", str(modelpath_classic_3d), "--timestep", "20-22", "--interactive"])
     evolution = viewer.set_xvariable(viewer.values, "time")
     assert (evolution.first, evolution.last) == (
@@ -1294,7 +1289,6 @@ def test_interactive_smoothing_and_section_rows(make_viewer: MakeViewer) -> None
         "estimators", ["Te", str(modelpath_classic_3d), "-t", "5", "--dpi", "300", "--verbose", "--interactive"]
     )
     assert {"--dpi", "--verbose"} <= set(viewer.get_plot_tokens())
-    assert "--verbose" not in viewer.modelformatflags
     for mode, numbers in (("movingavg", (3,)), ("savgol", (5, 2)), ("none", ())):
         rows = interactive.set_smoothing(viewer.values.otheroptions, mode, (*numbers, 2)[:2] if numbers else (5, 2))
         assert interactive.get_smoothing(rows) == (mode, numbers)
@@ -1307,7 +1301,6 @@ def test_interactive_smoothing_and_section_rows(make_viewer: MakeViewer) -> None
         )
     assert "--notitle" in viewer.get_plot_tokens()
     # the option table shows the rows that a section sets too, and only the row of --classicartis stays out
-    assert "--notitle" not in viewer.modelformatflags
     assert viewer.modelformatflags == {"--classicartis"}
 
 

@@ -87,6 +87,7 @@ from artistools.viewertools.core import read_finite_number
 from artistools.viewertools.core import run_command_step
 from artistools.viewertools.core import send_output
 from artistools.viewertools.core import SERIES_STYLE_FLAGS
+from artistools.viewertools.core import set_row_values
 from artistools.viewertools.core import SLIDER_STEPS
 from artistools.viewertools.menus import add_default_options
 from artistools.viewertools.menus import add_window_actions
@@ -341,9 +342,9 @@ def set_packet_type(values: ControlValues, *, gamma: bool) -> ControlValues:
     grouping, and the locked series return to the defaults of the new spectrum. The data source stays. For a model
     folder with no gamma_spec.out, plotspectra reads the packets of a gamma-ray spectrum.
 
-    The new x range can be many times wider, also in the same unit. A --deltax then gave 1e8 bins, thus it does not
-    apply. --deltalogx has no unit. ARTIS makes the virtual packets from the r-packets, thus a change to the gamma
-    packets removes an observer of the virtual packets.
+    A wider range can give more than 100 million bins with the old --deltax or --deltalambda. Only --deltalogx
+    has no unit. ARTIS makes the virtual packets from the r-packets, thus a change to the gamma packets removes
+    an observer of the virtual packets.
     """
     xunit = get_default_xunit(gamma=gamma)
     xmin, xmax = get_default_xlimits(xunit, gamma=gamma)
@@ -355,6 +356,7 @@ def set_packet_type(values: ControlValues, *, gamma: bool) -> ControlValues:
         emissionevent="last" if gamma else values.emissionevent,
         xunit=xunit,
         deltax="",
+        otheroptions=set_row_values(values.otheroptions, {"--deltalambda": None}),
         xmin=format(xmin, ".10g"),
         xmax=format(xmax, ".10g"),
         ymin="",
@@ -521,6 +523,11 @@ def get_timedays_argument(centre: float, width: float, bounds: tuple[float, floa
         hightext = format_days_inside(centre + width / 2.0, bounds)
         if float(lowtext) < float(hightext):
             return f"{lowtext}-{hightext}"
+        # A single time selects a full timestep. Keep both limits of a narrower range.
+        low = max(bounds[0], centre - width / 2.0)
+        high = min(bounds[1], centre + width / 2.0)
+        if low < high:
+            return f"{np.format_float_positional(low, trim='-')}-{np.format_float_positional(high, trim='-')}"
 
     return format_days_inside(centre, bounds)
 
@@ -854,7 +861,6 @@ class SpectrumViewer:
         self.axes: tuple[mplax.Axes, ...] = ()
         self.residualaxis: mplax.Axes | None = None
         self.residualcounts: dict[str, int] = {}
-        # the values of the plot on the screen
         self.drawnvalues: ControlValues | None = None
         # the colours of the window in Dark Mode, which the window sets and the worker thread reads
         self.darkcolours: tuple[str, str] | None = None
@@ -966,8 +972,8 @@ class SpectrumViewer:
         if values.fixedionlist and (values.showemission or values.showabsorption):
             options += ["--fixedionlist", *values.fixedionlist]
         # a command with no path reads the model in the working folder, thus that model needs no path
-        paths = [] if values.spectra == DEFAULT_SERIES_PATHS else list(values.spectra)
-        return make_command_tokens([*paths, *get_option_row_tokens(values.otheroptions)], options)
+        paths = () if values.spectra == DEFAULT_SERIES_PATHS else values.spectra
+        return make_command_tokens(paths, options, get_option_row_tokens(values.otheroptions))
 
     def get_command(self) -> str:
         """Return the command that draws the plot of the values."""
@@ -1823,7 +1829,6 @@ def open_window(
     )
     emissiongrid.addWidget(emissionoptions, 1, 0, 1, -1)
 
-    # the handlers come later in this function, thus the lambdas read them at the time of a change
     show_direction, set_direction_model = add_direction_section(
         panellayout,
         helptexts,
