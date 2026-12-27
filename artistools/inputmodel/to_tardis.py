@@ -146,7 +146,6 @@ def get_tardis_table(
         " source: radial1d_homologous.py and config_reader.py). An inner boundary at 0 km/s has the radius 0. Before a"
         " TARDIS run, add the line `v_inner_boundary: <velocity> km/s` to the YAML header, with a velocity above 0."
     )
-    # TARDIS discards the cell values of the first row, thus that row takes the valid values of the innermost shell
     return pl.concat([dfshells.head(1).with_columns(velocity=pl.lit(inneredge_kmps, dtype=pl.Float64)), dfshells])
 
 

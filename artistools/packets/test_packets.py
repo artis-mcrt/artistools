@@ -1,5 +1,8 @@
+import json
+import lzma
 import math
 import os
+import shutil
 import stat
 from collections.abc import Callable
 from pathlib import Path
@@ -13,6 +16,7 @@ import polars.testing as pltest
 import pytest
 
 import artistools as at
+from artistools.packets.core import get_packets_rankbatch_parquetfile
 
 modelpath = at.get_path("testdata") / "testmodel"
 
@@ -244,10 +248,6 @@ def test_packets_cache_goes_stale_when_any_rank_file_changes(tmp_path: Path) -> 
     The check read only the file of the first rank, and it compared in one direction. Thus a cache from a batch
     that a copy still wrote kept the partial data after the copy ended, e.g. a copy with cp -p.
     """
-    import shutil
-
-    from artistools.packets.core import get_packets_rankbatch_parquetfile
-
     sourcedir = at.get_path("testdata") / "test-classicmode_3d" / "packets"
     for rank in (0, 1):
         shutil.copy(sourcedir / f"packets00_{rank:04d}.out.zst", tmp_path)
@@ -255,7 +255,7 @@ def test_packets_cache_goes_stale_when_any_rank_file_changes(tmp_path: Path) -> 
 
     def get_stamp() -> float:
         parquetpath = get_packets_rankbatch_parquetfile(
-            tmp_path, batch_mpiranks=[0, 1], batchindex=0, virtual=False, textfolder=tmp_path
+            tmp_path, batch_mpiranks=[0, 1], batchindex=0, virtual=False, textfolder=tmp_path, folderlistings={}
         )
         return float(pl.read_parquet_metadata(parquetpath)["textsource_mtime"])
 
@@ -277,10 +277,6 @@ def test_packets_cache_goes_stale_when_a_rank_file_changes_below_the_newest_time
     The cache kept only the newest modification time of the batch. A copy that keeps the times, e.g. cp -p, can
     change an older file and keep that time, thus the cache gave the old packets.
     """
-    import lzma
-
-    from artistools.packets.core import get_packets_rankbatch_parquetfile
-
     sourcefile = at.get_path("testdata") / "test-classicmode_3d" / "packets" / "packets00_0000.out.zst"
     with at.zopen(sourcefile, mode="rt", encoding="utf-8") as fsource:
         headerline, *packetlines = (fsource.readline() for _ in range(4))
@@ -292,7 +288,7 @@ def test_packets_cache_goes_stale_when_a_rank_file_changes_below_the_newest_time
 
     def get_cache() -> Path:
         return get_packets_rankbatch_parquetfile(
-            tmp_path, batch_mpiranks=[0, 1], batchindex=0, virtual=False, textfolder=tmp_path
+            tmp_path, batch_mpiranks=[0, 1], batchindex=0, virtual=False, textfolder=tmp_path, folderlistings={}
         )
 
     write_rank_file(textfiles[0], packetlines[:1], 100000.0)
@@ -319,10 +315,6 @@ def test_packets_cache_goes_stale_when_a_rank_file_changes_below_the_newest_time
 
 def test_cut_rank_file_of_a_batch_gives_an_error_that_names_the_file(tmp_path: Path) -> None:
     """A cut .xz file gives a polars panic, which is not an Exception, and the error must name the rank file."""
-    import lzma
-
-    from artistools.packets.core import get_packets_rankbatch_parquetfile
-
     sourcedir = at.get_path("testdata") / "test-classicmode_3d" / "packets"
     for rank in (0, 1):
         with at.zopen(sourcedir / f"packets00_{rank:04d}.out.zst", mode="rb") as sourcefile:
@@ -333,7 +325,7 @@ def test_cut_rank_file_of_a_batch_gives_an_error_that_names_the_file(tmp_path: P
 
     with pytest.raises(pl.exceptions.PanicException) as excinfo:
         get_packets_rankbatch_parquetfile(
-            tmp_path, batch_mpiranks=[0, 1], batchindex=0, virtual=False, textfolder=tmp_path
+            tmp_path, batch_mpiranks=[0, 1], batchindex=0, virtual=False, textfolder=tmp_path, folderlistings={}
         )
 
     assert any(str(cutfile) in note for note in excinfo.value.__notes__ or [])
@@ -361,10 +353,6 @@ def test_virtual_packets_file_with_no_data_lines_gives_no_rows(tmp_path: Path) -
 
     polars stopped with "empty CSV" for such a file, thus the conversion of the whole batch stopped.
     """
-    import shutil
-
-    from artistools.packets.core import get_packets_rankbatch_parquetfile
-
     sourcedir = at.get_path("testdata") / "vpktcontrib"
     shutil.copy(sourcedir / "vpackets_0000.out.zst", tmp_path)
     with at.zopen(sourcedir / "vpackets_0000.out.zst", mode="rt", encoding="utf-8") as sourcefile:
@@ -372,7 +360,7 @@ def test_virtual_packets_file_with_no_data_lines_gives_no_rows(tmp_path: Path) -
     (tmp_path / "vpackets_0001.out").write_text(headerline, encoding="utf-8")
 
     parquetpath = get_packets_rankbatch_parquetfile(
-        tmp_path, batch_mpiranks=[0, 1], batchindex=0, virtual=True, textfolder=tmp_path
+        tmp_path, batch_mpiranks=[0, 1], batchindex=0, virtual=True, textfolder=tmp_path, folderlistings={}
     )
     dfvpkt = pl.read_parquet(parquetpath)
 
@@ -389,10 +377,10 @@ def test_read_of_absent_packets_makes_no_cache_folder(tmp_path: Path, virtual: b
     The reader made the folder packets or vpackets before it searched for the text files. The viewer then found the
     empty folder vpackets, and it enabled the observers of the virtual packets for a model that had none.
     """
-    from artistools.packets.core import get_packets_rankbatch_parquetfile
-
     with pytest.raises(FileNotFoundError):
-        get_packets_rankbatch_parquetfile(tmp_path, batch_mpiranks=[0], batchindex=0, virtual=virtual, textfolder=None)
+        get_packets_rankbatch_parquetfile(
+            tmp_path, batch_mpiranks=[0], batchindex=0, virtual=virtual, textfolder=None, folderlistings={}
+        )
 
     assert list(tmp_path.iterdir()) == []
 
@@ -402,10 +390,6 @@ def test_packets_cache_without_stamps_is_stale_when_the_text_files_exist(tmp_pat
 
     The check of the first rank compares in one direction, and that rule also kept a cache with no stamp.
     """
-    import shutil
-
-    from artistools.packets.core import get_packets_rankbatch_parquetfile
-
     sourcedir = at.get_path("testdata") / "test-classicmode_3d" / "packets"
     for rank in (0, 1):
         shutil.copy(sourcedir / f"packets00_{rank:04d}.out.zst", tmp_path)
@@ -414,7 +398,7 @@ def test_packets_cache_without_stamps_is_stale_when_the_text_files_exist(tmp_pat
     pl.DataFrame({"unstampedcolumn": [0]}).write_parquet(cachepath)
 
     parquetpath = get_packets_rankbatch_parquetfile(
-        tmp_path, batch_mpiranks=[0, 1], batchindex=0, virtual=False, textfolder=tmp_path
+        tmp_path, batch_mpiranks=[0, 1], batchindex=0, virtual=False, textfolder=tmp_path, folderlistings={}
     )
 
     assert parquetpath == cachepath
@@ -425,7 +409,6 @@ def test_packets_cache_without_stamps_is_stale_when_the_text_files_exist(tmp_pat
 def test_packets_cache_scans_each_folder_once(tmp_path: Path, virtual: bool) -> None:
     """Keep the number of directory scans independent of the number of ranks."""
     from artistools.packets.core import CACHEVERSION
-    from artistools.packets.core import get_packets_rankbatch_parquetfile
     from artistools.packets.core import VIRTUAL_CACHEVERSION
 
     sourcefolder = tmp_path / "run1"
@@ -450,7 +433,12 @@ def test_packets_cache_scans_each_folder_once(tmp_path: Path, virtual: bool) -> 
 
     with mock.patch("os.scandir", wraps=os.scandir) as scandir:
         result = get_packets_rankbatch_parquetfile(
-            tmp_path, batch_mpiranks=range(32), batchindex=0, virtual=virtual, textfolder=sourcefolder
+            tmp_path,
+            batch_mpiranks=range(32),
+            batchindex=0,
+            virtual=virtual,
+            textfolder=sourcefolder,
+            folderlistings={},
         )
 
     assert result == cachepath
@@ -598,8 +586,6 @@ def test_packets_reader_and_filter_keep_the_only_cache_of_an_earlier_run(
     Thus no file then held the packets of the earlier run. The cache of the later run is now beside its text files.
     The reader also reads that cache after a user deletes these text files.
     """
-    import shutil
-
     from artistools.packets.core import check_packets_batch_parquet_paths
     from artistools.packets.core import find_first_rank_textfiles
 
@@ -639,17 +625,39 @@ def test_packets_reader_and_filter_keep_the_only_cache_of_an_earlier_run(
     assert at.packets.core.has_packets_files(tmp_path)
 
 
+def test_packets_reader_keeps_an_only_copy_whose_record_has_no_device_and_no_inode(
+    tmp_path: Path, write_packets_runfolder: Callable[[Path, str, float], None]
+) -> None:
+    """Keep the only copy of the packets of an earlier run when its record gives no device and no inode."""
+    write_packets_runfolder(tmp_path, "100.slurm", 1e40)
+    _, (earliercache,) = at.packets.get_packets_batch_parquet_paths(tmp_path)
+    metadata = {
+        key: value for key, value in pl.read_parquet_metadata(earliercache).items() if not key.startswith("ARROW")
+    }
+    metadata["textsource_states"] = json.dumps([
+        {key: value for key, value in state.items() if key not in {"device", "inode"}}
+        for state in json.loads(metadata["textsource_states"])
+    ])
+    dfpackets = pl.read_parquet(earliercache)
+    # write_parquet_atomic keeps a file that exists
+    earliercache.unlink()
+    at.misc.write_parquet_atomic(dfpackets, earliercache, metadata=metadata)
+    shutil.rmtree(tmp_path / "100.slurm")
+    write_packets_runfolder(tmp_path, "200.slurm", 2e40)
+
+    _, (latercache,) = at.packets.get_packets_batch_parquet_paths(tmp_path)
+    assert latercache == tmp_path / "200.slurm" / earliercache.name
+    assert pl.read_parquet(earliercache)["e_rf"].unique().to_list() == pytest.approx([1e40], rel=1e-6)
+
+
 def test_packets_reader_takes_the_caches_of_one_folder_for_a_model_with_no_text_files(
     tmp_path: Path, write_packets_runfolder: Callable[[Path, str, float], None]
 ) -> None:
     """Read all the batches from one folder when a later job folder holds the cache of only some batches.
 
-    A read of the first batch alone wrote that cache beside the text files of the later run. With no text files, a
-    read of all the batches took that cache and the cache of the earlier run for the other batch. A second read of
-    the first batch alone then took the later run. A read with maxpacketfiles must take the run of a full read.
+    A read of the first batch alone writes a cache beside the later text files. A read with maxpacketfiles must take
+    the run of a full read.
     """
-    import shutil
-
     with mock.patch("artistools.packets.core.RANKS_PER_BATCH", 1):
         write_packets_runfolder(tmp_path, "100.slurm", 1e40)
         _, earliercaches = at.packets.get_packets_batch_parquet_paths(tmp_path)
@@ -672,9 +680,7 @@ def test_packets_reader_takes_the_caches_of_one_recorded_run_for_a_model_with_no
 ) -> None:
     """Read the caches of the text files of one folder when the caches of that run are in two places.
 
-    The reader keeps the only copy of one batch of an earlier run. It puts the cache of the later run for that batch
-    beside the text files, and it replaces the cache of the other batch. After a user deletes all the text files, no
-    folder holds a cache of each batch. The read then took the two caches in packets/, which hold two runs.
+    No folder then holds a cache of each batch, and packets/ holds the caches of two runs.
     """
 
     def get_energies(cachepaths: list[Path]) -> list[float]:
@@ -741,8 +747,6 @@ def test_packets_reader_takes_the_cache_beside_the_text_files_when_the_cache_fol
     The reader took the path in packets/ also when no cache existed at that path. Thus the reader converted the text
     files again, and two caches of one run stayed.
     """
-    import shutil
-
     write_packets_runfolder(tmp_path, "100.slurm", 1e40)
     _, (earliercache,) = at.packets.get_packets_batch_parquet_paths(tmp_path)
     shutil.rmtree(tmp_path / "100.slurm")
@@ -766,8 +770,6 @@ def test_packets_reader_and_filter_keep_an_only_copy_that_the_user_cannot_read(
     The reader took such a cache as a damaged file. Thus a conversion of the text files of a later run replaced it,
     and filterpackets removed it.
     """
-    import shutil
-
     write_packets_runfolder(tmp_path, "100.slurm", 1e40)
     _, (earliercache,) = at.packets.get_packets_batch_parquet_paths(tmp_path)
     shutil.rmtree(tmp_path / "100.slurm")
@@ -824,8 +826,6 @@ def test_virtual_packets_cache_beside_text_files_in_packets_is_found_with_no_tex
     With no text files, the search of the caches skipped packets/ for each kind of cache. The viewers also looked
     only in vpackets/ for a cache of the virtual packets.
     """
-    import shutil
-
     from artistools.viewertools.core import model_has_direction_data
 
     modelpath = copy_vpktcontrib_model(tmp_path / "model", "1 130 140", "1 2 3500 6000 6400 7200")
@@ -870,7 +870,6 @@ def test_packets_reader_takes_no_cache_of_a_different_folder_for_an_incomplete_b
 
 def test_add_derived_columns_gives_the_timestep_of_the_thermal_emission() -> None:
     """The timestep of the last thermal emission must use the same bins as the timestep of the last interaction."""
-    modelpath = at.get_path("testdata") / "testmodel"
     tmids_s = [tmid * at.constants.day_to_s for tmid in at.get_timestep_times(modelpath, loc="mid")]
     dfpackets = pl.DataFrame({
         "em_posx": [0.0, 0.0, 0.0],
@@ -982,9 +981,12 @@ def test_lastpacketinteraction_takes_the_start_of_the_timestep_and_ignores_a_pac
     The window of the arrival time included its right edge, thus it took a packet of the next timestep. A packet with
     no thermal emission record gave a large negative weight, which removed the innermost bin.
     """
+    import argparse
+
     from artistools.packets import plotlastpacketinteraction
 
-    modelpath = at.get_path("testdata") / "testmodel"
+    parser = argparse.ArgumentParser()
+    plotlastpacketinteraction.addargs(parser)
     tdays = 300.0
     timestep = at.misc.get_timestep_of_timedays(modelpath, tdays)
     t_start = at.get_timestep_times(modelpath, loc="start")[timestep]
@@ -1019,7 +1021,7 @@ def test_lastpacketinteraction_takes_the_start_of_the_timestep_and_ignores_a_pac
             trueem=True,
             lambdarange=None,
             outputfile=None,
-            args=None,
+            args=parser.parse_args([]),
             absorption=False,
         )
 
@@ -1171,6 +1173,21 @@ def test_lastinteractionvelocity_gives_the_energy_weighted_quartiles_of_each_tim
         assert np.allclose(dftable[column].to_numpy(), values, rtol=0.0, atol=15.0), column
 
 
+def scan_escaped_rpkts_of_timestep(modelfolder: Path, timedays: float) -> tuple[pl.LazyFrame, float]:
+    """Return the escaped r-packets that arrive in the timestep at timedays, and the factor from energy to luminosity.
+
+    The factor is one over the product of the width of the timestep in seconds and the number of MPI ranks.
+    """
+    timestep = at.get_timestep_of_timedays(modelfolder, timedays)
+    t_start = at.get_timestep_times(modelfolder, loc="start")[timestep]
+    t_end = at.get_timestep_times(modelfolder, loc="end")[timestep]
+    nprocs, lzpackets = at.packets.scan_packets(modelfolder, packet_type="TYPE_ESCAPE", escape_type="TYPE_RPKT")
+    return (
+        lzpackets.filter(pl.col("t_arrive_d").is_between(t_start, t_end, closed="left")),
+        1.0 / ((t_end - t_start) * at.constants.day_to_s * nprocs),
+    )
+
+
 def test_lastpacketinteraction_groupby_reads_the_escaped_packets_of_the_window(
     tmp_path: Path, read_data_file: Callable[[Path], pl.DataFrame]
 ) -> None:
@@ -1181,9 +1198,6 @@ def test_lastpacketinteraction_groupby_reads_the_escaped_packets_of_the_window(
     from artistools.packets import plotlastpacketinteraction
 
     modelpath = at.get_path("testdata") / "test-classicmode_3d"
-    timestep = at.misc.get_timestep_of_timedays(modelpath, 6.5)
-    t_start = at.get_timestep_times(modelpath, loc="start")[timestep]
-    t_end = at.get_timestep_times(modelpath, loc="end")[timestep]
     plotlastpacketinteraction.main(
         argsraw=[],
         modelpath=modelpath,
@@ -1196,17 +1210,14 @@ def test_lastpacketinteraction_groupby_reads_the_escaped_packets_of_the_window(
     )
     dfsummary = read_data_file(tmp_path / "groups_summary.txt")
 
-    nprocs, lzpackets = at.packets.scan_packets(modelpath, packet_type="TYPE_ESCAPE", escape_type="TYPE_RPKT")
+    lzarrived, luminosityfactor = scan_escaped_rpkts_of_timestep(modelpath, 6.5)
     dfwindow = (
-        lzpackets
-        .filter(
-            pl.col("t_arrive_d").is_between(t_start, t_end, closed="left"),
-            (at.constants.c_ang_per_s / pl.col("nu_rf")).is_between(3500.0, 4500.0),
-        )
+        lzarrived
+        .filter((at.constants.c_ang_per_s / pl.col("nu_rf")).is_between(3500.0, 4500.0))
         .select("e_rf")
         .collect()
     )
-    luminosity = float(dfwindow["e_rf"].sum()) / ((t_end - t_start) * at.constants.day_to_s * nprocs)
+    luminosity = float(dfwindow["e_rf"].sum()) * luminosityfactor
     assert dfsummary["packetcount"].sum() == dfwindow.height > 0
     assert np.isclose(float(dfsummary["luminosity_erg_per_s"].sum()), luminosity, rtol=1e-6, atol=0.0)
 
@@ -1221,9 +1232,6 @@ def test_lastpacketinteraction_groupby_bins_the_line_of_sight_velocity(
     from artistools.packets import plotlastpacketinteraction
 
     modelpath = at.get_path("testdata") / "test-classicmode_3d"
-    timestep = at.misc.get_timestep_of_timedays(modelpath, 6.5)
-    t_start = at.get_timestep_times(modelpath, loc="start")[timestep]
-    t_end = at.get_timestep_times(modelpath, loc="end")[timestep]
     plotlastpacketinteraction.main(
         argsraw=[],
         modelpath=modelpath,
@@ -1242,24 +1250,16 @@ def test_lastpacketinteraction_groupby_bins_the_line_of_sight_velocity(
     assert len(edges) == 11
     assert np.isclose(edges[0], -edges[-1], rtol=1e-9, atol=0.0)
 
-    nprocs, lzpackets = at.packets.scan_packets(modelpath, packet_type="TYPE_ESCAPE", escape_type="TYPE_RPKT")
-    dfwindow = (
-        lzpackets
-        .filter(pl.col("t_arrive_d").is_between(t_start, t_end, closed="left"))
-        .select(
-            pl.col("e_rf").cast(pl.Float64),
-            velocity_kmps=(
-                pl.col("em_posx") * pl.col("dirx")
-                + pl.col("em_posy") * pl.col("diry")
-                + pl.col("em_posz") * pl.col("dirz")
-            )
-            / (pl.col("em_time") * at.constants.km_to_cm),
+    lzarrived, luminosityfactor = scan_escaped_rpkts_of_timestep(modelpath, 6.5)
+    dfwindow = lzarrived.select(
+        pl.col("e_rf").cast(pl.Float64),
+        velocity_kmps=(
+            pl.col("em_posx") * pl.col("dirx") + pl.col("em_posy") * pl.col("diry") + pl.col("em_posz") * pl.col("dirz")
         )
-        .collect()
-    )
+        / (pl.col("em_time") * at.constants.km_to_cm),
+    ).collect()
     velocities = dfwindow["velocity_kmps"].to_numpy()
     assert velocities.min() < 0.0 < velocities.max()
-    luminosityfactor = 1.0 / ((t_end - t_start) * at.constants.day_to_s * nprocs)
     expected, _ = np.histogram(velocities, bins=edges, weights=dfwindow["e_rf"].to_numpy() * luminosityfactor)
     assert np.allclose(dfbins["luminosity_erg_per_s"].to_numpy(), expected, rtol=1e-6, atol=0.0)
 
@@ -1354,15 +1354,11 @@ def test_scan_packets_reads_a_batch_of_each_cache_version(tmp_path: Path) -> Non
     scan of files with two schemas stops with a SchemaError, thus each batch gets the columns of version 2 before the
     concatenation.
     """
-    import shutil
-
-    from artistools.packets.core import get_packets_rankbatch_parquetfile
-
     sourcedir = at.get_path("testdata") / "test-classicmode_3d" / "packets"
     for rank in (0, 1):
         shutil.copy(sourcedir / f"packets00_{rank:04d}.out.zst", tmp_path)
     newcache = get_packets_rankbatch_parquetfile(
-        tmp_path, batch_mpiranks=[0, 1], batchindex=0, virtual=False, textfolder=tmp_path
+        tmp_path, batch_mpiranks=[0, 1], batchindex=0, virtual=False, textfolder=tmp_path, folderlistings={}
     )
     assert pl.read_parquet_metadata(newcache)["cacheversion"] == "2"
     newcolumns = list(pl.read_parquet_schema(newcache))
@@ -1425,7 +1421,6 @@ def test_lastpacketinteraction_main_writes_the_plot_to_the_output_folder(tmp_pat
     """
     from artistools.packets import plotlastpacketinteraction
 
-    modelpath = at.get_path("testdata") / "testmodel"
     plotlastpacketinteraction.main(argsraw=["-modelpath", str(modelpath), "-timedays", "300", "-o", str(tmp_path)])
     assert any(tmp_path.glob("testmodel_allions_t_arrive_d_*_ts54_into_dirbin-1.pdf"))
 
@@ -1509,11 +1504,7 @@ def test_lastpacketinteraction_image_takes_each_escaped_packet(
 
     modelpath = at.get_path("testdata") / "test-classicmode_3d"
     timedays = 6.5
-    timestep = at.get_timestep_of_timedays(modelpath, timedays)
-    tstart = at.get_timestep_times(modelpath, loc="start")[timestep]
-    tend = at.get_timestep_times(modelpath, loc="end")[timestep]
-    _, lzpackets = at.packets.scan_packets(modelpath, packet_type="TYPE_ESCAPE", escape_type="TYPE_RPKT")
-    dfarrived = lzpackets.filter(pl.col("t_arrive_d").is_between(tstart, tend, closed="left")).collect()
+    dfarrived = scan_escaped_rpkts_of_timestep(modelpath, timedays)[0].collect()
     assert dfarrived.filter(pl.col("absorption_type") < 0).height > 0
 
     plotlastpacketinteraction.main(
@@ -1614,16 +1605,7 @@ def test_lastpacketinteraction_dirbin_takes_one_direction_bin_as_in_plotspectra(
     from artistools.packets import plotlastpacketinteraction
 
     modelpath = at.get_path("testdata") / "test-classicmode_3d"
-    timestep = at.misc.get_timestep_of_timedays(modelpath, 6.5)
-    t_start = at.get_timestep_times(modelpath, loc="start")[timestep]
-    t_end = at.get_timestep_times(modelpath, loc="end")[timestep]
-    _, lzpackets = at.packets.scan_packets(modelpath, packet_type="TYPE_ESCAPE", escape_type="TYPE_RPKT")
-    dfarrived = (
-        lzpackets
-        .filter(pl.col("t_arrive_d").is_between(t_start, t_end, closed="left"))
-        .select("dirbin", "costhetabin")
-        .collect()
-    )
+    dfarrived = scan_escaped_rpkts_of_timestep(modelpath, 6.5)[0].select("dirbin", "costhetabin").collect()
     cases: list[tuple[list[str], int]] = [
         ([], dfarrived.filter(pl.col("dirbin") == 50).height),
         (["--average_over_phi_angle"], dfarrived.filter(pl.col("costhetabin") == 5).height),
@@ -2256,7 +2238,7 @@ def test_packet_search_does_not_read_a_nested_model(tmp_path: Path) -> None:
     (jobfolder / "packets00_0000.out").write_text("")
     textfolder, _ = select_packets_textfolder(modelfolder, 1, virtual=False, folderlistings={})
     assert textfolder == jobfolder
-    found = find_packets_textsources(textfolder, ["packets00_0000.out"])
+    found = find_packets_textsources(textfolder, ["packets00_0000.out"], {})
     assert Path(found["packets00_0000.out"].path) == jobfolder / "packets00_0000.out"
     assert has_packet_files(modelfolder, virtual=False)
 

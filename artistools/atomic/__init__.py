@@ -19,6 +19,7 @@ from artistools.atomic.core import get_ionstages_from_outputfile as get_ionstage
 from artistools.atomic.core import get_ionstring as get_ionstring
 from artistools.atomic.core import get_kept_level_counts as get_kept_level_counts
 from artistools.atomic.core import get_kept_levels as get_kept_levels
+from artistools.atomic.core import get_keptlevelcount_of_element as get_keptlevelcount_of_element
 from artistools.atomic.core import get_levels as get_levels
 from artistools.atomic.core import get_lineindices as get_lineindices
 from artistools.atomic.core import get_linelist_pldf as get_linelist_pldf

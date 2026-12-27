@@ -32,6 +32,7 @@ from artistools.misc import addarg_action
 from artistools.misc import addarg_modelpath
 from artistools.misc import addarg_table_output
 from artistools.misc import check_local_path
+from artistools.misc import COMPRESSED_EXTENSION_PATTERN
 from artistools.misc import confirm_deletion
 from artistools.misc import exit_with_error
 from artistools.misc import firstexisting_or_none
@@ -74,7 +75,7 @@ CACHE_NAME_PATTERN: t.Final = re.compile(rf"{CACHE_BASENAME}(?:\.tmp)?")
 # writes its parts into a temporary folder. A conversion that stops, e.g. at the time limit of a job, can leave them.
 # The reader of a cut rank file, e.g. nlte_0000.out.zst, writes the complete lines into such a folder
 LEFTOVER_NAME_PATTERN: t.Final = re.compile(
-    rf"\.{CACHE_BASENAME}\.(?:partial\w+\.partial|parts\w+)|\.\w+_(?:\d+|allranks)\.out\.(?:gz|xz|zst)\.parts\w+"
+    rf"\.{CACHE_BASENAME}\.(?:partial\w+\.partial|parts\w+)|\.\w+_(?:\d+|allranks)\.out{COMPRESSED_EXTENSION_PATTERN}\.parts\w+"
 )
 
 
@@ -294,11 +295,8 @@ def get_cache_only_copy_state(
 def get_only_copies(modelfolder: Path, caches: Sequence[Path]) -> dict[Path, str]:
     """Return each cache that is the only copy of its data, with the reason.
 
-    The text files of such a cache are absent, or they are older than the text of the cache. A cache that polars
-    cannot read holds no data. If artistools cannot identify the text files of a cache, e.g. because input.txt is
-    absent, the cache is also an only copy. A user can have the permission to delete a cache that the user cannot
-    read, e.g. in a shared model folder. Such a cache is also an only copy, because artistools cannot examine it. The
-    deletion must not lose data.
+    The text files of such a cache are absent or older than the text of the cache. A cache that artistools cannot
+    examine also counts, because the deletion must not lose data.
     """
     folderlistings: dict[Path, dict[str, os.DirEntry[str]]] = {}
     rankfilestats: dict[Path, dict[int, RankFileStat]] = {}

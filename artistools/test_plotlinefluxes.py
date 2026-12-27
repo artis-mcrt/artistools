@@ -223,11 +223,7 @@ def test_linefluxes_gives_a_colour_to_each_model_after_the_default_palette() -> 
 
 
 def test_linefluxes_lineflux_ratio_plot(tmp_path: Path, read_data_file: Callable[[Path], pl.DataFrame]) -> None:
-    """The line flux ratio plot must run with no arguments beyond the model path.
-
-    The plot of Fe II 7155 Å and 12570 Å also draws the fit of Flörs et al. (2020), and --write_data gave no table of
-    it.
-    """
+    """The ratio plot of Fe II 7155 Å and 12570 Å draws the fit of Flörs et al. (2020), and --write-data writes it."""
     # the fit is near 0.02 at the 3 to 7 days of the test model, which the fixed bottom of 0.05 hides
     at.plotlinefluxes.main(
         argsraw=[],
@@ -293,7 +289,9 @@ def test_linefluxes_refuse_two_features_that_share_a_line(tmp_path: Path, capsys
     assert not (tmp_path / "linefluxes.pdf").exists()
 
 
-def test_linefluxes_floers_ratio_file_with_no_w7_model(tmp_path: Path) -> None:
+def test_linefluxes_floers_ratio_file_with_no_w7_model(
+    tmp_path: Path, read_data_file: Callable[[Path], pl.DataFrame]
+) -> None:
     """A file with no W7 model gave a frame with no columns, and the concatenation of the comparisons then failed."""
     ratiofile = tmp_path / "floersratios.csv"
     ratiofile.write_text("file,epoch,NIR_VIS_ratio\nfig-nne_Te_allcells-subch-300d.txt,300,1.5\n", encoding="utf-8")
@@ -303,8 +301,10 @@ def test_linefluxes_floers_ratio_file_with_no_w7_model(tmp_path: Path) -> None:
         emfeaturesearch=[(26, 2, 7155, 7100, 7200), (26, 2, 12570, 12400, 12700)],
         floersmodelratiofile=str(ratiofile),
         outputfile=tmp_path / "linefluxes.pdf",
+        write_data=True,
     )
-    assert (tmp_path / "linefluxes.pdf").is_file()
+    dfcomparisons = read_data_file(tmp_path / "linefluxes_comparisons.txt")
+    assert dfcomparisons["series"].unique().to_list() == ["Flörs+2020 fit"]
 
 
 def test_linefluxes_refuse_overlapping_time_bins() -> None:

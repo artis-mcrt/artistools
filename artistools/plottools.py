@@ -9,6 +9,7 @@ from collections.abc import Mapping
 from collections.abc import Sequence
 from functools import cache
 from functools import partial
+from pathlib import Path
 from types import MappingProxyType
 
 import matplotlib as mpl
@@ -46,6 +47,7 @@ from artistools.misc import get_standard_flag
 from artistools.misc import get_viewingdirection_costhetabincount
 from artistools.misc import get_viewingdirection_phibincount
 from artistools.misc import makelist
+from artistools.misc import open_file
 from artistools.misc import positive_int_arg
 from artistools.misc import positive_velocity_kmps_arg
 from artistools.misc import print_detail
@@ -70,8 +72,8 @@ def get_drawn_values(ax: "AxesTree") -> "tuple[npt.NDArray[np.float64], npt.NDAr
 
     A point covers half the distance to each of its neighbours, in the scale of the x axis. Thus a light curve at
     times in a geometric sequence gives most of a linear time axis to its late points, which are few. A line with a
-    position in the fractions of the axes is no data, e.g. an axhline. Its x values 0 and 1 covered one unit of the
-    x axis. Thus the line of zero of an emission plot covered 38% of a micron axis.
+    position in the fractions of the axes, e.g. an axhline, is no data, and its x values are not in the units of the
+    axis.
     """
     ycolumns: list[npt.NDArray[np.float64]] = []
     widthcolumns: list[npt.NDArray[np.float64]] = []
@@ -86,7 +88,7 @@ def get_drawn_values(ax: "AxesTree") -> "tuple[npt.NDArray[np.float64], npt.NDAr
                 xvalues = np.log10(np.where(xvalues > 0.0, xvalues, np.nan))
             # a point with no finite x covers no part of the axis
             gaps = np.nan_to_num(np.abs(np.diff(xvalues)), nan=0.0, posinf=0.0)
-            # a line with no point, e.g. a curve that ends before -timemin, gave one width and no value
+            # a line with no point, e.g. a curve that ends before --timemin, has no width
             widths = 0.5 * (np.concatenate([gaps, [0.0]]) + np.concatenate([[0.0], gaps])) if xvalues.size else gaps
             widthcolumns.append(widths)
 
@@ -134,7 +136,7 @@ def set_auto_yscale(ax: "AxesTree", args: argparse.Namespace) -> None:
     and it puts the log scale on the axes, because a command can set the scale before it draws.
     --yscale log and --yscale linear each give an answer already, thus this changes nothing for them.
     """
-    if getattr(args, "yscale", "auto") != "auto" or getattr(args, "logscaley", False):
+    if args.yscale != "auto" or args.logscaley:
         return
 
     args.logscaley = wants_log_scale(*get_drawn_values(ax))
@@ -148,7 +150,6 @@ type AxesTree = mplax.Axes | Iterable[AxesTree]
 
 if t.TYPE_CHECKING:
     from collections.abc import Callable
-    from pathlib import Path
 
     import matplotlib.legend_handler as mpllegendhandler
     import matplotlib.typing as mplt
@@ -156,273 +157,11 @@ if t.TYPE_CHECKING:
     from matplotlib.backend_bases import RendererBase
     from mpl_toolkits.axes_grid1 import Divider
 
-# colorcet.glasbey_category20
-glasbey_category20: t.Final = (
-    (0.121569, 0.466667, 0.705882),
-    (1.0, 0.498039, 0.054902),
-    (0.172549, 0.627451, 0.172549),
-    (0.839216, 0.152941, 0.156863),
-    (0.580392, 0.403922, 0.741176),
-    (0.54902, 0.337255, 0.294118),
-    (0.890196, 0.466667, 0.760784),
-    (0.498039, 0.498039, 0.498039),
-    (0.737255, 0.741176, 0.133333),
-    (0.090196, 0.745098, 0.811765),
-    (0.227451, 0.003922, 0.513725),
-    (0.0, 0.262745, 0.003922),
-    (0.058824, 1.0, 0.662745),
-    (0.368627, 0.0, 0.25098),
-    (0.737255, 0.737255, 1.0),
-    (0.847059, 0.686275, 0.635294),
-    (0.721569, 0.0, 0.501961),
-    (0.0, 0.305882, 0.32549),
-    (0.419608, 0.396078, 0.0),
-    (0.490196, 0.007843, 0.0),
-    (0.380392, 0.14902, 1.0),
-    (1.0, 1.0, 0.603922),
-    (0.341176, 0.286275, 0.392157),
-    (0.54902, 0.721569, 0.580392),
-    (0.580392, 0.988235, 1.0),
-    (0.007843, 0.509804, 0.407843),
-    (0.568627, 1.0, 0.0),
-    (0.513725, 0.0, 0.627451),
-    (0.678431, 0.537255, 0.266667),
-    (0.356863, 0.203922, 0.0),
-    (1.0, 0.752941, 0.952941),
-    (1.0, 0.435294, 0.462745),
-    (0.47451, 0.54902, 1.0),
-    (0.866667, 0.0, 1.0),
-    (0.317647, 0.337255, 0.27451),
-    (0.0, 0.270588, 0.541176),
-    (1.0, 0.74902, 0.376471),
-    (1.0, 0.003922, 0.552941),
-    (0.745098, 0.788235, 0.811765),
-    (0.686275, 0.596078, 0.709804),
-    (0.717647, 0.341176, 0.0),
-    (0.007843, 0.439216, 0.0),
-    (0.803922, 0.533333, 1.0),
-    (0.113725, 0.839216, 0.27451),
-    (0.752941, 0.92549, 0.768627),
-    (0.478431, 0.596078, 0.709804),
-    (0.647059, 0.376471, 0.537255),
-    (0.435294, 0.537255, 0.341176),
-    (0.741176, 0.490196, 0.462745),
-    (0.545098, 0.160784, 0.270588),
-    (0.0, 0.678431, 1.0),
-    (0.560784, 0.831373, 1.0),
-    (0.294118, 0.427451, 0.466667),
-    (0.0, 0.831373, 0.694118),
-    (0.576471, 0.0, 0.952941),
-    (0.545098, 0.584314, 0.0),
-    (0.364706, 0.360784, 0.623529),
-    (0.996078, 0.87451, 0.733333),
-    (0.0, 0.576471, 0.623529),
-    (1.0, 0.862745, 0.0),
-    (0.0, 0.670588, 0.47451),
-    (0.321569, 0.0, 0.407843),
-    (0.0, 0.0, 0.572549),
-    (0.043137, 0.364706, 0.243137),
-    (0.65098, 0.890196, 0.462745),
-    (0.384314, 0.231373, 0.254902),
-    (0.776471, 0.780392, 0.541176),
-    (1.0, 0.619608, 0.713725),
-    (0.807843, 0.313725, 0.423529),
-    (1.0, 0.027451, 0.839216),
-    (0.545098, 0.227451, 0.019608),
-    (0.498039, 0.243137, 0.443137),
-    (1.0, 0.286275, 0.007843),
-    (0.376471, 0.172549, 0.65098),
-    (0.109804, 0.0, 1.0),
-    (0.905882, 0.87451, 1.0),
-    (0.666667, 0.231373, 0.686275),
-    (0.85098, 0.611765, 0.0),
-    (0.639216, 0.639216, 0.623529),
-    (0.247059, 0.415686, 1.0),
-    (0.27451, 0.286275, 0.05098),
-    (0.482353, 0.411765, 0.521569),
-    (0.423529, 0.596078, 0.552941),
-    (1.0, 0.603922, 0.458824),
-    (0.517647, 0.360784, 1.0),
-    (0.486275, 0.423529, 0.27451),
-    (0.505882, 0.717647, 0.333333),
-    (0.741176, 0.0, 0.290196),
-    (0.992157, 0.580392, 1.0),
-    (0.364706, 0.0, 0.094118),
-    (0.541176, 0.819608, 0.819608),
-    (0.615686, 0.552941, 0.827451),
-    (0.854902, 0.427451, 0.262745),
-    (0.545098, 0.345098, 0.0),
-    (0.235294, 0.317647, 0.415686),
-    (0.298039, 0.423529, 0.231373),
-    (0.933333, 0.815686, 0.847059),
-    (0.811765, 0.933333, 1.0),
-    (0.666667, 0.082353, 0.0),
-    (0.87451, 1.0, 0.309804),
-    (1.0, 0.168627, 0.341176),
-    (0.819608, 0.286275, 0.619608),
-    (0.439216, 0.490196, 0.721569),
-    (0.352941, 0.501961, 0.0),
-    (0.0, 0.898039, 0.992157),
-    (0.466667, 0.294118, 0.584314),
-    (0.407843, 0.835294, 0.54902),
-    (0.243137, 0.227451, 0.447059),
-    (0.67451, 0.254902, 0.247059),
-    (0.839216, 0.635294, 0.4),
-    (0.756863, 0.411765, 0.807843),
-    (0.415686, 0.34902, 0.368627),
-    (0.533333, 0.67451, 0.929412),
-    (0.627451, 0.65098, 0.415686),
-    (0.823529, 0.666667, 0.901961),
-    (0.533333, 0.0, 0.388235),
-    (0.0, 0.992157, 0.858824),
-    (0.407843, 0.156863, 0.098039),
-    (0.705882, 0.258824, 1.0),
-    (0.054902, 0.34902, 0.772549),
-    (0.090196, 0.529412, 0.262745),
-    (0.568627, 0.827451, 0.0),
-    (0.807843, 0.47451, 0.0),
-    (0.976471, 0.352941, 1.0),
-    (0.356863, 0.454902, 0.4),
-    (0.556863, 0.682353, 0.701961),
-    (0.611765, 0.490196, 0.54902),
-    (0.27451, 0.0, 0.776471),
-    (0.423529, 0.305882, 0.180392),
-    (0.65098, 0.427451, 0.27451),
-    (0.619608, 0.537255, 0.45098),
-    (0.658824, 0.686275, 0.792157),
-    (0.807843, 0.552941, 0.654902),
-    (0.0, 0.996078, 0.392157),
-    (0.572549, 0.47451, 0.0),
-    (1.0, 0.388235, 0.631373),
-    (0.960784, 1.0, 0.847059),
-    (0.003922, 0.54902, 0.945098),
-    (0.078431, 0.67451, 0.627451),
-    (0.356863, 0.180392, 0.352941),
-    (0.537255, 0.52549, 0.619608),
-    (0.815686, 0.8, 0.733333),
-    (0.831373, 0.686275, 0.772549),
-    (0.858824, 0.866667, 0.427451),
-    (0.815686, 1.0, 0.956863),
-    (0.0, 0.396078, 0.52549),
-    (0.0, 0.411765, 0.388235),
-    (0.658824, 0.254902, 0.407843),
-    (0.176471, 0.592157, 0.772549),
-    (0.662745, 0.454902, 1.0),
-    (0.152941, 0.733333, 0.368627),
-    (0.345098, 0.717647, 0.0),
-    (0.796078, 1.0, 0.654902),
-    (0.643137, 0.478431, 0.670588),
-    (1.0, 0.741176, 0.580392),
-    (0.537255, 0.886275, 0.756863),
-    (0.058824, 0.788235, 1.0),
-    (0.835294, 0.0, 0.772549),
-    (0.388235, 0.427451, 0.541176),
-    (0.411765, 0.521569, 0.560784),
-    (0.294118, 0.305882, 0.32549),
-    (0.670588, 0.376471, 0.407843),
-    (0.478431, 0.713725, 0.835294),
-    (0.172549, 0.352941, 0.090196),
-    (0.603922, 0.0, 0.145098),
-    (0.745098, 0.819608, 0.952941),
-    (0.541176, 0.435294, 0.407843),
-    (0.415686, 0.647059, 0.419608),
-    (0.52549, 0.329412, 0.407843),
-    (0.682353, 0.803922, 0.729412),
-    (0.533333, 0.6, 0.498039),
-    (0.796078, 0.862745, 0.0),
-    (0.607843, 0.015686, 0.568627),
-    (0.921569, 0.737255, 0.105882),
-    (0.921569, 0.611765, 0.823529),
-    (0.439216, 0.0, 0.435294),
-    (0.694118, 0.631373, 0.196078),
-    (0.792157, 0.423529, 0.576471),
-    (0.254902, 0.27451, 0.643137),
-    (0.898039, 0.54902, 0.541176),
-    (0.835294, 0.270588, 0.0),
-    (0.780392, 0.545098, 0.796078),
-    (0.717647, 0.588235, 0.592157),
-    (0.831373, 0.12549, 0.462745),
-    (0.447059, 0.294118, 0.8),
-    (0.407843, 0.305882, 0.0),
-    (0.407843, 0.133333, 0.219608),
-    (0.219608, 0.337255, 0.309804),
-    (0.435294, 0.733333, 0.670588),
-    (0.52549, 0.227451, 0.192157),
-    (0.647059, 0.827451, 0.596078),
-    (0.72549, 0.686275, 0.560784),
-    (0.847059, 0.894118, 0.87451),
-    (0.670588, 0.0, 0.878431),
-    (0.796078, 0.756863, 0.858824),
-    (1.0, 0.87451, 0.54902),
-    (0.890196, 0.32549, 0.301961),
-    (0.4, 0.411765, 0.435294),
-    (1.0, 0.0, 0.109804),
-    (0.32549, 0.176471, 0.45098),
-    (0.305882, 0.568627, 0.423529),
-    (0.658824, 0.427451, 0.066667),
-    (1.0, 0.623529, 0.14902),
-    (0.372549, 0.639216, 0.690196),
-    (0.784314, 0.521569, 0.341176),
-    (0.572549, 0.34902, 0.596078),
-    (0.639216, 0.631373, 1.0),
-    (0.996078, 0.729412, 0.729412),
-    (0.145098, 0.164706, 0.533333),
-    (0.858824, 0.901961, 0.658824),
-    (0.592157, 0.94902, 0.654902),
-    (0.403922, 0.580392, 0.839216),
-    (0.729412, 0.356863, 0.25098),
-    (0.227451, 0.364706, 0.572549),
-    (0.211765, 0.309804, 0.184314),
-    (0.152941, 0.486275, 0.588235),
-    (0.541176, 0.584314, 0.607843),
-    (0.815686, 0.705882, 0.341176),
-    (0.0, 0.278431, 0.392157),
-    (0.372549, 0.364706, 0.184314),
-    (0.556863, 0.556863, 0.254902),
-    (0.678431, 0.247059, 0.07451),
-    (0.415686, 0.588235, 0.235294),
-    (0.631373, 0.239216, 0.521569),
-    (0.74902, 0.717647, 0.729412),
-    (0.67451, 0.776471, 0.403922),
-    (0.396078, 0.411765, 0.811765),
-    (0.572549, 0.690196, 0.0),
-    (0.172549, 0.890196, 0.854902),
-    (0.003922, 0.435294, 0.211765),
-    (1.0, 0.47451, 0.32549),
-    (0.258824, 0.505882, 0.498039),
-    (0.309804, 0.913725, 0.0),
-    (0.6, 0.329412, 0.156863),
-    (0.364706, 0.039216, 0.0),
-    (0.639216, 0.0, 0.345098),
-    (0.047059, 0.533333, 0.0),
-    (0.352941, 0.513725, 0.654902),
-    (1.0, 0.92549, 0.984314),
-    (0.294118, 0.411765, 0.003922),
-    (0.533333, 0.462745, 0.831373),
-    (0.901961, 0.780392, 1.0),
-    (0.647059, 1.0, 0.854902),
-    (0.847059, 0.435294, 0.470588),
-    (0.87451, 0.007843, 0.294118),
-    (0.415686, 0.407843, 0.360784),
-    (0.470588, 0.419608, 0.635294),
-    (0.494118, 0.501961, 0.403922),
-    (0.352941, 0.278431, 0.52549),
-    (0.0, 0.0, 0.792157),
-    (0.486275, 0.0, 0.168627),
-    (0.592157, 1.0, 0.447059),
-    (0.713725, 0.890196, 0.882353),
-    (0.862745, 0.32549, 0.788235),
-    (0.466667, 0.470588, 0.203922),
-    (0.345098, 0.745098, 0.556863),
-)
-
 
 def remove_greys(palette: Sequence["mplt.ColorType"]) -> list["mplt.ColorType"]:
     """Return the colours of palette that are not grey, i.e. those whose red, green and blue differ."""
     return [color for color in palette if len(set(mplcolors.to_rgb(color))) > 1]
 
-
-glasbey_category20_nogreys: t.Final = tuple(remove_greys(glasbey_category20))
 
 # the plot colours of the reference data series, in the order that the code uses them
 refseries_colors: t.Final = ("0.0", "0.4", "0.6", "0.7")
@@ -450,9 +189,7 @@ def get_series_colors(isreference: Sequence[bool], usercolors: Sequence[str | No
     cyclecolors = plt.rcParams["axes.prop_cycle"].by_key()["color"]
 
     # the colours of the cycle that no series has, by value rather than by spelling
-    freecycleindices = [i for i, color in enumerate(cyclecolors) if mplcolors.to_hex(color) not in askedfor] or list(
-        range(max(len(cyclecolors), 1))
-    )
+    freecycleindices = [i for i, color in enumerate(cyclecolors) if mplcolors.to_hex(color) not in askedfor]
 
     colors: list[str] = []
     refindex = 0
@@ -463,7 +200,6 @@ def get_series_colors(isreference: Sequence[bool], usercolors: Sequence[str | No
             colors.append(usercolor)
             continue
 
-        # step over a colour that the user asked for, thus two series do not get one colour
         while isref and refindex < len(refseries_colors) and mplcolors.to_hex(refseries_colors[refindex]) in askedfor:
             refindex += 1
 
@@ -527,9 +263,6 @@ def make_frame_figure(
     length of a tick number, the number of rows, or a label that a command hides. The figure holds
     the margins that the labels need, and no layout engine takes that space back.
 
-    save_figure crops the part of a margin that no label fills. The crop moves no artist, thus a
-    file that hides its x labels keeps its width and loses only the height of those labels.
-
     The axes come back in a 2D array of [row][column], with row 0 at the top, as plt.subplots gives.
     A helper that parses no arguments passes no args, and the figure then takes a scale of 1.
     A plot that draws few series gives fullwidth=False, and its frame then fills one column of the
@@ -563,9 +296,6 @@ def make_frame_figure(
     vertical = [Size.Fixed(LABELHEIGHT_INCHES)]
     if rowheights is None:
         rowheights = [1.0] * rows
-    elif len(rowheights) != rows:
-        msg = f"rowheights gives {len(rowheights)} values for {rows} rows"
-        raise ValueError(msg)
     for row in reversed(range(rows)):
         vertical += [Size.Fixed(rowgap)] if row != rows - 1 else []
         vertical += [Size.Fixed(frameheight * rowheights[row])]
@@ -603,39 +333,36 @@ def make_frame_figure(
     return fig, axes
 
 
+def apply_frame_position(ax: mplax.Axes, renderer: t.Any) -> None:
+    """Apply the locator of a frame of make_frame_figure, which otherwise sets the position only at a later draw."""
+    if (locator := ax.get_axes_locator()) is not None:
+        ax.apply_aspect(locator(ax, renderer))
+
+
 def set_legend(
     ax: mplax.Axes,
-    args: argparse.Namespace | None = None,
+    args: argparse.Namespace,
     *,
+    ncols: int | None = None,
     keeptop: bool = False,
     keepbottom: bool = False,
     **legendkwargs: t.Any,
 ) -> "mpllegend.Legend | None":
     """Draw the legend of the axes and return it. Return None when -nolegend was given or no series has a label.
 
-    A helper that parses no arguments passes no args, and -nolegend then does not apply.
     Each label takes the colour of its series, unless the caller gives labelcolor.
 
     The legend does not cover the data. At each draw, LegendRoom moves the top or the bottom of the y axis to give
     the legend room. A limit that the user gave stays: --ymax and --ymin of args, or keeptop and keepbottom.
 
-    --legendcols of args gives the number of columns. Without it, a caller can give ncol. With neither, or with an ncol
-    of None, a long legend takes more columns, thus it does not push the data into a small part of the frame.
+    --legendcols of args gives the number of columns. Without it, a caller can give ncols. With
+    neither, a long legend takes more columns, thus it does not push the data into a small part of the frame.
 
     --legend-above of args puts the legend on the top edge of the frame, outside the data area. The legend then
     takes no room from the y axis, and a caller that gives loc does not move it.
     """
     if getattr(args, "nolegend", False):
         return None
-
-    for columnkey in ("ncol", "ncols"):
-        if columnkey in legendkwargs and legendkwargs[columnkey] is None:
-            del legendkwargs[columnkey]
-
-    if (legendcols := getattr(args, "legendcols", None)) is not None:
-        legendkwargs["ncols"] = legendcols
-        legendkwargs.pop("ncol", None)
-    fitcolumns = "ncol" not in legendkwargs and "ncols" not in legendkwargs
 
     legendkwargs.setdefault("labelcolor", "linecolor")
 
@@ -657,8 +384,7 @@ def set_legend(
         return None
 
     isbest = legendkwargs.get("loc", plt.rcParams["legend.loc"]) in {"best", 0}
-    if fitcolumns:
-        legendkwargs["ncols"] = get_fitted_legend_columns(ax, legendkwargs)
+    legendkwargs["ncols"] = getattr(args, "legendcols", None) or ncols or get_fitted_legend_columns(ax, legendkwargs)
     legend = ax.legend(**legendkwargs)
     fig = ax.get_figure(root=True)
     # a legend above the frame covers no data, thus it needs no room
@@ -698,14 +424,12 @@ def get_fitted_legend_columns(ax: mplax.Axes, legendkwargs: dict[str, t.Any]) ->
     if get_renderer is None:
         return 1
     renderer = get_renderer()
-    # the locator of a frame of make_frame_figure sets its position at the draw of the axes, which comes later
-    if (locator := ax.get_axes_locator()) is not None:
-        ax.apply_aspect(locator(ax, renderer))
+    apply_frame_position(ax, renderer)
     if ax.bbox.height <= 0.0:
         return 1
 
     handles, labels = legendkwargs["handles"], legendkwargs["labels"]
-    # the size of a legend does not depend on its place, and loc="best" searched the data for each trial legend
+    # the size of a legend does not depend on its place, and loc="best" searches the data for each trial legend
     otherkwargs: dict[str, t.Any] = {
         key: value for key, value in legendkwargs.items() if key not in {"handles", "labels"}
     }
@@ -877,9 +601,7 @@ def make_room_for_legend(
     ax = legend.axes
     if ax is None or ax.get_legend() is not legend or not legend.get_visible():
         return
-    # the locator of a frame of make_frame_figure sets its position at the draw of the axes, which comes later
-    if (locator := ax.get_axes_locator()) is not None:
-        ax.apply_aspect(locator(ax, renderer))
+    apply_frame_position(ax, renderer)
     if ax.bbox.height <= 0.0:
         return
     fig = ax.get_figure(root=True)
@@ -998,6 +720,12 @@ def read_mpl_style() -> dict[str, t.Any]:
     return dict(rcparams.items())
 
 
+def get_style_colors() -> list[str]:
+    """Return the colour cycle of the bundled matplotlibrc: the palette glasbey_category20 of colorcet with no greys."""
+    colors: list[str] = read_mpl_style()["axes.prop_cycle"].by_key()["color"]
+    return colors
+
+
 def set_mpl_style() -> None:
     """Apply the bundled artistools matplotlibrc style.
 
@@ -1086,7 +814,6 @@ def get_residuals(
     A reference value of NaN keeps a gap in the residual panel.
     A reference with one point accepts only model points at the same x value.
     """
-    # Keep non-finite reference values as gaps instead of interpolating across them.
     hasx = np.isfinite(reference.x)
     referencex = reference.x[hasx]
     referencey = np.where(np.isfinite(reference.y[hasx]), reference.y[hasx], np.nan)
@@ -1310,11 +1037,11 @@ def draw_residual_panel(
         residualaxis.set_ylabel(rf"series $-$ baseline{strunits}")
         set_exponent_label(residualaxis)
     residualymax = log_axis_limit(
-        getattr(args, "residualymax", None), logscale=residualaxis.get_yscale() == "log", argname="-residualymax"
+        args.residualymax, logscale=residualaxis.get_yscale() == "log", argname="-residualymax"
     )
     if residualymax is not None:
         residualaxis.set_ylim(top=residualymax)
-    if ismagnitude and not isratio:
+    if ismagnitude:
         # a model that is fainter than the reference then lies below zero, as it lies below in the main frame
         invert_magnitude_yaxis(residualaxis)
 
@@ -1485,9 +1212,7 @@ def make_room_for_title(fig: mplfig.Figure) -> None:
     renderer = renderer()
     titletops = [text.get_window_extent(renderer).y1 for text in fig.texts]
     for axis in fig.axes:
-        # the locator of a frame of make_frame_figure sets its position at the draw. Apply it before a measure
-        if (locator := axis.get_axes_locator()) is not None:
-            axis.apply_aspect(locator(axis, renderer))
+        apply_frame_position(axis, renderer)
         if axis.get_title():
             titletops.append(get_axes_title_top(axis, renderer))
     overflow = max(titletops, default=0.0) / fig.dpi - fig.get_figheight()
@@ -1608,8 +1333,6 @@ def save_figure(
     The function warns about each value that a line of the figure has outside the y range of its axes, see
     warn_hidden_values. Each plot command saves its figure with this function, thus each command gives this warning.
     """
-    from pathlib import Path
-
     for axis in fig.axes:
         warn_hidden_values(axis)
     show = args is not None and getattr(args, "show", False)
@@ -1646,8 +1369,6 @@ def save_figure(
     plt.close(fig)
 
     if openfile:
-        from artistools.misc import open_file
-
         open_file(outpath)
 
 
@@ -1745,7 +1466,6 @@ class ExponentLabelFormatter(mplticker.ScalarFormatter):
             stroffset = stroffset.replace(r"$\times", "$") + " "
         strnewlabel = self.labeltemplate.format(stroffset)
         # a dummy axis (used when a formatter is called standalone) has no label to set
-        assert self.axis is not None
         if isinstance(self.axis, mplaxis.Axis):
             self.axis.set_label_text(strnewlabel)
 
@@ -1775,11 +1495,9 @@ class PrunedLogLocator(mplticker.LogLocator):
     file, thus a zoom in that window would reach the file with the wrong ticks.
     """
 
-    def __init__(self, *args: t.Any, fraction: float = 0.04, minticks: int = 3, **kwargs: t.Any) -> None:
-        """Take the margin as a fraction of the axis length, and the fewest ticks to leave."""
-        super().__init__(*args, **kwargs)
-        self.fraction = fraction
-        self.minticks = minticks
+    # the margin as a fraction of the axis length, and the fewest ticks to leave
+    MARGIN_FRACTION: t.Final[float] = 0.04
+    MINTICKS: t.Final[int] = 3
 
     @t.override
     def tick_values(self, vmin: float, vmax: float) -> Sequence[float]:
@@ -1790,12 +1508,12 @@ class PrunedLogLocator(mplticker.LogLocator):
             return ticks
 
         loglow, loghigh = math.log10(low), math.log10(high)
-        margin = self.fraction * (loghigh - loglow)
+        margin = self.MARGIN_FRACTION * (loghigh - loglow)
         inview = [loc for loc in ticks if loc > 0.0 and loglow <= math.log10(loc) <= loghigh]
         keep = [loc for loc in inview if loglow + margin < math.log10(loc) < loghigh - margin]
 
         # a log axis of many decades carries few major ticks, thus keep them all rather than leave too few
-        return keep if self.minticks <= len(keep) < len(inview) else ticks
+        return keep if self.MINTICKS <= len(keep) < len(inview) else ticks
 
 
 def print_series_summary(
@@ -1993,7 +1711,7 @@ def set_axis_properties(
     xlimits: tuple[float | None, float | None, str] | None = None,
     *,
     setyaxis: bool = True,
-) -> AxesTree:
+) -> None:
     """Apply the standard tick, minor tick, and font size settings to one or more axes.
 
     A command whose x range has its own argument name, e.g. the --timemin/--timemax of the light curve
@@ -2004,8 +1722,6 @@ def set_axis_properties(
     setyaxis=False leaves the y scale and the y range alone, e.g. for a residual panel, which has its
     own y range.
     """
-    # a Namespace membership test matches the name, thus a parser default of None reached tick_params
-    # as labelsize=None, which is a silent no-op that left the rcParams size in place
     labelfontsize = getattr(args, "labelfontsize", None)
 
     if xlimits is None:
@@ -2021,10 +1737,7 @@ def set_axis_properties(
 
     axeslist = iter_axes(ax)
     for axis in axeslist:
-        # the tick direction, the top and right ticks, the minor ticks and the default label size all
-        # come from the artistools matplotlibrc, thus only a command that asks for a different label
-        # size sets one here
-
+        # the artistools matplotlibrc gives the default label size and the tick style
         if labelfontsize is not None:
             axis.tick_params(axis="both", which="both", labelsize=labelfontsize)
             # a later set_xlabel or set_ylabel changes the text of the label and keeps its size
@@ -2055,8 +1768,6 @@ def set_axis_properties(
         if xmin is not None or xmax is not None:
             axis.set_xlim(xmin, xmax)
 
-    return ax
-
 
 def set_axis_labels(
     fig: mplfig.Figure, ax: AxesTree, xlabel: str, ylabel: str, labelfontsize: int | None, args: argparse.Namespace
@@ -2064,8 +1775,7 @@ def set_axis_labels(
     """Set the x and y axis labels. A figure with subplots gets one label for each axis, at the centre of the figure.
 
     A shared label is the label of an outer axes, thus each draw moves it clear of the tick labels. Its position
-    along the axis is a fraction of the figure. A text at a fraction of the figure covered the tick labels, because
-    the margins of make_frame_figure have a fixed size in inches.
+    along the axis is a fraction of the figure.
     """
     if getattr(args, "subplots", False):
         # the axes come row by row, thus the last axes is in the bottom row and the first is in the left column
@@ -2107,24 +1817,13 @@ def make_colorbar_viewingangles_colormap() -> t.Any:
     return scaledmap
 
 
-def get_viewinganglecolor_for_colorbar(
-    angle: int, scaledmap: t.Any, plotkwargs: dict[str, t.Any], args: argparse.Namespace
-) -> tuple[dict[str, t.Any], int]:
-    """Set the series colour from the direction bin's cos(theta) or phi, and return the kwargs and the colour index."""
-    nphibins = get_viewingdirection_phibincount()
-    costheta_index, phi_index = divmod(angle, nphibins)
-    if args.colorbarphi:
-        # the colour bar ticks ascend with phi, thus the colour index must be the rank and not the bin
-        colorindex = get_phibin_rank_ascending(phi_index)
-    elif args.colorbarcostheta:
-        colorindex = costheta_index
-    else:
-        msg = "Give --colorbarcostheta or --colorbarphi to colour the series by the viewing angle"
-        raise ValueError(msg)
-
-    plotkwargs["color"] = scaledmap.to_rgba(colorindex)
-
-    return plotkwargs, colorindex
+def get_dirbin_colour(dirbin: int, scaledmap: t.Any, args: argparse.Namespace) -> tuple[float, float, float, float]:
+    """Return the colour of a direction bin on the colour bar of cos(theta) or phi."""
+    costheta_index, phi_index = divmod(dirbin, get_viewingdirection_phibincount())
+    # the colour bar ticks ascend with phi, thus the colour index must be the rank and not the bin
+    colorindex = get_phibin_rank_ascending(phi_index) if args.colorbarphi else costheta_index
+    colour: tuple[float, float, float, float] = scaledmap.to_rgba(colorindex)
+    return colour
 
 
 def make_colorbar_viewingangles(
@@ -2132,38 +1831,27 @@ def make_colorbar_viewingangles(
 ) -> None:
     """Add a colorbar labelled with the cos(theta) or phi viewing angle bin boundaries."""
     if args.colorbarphi:
-        print("Reordered phi bins")
         nbins = get_viewingdirection_phibincount()
         ticklabels = ["0", "π/5", "2π/5", "3π/5", "4π/5", "π", "6π/5", "7π/5", "8π/5", "9π/5", "2π"]
         label = "ϕ bin"
-    elif args.colorbarcostheta:
+    else:
         nbins = get_viewingdirection_costhetabincount()
         ticklabels = [" -1", " -0.8", " -0.6", " -0.4", " -0.2", " 0", " 0.2", " 0.4", " 0.6", " 0.8", " 1"]
         label = "cos θ"
-    else:
-        msg = "Give --colorbarcostheta or --colorbarphi to add a viewing angle colorbar"
-        raise ValueError(msg)
 
     # one tick at each bin boundary, on the scale of the colour map that has one colour per bin
     ticklocs = list(np.linspace(0, nbins - 1, num=nbins + 1, dtype=float))
     assert len(ticklabels) == len(ticklocs), f"{len(ticklabels)} labels for {len(ticklocs)} ticks of {nbins} bins"
 
-    # colorbar takes a flat sequence of axes, thus flatten the grid that subplots() gives
-    axeslist = iter_axes(ax)
-    targetfig = fig if fig is not None else axeslist[0].get_figure()
+    targetfig = fig if fig is not None else iter_axes(ax)[0].get_figure()
     assert isinstance(targetfig, mplfig.Figure)
-    if any(axis.get_axes_locator() is not None for axis in targetfig.axes):
-        # a frame that a Divider places takes back the space that colorbar steals, thus the
-        # colorbar gets its own axes on a grown page
-        cax = add_cax_for_fixed_frames(targetfig, horizontal=fig is not None)
-        cbar = targetfig.colorbar(scaledmap, cax=cax, orientation="horizontal" if fig is not None else "vertical")
-        if fig is not None:
-            cbar.ax.xaxis.set_ticks_position("top")
-            cbar.ax.xaxis.set_label_position("top")
-    elif fig:
-        cbar = fig.colorbar(scaledmap, orientation="horizontal", location="top", pad=0.10, ax=axeslist, shrink=0.95)
-    else:
-        cbar = targetfig.colorbar(scaledmap, ax=axeslist)
+    # a frame that a Divider places takes back the space that colorbar steals, thus the colorbar gets its own axes on a
+    # grown page
+    cax = add_cax_for_fixed_frames(targetfig, horizontal=fig is not None)
+    cbar = targetfig.colorbar(scaledmap, cax=cax, orientation="horizontal" if fig is not None else "vertical")
+    if fig is not None:
+        cbar.ax.xaxis.set_ticks_position("top")
+        cbar.ax.xaxis.set_label_position("top")
     cbar.set_label(label, rotation=0)
     cbar.locator = mplticker.FixedLocator(ticklocs)
     cbar.formatter = mplticker.FixedFormatter(ticklabels)

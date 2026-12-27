@@ -42,7 +42,7 @@ from artistools.misc import print_warning
 from artistools.misc import read_wsv
 from artistools.misc import resolve_modelpath
 from artistools.misc import resolve_outputfile
-from artistools.plottools import get_viewinganglecolor_for_colorbar
+from artistools.plottools import get_dirbin_colour
 from artistools.plottools import invert_magnitude_yaxis
 from artistools.plottools import make_colorbar_viewingangles
 from artistools.plottools import make_colorbar_viewingangles_colormap
@@ -308,15 +308,6 @@ def calculate_peak_time_mag_deltam15(
         fitkeys = ["peak_mag_polyfit", "risetime_polyfit", "deltam15_polyfit"]
         return dict.fromkeys([*fitkeys, "deltam40_polyfit"] if args.include_delta_m40 else fitkeys, math.nan)
 
-    print_warning(
-        "Both methods that can be used to fit model light curves to get "
-        "light curve parameters (rise, decline, peak) can be impacted by how much "
-        "of the light curve is being fitted. It is safest to experiment with the  "
-        "timemin and timemax args which set the region of the light curve fitted. "
-        "The --test-viewing-angle-fit flag will allow you to check the fitting is "
-        "behaving as expected. In general fitting over a smaller region of the    "
-        "light curve tends to produce better fits."
-    )
     fxfit, xfit = lightcurve_polyfit(time, magnitude, fitwhitenoise=args.fit_white_noise)
 
     arr_xfit = np.asarray(xfit, dtype=float)
@@ -324,11 +315,7 @@ def calculate_peak_time_mag_deltam15(
     peakmag_polyfit = float(np.min(fxfit))
 
     def index_of_days_after_peak(days: float) -> int:
-        """Return the index of the fitted point closest to days after peak, warning if the fit stops short.
-
-        Searching for an exact float match instead would leave the index unset whenever the requested time did
-        not land precisely on a fitted point.
-        """
+        """Return the index of the fitted point closest to days after the peak, and warn if the fit stops before it."""
         index = int(np.abs(arr_xfit - (tmax_polyfit + days)).argmin())
         if arr_xfit[-1] < tmax_polyfit + days:
             print_warning(
@@ -353,9 +340,6 @@ def calculate_peak_time_mag_deltam15(
         fit["deltam40_polyfit"] = fxfit[index_of_days_after_peak(40)] - peakmag_polyfit
         print(f"deltam40 polyfit = {fit['deltam40_polyfit']}")
 
-    # Plotting the lightcurves for all viewing angles specified in the command line along with the
-    # polynomial fit and peak mag, risetime to peak and delta m15 marked on the plots to check the
-    # fit is working correctly
     if args.test_viewing_angle_fit:
         make_plot_test_viewing_angle_fit(
             time,
@@ -411,17 +395,7 @@ def lightcurve_polyfit(
     """
     try:
         import george
-
-        # scipy is not a direct dependency of artistools, but george depends on it. Import it here
-        # so a george install without scipy also falls back to the polynomial fit.
-        import scipy.optimize as op
-
     except ModuleNotFoundError:
-        if fitwhitenoise:
-            exit_with_error(
-                "--fit-white-noise fits the white noise of a Gaussian process, and the polynomial fit has no noise",
-                "Install george or remove --fit-white-noise. Some versions of Python have no package of george",
-            )
         print_warning(
             "Could not find 'george' module, falling back to polynomial fit."
             " WARNING: polynomial fit method is sensitive to the degrees of freedom used in the polynomial fit. "
@@ -432,11 +406,10 @@ def lightcurve_polyfit(
         # the fit has no meaning outside the data, thus this range is the range of the data, as in the george branch
         xfit = np.linspace(min(time), max(time), num=1000)
 
-        # Taking line_min and line_max from the limits set for the lightcurve being plotted
-        # polynomial with 10 degrees of freedom used here but change as required if it improves the fit
         fxfit = np.poly1d(zfit)
         pred = fxfit(xfit)
     else:
+        import scipy.optimize as op
         from george import kernels
 
         kernel = np.var(magnitude) * kernels.Matern32Kernel(10)
@@ -447,13 +420,11 @@ def lightcurve_polyfit(
         else:
             gp = george.GP(kernel)
 
-        # Define the objective function (negative log-likelihood in this case).
         def nll(p: npt.NDArray[np.floating]) -> float:
             gp.set_parameter_vector(p)
             ll = gp.log_likelihood(magnitude, quiet=True)
             return -ll if np.isfinite(ll) else 1e25
 
-        # And the gradient of the objective function.
         def grad_nll(p: npt.NDArray[np.floating]) -> t.Any:
             gp.set_parameter_vector(p)
             return -gp.grad_log_likelihood(magnitude, quiet=True)
@@ -464,15 +435,13 @@ def lightcurve_polyfit(
         else:
             gp.compute(time, yerr=pointerrors)  # pyright: ignore[reportArgumentType]
 
-        # Run the optimization routine.
         p0 = gp.get_parameter_vector()
         results = op.minimize(nll, p0, jac=grad_nll, method="L-BFGS-B")
 
-        # Update the kernel and print the final log-likelihood.
         gp.set_parameter_vector(results.x)
 
         xfit = np.linspace(min(time), max(time), 1000)
-        pred, _ = gp.predict(magnitude, xfit, return_var=True)
+        pred = gp.predict(magnitude, xfit, return_cov=False)
 
     return pred, xfit
 
@@ -485,7 +454,7 @@ def make_plot_test_viewing_angle_fit(
     key: str,
     mag_after15days_polyfit: float,
     tmax_polyfit: float,
-    time_after15days_polyfit: float | str,
+    time_after15days_polyfit: float,
     modelname: str,
     angle: int,
     args: argparse.Namespace,
@@ -505,8 +474,7 @@ def make_plot_test_viewing_angle_fit(
     axis.axhline(y=min(fxfit), color="black", linestyle="--")
     axis.axhline(y=mag_after15days_polyfit, color="black", linestyle="--")
     axis.axvline(x=tmax_polyfit, color="black", linestyle="--")
-    axis.axvline(x=float(time_after15days_polyfit), color="black", linestyle="--")
-    print("Time after 15 days polyfit = ", time_after15days_polyfit)
+    axis.axvline(x=time_after15days_polyfit, color="black", linestyle="--")
     plotname = (
         get_viewing_angle_data_folder(args)
         / f"{get_filename_part(key)}_band_{get_filename_part(modelname)}_viewing_angle{angle!s}.png"
@@ -518,10 +486,11 @@ def set_scatterplot_plotkwargs(
     modelnumber: int, dfdata: pl.DataFrame, datafilename: Path, args: argparse.Namespace
 ) -> tuple[dict[str, t.Any], dict[str, t.Any]]:
     """Return the plot kwargs for one model's per-direction-bin points and for its angle-averaged point."""
-    plotkwargsviewingangles = {"marker": "x", "zorder": 0, "alpha": 0.8}
+    plotkwargsviewingangles: dict[str, t.Any] = {"marker": "x", "zorder": 0, "alpha": 0.8}
     if args.colorbarcostheta or args.colorbarphi:
         dirbins = get_datafile_dirbins(dfdata, datafilename, args)
-        update_plotkwargs_for_viewingangle_colorbar(plotkwargsviewingangles, dirbins, args)
+        scaledmap = make_colorbar_viewingangles_colormap()
+        plotkwargsviewingangles["color"] = [get_dirbin_colour(dirbin, scaledmap, args) for dirbin in dirbins]
     else:
         plotkwargsviewingangles["color"] = args.color[modelnumber]
 
@@ -586,23 +555,8 @@ def get_datafile_dirbins(dfdata: pl.DataFrame, datafilename: Path, args: argpars
     return dirbins
 
 
-def update_plotkwargs_for_viewingangle_colorbar(
-    plotkwargsviewingangles: dict[str, t.Any], dirbins: Sequence[int], args: argparse.Namespace
-) -> dict[str, t.Any]:
-    """Set the colour of each direction bin in the plot kwargs, matching the colour bar of the viewing angles."""
-    scaledmap = make_colorbar_viewingangles_colormap()
-
-    colors = []
-    for dirbin in dirbins:
-        colorindex: t.Any
-        _, colorindex = get_viewinganglecolor_for_colorbar(dirbin, scaledmap, plotkwargsviewingangles, args)
-        colors.append(scaledmap.to_rgba(colorindex))
-    plotkwargsviewingangles["color"] = colors
-    return plotkwargsviewingangles
-
-
 def set_scatterplot_plot_params(axis: mplax.Axes, args: argparse.Namespace) -> None:
-    """Set the axis limits, labels, and legend shared by the viewing angle scatter plots."""
+    """Set the axis limits, the direction of the magnitude axis, and the colour bar of a viewing angle scatter plot."""
     # the x axis here is a rise time or a decline rate, not a time since explosion, so it takes no limit
     # from the command line: this parser spells -xmin/-xmax as aliases of the -timemin/-timemax time range
     set_axis_properties(axis, args, xlimits=(None, None, "-xmin"))
@@ -778,7 +732,6 @@ def make_peak_colour_viewing_angle_plot(args: argparse.Namespace) -> None:
         dfdata = pl.DataFrame(data).with_columns(
             (pl.col(f"{bands[0]}max") - pl.col(f"{bands[1]}at{bands[0]}max")).alias("peakcolour")
         )
-        print(dfdata["peakcolour"], dfdata[f"{bands[0]}max"], dfdata[f"{bands[1]}at{bands[0]}max"])
 
         plotkwargsviewingangles, _ = set_scatterplot_plotkwargs(
             modelnumber, viewing_angle_plot_data, datafilename, args
@@ -866,9 +819,7 @@ def second_band_brightness_at_peak_first_band(
 
         index_at_max = int(np.abs(fittimes_days - first_band_peak_time_days).argmin())
 
-        brightness_in_second_band_at_first_band_peak = fxfit[index_at_max]
-        print(brightness_in_second_band_at_first_band_peak)
-        second_band_brightness.append(brightness_in_second_band_at_first_band_peak)
+        second_band_brightness.append(fxfit[index_at_max])
 
     if dirbins_with_peak_outside_fit:
         print_warning(
@@ -884,7 +835,7 @@ def second_band_brightness_at_peak_first_band(
 def peakmag_risetime_declinerate_init(
     modelpaths: list[str | Path] | list[Path] | list[str], args: argparse.Namespace
 ) -> None:
-    """Fit every model's band light curves and store the peak magnitudes, rise times, and decline rates on args."""
+    """Fit the band light curves of every model, write the fits to files, and draw the requested scatter plots."""
     if args.save_viewing_angle_peakmag_risetime_delta_m15_to_file and wants_angle_averaged_data(args):
         # writing the per-direction-bin files takes the branch that never measures the angle-averaged
         # values, so the two steps of the workflow cannot run at once. Say so before reading any spectra
@@ -922,18 +873,16 @@ def peakmag_risetime_declinerate_init(
     if args.filter:
         print_band_integration_method(args.filter)
     print_lightcurve_fit_method(args.fit_white_noise)
+    print_warning(
+        "The time range of the fit (--timemin and --timemax) changes the peak, the rise time, and the decline."
+        " --test-viewing-angle-fit plots each fit. A smaller range usually gives a better fit"
+    )
 
-    # the fit of the angle-averaged light curve of each model
     # the fit of the angle-averaged light curve of each model, for each band
     angleaveragedfits_of_band: dict[str, list[dict[str, float]]] = {band_name: [] for band_name in plottinglist}
     for modelpath, dataname in zip(modelpaths, datanames, strict=True):
-        # check if doing viewing angle stuff, and if so define which data to use
-        dirbins, _ = parse_directionbin_args(modelpath, args)
-        if (args.plotviewingangle or args.plotvspecpol) and wants_angle_averaged_data(args):
-            # the angle-averaged modes fit the light curve of dirbin -1 alone. Thus a list of the bins
-            # would give the scatter plot one angle-averaged point for each bin. The per-direction-bin
-            # export keeps the parsed direction bins
-            dirbins = [-1]
+        # an angle-averaged mode fits dirbin -1 alone, thus the scatter plot has one such point for each model
+        dirbins = [-1] if wants_angle_averaged_data(args) else parse_directionbin_args(modelpath, args)[0]
 
         timerange_days = get_fit_time_range_days(modelpath, args)
         dfbolo_of_dirbin: dict[int, pl.DataFrame] = {}
@@ -956,10 +905,7 @@ def peakmag_risetime_declinerate_init(
             # scan_lightcurve slices one scan of the file. Thus one collect_all parses it one time for
             # every direction bin, in place of one parse for each bin
             lazyplans = [
-                lcdataframes[dirbin]
-                .filter(is_in_range("time_days", *timerange_days))
-                .fill_nan(0.0)
-                .select("time_days", "mag")
+                lcdataframes[dirbin].filter(is_in_range("time_days", *timerange_days)).select("time_days", "mag")
                 for dirbin in dirbins
             ]
             dfbolo_of_dirbin = dict(zip(dirbins, pl.collect_all(lazyplans), strict=True))
@@ -987,10 +933,8 @@ def peakmag_risetime_declinerate_init(
                     if dfbolo_of_dirbin[dirbin].is_empty():
                         msg = f"The light curve has no points between timemin {args.timemin} and timemax {args.timemax}"
                         raise ValueError(msg)
-                    # a time with no luminosity has no magnitude, thus drop the zero and the non-finite values
-                    lightcurve_data = dfbolo_of_dirbin[dirbin].filter(
-                        pl.col("mag").is_finite() & (pl.col("mag") != 0.0)
-                    )
+                    # a time with no luminosity has no finite magnitude
+                    lightcurve_data = dfbolo_of_dirbin[dirbin].filter(pl.col("mag").is_finite())
                     brightness = lightcurve_data["mag"].to_numpy()
                     time = lightcurve_data["time_days"].to_list()
 
@@ -1053,7 +997,7 @@ def plot_viewanglebrightness_at_fixed_time(modelpath: Path, args: argparse.Names
     xlabels = phi_viewing_angle_bins if args.colorbarcostheta else costheta_viewing_angle_bins
     plottedrows: list[tuple[int, int, int, float]] = []
     for angleindex, lcdata in lcdataframes.items():
-        plotkwargs, _ = get_viewinganglecolor_for_colorbar(angleindex, scaledmap, plotkwargs, args)
+        plotkwargs["color"] = get_dirbin_colour(angleindex, scaledmap, args)
 
         # scan_lightcurve derives the erg/s column, so it does not have to be converted here again
         brightness = lcdata.sort((pl.col("time_days") - timetoplot).abs()).item(0, "luminosity_erg/s")

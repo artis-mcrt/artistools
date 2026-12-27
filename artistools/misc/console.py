@@ -48,14 +48,12 @@ def is_abbreviation(short: str, name: str) -> bool:
 def suggest_flags(given: str, visibleflags: "Collection[str]") -> str:
     """Return a sentence that names the flags that the user possibly meant, or an empty string.
 
-    The user can give the start of a longer name, e.g. --dim for --dimensionreduce, thus a flag that starts
-    with the given text comes before the closest name of difflib, which gave "-d". The shortest names
+    A flag that starts with the given text comes first, e.g. --dimensionreduce for --dim. The shortest names
     come first, and three of them, as suggest_names gives: "-ti" on plotspectra starts 13 flags.
 
     An abbreviation comes next: a flag with the same first letter that holds the letters of the given name in their
     order, e.g. --timemin for --tmin. difflib then compares the names without their dashes, because two dashes match
-    in every pair of long flags. "--bogus" got the suggestion "--verbose" with the ratio 0.62, and the ratio of the
-    names alone is 0.50.
+    in every pair of long flags.
     """
     import difflib
 
@@ -173,7 +171,7 @@ def print_heading(text: str) -> None:
     """Print the name of the model or the series that the lines below it describe.
 
     Every command marks such a line, thus one style serves them all. rich gives the line its weight in
-    a terminal alone, and a pipe takes the plain text. "====>" stood in front of it before.
+    a terminal alone, and a pipe takes the plain text.
     """
     from rich.console import Console
     from rich.text import Text

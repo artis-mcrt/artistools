@@ -26,11 +26,11 @@ from artistools.misc import addarg_modelpath
 from artistools.misc import addarg_output
 from artistools.misc import addarg_show
 from artistools.misc import confirm_overwrite
-from artistools.misc import get_model_coordinates
 from artistools.misc import model_path_from_text
 from artistools.misc import output_data
 from artistools.misc import output_path_from_text
 from artistools.misc import parse_cli_args
+from artistools.misc import require_cartesian3d_model
 from artistools.plottools import make_frame_figure
 from artistools.plottools import save_figure
 from artistools.plottools import set_legend
@@ -54,7 +54,13 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     # the earlier name of -o
     parser.add_argument("-outputfolder", dest="outputfile", type=output_path_from_text, help=argparse.SUPPRESS)
 
-    parser.add_argument("-opdf", action="store", dest="pdfoutputfile", help="Path/filename for PDF plot")
+    parser.add_argument(
+        "-opdf",
+        action="store",
+        dest="pdfoutputfile",
+        help="Path/filename for PDF plot. --show and --open also make the plot (default: 1dslice.pdf in the output"
+        " folder)",
+    )
     addarg_force(parser)
 
 
@@ -70,11 +76,12 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
 
     slice_abundance_file(args.modelpath, args.outputfile, dict3dcellidto1dcellid)
 
-    if args.pdfoutputfile:
-        make_plot(xlist, ylists, args.pdfoutputfile, args)
+    plotfile = args.pdfoutputfile or Path(args.outputfile, "1dslice.pdf")
+    if args.pdfoutputfile or args.show or args.open:
+        make_plot(xlist, ylists, plotfile, args)
 
     dfplotted = pl.DataFrame({"vel_r_max_kmps": xlist, "rho": ylists[0], "X_Ni56": ylists[1], "X_Co56": ylists[2]})
-    output_data(args, {"": dfplotted}, args.pdfoutputfile or Path(args.outputfile, "1dslice.pdf"))
+    output_data(args, {"": dfplotted}, plotfile)
 
 
 def slice_3dmodel(
@@ -88,12 +95,7 @@ def slice_3dmodel(
     """
     require_no_ye_file_of_earlier_model(Path(outputfolder), inputfolder)
     dfmodel3d, modelmeta3d = scan_modeldata(inputfolder)
-    if get_model_coordinates(modelmeta3d) != "cartesian3d":
-        msg = (
-            f"The model in {inputfolder} has {get_model_coordinates(modelmeta3d)} coordinates, but the slice needs a"
-            " model with 3D Cartesian coordinates"
-        )
-        raise ValueError(msg)
+    require_cartesian3d_model(modelmeta3d, "The slice needs", "Give a model with 3D Cartesian coordinates")
     dfmodel3d = with_ye_of_column_or_yefile(dfmodel3d, inputfolder, modelmeta3d)
     t_model_s = modelmeta3d["t_model_init_days"] * day_to_s
     wid_init = modelmeta3d["wid_init"]
@@ -160,7 +162,9 @@ def slice_abundance_file(
     save_initelemabundances(dfelabundances, outpath=outputfolder)
 
 
-def make_plot(xlist: list[float], ylists: list[list[float]], pdfoutputfile: str, args: argparse.Namespace) -> None:
+def make_plot(
+    xlist: list[float], ylists: list[list[float]], pdfoutputfile: Path | str, args: argparse.Namespace
+) -> None:
     """Plot density and the Ni56 and Co56 mass fractions of the slice against velocity, and save it as a PDF."""
     fig, axesgrid = make_frame_figure()
     axis = axesgrid[0][0]
