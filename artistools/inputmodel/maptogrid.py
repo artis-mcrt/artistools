@@ -649,7 +649,6 @@ def maptogrid(
 
     npart = len(dfsnapshot)
 
-    # Propagate particles to dtextra using velocities
     logprint(f"Propagating particles for dtextra_seconds={dtextra_seconds}")
     dtextra = dtextra_seconds / geometric_time_to_s
     dfsnapshot = (
@@ -662,7 +661,10 @@ def maptogrid(
         )
         .with_columns(dis=(pl.col("x") ** 2 + pl.col("y") ** 2 + pl.col("z") ** 2).sqrt())
         .with_columns(
-            h=pl.col("h") / pl.col("dis_orig") * pl.col("dis"),
+            h=pl
+            .when(pl.col("dis_orig") == 0)
+            .then(pl.col("h"))
+            .otherwise(pl.col("h") / pl.col("dis_orig") * pl.col("dis")),
             vrad=(pl.col("vx") * pl.col("x") + pl.col("vy") * pl.col("y") + pl.col("vz") * pl.col("z")) / pl.col("dis"),
             vtot=(pl.col("vx") ** 2 + pl.col("vy") ** 2 + pl.col("vz") ** 2).sqrt(),
         )
@@ -673,6 +675,11 @@ def maptogrid(
             .otherwise(0.0)
         )
     )
+
+    # A particle that stays at the origin keeps its kernel. A move to or from the origin gives no valid scale.
+    if dfsnapshot.select(((pl.col("dis_orig") == 0) != (pl.col("dis") == 0)).any()).item():
+        msg = "The map cannot scale the kernel of a particle that moves to or from the origin"
+        raise ValueError(msg)
 
     particleid = dfsnapshot["id"].to_numpy()
     x = dfsnapshot["x"].to_numpy()
@@ -693,6 +700,9 @@ def maptogrid(
     assert isinstance(hmin, float)
     rmax = dfsnapshot["dis"].max()
     assert isinstance(rmax, float)
+    if rmax == 0.0:
+        msg = "All particles are at the origin. The grid needs an outer radius above zero"
+        raise ValueError(msg)
     with Path(outputfolderpath, "ejectapartanalysis.dat").open(mode="w", encoding="utf-8") as fpartanalysis:
         fpartanalysis.writelines(
             f"{dis} {hpart} {h_on_dis} {vrad} {vperp} {vtot}\n"
@@ -805,7 +815,13 @@ def maptogrid(
 
         wtij = kernelvals2(dis2box[boxi, boxj, boxk], float(h[n]), wij)
 
-        # this particle's contribution to mass density (rho) in each cell
+        # A pair at the edge of the kernel gives no mass and cannot count as a tracer.
+        hasweight = wtij > 0
+        if not hasweight.all():
+            if not hasweight.any():
+                continue
+            boxi, boxj, boxk = boxi[hasweight], boxj[hasweight], boxk[hasweight]
+            wtij = wtij[hasweight]
         grho_contrib = pmass[n] * rho[n] / rho_rst[n] * wtij
 
         # the cells of one particle are all different, thus an add with an index array is correct without np.add.at
@@ -833,7 +849,6 @@ def maptogrid(
         loc_i = math.floor((x[n] - x0) / dx)
         loc_j = math.floor((y[n] - y0) / dy)
         loc_k = math.floor((z[n] - z0) / dz)
-        # ignore particles outside grid boundary
         if min(loc_i, loc_j, loc_k) < 0 or max(loc_i, loc_j, loc_k) > ncellsperaxis - 1:
             continue
         logprint(f"Particle {n} is totally unused but located in cell {loc_i} {loc_j} {loc_k}")

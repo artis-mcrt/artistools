@@ -497,6 +497,9 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
         trajids_of_ejectastate = {state: set(npz_idcs[npz_types == state].tolist()) for state in (-1, 0, 1)}
 
     nuc_data = get_nuc_data(nuc_dataset)
+    print("The total decay power sums the tabulated Q values times the decay rates of the nuclides.")
+    if nuc_dataset == "Hotokezaka":
+        print("Q in betaminusdecays.txt includes all branches. The particle fractions exclude alpha particles.")
     parquet_dir: Path | None = None
     if args.parquet or args.trajparquet:
         parquet_dir = Path(args.outputfile) / "parquet"
@@ -617,18 +620,23 @@ def plot_decay_powers(
     for _, barnesfraction, colour, label in particles:
         ax0.axhline(y=barnesfraction, color=colour, linestyle="dotted", label=f"Barnes+16 {label}")
     for particle, _, colour, label in particles:
-        ax0.plot(arr_t_day, fractions[particle], color=colour, linestyle="-", label=f"Traj {labelfull} {label}")
-    ax0.set_ylabel("Fraction of the beta-decay power")
+        ax0.plot(arr_t_day, fractions[particle], color=colour, linestyle="-", label=f"{labelfull}, {label}")
+    ax0.set_ylabel(r"Fraction of the power in $\gamma$, $e^{-}$ and $\nu$")
     ax1 = axes[1]
-    ax1.plot(arr_t_day, decay_powers["Qdot"], linestyle="-", linewidth=3, label=f"Traj {labelfull} Qdot")
+    ax1.plot(arr_t_day, decay_powers["Qdot"], linestyle="-", linewidth=3, label=f"{labelfull}, network power")
     ax1.plot(
         arr_t_day,
         decay_powers["abundweighted_gammanuelec"],
         linestyle="-",
         linewidth=2,
-        label=f"Traj {labelfull} abund -> beta + gamma + nu",
+        label=f"{labelfull}, power from electrons, gamma rays and neutrinos",
     )
-    ax1.plot(arr_t_day, decay_powers["abundweighted_Qdot"], linestyle="-", label=f"Traj {labelfull} abund -> Qdot_beta")
+    ax1.plot(
+        arr_t_day,
+        decay_powers["abundweighted_Qdot"],
+        linestyle="-",
+        label=f"{labelfull}, total decay power from abundances",
+    )
     ax1.set_ylabel("Energy release rate [erg/s]")
     ax1.set_yscale("log")
     for ax in axes:
