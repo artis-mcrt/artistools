@@ -71,9 +71,6 @@ def get_abundance_correction_factors(
     The mapped mass includes the mass that the skipped shells lose, and the volume error of the map to a Cartesian
     grid. ARTIS (grid.cc) multiplies the initial mass fraction of each nuclide by the inverse of this ratio.
     """
-    correction_factors: dict[str, float] = {}
-    assoc_cells: dict[int, list[int]] = {}
-    mgi_of_propcells: dict[int, int] = {}
     try:
         assoc_cells, mgi_of_propcells, direct_model_propgrid_map = get_grid_mapping(modelpath)
         for mgi in mgiplotlist:
@@ -86,6 +83,7 @@ def get_abundance_correction_factors(
 
         if direct_model_propgrid_map:
             print("  The map of the model cells to the propagation grid is direct")
+            return {}
     except FileNotFoundError:
         # ARTIS maps a 1D or 2D model to a spherical, cylindrical, or Cartesian grid, and grid.out alone tells which
         # ARTIS can also map a model with spherical2d or spherical3d coordinates to a Cartesian grid
@@ -97,74 +95,61 @@ def get_abundance_correction_factors(
                 "Copy grid.out of the run into the model folder",
             )
         print("  No grid.out. A 3D model grid is also the propagation grid, thus the map is direct")
-        direct_model_propgrid_map = True
+        return {}
 
-    if direct_model_propgrid_map:
-        lzdfmodel = lzdfmodel.with_columns(n_assoc_cells=pl.lit(1.0))
+    # ARTIS writes only the non-empty cells to grid.out, thus the largest cell index can be below the grid size
+    ncoordgridx_text = get_artis_option(modelpath, "CUBOID_NCOORDGRID_X")
+    if ncoordgridx_text is None:
+        ncoordgridx = math.ceil(np.cbrt(max(mgi_of_propcells.keys()) + 1))
+        print_warning(
+            f"No artisoptions.h in {modelpath} gives CUBOID_NCOORDGRID_X. Thus artistools takes a {ncoordgridx}^3"
+            " propagation grid from the largest cell index in grid.out, which is too small if the outer cells are"
+            " empty"
+        )
     else:
-        # ARTIS writes only the non-empty cells to grid.out, thus the largest cell index can be below the grid size
-        ncoordgridx_text = get_artis_option(modelpath, "CUBOID_NCOORDGRID_X")
-        if ncoordgridx_text is None:
-            ncoordgridx = math.ceil(np.cbrt(max(mgi_of_propcells.keys()) + 1))
-            print_warning(
-                f"No artisoptions.h in {modelpath} gives CUBOID_NCOORDGRID_X. Thus artistools takes a {ncoordgridx}^3"
-                " propagation grid from the largest cell index in grid.out, which is too small if the outer cells are"
-                " empty"
-            )
-        else:
-            ncoordgridx = int(ncoordgridx_text)
-            print(f" The propagation grid has {ncoordgridx}^3 cells, from CUBOID_NCOORDGRID_X in artisoptions.h")
-        xmax_tmodel = modelmeta["vmax_cmps"] * modelmeta["t_model_init_days"] * day_to_s
-        wid_init = 2.0 * xmax_tmodel / ncoordgridx
+        ncoordgridx = int(ncoordgridx_text)
+        print(f" The propagation grid has {ncoordgridx}^3 cells, from CUBOID_NCOORDGRID_X in artisoptions.h")
+    xmax_tmodel = modelmeta["vmax_cmps"] * modelmeta["t_model_init_days"] * day_to_s
+    wid_init = 2.0 * xmax_tmodel / ncoordgridx
 
-        dfpropcellcounts = pl.LazyFrame(
-            {
-                "modelgridindex": list(assoc_cells.keys()),
-                "n_assoc_cells": [len(cells) for cells in assoc_cells.values()],
-            },
-            schema={"modelgridindex": pl.Int32, "n_assoc_cells": pl.Int64},
-        )
-        lzdfmodel = (
-            lzdfmodel
-            .with_columns(pl.col("modelgridindex").cast(pl.Int32))
-            .join(dfpropcellcounts, on="modelgridindex", how="left", maintain_order="left")
-            .with_columns(pl.col("n_assoc_cells").fill_null(0))
-        )
+    dfpropcellcounts = pl.LazyFrame(
+        {"modelgridindex": list(assoc_cells.keys()), "n_assoc_cells": [len(cells) for cells in assoc_cells.values()]},
+        schema={"modelgridindex": pl.Int32, "n_assoc_cells": pl.Int64},
+    )
+    lzdfmodel = (
+        lzdfmodel
+        .with_columns(pl.col("modelgridindex").cast(pl.Int32))
+        .join(dfpropcellcounts, on="modelgridindex", how="left", maintain_order="left")
+        .with_columns(pl.col("n_assoc_cells").fill_null(0))
+    )
 
-        # for spherical models, ARTIS mapping to a cubic grid introduces some errors in the cell volumes
-        # logrho is Float32, and the product can be more than the largest Float32 value before the density decreases it
-        lzdfmodel = lzdfmodel.with_columns(
-            mass_g_mapped=10 ** pl.col("logrho").cast(pl.Float64) * wid_init**3 * pl.col("n_assoc_cells")
-        )
-        modelcolumns = lzdfmodel.collect_schema().names()
-        # an arr_strnuc entry is either a nuclide like "Sr89", naming one column, or an element like "Sr",
-        # covering every isotope column of that element. Selecting out of modelcolumns keeps the list free of
-        # duplicates when arr_strnuc holds both forms, and drops names the model does not carry
-        nucisocols = [
-            col
-            for col in modelcolumns
-            if any(
-                col == f"X_{strnuc}" if strnuc[-1].isdigit() else col.startswith(f"X_{strnuc}") for strnuc in arr_strnuc
-            )
-        ]
+    # for spherical models, ARTIS mapping to a cubic grid introduces some errors in the cell volumes
+    # logrho is Float32, and the product can be more than the largest Float32 value before the density decreases it
+    lzdfmodel = lzdfmodel.with_columns(
+        mass_g_mapped=10 ** pl.col("logrho").cast(pl.Float64) * wid_init**3 * pl.col("n_assoc_cells")
+    )
+    # Sr89 selects one isotope. Sr selects all the isotopes of strontium.
+    nucisocols = [
+        col
+        for col in lzdfmodel.collect_schema().names()
+        if (match := re.fullmatch(r"X_([A-Za-z]+)\d+", col)) and (match[1] in arr_strnuc or col[2:] in arr_strnuc)
+    ]
+    if not nucisocols:
+        return {}
 
-        # one collect for every nuclide, rather than re-running the whole model scan once per isotope column
-        if nucisocols:
-            factors = (
-                lzdfmodel
-                .select(**{
-                    # ARTIS applies no correction to a nuclide with no mass in the model, and 0/0 gives NaN
-                    nucisocol: (
-                        pl.col(nucisocol).dot(pl.col("mass_g_mapped")) / pl.col(nucisocol).dot(pl.col("mass_g"))
-                    ).fill_nan(1.0)
-                    for nucisocol in nucisocols
-                })
-                .collect()
-                .row(0, named=True)
-            )
-            correction_factors |= {col.removeprefix("X_"): value for col, value in factors.items()}
-
-    return correction_factors
+    factors = (
+        lzdfmodel
+        .select(**{
+            # ARTIS applies no correction to a nuclide with no mass in the model, and 0/0 gives NaN
+            nucisocol: (
+                pl.col(nucisocol).dot(pl.col("mass_g_mapped")) / pl.col(nucisocol).dot(pl.col("mass_g"))
+            ).fill_nan(1.0)
+            for nucisocol in nucisocols
+        })
+        .collect()
+        .row(0, named=True)
+    )
+    return {col.removeprefix("X_"): value for col, value in factors.items()}
 
 
 def strnuc_to_latex(strnuc: str) -> str:
@@ -353,11 +338,10 @@ def plot_qdot(
     arr_time_gsi_days: Sequence[float] | None,
     pdfoutpath: Path | str,
     args: argparse.Namespace,
-    xmax: float | None = None,
 ) -> None:
     """Plot the ARTIS radioactive heating rate against the rate from the nuclear network trajectories."""
     try:
-        depdata = df_filter_minmax_bracketed(scan_deposition(modelpath=modelpath), "tmid_days", None, xmax).collect()
+        depdata = df_filter_minmax_bracketed(scan_deposition(modelpath), "tmid_days", None, args.timemax).collect()
 
     except (FileNotFoundError, ValueError) as exc:
         # a mismatched deposition.out belongs to a different model, thus the heating rate gives no plot, as with no file
@@ -397,37 +381,15 @@ def plot_qdot(
 
     drawnseries: list[pl.DataFrame] = []
     for gsicol, artiscol, linestyle, label, channel in qdotseries:
-        if dfgsiglobalheating is not None:
-            axis.plot(
-                dfgsiglobalheating["time_days"],
-                dfgsiglobalheating[gsicol],
-                linewidth=2,
-                color="black",
-                linestyle=linestyle,
-                label=f"{label} GSINET",
-            )
-            drawnseries.append(
-                get_series_table(
-                    "GSINET",
-                    channel,
-                    dfgsiglobalheating["time_days"],
-                    dfgsiglobalheating[gsicol],
-                    "qdot_erg_per_s_per_g",
-                )
-            )
-
-        if artiscol in depdata.columns:
-            axis.plot(
-                depdata["tmid_days"],
-                depdata[artiscol],
-                linewidth=2,
-                color="red",
-                linestyle=linestyle,
-                label=f"{label} ARTIS",
-            )
-            drawnseries.append(
-                get_series_table("ARTIS", channel, depdata["tmid_days"], depdata[artiscol], "qdot_erg_per_s_per_g")
-            )
+        for source, data, timecol, ratecol, colour in (
+            ("GSINET", dfgsiglobalheating, "time_days", gsicol, "black"),
+            ("ARTIS", depdata, "tmid_days", artiscol, "red"),
+        ):
+            if data is None or ratecol not in data.columns:
+                continue
+            time_days, rate = data[timecol], data[ratecol]
+            axis.plot(time_days, rate, linewidth=2, color=colour, linestyle=linestyle, label=f"{label} {source}")
+            drawnseries.append(get_series_table(source, channel, time_days, rate, "qdot_erg_per_s_per_g"))
 
     set_legend(axis, args, ncol=3)
 
@@ -598,7 +560,6 @@ def get_particledata(
                 # agree to the precision of the file
                 check_traj_time_matches(particleid, traj_time_s, nstep_timesec[nts], rel_tol=1e-6, abs_tol=0.0)
 
-            # one row for each network step, with the mass fraction of each species
             dfmassfracs = (
                 dftrajnucabund
                 .group_by("fileindex")
@@ -728,8 +689,6 @@ def plot_qdot_abund_modelcells(
     mgiplotlist: Sequence[int],
     arr_species: list[str],
     args: argparse.Namespace,
-    timedaysmax: float | None = None,
-    nogsinet: bool = False,
     outputfolder: Path | None = None,
 ) -> None:
     """Plot the heating rate and the abundance evolution of each cell in mgiplotlist.
@@ -753,7 +712,7 @@ def plot_qdot_abund_modelcells(
 
     griddata_root = Path(merger_root, mergermodelfolder, griddatafolder)
     traj_root = Path(merger_root, mergermodelfolder, trajfolder)
-    gsinet_available = griddata_root.is_dir() and traj_root.is_dir() and not nogsinet
+    gsinet_available = griddata_root.is_dir() and traj_root.is_dir() and not args.nogsinet
     if gsinet_available:
         print(f"model.txt traj_root: {traj_root}")
         print(f"model.txt griddata_root: {griddata_root}")
@@ -776,14 +735,12 @@ def plot_qdot_abund_modelcells(
     print(f"Model mass: {model_mass_grams / Msun_to_g:.3f} Msun")
 
     dftimesteps = df_filter_minmax_bracketed(
-        scan_timesteps(modelpath).select("timestep", "tmid_days"), "tmid_days", None, timedaysmax
+        scan_timesteps(modelpath).select("timestep", "tmid_days"), "tmid_days", None, args.timemax
     ).collect()
-
-    arr_time_artis_days_alltimesteps = dftimesteps.select(pl.col("tmid_days")).to_series().to_numpy()
 
     dfpairs = dfparticledata = arr_time_gsi_days = None
     if gsinet_available:
-        arr_time_gsi_days = [modelmeta["t_model_init_days"], *arr_time_artis_days_alltimesteps]
+        arr_time_gsi_days = [modelmeta["t_model_init_days"], *dftimesteps["tmid_days"]]
         dfpairs, dfparticledata = get_dfcontribsparticledata(
             modelpath=modelpath,
             mgiplotlist=mgiplotlist,
@@ -804,7 +761,6 @@ def plot_qdot_abund_modelcells(
         arr_time_gsi_days,
         pdfoutpath=outputfolder / "gsinetwork_global-qdot.pdf",
         args=args,
-        xmax=timedaysmax,
     )
 
     if mgiplotlist:
@@ -852,7 +808,6 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     addarg_output(parser, kind="folder", helptext="The folder for the plots (default: the model folder)")
 
     parser.add_argument("-timemax", type=time_days_arg, help=f"Maximum time to plot. {TIME_UNIT_HELP}")
-    # the earlier name of -timemax
     parser.add_argument("-xmax", dest="timemax", type=time_days_arg, help=argparse.SUPPRESS)
     # --explain reads this value, because the command selects the exact days of the user
     parser.set_defaults(clamptimerange=False)
@@ -902,7 +857,5 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
         mgiplotlist=args.modelgridindex or [],
         arr_species=args.species,
         args=args,
-        timedaysmax=args.timemax,
-        nogsinet=args.nogsinet,
         outputfolder=Path(args.outputfile) if args.outputfile else None,
     )
