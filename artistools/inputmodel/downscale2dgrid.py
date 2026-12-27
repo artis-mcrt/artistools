@@ -9,15 +9,16 @@ import polars as pl
 
 from artistools.constants import day_to_s
 from artistools.inputmodel.core import add_derived_cols_to_modeldata
-from artistools.inputmodel.core import clamped_nuclide_massfrac
 from artistools.inputmodel.core import get_gridcontributions_folder
 from artistools.inputmodel.core import get_written_format_version
 from artistools.inputmodel.core import remap_gridcontributions
 from artistools.inputmodel.core import renormalise_composition
 from artistools.inputmodel.core import require_no_ye_file_of_earlier_model
+from artistools.inputmodel.core import require_valid_cell_densities
 from artistools.inputmodel.core import save_modeldata
 from artistools.inputmodel.core import scan_modeldata
 from artistools.inputmodel.core import with_ye_of_column_or_yefile
+from artistools.inputmodel.core import with_zero_for_negative_massfracs
 from artistools.inputmodel.downscale3dgrid import downscale_cell_sums
 from artistools.inputmodel.downscale3dgrid import downscale_weighted_mean
 from artistools.inputmodel.downscale3dgrid import downscaled_columns
@@ -61,7 +62,6 @@ def make_downscaled_2d_grid(
         msg = f"The merge factor {merge} must divide both axis sizes of the {nfirst} x {nsecond} grid"
         raise ValueError(msg)
 
-    sourceformatversion = int(modelmeta.get("formatversion", 1))
     formatversion = get_written_format_version(
         coordinates, modelmeta if formatversion is None else modelmeta | {"formatversion": formatversion}
     )
@@ -70,13 +70,11 @@ def make_downscaled_2d_grid(
         require_no_ye_file_of_earlier_model(outputfolder, modelpath)
 
     lzmodel = with_ye_of_column_or_yefile(lzmodel, modelpath, modelmeta)
+    require_valid_cell_densities(lzmodel, str(modelpath))
     colnames = lzmodel.collect_schema().names()
     weightedcols = [col for col in colnames if col.startswith("X_") or col in {"Ye", "q"}]
     sumcols = [col for col in ("tracercount",) if col in colnames]
-    if sourceformatversion == 2:
-        lzmodel = lzmodel.with_columns(
-            clamped_nuclide_massfrac(col).alias(col) for col in weightedcols if col.startswith("X_")
-        )
+    lzmodel = with_zero_for_negative_massfracs(lzmodel, "The downscaled model")
     dfmodel = (
         add_derived_cols_to_modeldata(lzmodel, modelmeta)
         .select("inputcellid", "rho", "mass_g", *weightedcols, *sumcols)

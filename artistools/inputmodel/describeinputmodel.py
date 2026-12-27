@@ -366,8 +366,7 @@ def print_species_masses(dfmodel: pl.LazyFrame, args: argparse.Namespace, mass_m
             if args.sort == "z":
                 return (get_atomic_number(species), massnumber, species)
 
-            if args.sort == "a":
-                return (massnumber, get_atomic_number(species), species)
+            return (massnumber, get_atomic_number(species), species)
 
         return (-mass_g, species)
 

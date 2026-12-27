@@ -16,6 +16,7 @@ from artistools.inputmodel.core import CELL_ID_FILE_NAMES
 from artistools.inputmodel.core import dimension_reduce_model
 from artistools.inputmodel.core import find_abundance_file
 from artistools.inputmodel.core import find_ye_file
+from artistools.inputmodel.core import get_abundances_of_model_cells
 from artistools.inputmodel.core import get_elemabundances_of_model_columns
 from artistools.inputmodel.core import get_gridcontributions_folder
 from artistools.inputmodel.core import get_middle_layer_lower_edge
@@ -416,7 +417,7 @@ def make_cylindrical_slice(
 
     mapping = selected.select("inputcellid", "outputcellid").lazy()
     abundances = (
-        dfelabundances
+        get_abundances_of_model_cells(dfelabundances, dfmodel, "the source model of the slice")
         .join(mapping, on="inputcellid", how="inner")
         .drop("inputcellid")
         .rename({"outputcellid": "inputcellid"})
@@ -433,9 +434,6 @@ def make_cylindrical_slice(
         else pl.LazyFrame()
     )
     dfabundances_out, dfcontributions_out = pl.collect_all((abundances, contributions))
-    if dfabundances_out["inputcellid"].to_list() != list(range(1, selected.height + 1)):
-        msg = "The slice needs one row of elemental abundances for each cell"
-        raise ValueError(msg)
 
     inputcolumns = dfmodel.collect_schema().names()
     modelcolumns = [

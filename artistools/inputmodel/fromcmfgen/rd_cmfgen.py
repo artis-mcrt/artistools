@@ -103,10 +103,12 @@ def rd_sn_hydro_data(file: str, quiet: bool = False) -> dict[str, t.Any]:
             elif "Electron density" in line:
                 ed = np.fromfile(f, count=nd, sep=" ", dtype=float)
             elif "mass fraction" in line:
+                if len(dens) != nd or not np.all(np.isfinite(dens) & (dens > 0.0)):
+                    msg = f"The Density section of {file} must give a finite mass density above zero for each shell"
+                    raise ValueError(msg)
                 for quantity, values in (
                     ("radius", rad),
                     ("temperature", temp),
-                    ("density", dens),
                     ("atom density", atomdens),
                     ("electron density", ed),
                 ):

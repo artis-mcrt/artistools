@@ -862,9 +862,12 @@ def read_keyword_model_header(
 @on_model_host
 def get_npts_model(modelpath: Path) -> int:
     """Return the number of cells in the model.txt."""
-    modelfilepath = (
-        Path(modelpath) if Path(modelpath).is_file() else firstexisting("model.txt", folder=modelpath, tryzipped=True)
-    )
+    from artistools.inputmodel import get_model_file_path
+
+    modelfilepath = get_model_file_path(modelpath)
+    if modelfilepath is None:
+        msg = f"Cannot find model.txt for {modelpath}"
+        raise FileNotFoundError(msg)
     with zopen(modelfilepath) as modelfile:
         firstline = modelfile.readline()
         if get_model_format_version(firstline, modelfilepath) == 2:
