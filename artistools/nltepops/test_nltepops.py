@@ -10,6 +10,7 @@ import matplotlib.axes as mplax
 import matplotlib.pyplot as plt
 import numpy as np
 import polars as pl
+import polars.testing as pltest
 import pytest
 from matplotlib.mathtext import MathTextParser
 
@@ -168,7 +169,6 @@ def test_nltepops_versus_velocity(
         levels=[0, 1],
     )
 
-    assert len(mockplot.call_args_list) == 4
     expected_yvals = [5.31208, 3.07492, 27071.5, 19075.8]
     for callargs, expected_yval in zip(mockplot.call_args_list, expected_yvals, strict=True):
         xarr, yarr = get_plot_xy(callargs)
@@ -258,7 +258,6 @@ def test_nltepops_versus_time(
     # one call draws the full time series of each level. The command called the plot function once
     # per timestep on the same axes, thus it drew each series five times. Each ion stage of -ion_stages
     # gives its own series, and the command dropped Fe II
-    assert len(mockplot.call_args_list) == 4
     dfpops = at.nltepops.read_nltepops(modelpath, modelgridindex=0).filter(pl.col("Z") == 26)
     expected_series = [([7.40594, 6.39568], (1, 0)), ([4.71888, 3.89199], (1, 1)), (None, (2, 0)), (None, (2, 1))]
     for callargs, (expected_yarr, (ion_stage, level)) in zip(mockplot.call_args_list, expected_series, strict=True):
@@ -438,6 +437,21 @@ def test_plotnltepops_reads_the_folder_after_the_elements(tmp_path: Path) -> Non
     outputfile = tmp_path / "nltepops.pdf"
     artistools.__main__.main(argsraw=["plotnltepops", "Fe", str(modelpath), "-t", "300", "-o", str(outputfile)])
     assert outputfile.is_file()
+
+
+def test_failed_nlte_solutions_keep_superlevels_and_other_solutions() -> None:
+    """Check that a marker removes only the rows with the same element, cell and timestep."""
+    from artistools.nltepops.core import remove_failed_nlte_solutions
+
+    populations = pl.DataFrame({
+        "timestep": [10, 10, 10, 10, 11],
+        "modelgridindex": [0, 0, 0, 1, 0],
+        "Z": [26, 26, 28, 26, 26],
+        "ion_stage": [2, 3, 2, 2, 2],
+        "level": [0, 1, 1, -1, 1],
+        "n_NLTE": [100.0, -0.5, 2.0, 3.0, 0.0],
+    })
+    pltest.assert_frame_equal(remove_failed_nlte_solutions(populations), populations.slice(2))
 
 
 def test_read_nltepops_of_a_numpy_cell_keeps_the_frame_of_the_plot() -> None:
@@ -694,7 +708,6 @@ def test_floers_populations_take_the_population_of_the_whole_ion(
     """
     modeldir = tmp_path / "floersmodel"
     make_model_with_floers_data(modeldir)
-    (modeldir / "level_pops_w7-247d.csv").unlink()
     monkeypatch.chdir(tmp_path)
 
     at.nltepops.plot(argsraw=[], modelpath=modeldir, outputfile=tmp_path, timestep=40, ion_stages=2, maxlevel=20)
@@ -756,7 +769,6 @@ def test_nltepops_singletimestep_write_data_gives_the_plotted_series(
     """
     modeldir = tmp_path / "floersmodel"
     make_model_with_floers_data(modeldir)
-    (modeldir / "level_pops_w7-247d.csv").unlink()
     monkeypatch.chdir(tmp_path)
 
     at.nltepops.plot(argsraw=[], modelpath=modeldir, outputfile=tmp_path / "pops.pdf", timestep=40, write_data=True)
@@ -819,7 +831,6 @@ def test_nltepops_time_or_velocity_write_data_gives_the_plotted_series(
     dftable = read_data_file(tmp_path / "plotnltepops_Fe.txt")
     assert dftable["modelpath"].unique().to_list() == [str(modelpath)]
     serieskeys = [("Fe I", 0), ("Fe I", 1), ("Fe II", 0), ("Fe II", 1)]
-    assert len(mockplot.call_args_list) == len(serieskeys)
     for callargs, (ion, level) in zip(mockplot.call_args_list, serieskeys, strict=True):
         xarr, yarr = get_plot_xy(callargs)
         dfseries = dftable.filter((pl.col("ion") == ion) & (pl.col("level") == level))

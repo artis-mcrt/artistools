@@ -364,6 +364,18 @@ def test_cli_no_command_prints_help(capsys: pytest.CaptureFixture[str]) -> None:
     assert "Examples" not in output
 
 
+def test_listtimesteps_suggests_a_time_in_the_middle_timestep() -> None:
+    from artistools import listtimesteps
+
+    def times(_path: Path, loc: str) -> list[float]:
+        return [0.1 + 0.003 * (i + {"start": 0, "mid": 0.5, "end": 1}[loc]) for i in range(100)]
+
+    with mock.patch.object(listtimesteps, "get_timestep_times", side_effect=times):
+        table = listtimesteps.get_timesteps_table(modelpath)
+    timedays = float(table.split("--timedays ")[1].split("`")[0])
+    assert times(modelpath, "start")[50] <= timedays < times(modelpath, "end")[50]
+
+
 def test_command_groups_name_visible_commands_one_time() -> None:
     """Each name of COMMANDGROUPS must be a visible command of one group. The last heading takes the other commands."""
     grouped = list(itertools.chain.from_iterable(at.commands.COMMANDGROUPS.values()))

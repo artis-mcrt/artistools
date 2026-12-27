@@ -490,7 +490,6 @@ def get_time_range(
         elif timemax is None and timemin is not None:
             timemax = math.inf
 
-        # time days range is specified
         timestepmin = None
         timestepmax = None
         if timedays_range_str is not None:

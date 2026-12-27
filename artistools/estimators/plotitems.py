@@ -796,11 +796,11 @@ def complete_expression_name(text: str, name: str) -> str:
 
 
 def get_series_variables(colexpr: pl.Expr, estimatorcolumns: pl.Schema) -> tuple[str, str, str]:
-    """Return the name of the series of an expression, the variable of its units, and the variable of its weight.
+    """Return the name of the series of an expression, the variable of its units, and its first column.
 
     The text of an expression item names its series, e.g. 'pl.col("Te") / 1e4'. Only a plain column keeps the units
-    of its variable, because an operation can change the units. The first column gives the weight of the mean, as for
-    an expression with no alias. Thus 'pl.col("init_X_Fe56")' takes the cell mass as the weight.
+    of its variable, because an operation can change the units. get_series_weight of plotestimators takes the weight of
+    the mean from the first column. Thus 'pl.col("init_X_Fe56")' takes the cell mass as the weight.
     """
     seriesname = colexpr.meta.output_name()
     if not is_expression_item(seriesname):
@@ -809,7 +809,7 @@ def get_series_variables(colexpr: pl.Expr, estimatorcolumns: pl.Schema) -> tuple
     inputcolumns: list[str] = []
     outputnames: list[str] = []
     # get_expression_problem gives the error of an expression that polars cannot resolve. Without the columns, the
-    # series takes the text as the variable of its units and of its weight
+    # series takes the text as the variable of its units and as its first column
     with contextlib.suppress(pl.exceptions.PolarsError):
         inputcolumns = get_input_columns(unaliased, estimatorcolumns)
         outputnames = run_on_sample_frame(unaliased, estimatorcolumns).columns
@@ -872,8 +872,6 @@ def normalise_plotitems(plotitems: t.Any, estimatorcolumns: pl.Schema) -> list[t
     A list of ions such as ["Sr I", "Sr II"] is rewritten as a populations plot [["populations", ["Sr I", "Sr II"]]].
     The text of a polars expression becomes the expression, see parse_expression_item.
     """
-    # the client draws the series styles, see draw_line_figure, thus the data needs the names alone
-    plotitems, _ = split_plotitem_styles(plotitems)
     plotitems = [str(plotvar) if isinstance(plotvar, int) else plotvar for plotvar in plotitems]
 
     # an expression can hold an "=", e.g. pl.col("Te").clip(lower_bound=0), and it is never a directive
@@ -902,10 +900,6 @@ def normalise_plotitems(plotitems: t.Any, estimatorcolumns: pl.Schema) -> list[t
         for plotvar, directive in zip(plotitems, isdirective, strict=True)
         if not directive
     ]
-
-    # a subplot with no series draws an empty frame, e.g. in the viewer after the user removed its last series
-    if not plotvars:
-        return plot_directives
 
     seriestype = get_seriestype_of_names(plotvars, estimatorcolumns)
     if seriestype is not None and any(isinstance(plotvar, pl.Expr) for plotvar in plotvars):
@@ -944,7 +938,6 @@ def normalise_plotitems(plotitems: t.Any, estimatorcolumns: pl.Schema) -> list[t
                 "Run with --listvariables to see the variables of this model",
             )
 
-        # plotting this as a variable would cause an error, so interpret it as ion populations instead
         new_plotvars = [["populations", plotvars]]
         print(f"Rewriting plotlist {plotvars} to {new_plotvars}")
         plotvars = new_plotvars

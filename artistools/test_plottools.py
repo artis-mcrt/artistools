@@ -902,20 +902,23 @@ def test_room_at_sides_keeps_a_label_and_a_title_inside_the_figure() -> None:
     The frames have a left margin of a fixed width. The y label beside the tick number 100000 started 0.07 inches
     outside the figure, and the viewer of plotestimators cut it. The title of a narrow figure went past the right edge.
     """
+    # The numbers of eight digits and the long title are too wide in each font. The Mac and the Linux CI have different
+    # fonts. draw_without_rendering takes the PDF renderer, and its text widths differ from those of a window
     for ymax, title, changes in (
-        (140000.0, "", True),
+        (1.4e7, "", True),
         (1.4, "", False),
-        (1.4, "A long title of a narrow figure", True),
+        (1.4, "A long title that is much wider than a narrow figure", True),
     ):
         fig, axes = at.plottools.make_frame_figure(argparse.Namespace(figwidthscale=0.3, figscale=1.0))
         axis = axes[0, 0]
         axis.plot([0.0, 1.0], [0.0, ymax])
+        axis.ticklabel_format(axis="y", style="plain")
         axis.set_ylabel("Temperature [K]")
         axis.set_title(title)
-        fig.draw_without_rendering()
+        fig.canvas.draw()
         framewidth = axis.get_window_extent().width / fig.dpi
         assert at.plottools.make_room_at_sides(fig) == changes, (ymax, title)
-        fig.draw_without_rendering()
+        fig.canvas.draw()
         for text in (axis.yaxis.label, axis.title):
             box = text.get_window_extent()
             assert box.x0 >= 0.0, (ymax, title)
@@ -936,8 +939,8 @@ def test_room_at_sides_gives_a_viewer_no_room_for_a_title() -> None:
     axis = axes[0, 0]
     axis.plot([0.0, 1.0], [0.0, 1.4])
     axis.set_ylabel("Temperature [K]")
-    axis.set_title("A long title of a narrow figure")
-    fig.draw_without_rendering()
+    axis.set_title("A long title that is much wider than a narrow figure")
+    fig.canvas.draw()
     figwidth = fig.get_figwidth()
     assert axis.title.get_window_extent().x1 > fig.bbox.width
     assert not at.plottools.make_room_at_sides(fig, includetitles=False)
@@ -953,10 +956,11 @@ def test_room_at_sides_moves_the_colour_bar_with_the_frames() -> None:
     """
     fig, axes = at.plottools.make_frame_figure(argparse.Namespace(figwidthscale=0.3, figscale=1.0))
     axis = axes[0, 0]
-    axis.plot([0.0, 1.0], [0.0, 140000.0])
+    axis.plot([0.0, 1.0], [0.0, 1.4e7])
+    axis.ticklabel_format(axis="y", style="plain")
     axis.set_ylabel("Temperature [K]")
     colourbaraxis = at.plottools.add_cax_for_fixed_frames(fig, horizontal=False)
-    fig.draw_without_rendering()
+    fig.canvas.draw()
 
     def get_gap_and_width() -> tuple[float, float]:
         framebox, barbox = axis.get_window_extent(), colourbaraxis.get_window_extent()
@@ -964,7 +968,7 @@ def test_room_at_sides_moves_the_colour_bar_with_the_frames() -> None:
 
     gap, barwidth = get_gap_and_width()
     assert at.plottools.make_room_at_sides(fig)
-    fig.draw_without_rendering()
+    fig.canvas.draw()
     assert axis.yaxis.label.get_window_extent().x0 >= 0.0
     newgap, newbarwidth = get_gap_and_width()
     assert np.isclose(newgap, gap, rtol=0.0, atol=1e-6)

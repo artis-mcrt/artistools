@@ -418,6 +418,23 @@ def test_planck_fraction_in_range_is_the_integral_over_the_bins() -> None:
     assert fraction == pytest.approx(0.7378, abs=1e-4)
 
 
+def test_planck_mean_keeps_the_opacity_in_the_wien_tail() -> None:
+    bins = pl.DataFrame({
+        "modelgridindex": [0, 0, 1, 1],
+        "mass_g": 1.0,
+        "T_exc": [1000.0, 1000.0, 10000.0, 10000.0],
+        "lambda_angstroms_bin_mid": [100.0, 100.05] * 2,
+        "exopac": [1.0, 3.0] * 2,
+    })
+    result = at.lines.core.get_planck_mean_opacities(bins, 0.05)
+    # In the Wien tail the ratio of the weights stays finite even if both weights underflow.
+    hcoverk = (
+        at.constants.h_erg_s * at.constants.C_cm_per_s * at.constants.angstroms_per_cm / at.constants.K_B_erg_per_K
+    )
+    ratio = (100.05 / 100.0) ** 5 * np.exp(hcoverk * (1.0 / 100.05 - 1.0 / 100.0) / np.array([1000.0, 10000.0]))
+    assert np.allclose(result["planckmean_opacity"], (ratio + 3.0) / (ratio + 1.0), rtol=1e-10, atol=0.0)
+
+
 def test_planck_mean_takes_no_cell_with_a_nan_temperature() -> None:
     """A cell with a NaN T_exc has no Planck function, thus it has no row and gives no NaN to the mean of the cells."""
     dfbinned = pl.DataFrame({
@@ -522,8 +539,8 @@ def test_line_populations_take_the_boltzmann_factor_of_the_ground_level_with_no_
     assert dfpops.filter(pl.col("level") == 1).sort("modelgridindex")["population"].to_list() == [3.0, 4.0]
 
 
-def test_line_summary_gives_the_velocity_of_the_largest_tau_with_a_cell_that_has_no_superlevel_row() -> None:
-    """A cell with no superlevel row gave a NaN population, and the summary took the velocity of that NaN tau."""
+def test_line_populations_use_the_superlevel_only_in_cells_that_have_one() -> None:
+    """Check that a cell without a superlevel uses the ground level as its reference."""
     dfcells = pl.DataFrame({"modelgridindex": [0, 1], "T_exc": [5000.0, 5000.0]})
     levels = pl.DataFrame({"level": [0, 1, 2], "g": [2.0, 4.0, 6.0], "energy_ev": [0.0, 1.0, 2.0]})
     dfnltepops = pl.DataFrame({
@@ -534,7 +551,14 @@ def test_line_summary_gives_the_velocity_of_the_largest_tau_with_a_cell_that_has
     dfpops = at.lines.linecontributions.get_ion_populations(
         dfcells, levels, levels.filter(pl.col("level").is_in([2])), dfnltepops, "nnion_X_II"
     )
-    assert dfpops.filter(pl.col("modelgridindex") == 1)["population"].to_list() == [None]
+    assert dfpops["population_source"].to_list() == ["superlevel", "Boltzmann from the ground level"]
+    assert np.isclose(dfpops["population"][0], 1.0)
+    assert np.isclose(dfpops["population"][1], 60.0 * np.exp(-2.0 / at.constants.K_B_ev_per_K / 5000.0))
+
+
+def test_line_summary_takes_the_velocity_of_the_largest_tau() -> None:
+    """Check that the summary excludes the velocity of a cell with an unknown optical depth."""
+    from artistools.lines.linecontributions import get_line_summary
 
     dfsummary = get_line_summary(
         pl.DataFrame({
@@ -555,6 +579,24 @@ def test_line_summary_gives_the_velocity_of_the_largest_tau_with_a_cell_that_has
     assert dfsummary["tau_sobolev_max"].item() == 5
     assert dfsummary["velocity_kmps_at_tau_sobolev_max"].item() == 1000
     assert dfsummary["cellcount_tau_sobolev_above_1"].item() == 1
+
+
+def test_line_populations_use_lte_for_an_element_with_a_negative_population() -> None:
+    """Check that a negative population of Fe III excludes the NLTE populations of Fe II in the same cell."""
+    dfnltepops = pl.DataFrame({
+        "timestep": [10] * 4,
+        "modelgridindex": [0] * 4,
+        "Z": [26, 26, 26, 27],
+        "ion_stage": [2, 2, 3, 2],
+        "level": [0, 1, 1, 0],
+        "n_NLTE": [10.0, 1.0, -1.0, 5.0],
+    })
+    with mock.patch("artistools.nltepops.core.read_nltepops_cached", return_value=dfnltepops):
+        dfcells = at.lines.linecontributions.get_line_contributions(
+            modelpath, 10, 7100.0, 7200.0, [(26, 2)], percell=True
+        )
+    assert dfcells["n_upper_source"].unique().to_list() == ["LTE"]
+    assert dfcells["n_lower_source"].unique().to_list() == ["LTE"]
 
 
 def test_line_populations_of_a_cell_with_no_nlte_row_take_the_lte_populations() -> None:
@@ -599,7 +641,6 @@ def test_line_summary_joins_the_cells_of_a_line_with_different_population_method
             ])
         )
     )
-    assert dfsummary.height == 1
     assert dfsummary["n_lower_source"].item() == "LTE/NLTE"
     assert dfsummary["emission_erg_per_s"].item() == 4
     assert np.isclose(dfsummary["velocity_kmps_emission_mean"].item(), 1750.0, rtol=1e-12)
@@ -608,8 +649,7 @@ def test_line_summary_joins_the_cells_of_a_line_with_different_population_method
 def test_running_merge_of_line_summaries_agrees_with_one_merge_of_all_the_batches() -> None:
     """A merge of one batch at a time gives the same row as one merge of all the batches.
 
-    A sort takes NaN as the largest value, but max() skips it. Thus the velocity at the largest tau_sobolev must see the
-    NaN of an earlier batch. A tie must keep the velocity of the first batch.
+    The maximum and its velocity exclude NaN. A tie keeps the velocity of the first batch.
     """
 
     def get_cell_row(velocity_kmps: float, tau_sobolev: float | None, source: str | None) -> pl.DataFrame:
@@ -645,6 +685,11 @@ def test_running_merge_of_line_summaries_agrees_with_one_merge_of_all_the_batche
         dfrunning = merge_line_summaries(pl.concat([dfrunning, dfbatch]))
 
     pltest.assert_frame_equal(dfrunning, merge_line_summaries(pl.concat(batches)))
+    for dfmissing in [batches[1], batches[4], merge_line_summaries(pl.concat([batches[1], batches[4]]))]:
+        assert dfmissing["tau_sobolev_max"].item() is None
+        assert dfmissing["velocity_kmps_at_tau_sobolev_max"].item() is None
+        assert dfmissing["cellcount_tau_sobolev_above_1"].item() == 0
+    assert np.isclose(merge_line_summaries(pl.concat(batches[2:4]))["velocity_kmps_at_tau_sobolev_max"].item(), 3000.0)
 
     # one batch can hold a NaN and a finite value, and a later batch can hold a larger finite value
     cellsoffirstbatch = pl.concat([get_cell_row(2000.0, math.nan, "LTE"), get_cell_row(1000.0, 2.0, "LTE")])
@@ -652,10 +697,12 @@ def test_running_merge_of_line_summaries_agrees_with_one_merge_of_all_the_batche
     dftwobatches = merge_line_summaries(
         pl.concat([get_line_summary(cellsoffirstbatch), get_line_summary(cellofsecondbatch)])
     )
-    assert math.isclose(dftwobatches["velocity_kmps_at_tau_sobolev_max"].item(), 2000.0)
+    assert math.isclose(dftwobatches["velocity_kmps_at_tau_sobolev_max"].item(), 3000.0)
+    assert dftwobatches["cellcount_tau_sobolev_above_1"].item() == 2
     pltest.assert_frame_equal(dftwobatches, get_line_summary(pl.concat([cellsoffirstbatch, cellofsecondbatch])))
     assert np.isclose(dfrunning["tau_sobolev_max"].item(), 5.0, rtol=1e-12)
-    assert np.isclose(dfrunning["velocity_kmps_at_tau_sobolev_max"].item(), 2000.0, rtol=1e-12)
+    assert np.isclose(dfrunning["velocity_kmps_at_tau_sobolev_max"].item(), 3000.0, rtol=1e-12)
+    assert dfrunning["cellcount_tau_sobolev_above_1"].item() == 3
     assert dfrunning["n_lower_source"].item().to_list() == [None, "LTE", "NLTE", "superlevel"]
 
 
@@ -978,6 +1025,11 @@ def test_taumin_keeps_a_line_whose_lower_level_is_above_the_nlte_levels() -> Non
         dfcells.with_columns(modelgridindex=pl.col("modelgridindex") + 1, nnion_Fe_II=pl.lit(math.nan)),
     ])
     assert get_lines_that_can_reach_tau(dflines, dfwithnan, levelsofion, {(26, 2)}, tau, time_days=1.0).height == 1
+
+    # The ground level still fixes the population if the ion has no density estimate in this cell.
+    for density in (math.nan, None):
+        dfunknown = dfcells.with_columns(nnion_Fe_II=pl.lit(density, dtype=pl.Float64))
+        assert get_lines_that_can_reach_tau(dflines, dfunknown, levelsofion, {(26, 2)}, tau, time_days=1.0).height == 1
 
 
 def test_linecontributions_takes_the_nlte_levels_of_each_cell() -> None:

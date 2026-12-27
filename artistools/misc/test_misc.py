@@ -1630,7 +1630,7 @@ def test_server_protocol_changes_with_the_readers(package_modules: list[Path]) -
     digest = hashlib.sha256("\n".join(hashedlines).encode()).hexdigest()[:16]
 
     # each release keeps its server protocol, thus give each new digest a new number
-    assert (remote.SERVER_PROTOCOL, digest) == (55, "933893e4f4aba8c6"), (
+    assert (remote.SERVER_PROTOCOL, digest) == (56, "933893e4f4aba8c6"), (
         f"The readers on the server have the digest {digest}. Increase SERVER_PROTOCOL in remote.py. Then write the"
         " new number and the digest in this test"
     )
@@ -3363,6 +3363,12 @@ def test_print_warning_reaches_stderr_and_survives_quiet(capsys: pytest.CaptureF
     assert "warning: No deposition.out file found" in captured.err
 
 
+def test_frames_cannot_share_a_file(tmp_path: Path) -> None:
+    """Check the output paths after the substitution of the fields."""
+    with pytest.raises(ValueError, match="Two figures"):
+        at.misc.raise_if_frame_paths_repeat([tmp_path / str(n) / ".." / "figure.pdf" for n in (1, 2)])
+
+
 def test_resolve_frameset_paths(tmp_path: Path) -> None:
     """The path arithmetic of a set of frames must give one answer for every command.
 
@@ -3443,30 +3449,29 @@ def test_resolve_frameset_paths(tmp_path: Path) -> None:
 
 def test_combine_frames_opens_the_product_alone(tmp_path: Path) -> None:
     """The frames of a run do not open one at a time, thus the product opens in their place."""
-    framepaths = [tmp_path / f"frame{i}.png" for i in range(3)]
-    for framepath in framepaths:
-        framepath.write_bytes(b"")
+    framepath = tmp_path / "frame.png"
+    framepath.touch()
 
     # one frame alone is the product of the run, and it takes the name that -o gave that product
     named = tmp_path / "named.pdf"
     with mock.patch("artistools.misc.commandoutput.open_file") as mockopen:
-        product = at.misc.combine_frames(framepaths[:1], named, openfile=True)
+        product = at.misc.combine_frames([framepath], named, openfile=True)
     assert product == named
     assert named.is_file(), "the one frame must carry the name of the product"
-    assert not framepaths[0].exists(), "the frame moves to that name"
+    assert not framepath.exists(), "the frame moves to that name"
     assert mockopen.call_args.args[0] == named
 
     # without such a name, that frame is the product as it stands
-    framepaths[0].write_bytes(b"")
+    framepath.touch()
     with mock.patch("artistools.misc.commandoutput.open_file") as mockopen:
-        product = at.misc.combine_frames(framepaths[:1], None, openfile=True)
-    assert product == framepaths[0]
-    assert mockopen.call_args.args[0] == framepaths[0]
+        product = at.misc.combine_frames([framepath], None, openfile=True)
+    assert product == framepath
+    assert mockopen.call_args.args[0] == framepath
 
     # a gif of one frame is still the gif that the caller asked for
     gifpath = tmp_path / "movie.gif"
     with mock.patch("artistools.misc.commandoutput.write_gif") as mockgif:
-        product = at.misc.combine_frames(framepaths[:1], gifpath, openfile=False, gifduration=1000.0)
+        product = at.misc.combine_frames([framepath], gifpath, openfile=False, gifduration=1000.0)
     assert product == gifpath
     assert mockgif.call_args.args[0] == gifpath, "one frame must still make the gif"
 
@@ -3475,7 +3480,7 @@ def test_combine_frames_opens_the_product_alone(tmp_path: Path) -> None:
 
     # --open takes nothing when the caller does not ask for it
     with mock.patch("artistools.misc.commandoutput.open_file") as mockopen:
-        at.misc.combine_frames(framepaths[:1], None, openfile=False)
+        at.misc.combine_frames([framepath], None, openfile=False)
     assert not mockopen.called
 
 
@@ -4560,7 +4565,7 @@ def test_column_description_lines_give_the_meaning_and_the_unit_of_each_known_co
         ("Te", "the electron temperature", "K"),
         ("nnion_Fe_II", "the number density of the ion Fe_II", "cm^-3"),
         # the pattern of the capped opacity also matched its moving average, and gave "capped at 1_movingaverage"
-        ("linebinned_cap1_movingaverage_cm2_per_g", "of the opacity linebinned_cap1", "cm^2/g"),
+        ("linebinned_cap0.5_movingaverage_cm2_per_g", "of the opacity linebinned_cap0.5", "cm^2/g"),
         ("linebinned_cap1_cm2_per_g", "capped at 1,", "cm^2/g"),
     ]
     assert not get_column_description_lines(["log_lbol"])

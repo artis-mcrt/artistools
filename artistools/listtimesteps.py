@@ -72,10 +72,7 @@ def get_selected_timesteps(
     """
     if timedays is not None:
         return [get_timestep_of_timedays(modelpath, timedays)]
-    if timestep is None:
-        return None
-
-    return parse_timesteps(modelpath, timestep)
+    return None if timestep is None else parse_timesteps(modelpath, timestep)
 
 
 def print_timesteps(args: argparse.Namespace, timesteps: list[int] | None) -> None:
