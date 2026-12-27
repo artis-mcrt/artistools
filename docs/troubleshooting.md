@@ -3,69 +3,21 @@
 ## The caches
 
 A reader converts a large text file to a parquet cache at the first read, because a later read of the cache is much
-faster. The cache is beside the text file, e.g. `model.txt.parquet` in the model folder. A cache of the packets is
-`packetsbatch<n>_<first>_<last>.out.parquet` in the folder `packets/` of the model. A cache of the estimators is in
-each job folder.
+faster. The cache is beside the text file, e.g. `model.txt.parquet` in the model folder. A reader writes a new cache
+when the text file changes.
 
-- `artistools cache make mymodel` writes these caches at one time, e.g. in the job script after a run of ARTIS:
-  - the input model;
-  - the line list;
-  - the estimators;
-  - the packets;
-  - the virtual packets.
+- `artistools cache make mymodel` writes the caches at one time, e.g. in the job script after a run of ARTIS. It does
+  not convert the NLTE populations.
 - `artistools cache list mymodel` gives the caches and their sizes.
-- `artistools cache delete mymodel` deletes them. The readers of the packets, the estimators, and the NLTE populations
-  can read a cache whose text files are absent. Such a cache is then the only copy of its data, e.g. in an archived
-  model folder. Thus `cache delete` keeps it, and a warning names the ranks of the absent text files and their folder.
-  Give `--include-only-copies` to delete such a cache too.
+- `artistools cache delete mymodel` deletes them. It keeps a cache whose text files are absent, because this cache can
+  be the only copy of the data. Give `--include-only-copies` to delete such a cache too.
 
-  `cache delete` also keeps the cache of `model.txt`, `abundances.txt`, or `linelist.out` if its text file is absent
-  or empty.
+A cache of the packets, the estimators, or the NLTE populations can be newer than its text files. The reader then keeps
+the cache and gives a warning. To use the older text, delete the cache that the warning names.
 
-  A user can move the packets text files with `mv`, e.g. into `packets/` for exspec. The cache then stays in use. When
-  a model holds no packets text files, the readers take the caches of the run with the newest text files. A warning
-  names the folders of the other caches. `cache delete` also keeps a cache that the user cannot read, because artistools
-  cannot examine it.
-
-`cache make` does not convert the NLTE populations. A read of all the cells converts the text of each job folder that
-holds a timestep of the read to `nltepops_allranks.out.parquet` in that folder. A restarted model has more than one job
-folder, thus the read takes the first timestep of each job folder. This includes a job folder that holds only the last
-timestep of the run before it, which a restart repeats:
-
-```sh
-"$(artistools python)" -P - <<'EOF'
-import artistools as at
-
-modelpath = "mymodel"
-foldertimesteps = [at.misc.get_runfolder_timesteps(folder) for folder in at.misc.get_run_subfolders(modelpath)]
-timesteps = [held[0] for held in foldertimesteps if held]
-at.nltepops.read_nltepops(modelpath, timestep=timesteps)
-EOF
-```
-
-The conversion takes all the timesteps of the text of a job folder. Thus a timestep with no NLTE populations, e.g. an
-LTE timestep, also writes the cache. A read of some cells, e.g. by `artistools plotnltepops`, reads only the ranks of
-these cells. Thus it writes no cache.
-
-artistools makes a new NLTE cache only when the NLTE files hold 1 GiB of text or more. A reader takes a smaller text
-directly. A cache that exists is different: when the text changes, a reader replaces the cache for each size of
-text. Thus a model folder that holds a cache needs a current cache.
-
-A reader writes a new cache when the text file changes. For `model.txt`, `abundances.txt`, and `linelist.out`, the new
-text can be older or newer than the text of the cache.
-
-Older text does not replace a cache of the packets, the estimators, or the NLTE populations, because the cache can be
-the only copy of newer data. The reader then reads the cache, and a warning names it. Some tools keep the old time of a
-file, e.g. `cp -p`, `rsync -a`, and `tar`. If you want the data of the older packets text files, delete the cache that
-the warning names.
-
-A model folder where the user cannot write a file needs current caches. Do these steps as a user who can write to the
-model folder:
-
-1. Run `artistools cache make mymodel`.
-2. If the model has NLTE populations, run the command above.
-
-Other users can then read the model.
+A model folder where you cannot write a file needs current caches. A user who can write to the folder must run
+`artistools cache make mymodel`. If the model has 1 GiB of NLTE text or more, this user must also run
+`at.nltepops.read_nltepops("mymodel")` in Python.
 
 ## Common problems
 
@@ -76,8 +28,8 @@ The feature needs a package of `artistools[extras]`. Install artistools with the
 
 ### `--interactive` does not open a window
 
-The window needs PySide6, which has no wheels for a free-threaded Python. Thus `artistools[extras]` does not install
-on such a Python. Use a Python that is not free-threaded.
+The window needs PySide6, which does not install on a free-threaded Python (see
+[Installation](index.md#installation)).
 
 ### The error message is not enough
 
@@ -96,7 +48,4 @@ the steps. These steps put the completion of artistools before the completion of
 
 ### The command does not know the name of a variable or a column
 
-`artistools plotestimators --listvariables mymodel` gives each estimator variable with its units.
-`artistools plotestimators 'electron temperature' --listvariables mymodel` searches the names and the descriptions of
-the variables. See [Search for a variable](examples.md#search-for-a-variable).
-`artistools describe mymodel` gives the output files, the ions, and the direction bins.
+See [Find a variable](guide-estimators.md#find-a-variable).

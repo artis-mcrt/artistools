@@ -568,14 +568,19 @@ def get_levels(
     quiet: bool = False,
     derived_transitions_columns: Sequence[str] | None = None,
 ) -> pl.DataFrame:
-    """Return a polars DataFrame of energy levels.
+    """Return a DataFrame of the energy levels in adata.txt, with one row for each ion.
 
-    A caller gives a list or a tuple of ions, thus this makes the arguments hashable for the cache. The
-    clone is cheap, because polars shares the data of the frame, and it keeps a caller that changes the
-    columns in place from changing what the next caller reads. The levels and the transitions of each
-    ion are frames of their own inside an object column, thus each one needs a clone as well. The cache
-    key holds the absolute path, see ModelpathCache.
+    ionlist selects the ions as pairs of the atomic number and the ion stage. The columns are:
+
+    - Z, ion_stage, and level_count;
+    - ion_pot, the ionisation energy in eV;
+    - levels, a DataFrame with one row for each level. Its columns include levelindex (from 0), energy_ev, g (the
+      statistical weight), and levelname;
+    - transitions, a LazyFrame of transitiondata.txt. It is empty without get_transitions=True.
+
+    With get_photoionisations=True, levels also holds the photoionisation tables of phixsdata_v2.txt.
     """
+    # a caller can change a column in place, thus it gets clones and not the frames of the cache
     dflevels = get_levels_cached(
         resolve_modelpath(modelpath),
         tuple(ionlist) if ionlist is not None else None,
@@ -998,14 +1003,14 @@ def add_ion_str_column(lz: pl.LazyFrame) -> pl.LazyFrame:
 def get_elsymbol(atomic_number: int | np.int64) -> str:
     """Return the element symbol of an atomic number.
 
-    A negative number gives a ValueError, and a number above the table gives an IndexError. pynonthermal catches that
-    IndexError for an element above Z = 118.
+    A negative number gives a ValueError, and a number above the table gives an IndexError.
     """
     elsymbols = get_elsymbolslist()
     # a negative index of a tuple reads from the end, thus the -1 from get_atomic_number("Xx") gave "Uuo"
     if atomic_number < 0:
         msg = f"No element has the atomic number {atomic_number}"
         raise ValueError(msg)
+    # pynonthermal catches this IndexError for an element above Z = 118
     if atomic_number >= len(elsymbols):
         msg = f"No element has the atomic number {atomic_number}. The table ends at {len(elsymbols) - 1}"
         raise IndexError(msg)

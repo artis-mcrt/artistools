@@ -26,5 +26,3 @@ The main table has the name of the figure, and the key `data` in JSON. Each othe
 - `references`: the reference spectra;
 - `grid2`: the models with a second wavelength grid;
 - `residuals` and `residualcurves`: the statistics and the curves of the residual panel.
-
-The window of `plotspectra --interactive` shows the luminosity of each spectrum of the plot in its section Measurements. A row gives the wavelength limits, the width of any gaps, and the integration rule. **Copy Row** puts the selected row on the clipboard.

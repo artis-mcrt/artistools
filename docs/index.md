@@ -29,6 +29,7 @@ The reference pages give the full lists:
 - [Python reference](api.md);
 - [Data reference](data.md), with the columns and the units of the main readers;
 - [The files of a model](quantities.md), with the reader of each file;
+- [The format of `model.txt`](model-format.md);
 - [Recipes](recipes.md), with Python examples for questions about the behaviour of a model;
 - [The physics of ARTIS](physics.md);
 - [Terms](glossary.md), e.g. the model path and the direction bins;
@@ -67,6 +68,7 @@ examples
 api
 data
 quantities
+model-format
 recipes
 physics
 glossary

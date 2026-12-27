@@ -193,7 +193,6 @@ def write_command_pages() -> None:
         "Give `-h` to a command for a summary of its arguments, or `--help` for the full help and the examples.",
         "",
         "Each command has a page that gives its examples and its arguments.",
-        "The build of these pages reads the list, the examples, and the help text from the code.",
         "",
     ]
     pagenames: list[str] = []
@@ -310,7 +309,7 @@ def write_api_page() -> None:
         "# Python reference",
         "",
         "This page gives the signature and the description of each function in the tables of",
-        "[Use from Python](python.md). The build of this page reads them from the code.",
+        "[Use from Python](python.md).",
         "`at` is the name of the package after `import artistools as at`, `pl` is polars, and `np` is numpy.",
         "",
         "artistools has no stable Python interface, thus a later release can change a function.",

@@ -71,7 +71,7 @@ Some of these functions had an older name, e.g. `get_modeldata` in place of `sca
 | `at.packets.scan_packets` | Return the number of ranks and a LazyFrame of the packets of a model. |
 | `at.nltepops.read_nltepops` | Read the NLTE populations of a timestep and of one or more cells. |
 | `at.atomic.get_levels` | Return the energy levels of each ion, with the transitions as an option. |
-| `at.inputmodel.save_modeldata` | Write `model.txt.zst` from a dataframe of the cells. |
+| `at.inputmodel.save_modeldata` | Write `model.txt.zst` from a dataframe of the cells (see [the format](model-format.md)). |
 | `at.plottools.set_mpl_style` | Apply the matplotlib style of artistools. |
 
 ## The command of a package

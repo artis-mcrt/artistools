@@ -259,8 +259,16 @@ def read_nltepops(
 ) -> pl.DataFrame:
     """Read the NLTE populations of a model for one or more timesteps and one or more cells.
 
-    A figure of several subplots reads the same populations for each one, and a window reads them again for each of
-    its plots. Thus the last reads stay in memory. Do not change the frame that this function returns.
+    The default is all timesteps and all cells, which takes minutes for a large model. A remote model needs a
+    timestep or a modelgridindex.
+
+    The DataFrame has one row for each level, with these columns:
+
+    - timestep, modelgridindex, Z, ion_stage, and level. A level of -1 is a superlevel;
+    - n_NLTE, the number density of the level in cm^-3;
+    - n_LTE, the Boltzmann population relative to the NLTE population of the ground level.
+
+    The last reads stay in memory. Do not change the frame that this function returns.
     """
     # a numpy integer is not iterable, thus the test of a sequence decides between one cell and a list of cells
     if modelgridindex is None:
