@@ -1818,6 +1818,29 @@ def test_filterpackets_keeps_a_batch_with_an_absent_rank(
     assert cachepath.name in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("damagedcache", [False, True])
+def test_filterpackets_filters_an_incomplete_batch_whose_cache_no_reader_uses(
+    tmp_path: Path, write_packets_runfolder: Callable[[Path, str, float], None], damagedcache: bool
+) -> None:
+    """Filter the text files when the cache is damaged, or when it is the only copy of a different run."""
+    import shutil
+
+    write_packets_runfolder(tmp_path, "100.slurm", 1e40)
+    _, (cachepath,) = at.packets.get_packets_batch_parquet_paths(tmp_path)
+    if damagedcache:
+        cachepath.write_bytes(b"damaged")
+    (tmp_path / "100.slurm" / "packets00_0001.out").unlink()
+    shutil.move(tmp_path / "100.slurm" / "packets00_0000.out", cachepath.parent)
+    cachebytes = cachepath.read_bytes()
+    with pytest.raises(FileNotFoundError):
+        at.packets.get_packets_batch_parquet_paths(tmp_path)
+
+    at.packets.filterpackets.main(argsraw=[str(tmp_path), "-f"])
+
+    assert (cachepath.parent / "packets00_0000.out.zst").is_file()
+    assert cachepath.read_bytes() == cachebytes
+
+
 def test_packets_reader_replaces_the_cache_after_a_new_simulation_with_fewer_packets(
     tmp_path: Path, write_packets_runfolder: Callable[[Path, str, float], None]
 ) -> None:

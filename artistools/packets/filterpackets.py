@@ -17,6 +17,7 @@ from artistools.misc import get_file_copies
 from artistools.misc import get_model_folder
 from artistools.misc import get_nprocs
 from artistools.misc import normalize_path_list
+from artistools.misc import parquet_is_readable
 from artistools.misc import parse_cli_args
 from artistools.misc import print_detail
 from artistools.misc import print_warning
@@ -27,6 +28,7 @@ from artistools.misc import write_zstd_lines
 from artistools.misc import zopen
 from artistools.packets.core import find_packets_textsources
 from artistools.packets.core import get_packets_mpirank_groups
+from artistools.packets.core import get_packets_record_folder
 from artistools.packets.core import get_packets_text_columns
 from artistools.packets.core import get_packets_textfilename
 from artistools.packets.core import select_packets_rankbatch_parquetpath
@@ -272,7 +274,12 @@ def get_rebuildable_packets_caches(modelfolder: Path, packetsfiles: dict[int, Pa
             modelfolder, batch_mpiranks, batchindex, virtual=False, textfolder=textfolder, folderlistings=folderlistings
         )
         if len(ranks) < len(batch_mpiranks):
-            if cachepath.is_file():
+            # the reader refuses a damaged cache, and a cache of the text files of a different folder
+            readerusescache = parquet_is_readable(cachepath) and get_packets_record_folder(modelfolder, cachepath) in {
+                None,
+                textfolder,
+            }
+            if readerusescache:
                 print_warning(
                     f"The filter skips ranks {batch_mpiranks[0]} to {batch_mpiranks[-1]} because a text file is absent."
                     f" The reader continues to use {cachepath}."
