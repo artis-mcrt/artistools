@@ -37,8 +37,9 @@ Cache
 ## Cells and times
 
 Cell
-: One element of the model grid. A 1D model has shells, and a 3D model has cubes. Each cell has an index, which the
-  arguments and the columns name `modelgridindex`. The first cell has the index 0.
+: One element of the model grid. A 1D model has spherical shells. A 2D model has a cylindrical or a spherical grid,
+  and a 3D model has a Cartesian or a spherical grid. Each cell has an index, which the arguments and the columns name
+  `modelgridindex`. The first cell has the index 0.
 
 Timestep
 : One interval of the simulation time. Each timestep has an index, and the first timestep has the index 0.

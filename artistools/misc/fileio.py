@@ -600,10 +600,10 @@ def firstexisting(
     search_subfolders: bool = True,
     purpose: str = "",
 ) -> Path:
-    """Return the first existing file in file list. If none exist, raise exception.
+    """Return the first file of filelist that exists in the folder, or raise FileNotFoundError.
 
-    A caller gives purpose to say what the file holds and which commands read it, because a list of
-    names alone does not tell a user what to do next.
+    With tryzipped, a compressed copy of a file also counts, e.g. light_curve.out.zst. With search_subfolders, the
+    search includes the job folders. The error message shows purpose, which says what the file holds.
     """
     if isinstance(folder, str) and is_remote_path(remotefolder := model_path_from_text(folder)):
         # on_model_host converts a str only for the parameter modelpath, thus a str folder of a different host comes

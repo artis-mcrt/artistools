@@ -7,7 +7,9 @@
 
 The skill holds four files, and this site shows their text:
 
-- [Data reference](data.md) gives the rules and the main readers;
-- [The files of a model](quantities.md) gives each file of a model and its reader;
-- [Recipes](recipes.md) gives tested examples for questions about the behaviour of a model;
-- [The physics of ARTIS](physics.md) explains how ARTIS calculates each quantity.
+- `SKILL.md` is the [Data reference](data.md), with the rules and the main readers;
+- `quantities.md` is [The files of a model](quantities.md), with the reader of each file;
+- `recipes.md` is [Recipes](recipes.md), with tested examples for questions about the behaviour of a model;
+- `physics.md` is [The physics of ARTIS](physics.md), which explains how ARTIS calculates each quantity.
+
+Some sentences of these pages are instructions for the agent, e.g. "Give this warning with the answer".

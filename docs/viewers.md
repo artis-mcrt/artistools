@@ -9,14 +9,9 @@ artistools plotspectra -t 300 --interactive testmodel
 
 ![The window of the spectrum viewer, with the plot on the left and the controls on the right](examples/viewer_plotspectra.png)
 
-The images of this page show the test models of the repository. The build of this site opens each window with no
-display and saves an image of it.
-
 ## Installation
 
-The windows need the package PySide6, which `artistools[extras]` installs, e.g. with
-`uv tool install 'artistools[extras]'`. PySide6 has no wheels for a free-threaded Python, thus the windows need a
-Python that is not free-threaded.
+The windows need the package PySide6, which `artistools[extras]` installs (see [Installation](index.md#installation)).
 
 ## How a viewer works
 

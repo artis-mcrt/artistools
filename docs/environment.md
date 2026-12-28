@@ -19,6 +19,3 @@ For example, this command gives the traceback of an error of `plotspectra`:
 ```sh
 ARTISTOOLS_TRACEBACK=1 artistools plotspectra -t 300 mymodel
 ```
-
-The viewers of `--interactive` set the variable `ARTISTOOLS_VIEWER_IN_BUNDLE` for a new process on macOS. Do not set
-this variable for usual work.

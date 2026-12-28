@@ -44,11 +44,11 @@ def match_closest_time(reftime: float, searchtimes: Iterable[t.Any]) -> float:
 @modelpath_cache(maxsize=16)
 @on_model_host
 def scan_deposition(modelpath: Path) -> pl.LazyFrame:
-    """Return a polars LazyFrame containing the deposition data.
+    """Return deposition.out as a LazyFrame, with one row for each timestep.
 
-    The file is read and its times checked against the timesteps on every call, and a light curve plot asks
-    for it once per model and again per escape type, so the parsed frame is cached. A LazyFrame has no
-    in-place operations, so a caller cannot alter what the next one gets.
+    The LazyFrame always has the columns timestep and tmid_days. The other columns come from the header of the file,
+    e.g. gammadep_Lsun and total_dep_Lsun, the deposition rates in solar luminosities. modelpath is the model folder
+    or the path of the file. A time that does not agree with the timesteps of the model gives a ValueError.
     """
     if Path(modelpath).is_file():
         depfilepath = Path(modelpath)

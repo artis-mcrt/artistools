@@ -25,8 +25,7 @@ release can change or delete a function.
 
 ## Deprecated Python names
 
-This table gives each deprecated name of this version and the name that replaces it. The build of this page reads the
-table from the code.
+This table gives each deprecated name of this version and the name that replaces it.
 
 ```{include} generated/deprecated.md
 ```

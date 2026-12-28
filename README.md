@@ -90,11 +90,9 @@ The documentation gives more information on these subjects:
 
 ## Use from Python
 
-artistools is mainly a set of commands, but a script or a notebook can call the same functions. `import artistools as at` gives a small set of names at the top level, e.g. `at.scan_modeldata` and `at.scan_estimators`. Each package holds the other names, e.g. `at.spectra.scan_spectra`.
+A script or a notebook can call the same functions as the commands, e.g. `at.scan_estimators` after `import artistools as at`.
 
-`uv tool install artistools` puts artistools in an environment of its own, thus the Python of a different environment cannot import it. `artistools python` prints the path of the Python of that environment. Run a script with that Python, e.g. `"$(artistools python)" myscript.py`. As an alternative, install artistools with pip into the environment of the script.
-
-[Use from Python](https://artistools.readthedocs.io/en/latest/python.html) gives an example script and the main functions. The [Python reference](https://artistools.readthedocs.io/en/latest/api.html) gives the arguments of each function, and the [data reference](https://artistools.readthedocs.io/en/latest/data.html) gives the columns and the units of the data.
+[Use from Python](https://artistools.readthedocs.io/en/latest/python.html) tells you which Python to use, and it gives an example script and the main functions. The [Python reference](https://artistools.readthedocs.io/en/latest/api.html) gives the arguments of each function, and the [data reference](https://artistools.readthedocs.io/en/latest/data.html) gives the columns and the units of the data.
 
 ## Use with an LLM agent
 

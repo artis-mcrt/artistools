@@ -2702,111 +2702,39 @@ def save_modeldata(
 ) -> None:
     """Write model.txt, a snapshot of the density and the composition, from the cell properties and the metadata.
 
-    dfelabundances holds the element mass fractions of the cells, in the format of scan_initelemabundances. For
-    format version 1, the function then also writes abundances.txt. Format version 2 has no abundances.txt: the
-    function writes a column X_<element>_otherstable for each element whose nuclide columns do not hold its mass
-    fraction (see with_otherstable_columns), and it deletes an abundances.txt of the output folder.
+    The page "The format of model.txt" of the documentation gives the two versions of the file format. The key
+    formatversion of modelmeta selects the version: 1 or 2. The default is 1. A 2D spherical model, a 3D
+    spherical model, or a model with mirror_plane has version 2 only. scan_modeldata sets the key.
 
     modelmeta must define t_model_init_days, the time of the snapshot in days after the explosion, and the keys of the
     grid below. A keyword argument can give a key in place of modelmeta. The function does not change modelmeta.
 
-    The file gets zstd compression, and the extension .zst, e.g. model.txt.zst for model.txt or for model.txt.gz. ARTIS
-    reads such a file directly.
+    dfmodel must hold inputcellid (or modelgridindex) and these columns:
 
-    1D
-    -------
-    dfmodel must contain columns inputcellid, vel_r_max_kmps, logrho, X_Fegroup, X_Ni56, X_Co56, X_Fe52, X_Cr48
-    modelmeta needs only t_model_init_days
+    - 1D: vel_r_max_kmps and logrho;
+    - 2D cylindrical: pos_rcyl_mid, pos_z_mid, and rho. modelmeta must define vmax_cmps, ncoordgridrcyl, and
+      ncoordgridz;
+    - 3D Cartesian: pos_x_min, pos_y_min, pos_z_min, and rho. modelmeta must define vmax_cmps;
+    - 2D spherical and 3D spherical: rho. modelmeta must define coordinates (spherical2d or spherical3d),
+      vel_r_edges_kmps, costheta_edges, and for spherical3d also phi_edges_radians.
 
-    2D cylindrical
-    -------
-    dfmodel must contain columns inputcellid, pos_rcyl_mid, pos_z_mid, rho, X_Fegroup, X_Ni56, X_Co56, X_Fe52, X_Cr48
-    modelmeta must define: vmax_cmps, ncoordgridrcyl and ncoordgridz
+    The file also gets each X_ column, and the columns Ye, q, and tracercount, if dfmodel holds them. extracols names
+    each other column to write.
 
-    3D Cartesian
-    -------
-    dfmodel must contain columns inputcellid, pos_x_min, pos_y_min, pos_z_min, rho, X_Fegroup, X_Ni56, X_Co56,
-    X_Fe52, X_Cr48
-    modelmeta must define: vmax_cmps
+    For version 2, the cell ids must be 0 to N - 1, where N is the count of the cells. gridcontributions.txt of the
+    model must hold the same ids (see with_cell_ids_from_zero). modelmeta can also define mirror_plane.
 
-    2D spherical and 3D spherical
-    -------
-    dfmodel must contain columns inputcellid and rho
-    modelmeta must define: coordinates (spherical2d or spherical3d), vel_r_edges_kmps, costheta_edges, and for
-    spherical3d also phi_edges_radians
+    dfelabundances holds the element mass fractions of the cells, in the format of scan_initelemabundances. For
+    version 1, the function then also writes abundances.txt. For version 2, it writes the otherstable columns, and a
+    write of model.txt deletes the abundances.txt beside it.
 
-    The format version
-    -------
-    The key formatversion of modelmeta gives the version of the file: 1 or 2. Without the key, a 1D, a 2D
-    cylindrical, or a 3D Cartesian model gets version 1, which each version of sn3d reads. scan_modeldata sets the
-    key, thus a model that a command reads and writes again keeps its version. A 2D spherical or a 3D spherical model
-    has version 2 only.
+    A version 2 model has no Ye.txt and no opacity.txt. When the function writes a version 2 model.txt, it stops if
+    the output folder holds one of them. Such a file can hold the only copy of its values. Give
+    deletecellidfiles=True to delete these files, e.g. after a merge of Ye.txt (see with_ye_of_yefile).
 
-    A version 2 file starts with the line "format_version 2". Its header has one key on each line, in any sequence,
-    and the key columns ends the header:
-
-    - coordinates: spherical1d, cylindrical2d, cartesian3d, spherical2d, or spherical3d;
-    - cells_per_axis: the count of the cells on each axis, in the sequence of the edge lists, e.g. 5 4 4 for
-      n_r = 5, n_costheta = 4, and n_phi = 4. The key is optional, and a reader stops if a count is different from the
-      count that the edges give;
-    - mirror_plane z=0 (optional, from the key mirror_plane of modelmeta): mirror symmetry in the plane z = 0, for
-      cylindrical2d, spherical2d, and spherical3d. The file then holds the cells with z >= 0: the z edges start at 0,
-      and the list of cos(theta) starts at 0. Each cell also fills its mirror cell, thus its volume and its mass are two
-      times the values of the half cell. Format version 1 has no mirror symmetry;
-    - t_model_init_days;
-    - the cell edges of each axis: vel_r_edges_kmps (and costheta_edges, phi_edges_radians), or
-      vel_rcyl_edges_kmps and vel_z_edges_kmps, or vel_x_edges_kmps, vel_y_edges_kmps, and vel_z_edges_kmps;
-    - cell_line_count: the count of the cell lines, thus a reader finds a file that lost lines at its end;
-    - columns: inputcellid, rho, and the other column names.
-
-    Each list of edges has one value more than the count of the cells on that axis, and it increases. A list of r,
-    rcyl, or phi starts at 0, and the last azimuthal angle is 2 pi. costheta_edges holds the cosine of the polar
-    angle theta from the +z axis, from -1 to 1, and the azimuthal angle is phi = atan2(y, x). A cylindrical or a
-    Cartesian grid has cells of equal width from -vmax (0 for rcyl) to vmax. sn3d and artistools hold no other grid
-    of these types. For these two, the function makes the edges from vmax_cmps and stops if a position column does
-    not agree.
-
-    The cells of a version 2 file have no position column. The cell id is the index of the cell in the grid of the
-    edges, from 0. The index of the first axis changes fastest, e.g. i_r + n_r * (i_costheta + n_costheta * i_phi).
-    Thus dfmodel must have the cell ids 0 to N - 1 for version 2, where N is the count of the cells.
-    gridcontributions.txt of the model must hold the same ids (see with_cell_ids_from_zero). A cell with no line is
-    empty, thus the function writes no line for an empty cell (rho = 0). A file needs one cell line, thus a model
-    with no density keeps the line of its first cell. Each version 2 file holds rho, and no version 2 file holds
-    logrho.
-
-    A version 2 file needs only the columns inputcellid and rho. The columns X_Fegroup, X_Ni56, X_Co56, X_Fe52,
-    X_Cr48, X_Ni57, and X_Co57 have a fixed place in version 1. In version 2, such a column that is absent holds zero
-    in each cell. Thus the function writes one of these columns only if it is not zero in a cell with density.
-
-    A version 2 model has no Ye.txt, because the column Ye of model.txt gives the electron fraction. It also has no
-    opacity.txt, which sn3d does not read. When the function writes a version 2 file named model.txt, it stops for a
-    Ye.txt or an opacity.txt of the output folder. Such a file can hold the only copy of its values.
-
-    Give deletecellidfiles=True to delete these files. Give it after a merge of Ye.txt (see with_ye_of_yefile). Also
-    give it when the user agreed to replace the files of an earlier model. The function does not change these two
-    files when it writes a version 1 file. It also does not change them when it writes a file with a different name
-    (e.g. model_alt.txt), which is not the model of the folder.
-
-    A version 2 model has no abundances.txt. sn3d takes the mass fraction of an element as the sum of its nuclide
-    columns and of its column X_<element>_otherstable, e.g. X_Ni56 + X_Ni58 + X_Ni_otherstable. Give dfelabundances
-    to get the otherstable columns. Each mass fraction is a true mass fraction, because sn3d does not normalise the
-    values of a cell.
-
-    model.txt holds these comments:
-
-    - a comment line that gives the creation time;
-    - a comment line that gives the column units;
-    - in version 1, an inline comment after each header value, and a comment line that gives the column names;
-    - in version 2, an inline comment only for information that the key does not give, e.g. the axis of the polar angle.
-
-    For a 1D model or a 2D model of version 1, sn3d reads these column names from v2024.04.
-
+    The file gets zstd compression, and the extension .zst, e.g. model.txt.zst for model.txt or for model.txt.gz.
     The function deletes the parquet cache of the file that it writes. A LazyFrame from scan_modeldata of the same
     file can scan that cache, thus collect such a LazyFrame before this call.
-
-    model.txt gets the standard columns, each X_ column, and the custom columns that ARTIS reads (Ye, q, and
-    tracercount) if dfmodel holds them. A caller names each other custom column in extracols. model.txt gets no
-    other column, e.g. no derived column.
     """
     # the function adds keys of this model, e.g. npts_model, and the caller can use modelmeta for a different model
     modelmeta = dict(modelmeta or {})

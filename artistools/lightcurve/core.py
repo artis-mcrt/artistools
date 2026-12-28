@@ -120,13 +120,11 @@ def scan_lightcurve(
     - mag, the absolute bolometric magnitude. A luminosity of 0 gives inf.
 
     A direction-resolved file, e.g. light_curve_res.out, holds one table for each direction bin. A different file
-    holds the angle average as bin -1. The caller knows which file it reads, thus the name of the file decides nothing.
-    Give directionresolved=True for a direction-resolved file. find_lightcurve_file gives the path of each file.
-    The angle average of bin -1 is the mean over every direction already, thus it takes no average over phi or theta.
+    holds the angle average as bin -1. Give directionresolved=True for a direction-resolved file.
+    find_lightcurve_file gives the path of each file. average_over_phi and average_over_theta do not
+    change the bin -1.
 
-    The averaging belongs here rather than to the caller because the magnitude column is not linear in the
-    bin contributions. The magnitude comes after the averaging, thus no plot shows the mean of the magnitudes.
-    In that mean, a single dark bin sends the whole averaged bin to inf.
+    With an average, mag is the magnitude of the mean luminosity, and not the mean of the magnitudes.
 
     The call reads the text file at each call, and it writes no cache. docs/data.md gives each column.
     """

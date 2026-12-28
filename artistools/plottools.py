@@ -727,12 +727,7 @@ def get_style_colors() -> list[str]:
 
 
 def set_mpl_style() -> None:
-    """Apply the bundled artistools matplotlibrc style.
-
-    make_frame_figure and get_series_colors call this, thus every figure draws the same fonts and
-    ticks whether or not its command asks. The application runs on each call, thus the style comes
-    back after other code changes rcParams. Only the parse of the file is cached.
-    """
+    """Apply the matplotlib style of artistools to the figures that come after this call."""
     plt.style.use(read_mpl_style())
 
 
