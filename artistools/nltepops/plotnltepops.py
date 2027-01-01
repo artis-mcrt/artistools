@@ -1150,9 +1150,14 @@ def addargs(parser: argparse.ArgumentParser) -> None:
 
     parser.add_argument("-ion_stages", help="Ion stage range, 1 is neutral, 2 is 1+")
 
-    parser.add_argument("-levels", type=int, nargs="+", help="Choose levels to plot")
+    parser.add_argument(
+        "-levels",
+        type=int,
+        nargs="+",
+        help="The level numbers to plot. -x time and -x velocity need this option. The other values of -x ignore it",
+    )
 
-    parser.add_argument("-maxlevel", default=-1, type=int, help="Maximum level to plot")
+    parser.add_argument("-maxlevel", default=-1, type=int, help="Maximum level to plot. A value of -1 sets no limit")
 
     addarg_figscale(parser)
 
@@ -1160,9 +1165,18 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         "--departuremode", action="store_true", help="Show departure coefficients instead of populations"
     )
 
-    parser.add_argument("--gettransitions", action="store_true", help="Show the most significant transitions")
+    parser.add_argument(
+        "--gettransitions", action="store_true", help="Print the most significant transitions of each level"
+    )
 
-    parser.add_argument("--plotrefdata", action="store_true", help="Show reference data")
+    parser.add_argument(
+        "--plotrefdata",
+        action="store_true",
+        help=(
+            "Show the level populations of CHIANTI. The command reads the files <element>_<ion stage>-levelmap.txt and"
+            " chianti_*.txt in the subfolder data of the working folder. artistools does not hold these files"
+        ),
+    )
 
     parser.add_argument("--hide-lte-tr", action="store_true", help="Hide LTE populations at T=T_R")
 

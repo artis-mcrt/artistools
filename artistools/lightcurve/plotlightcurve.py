@@ -1918,7 +1918,9 @@ def addargs(parser: argparse.ArgumentParser) -> None:
 
     addarg_output(parser, kind="file", helptext="Filename for PDF file")
 
-    arggroup(parser, "Packets").add_argument("--plotcmf", action="store_true", help="Plot comoving frame light curve")
+    arggroup(parser, "Packets").add_argument(
+        "--plotcmf", action="store_true", help="Also plot the comoving-frame light curve, as a dashed line"
+    )
     # deprecated spellings kept as hidden aliases
     parser.add_argument(
         "--plot_cmf", "--showcmf", "--show_cmf", dest="plotcmf", action="store_true", help=argparse.SUPPRESS
@@ -1985,11 +1987,22 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--plotthermalisation", action="store_true", help=argparse.SUPPRESS)
 
     arggroup(parser, "Energy rates").add_argument(
-        "-topnucs", type=int, default=0, help="Show light curves from top n nuclides energy contributions"
+        "-topnucs",
+        type=int,
+        default=0,
+        help=(
+            "Show the light curve of each of the n nuclides that give the most energy. This option also sets"
+            " --frompackets"
+        ),
     )
 
     arggroup(parser, "Packets").add_argument(
-        "--use_pellet_decay_time", action="store_true", help="Use pellet decay time instead of observer arrival time"
+        "--use_pellet_decay_time",
+        action="store_true",
+        help=(
+            "Use the decay time of each pellet in place of the arrival time at the observer. The option needs"
+            " --frompackets or --topnucs"
+        ),
     )
 
     arggroup(parser, "Bands and reference data").add_argument(
@@ -2026,7 +2039,8 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         type=Path,
         default=False,
         help=(
-            "Draw the bands of a HESMA model on the plot of --filter. Give a path, or the name of a file in data/hesma"
+            "Draw the bands of a HESMA model on the plot of --filter. Give the path of a file. Its first column is the"
+            " time in days, and each other column has the name of a band"
         ),
     )
 
@@ -2179,20 +2193,24 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     )
 
     arggroup(parser, "Viewing-angle analysis").add_argument(
-        "--colouratpeak", action="store_true", help="Make scatter plot of colour at peak for viewing angles"
+        "--colouratpeak",
+        action="store_true",
+        help="Plot the colour at the peak for each viewing angle. Give two bands with --filter",
     )
 
     arggroup(parser, "Viewing-angle analysis").add_argument(
         "--brightnessattime",
         action="store_true",
-        help="Make scatter plot of light curve brightness at a given time (requires timedays)",
+        help="Plot the brightness at the time of --timedays for each viewing angle",
     )
 
     addarg_notitle(parser)
 
     addarg_timestep(parser, helptext="Timestep, or a range e.g. 20-30, to plot")
 
-    addarg_timedays(parser, helptext="Time in days, or a range e.g. 2.2-2.8, to plot")
+    addarg_timedays(
+        parser, helptext="Range of times in days to plot, e.g. 2.2-2.8. Give one time for --brightnessattime"
+    )
     # --explain reads this value, because resolve_plot_args keeps the bounds of the user
     parser.set_defaults(clamptimerange=False)
 

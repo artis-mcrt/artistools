@@ -111,7 +111,8 @@ def wrap_at_commas(line: str) -> list[str]:
 
 def get_help_text(name: str) -> str:
     """Return the text of --help of one command, without its examples, because the page shows them above the help."""
-    helptext = get_command_parser(name.split()).format_help()
+    # a default can hold the home folder of the computer that builds the site
+    helptext = get_command_parser(name.split()).format_help().replace(str(Path.home()), "~")
     helptext = helptext.split(f"\n{EXAMPLES_HEADING}", maxsplit=1)[0].rstrip()
     return "\n".join(wrapped for line in helptext.splitlines() for wrapped in wrap_at_commas(line))
 
@@ -155,7 +156,9 @@ def get_command_page(name: str, spec: CommandSpec, gallery: dict[tuple[str, str]
         lines += [f"The [guide of {name}](../{GUIDES[name]}.md) gives the options for each task.", ""]
 
     if spec.examples:
-        lines += ["## Examples", "", "A path of `.` reads the model in the working folder.", ""]
+        lines += ["## Examples", ""]
+        if any("." in shlex.split(arguments) for arguments, _ in spec.examples):
+            lines += ["A path of `.` reads the model in the working folder.", ""]
         if any((name, arguments) in gallery for arguments, _ in spec.examples):
             folder = spec.exampletestfolder
             lines += [f"Each figure shows the output of the example for the test model `{folder}`.", ""]

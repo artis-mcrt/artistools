@@ -1830,7 +1830,8 @@ def scan_estimators(
     - rho (g/cm^3) at the time of the timestep;
     - volume and volume_prevtimestep (cm^3);
     - mass_g;
-    - the values of model.txt with the prefix init_.
+    - the values of model.txt with the prefix init_;
+    - the velocities of the cell, e.g. vel_r_mid (cm/s) and vel_r_mid_on_c.
 
     A code comparison path gives the rho of its file, and the velocities and the volume of each shell of its file. The
     join adds no column of model.txt to it.

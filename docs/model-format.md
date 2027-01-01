@@ -2,10 +2,15 @@
 
 `model.txt` holds the density and the composition of each cell at one time, `t_model_init_days`.
 [`at.inputmodel.save_modeldata`](api.md) writes the file, and `at.scan_modeldata` reads it. The file can have zstd
-compression, e.g. `model.txt.zst`, which ARTIS reads directly.
+compression, e.g. `model.txt.zst`, which an ARTIS build with libzstd reads directly.
 
-The format has two versions. Each version of `sn3d` reads version 1. A 2D spherical model, a 3D spherical
-model, or a model with a mirror plane has version 2 only.
+The format has two versions. Each version of `sn3d` reads version 1. An `sn3d` from before 24 November 2026, e.g. the
+release v2026.11.9, cannot read version 2. A 2D spherical model, a 3D spherical model, or a model with a mirror plane
+has version 2 only.
+
+`artistools inputmodel makeartismodel --format-version` converts a model between the two versions. The
+[ARTIS documentation](https://artis-mcrt.readthedocs.io/en/latest/inputfiles.html#model-txt) gives all the rules that
+`sn3d` applies to the file.
 
 ## Version 1
 
@@ -17,14 +22,14 @@ The header has these lines:
 | 2D cylindrical | `ncoordgridrcyl` and `ncoordgridz` on one line, then `t_model_init_days`, then `vmax_cmps` |
 | 3D Cartesian | the number of cells, then `t_model_init_days`, then `vmax_cmps` |
 
-A comment line then gives the names of the columns. For a 1D model or a 2D model, `sn3d` v2024.04
-or later reads these names. Each other comment line comes before the header. The columns start with this sequence:
+A comment line then gives the names of the columns. Each other comment line comes before the header. The columns start
+with this sequence:
 
 1. `inputcellid`. artistools gives the first cell the id 1.
-2. The position: `vel_r_max_kmps` (1D), `pos_rcyl_mid` and `pos_z_mid` (2D), or `pos_x_min`, `pos_y_min`, and
-   `pos_z_min` (3D).
-3. The density: `logrho` (1D) or `rho` (2D and 3D).
-4. `X_Fegroup`, `X_Ni56`, `X_Co56`, `X_Fe52`, and `X_Cr48`.
+2. The position at `t_model_init_days`: `vel_r_max_kmps` (1D, km/s), `pos_rcyl_mid` and `pos_z_mid` (2D, cm), or
+   `pos_x_min`, `pos_y_min`, and `pos_z_min` (3D, cm).
+3. The density at `t_model_init_days`: `rho` (2D and 3D, g/cm³), or `logrho`, which is log10 of this density (1D).
+4. The mass fractions `X_Fegroup`, `X_Ni56`, `X_Co56`, `X_Fe52`, and `X_Cr48`.
 5. `X_Ni57` and `X_Co57`, which are optional.
 
 The other columns come after these columns. `abundances.txt` gives the mass fractions of the elements.
@@ -44,7 +49,8 @@ The file starts with the line `format_version 2`. Its header has one key on each
     spherical model;
   - `vel_rcyl_edges_kmps` and `vel_z_edges_kmps`;
   - `vel_x_edges_kmps`, `vel_y_edges_kmps`, and `vel_z_edges_kmps`;
-- `cell_line_count`: the number of cell lines, thus a reader finds a file that lost lines at its end;
+- `cell_line_count` (optional): the number of cell lines. With this key, a reader finds a file that lost lines at its
+  end;
 - `columns`: `inputcellid`, `rho`, and the other column names.
 
 ### The edges
@@ -53,8 +59,7 @@ Each list of edges increases, and it has one value more than the number of cells
 or phi starts at 0, and the last azimuthal angle is 2π. `costheta_edges` holds the cosine of the polar angle theta from
 the +z axis, from -1 to 1. The azimuthal angle is phi = atan2(y, x).
 
-A cylindrical or a Cartesian grid has cells of equal width from -vmax (0 for rcyl) to vmax. `sn3d` and artistools
-support no other grid of these types.
+A cylindrical or a Cartesian grid must have cells of equal width from -vmax (0 for rcyl) to vmax.
 
 ### The cells
 
@@ -73,11 +78,10 @@ are two times the values of the half cell.
 Only the columns `inputcellid` and `rho` are necessary. An absent composition column, e.g. `X_Ni56`, holds zero in each
 cell.
 
-A version 2 model has none of these files:
+`sn3d` stops if one of these files is beside a version 2 model:
 
 - `abundances.txt`, because the mass fraction of an element is the sum of its nuclide columns and of its column
   `X_<element>_otherstable`, e.g. `X_Ni56 + X_Ni58 + X_Ni_otherstable`;
-- `Ye.txt`, because the column `Ye` gives the electron fraction;
-- `opacity.txt`, which `sn3d` does not read.
+- `Ye.txt`, because the column `Ye` gives the electron fraction.
 
 Each mass fraction is a true mass fraction, because `sn3d` does not normalise the values of a cell.

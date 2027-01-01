@@ -69,7 +69,7 @@ artistools plotspectra -t 300 modelA modelB
 ## Observed spectra
 
 Give the file name of a reference spectrum beside the model paths. [Reference data](reference-data.md) gives the
-format of such a file, the files that artistools holds, and the keys of the metadata file.
+format of such a file, the folder of the spectra that artistools holds, and the keys of the metadata file.
 
 ```sh
 artistools plotspectra -t 242 mymodel 2003du_20031213_3219_8822_00.txt
@@ -80,10 +80,11 @@ spectrum to a different time.
 
 ## Spectra at more than one time
 
-`--multispecplot` gives one subplot for each time of `--timedayslist`:
+`--timedayslist` gives one subplot for each time. This option takes each word after it as a time. Write the model path
+in front of it:
 
 ```sh
-artistools plotspectra --multispecplot --timedayslist 280 300 320 testmodel
+artistools plotspectra testmodel --timedayslist 280 300 320
 ```
 
 ![Three subplots with the spectra of the test model at 280, 300, and 320 days](examples/guide_spectra_times.png)
@@ -111,8 +112,8 @@ artistools plotspectra -t 6 --plotviewingangle 0 90 --average-over-phi-angle \
 - `--plotvspecpol 0 1` plots the virtual packet spectra with these numbers, for a model with virtual packets.
 - `artistools describe mymodel` gives the number of direction bins and of virtual packet spectra of a model.
 
-One direction bin holds approximately 1 % of the packets. Compare two direction bins only where the difference is
-larger than the noise. `--shownoise` shows the noise.
+Compare two direction bins only where the difference is larger than the Monte Carlo noise. `--shownoise` shows the
+noise.
 
 ## Spectra from the packets
 
@@ -173,11 +174,11 @@ Two other commands show where a spectral line forms: `artistools plotlinecontrib
 
 ## Gamma rays
 
-`--gamma` plots the gamma-ray spectrum in place of the ultraviolet, optical, and infrared (UVOIR) spectrum. Give a
-unit of energy for the horizontal axis:
+`--gamma` plots the gamma-ray spectrum in place of the ultraviolet, optical, and infrared (UVOIR) spectrum. The
+horizontal axis is then the photon energy in keV, unless `--xunit` gives a different unit:
 
 ```sh
-artistools plotspectra -t 6 --gamma --xunit keV mymodel
+artistools plotspectra -t 6 --gamma mymodel
 ```
 
 ## The data and the figure file

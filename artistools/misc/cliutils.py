@@ -761,7 +761,7 @@ def addarg_residuals(parser: argparse.ArgumentParser) -> None:
         default=None,
         help=(
             "Set the maximum y value of the residual panel."
-            " By default, use the data range. The magnitude axis shows this value at the bottom"
+            " By default, use the data range. A magnitude axis shows this value at the bottom"
         ),
     )
 
@@ -825,17 +825,9 @@ def addarg_verbose(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def addarg_output_format(parser: argparse.ArgumentParser) -> None:
+def addarg_output_format(parser: argparse.ArgumentParser, *, helptext: str) -> None:
     """Add --output-format, which selects the format of a table, as --output-format of ruff does."""
-    arggroup(parser, "Output").add_argument(
-        "--output-format",
-        choices=OUTPUT_FORMATS,
-        default=None,
-        help=(
-            "The format of a table on the standard output or in a file. The default is text, or the format that the"
-            " suffix of the file gives, e.g. .json"
-        ),
-    )
+    arggroup(parser, "Output").add_argument("--output-format", choices=OUTPUT_FORMATS, default=None, help=helptext)
 
 
 def addarg_table_output(parser: argparse.ArgumentParser) -> None:
@@ -852,7 +844,13 @@ def addarg_table_output(parser: argparse.ArgumentParser) -> None:
         ),
     )
     addarg_force(parser)
-    addarg_output_format(parser)
+    addarg_output_format(
+        parser,
+        helptext=(
+            "The format of the table. The default is text, or the format that the suffix of the output file gives, e.g."
+            " .json"
+        ),
+    )
 
 
 def addarg_data_output(parser: argparse.ArgumentParser) -> None:
@@ -871,7 +869,7 @@ def addarg_data_output(parser: argparse.ArgumentParser) -> None:
             " file"
         ),
     )
-    addarg_output_format(parser)
+    addarg_output_format(parser, helptext="The format of --print-data and --write-data. The default is text")
 
 
 def addarg_dpi(parser: argparse.ArgumentParser, *, default: int = 250) -> None:

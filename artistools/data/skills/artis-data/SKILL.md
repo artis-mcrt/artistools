@@ -73,14 +73,11 @@ The physics options change the meaning of many outputs. More commands help befor
   the cells of each timestep whose NLTE solution of an element fell back to LTE;
 - `artistools values Te nne -t 300 --modelgridindex 12 <modelpath>` prints the raw estimators of cells and timesteps,
   with no average and the unit in each column name. Use it for the value of one cell, in place of Python.
-- `--dirbin 93` selects the cells whose centre is in one direction bin: the cos θ range and the ϕ range of the bin.
-  `--average-over-phi-angle` keeps the cos θ range and takes each ϕ, e.g. bins 90 to 99 near the pole for
-  `--dirbin 90`. Then the bin must be a multiple of 10. `--average-over-theta-angle` keeps the ϕ range and takes each
-  cos θ, e.g. bins 3, 13, …, 93 for `--dirbin 3`. Then the bin must be from 0 to 9, and a 2D model refuses the option.
-  `values`, `plotestimators`, `plotopacity`, and `plotlinecontributions` take these options.
-  Use them to compare two directions, e.g. `artistools plotestimators init_X_lanthanides Ye -t 10 --dirbin 50
-  --average-over-phi-angle <modelpath> --print-data --quiet`. The summary table gives the mean with the mass of each
-  cell as the weight for a mass fraction and for Ye.
+
+`values`, `plotestimators`, `plotopacity`, and `plotlinecontributions` take `--dirbin` to select the cells whose centre
+is in one direction bin. Use it to compare two directions, e.g. `artistools plotestimators Ye -t 10 --dirbin 50
+--average-over-phi-angle <modelpath> --print-data --quiet`. The summary table gives the mean with the mass of each cell
+as the weight for a mass fraction and for Ye.
 
 Each plot command prints the plotted data with `--print-data --quiet`, e.g. `artistools plotestimators Te -t 300
 <modelpath> --print-data --quiet`. Use it to check a result, or for a quick answer with no Python. An empty line separates
@@ -94,15 +91,16 @@ before it reads the data. A time or a wavelength can have a unit, e.g. `-t 12h` 
 is in days or in Angstroms. The x range of plotspectra takes a number in the unit of `--xunit`.
 
 Without `--quiet`, plotestimators, plotlightcurves, and plotspectra also log one summary line for each drawn series.
-Read these lines before you calculate a value yourself. `--print-data` and `--write-data` also give the same values
-as a table named _summary, with one row for each series and the unit in each column name. Read that table in place of the
-line when you need a number. Examples of the lines are:
+Read these lines before you calculate a value yourself. `--print-data` and `--write-data` also give these values as a
+summary table, with one row for each series. `--print-data` prints it after the main table, and `--write-data` writes it
+to a second file, whose name ends with "_summary.txt". Read that table in place of the line when you need a number.
+Examples of the lines are:
 
 - `Te: subplot 0, 540 points, x 5009 to 2.878e+04 km/s, min 3500 K at x = 1.711e+04, ..., mean 8.394e+04 K, weight of
   the mean: cell volume times timestep duration`. A point is a cell at a timestep, and the line names the weight;
 - `B mymodel: 41 points from 261.6 to 299.3 d, peak -13.12 mag at 267.9 d (brightest point in the time range), Δm15 0.248 mag
   (linear interpolation of the magnitude at the peak time + 15 d)`;
-- `mymodel: 518 points from 2500 to 1.9e+04 angstrom, largest drawn flux 5.121e-16 at 4648 angstrom, luminosity
+- `mymodel: 518 points from 2505 to 1.893e+04 angstrom, largest drawn flux 4.755e-13 at 4648 angstrom, luminosity
   2.763e+40 erg/s = 4π (1 Mpc)² ∫ f_λ dλ from 2500 to 19000 Å (trapezoidal rule, ...)`. The luminosity is for the
   drawn wavelengths alone, and not for the full spectrum;
 - with `--frompackets`, the line also gives the packet count and the relative Monte Carlo noise, e.g. `noise of the
@@ -120,21 +118,10 @@ A line that starts with `warning:` gives a problem of the plot. Examples are:
 
 Give each such warning with the answer.
 
-A remote model path has the form `host:path`. Give it as `Path("host:path")`. Some readers read a `str` path on this
-computer and not on the host. These readers read a remote model on its host:
-
-- `at.scan_estimators`, `at.get_timestep_times`, `at.get_timestep_of_timedays`, and `at.misc.get_time_range`;
-- `at.scan_modeldata`, `at.get_inputparams`, `at.get_composition_data`, and `at.scan_deposition`;
-- `at.nltepops.read_nltepops`, which needs a `timestep` or a `modelgridindex` for a remote model;
-- `at.spectra.scan_spectra` and `at.spectra.scan_spectra_from_packets`;
-- `at.lightcurve.find_lightcurve_file`, `at.lightcurve.scan_lightcurve`, and `at.lightcurve.scan_lightcurve_from_packets`;
-- `at.packets.get_packets_column_names`, `at.misc.get_artis_options`, and `at.misc.get_artis_option`;
-- `at.get_model_name`, `at.get_nprocs`, `at.misc.scan_timesteps`, `at.misc.get_grid_mapping`, and
-  `at.misc.get_vpkt_config`;
-- `at.spectra.scan_specpol_data`, `at.spectra.get_flux_contributions`, and `at.logs.get_logfiles`.
-
-A reader with no support for a remote model stops with an error, e.g. `at.packets.scan_packets` and
-`at.atomic.get_levels`. For such a reader, run the script on the host.
+Give a remote model path as `Path("host:path")`. Some readers read a `str` path on this computer and not on the host.
+With a `Path`, most readers read the model on its host. `at.nltepops.read_nltepops` needs a `timestep` or a
+`modelgridindex` for a remote model. A reader with no support for a remote model stops with an error, e.g.
+`at.packets.scan_packets` and `at.atomic.get_levels`. For such a reader, run the script on the host.
 
 <!-- The page docs/data.md shows the text from this line to the heading "Report". -->
 
@@ -158,8 +145,8 @@ A reader with no support for a remote model stops with an error, e.g. `at.packet
   `artistools describe` gives.
 - Most columns use cgs units (centimetre, gram, and second). Some columns give the unit at the end of the name, e.g.
   `_Lsun` (solar luminosity), `_days`, and `_angstroms`. Use the constants in `artistools.constants` to change a unit.
-- Call `.collect()` one time at the end of a query. Do not collect inside a loop over the cells or the timesteps.
-- Use polars expressions. Give each result of an aggregation its own name with `.alias()`.
+- Call `.collect()` one time at the end of a query. Do not collect inside a loop over the cells or the timesteps. Each
+  call reads the data again.
 - Print the column names of a LazyFrame with `.collect_schema().names()` before you select a column. The columns can
   change with the version of ARTIS.
 - ARTIS calculates its values with Monte Carlo packets, thus each value has noise. A value has more noise if the model
@@ -267,9 +254,8 @@ Possible errors:
 - A maximum in a range of wavelengths can be at an edge of that range. Compare it with the maximum of the full spectrum.
 - Multiply the flux by `4 * math.pi * megaparsec_to_cm**2` to get a luminosity density. Integrate it over the
   wavelength or the frequency to get a luminosity. `megaparsec_to_cm` is in `artistools.constants`.
-- Integrate with the trapezoidal rule, e.g. `np.trapezoid`, as artistools does. A sum of the flux times the width of
-  each interval takes only one end of each interval. Each row of a spectrum from packets is a bin with the width
-  `delta_lambda`. For such a spectrum, sum `f_lambda` times `delta_lambda`, as artistools does.
+- Integrate a spectrum of `scan_spectra` with the trapezoidal rule, e.g. `np.trapezoid`, as artistools does. For a
+  spectrum from packets, sum `f_lambda * delta_lambda`.
 
 Example: the mean spectrum from 10 to 12 days, the wavelength of its maximum in the range from 3000 to 10000 Å, and
 its luminosity.
@@ -328,20 +314,18 @@ Possible errors:
   not a physical value. Get the limits with `at.misc.get_artis_option(modelpath, "MINTEMP")`. It reads `artisoptions.h`
   in the model folder. If that file does not exist, it reads `artis/artisoptions.h`. Give the number of cells at each
   limit.
-- If a rate column of `heating_`, `cooling_`, or `deposition_` has no value, the rate is 0. Do not include a ratio
-  column in a sum of the rates.
+- If a rate column of `heating_`, `cooling_`, or `deposition_` has no value, the rate is 0.
 - If each `cooling_` rate of a cell is 0, ARTIS solved no thermal balance there. Report the heating and cooling rates of
   the cell as unavailable, and not as 0. Such a cell is in LTE (see `physics.md`), or its row is from the first timestep
   of a restarted run. The second case occurs only if the model has no row of the run before it for the same
   cell and timestep.
 - ARTIS writes the Monte Carlo deposition rate of timestep n into the row of timestep n + 1. It divides the rate by
   the volume of timestep n. Thus the row of n + 1 gives the rate of timestep n in erg/s/cm^3. For the rate of the
-  cell in erg/s, multiply that value by `volume_prevtimestep`. The last timestep has no Monte Carlo rate.
+  cell in erg/s, multiply that value by `volume_prevtimestep`. No row holds the Monte Carlo rate of the last timestep.
 - `deposition_gamma` always holds a Monte Carlo rate, and `deposition_spfission` always holds an analytic rate. An
   analytic rate is for the timestep of its own row. The positrons, the electrons, and the alpha particles have an
-  analytic rate if `PARTICLE_THERMALISATION_SCHEME` is `INSTANTFULLDEPOSITION`. An ARTIS from June 2024 to March 2026
-  gives this scheme the name `INSTANT`. An older ARTIS has the option `INSTANT_PARTICLE_DEPOSITION`, which is true for
-  this scheme. `at.estimators.deposition.get_configured_analytic_channels(modelpath)` gives these channels.
+  analytic rate if `PARTICLE_THERMALISATION_SCHEME` is `INSTANTFULLDEPOSITION`.
+  `at.estimators.deposition.get_configured_analytic_channels(modelpath)` gives these channels.
 - A statistic without a weight gives the same weight to a small outer cell and to a large inner cell. If the user
   asks for a typical value, also give a mean with the weight `mass_g`.
 
@@ -390,8 +374,6 @@ The estimators give the ionisation state of each element in each cell:
   `nnion_Fe_IV`. The ion charge is the ion stage minus 1. `at.decode_roman_numeral("IV")` gives 4.
 - The ion fraction is `nnion_<El>_<ion stage> / nnelement_<El>`.
 - The mean charge of an element is the sum of the charge times the ion fraction, over the ions of the element.
-- `gamma_R_<ion>` (photoionisation, s^-1) and `gamma_NT_<ion>` (non-thermal ionisation, s^-1) are the rates of
-  ionisation from that ion. Thus the top ion has no such column.
 - `Alpha_R*nne_<ion>` (s^-1) is the rate of recombination from that ion to the ion below it. `Alpha_R_<ion>` (cm^3/s)
   is the coefficient, which is that rate divided by `nne`. For an ARTIS from August 2019 to June 2022, the names start
   with `AlphaR` in place of `Alpha_R`. The output of a later ARTIS has neither column.
@@ -520,9 +502,10 @@ else:
 
 `at.nltepops.read_nltepops(modelpath, timestep=..., modelgridindex=...)` gives the level populations that ARTIS
 calculates out of local thermodynamic equilibrium (non-LTE, or NLTE). It gives a DataFrame with the columns `timestep`,
-`modelgridindex`, `Z`, `ion_stage`, `level`, `n_LTE`, and `n_NLTE`. `n_NLTE` is the number density of the level
-(cm^-3). `n_LTE` is a Boltzmann population relative to the NLTE population of the ground level. Thus `n_NLTE / n_LTE`
-is 1 at the ground level, and it gives the departure from a Boltzmann distribution inside the ion.
+`modelgridindex`, `Z`, `ion_stage`, `level`, `n_LTE`, and `n_NLTE`. `n_NLTE` is the number density of the level (cm^-3).
+`n_LTE` is a Boltzmann population relative to the NLTE population of the ground level, at Te, or at TJ with the option
+`LTEPOP_EXCITATION_USE_TJ`. Thus `n_NLTE / n_LTE` is 1 at the ground level, and it gives the departure from a Boltzmann
+distribution inside the ion.
 
 Possible errors:
 
@@ -558,23 +541,13 @@ The main parameters are `t_model_init_days`, `vmax_cmps` (cm/s), `dimensions`, `
 `spherical3d`. Use `coordinates` to select the code for a model. Each of the values 2 and 3 of `dimensions` has two
 possible values of `coordinates`.
 
-The parameter `formatversion` is 1 or 2. A `model.txt` of format version 2 starts with the line
-`format_version 2`. Its header gives the cell edges of each axis, and its cell ids (`inputcellid`) start at 0. Such a
-model has no `abundances.txt`: the mass fraction of an element is the sum of its nuclide columns and of its column
-`X_<element>_otherstable`, and `scan_modeldata(..., get_elemabundances=True)` gives that sum. For such a file, the parameters
-also hold the lists of the edges, e.g. `vel_r_edges_kmps` or `vel_x_edges_kmps`. The columns of a 1D, a 2D
-cylindrical, or a 3D Cartesian model are the same for the two versions.
+The parameter `formatversion` is the version of the format of `model.txt`, 1 or 2. The page
+https://artistools.readthedocs.io/en/latest/model-format.html describes the two versions. For version 2, the parameters
+also hold the lists of the cell edges, e.g. `vel_r_edges_kmps` or `vel_x_edges_kmps`. `scan_modeldata` gives the same
+columns for the two versions of a 1D, a 2D cylindrical, or a 3D Cartesian model.
 
-A version 2 model also has no `Ye.txt`, because the column `Ye` of `model.txt` gives the electron fraction. The
-columns `X_Fegroup`, `X_Ni56`, `X_Co56`, `X_Fe52`, and `X_Cr48` are optional in a version 2 file. `scan_modeldata`
-gives such a column with the value 0 if the file does not have it, because `sn3d` uses 0 for an absent column.
-
-A model with the coordinates `spherical2d` or `spherical3d` has version 2 only. Its parameters are
-`vel_r_edges_kmps`, `costheta_edges`, and, for `spherical3d`, `phi_edges_radians`. Each list holds the edges of
-the cells on one axis. `costheta_edges` holds the cosine of the polar angle theta from the +z axis, from -1 to 1,
-and the azimuthal angle is phi = atan2(y, x). The index of a cell is
-`i_r + n_r * (i_costheta + n_costheta * i_phi)`. For such a model, `add_derived_cols_to_modeldata` gives these
-columns:
+For a model with the coordinates `spherical2d` or `spherical3d`, the parameters hold `vel_r_edges_kmps`,
+`costheta_edges`, and, for `spherical3d`, `phi_edges_radians`. `add_derived_cols_to_modeldata` gives these columns:
 
 - `vel_r_min`, `vel_r_mid`, and `vel_r_max`;
 - `costheta_min` and `costheta_max`;
@@ -582,10 +555,9 @@ columns:
 - the velocity of the mid-point of the cell: `vel_rcyl_mid` and `vel_z_mid`, and for `spherical3d` also `vel_x_mid` and
   `vel_y_mid`.
 
-A `cylindrical2d`, `spherical2d`, or `spherical3d` model of version 2 can have the parameter `mirror_plane` with the
-value `z=0`. Its file then holds the cells with z >= 0, and each cell also fills its mirror cell with z <= 0. Thus
-`volume` and `mass_g` are two times the values of the half cell. The cell of a position with z < 0 is the cell of its
-mirror position.
+A 2D model or a `spherical3d` model can have the parameter `mirror_plane` with the value `z=0`. The model then holds
+only the cells with z >= 0, and each cell also fills its mirror cell with z <= 0. `volume` and `mass_g` include the two
+cells.
 
 Possible errors:
 
@@ -668,8 +640,7 @@ print(
   `artistools cache make <modelpath>` writes the caches of the packets and of most other data at one time, and
   `artistools cache list` gives them. It does not convert the NLTE populations.
 
-  `get_packets_column_names` gives the columns of the packets files. The LazyFrame does not have some of these columns,
-  and it adds other columns, e.g. `t_arrive_d` and `dirbin`.
+  The LazyFrame also has calculated columns, e.g. `t_arrive_d` and `dirbin`.
 - `at.get_inputparams(modelpath)` gives a dict of the parameters of `input.txt`.
 - For a different reader, read the page "Use from Python" of the documentation, and the Python reference:
   https://artistools.readthedocs.io/en/latest/python.html and https://artistools.readthedocs.io/en/latest/api.html

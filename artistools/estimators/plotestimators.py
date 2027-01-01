@@ -3201,9 +3201,9 @@ def addargs(parser: argparse.ArgumentParser) -> None:
 
     addarg_celldirectionrange(parser)
 
-    addarg_timestep(parser, helptext="Timestep number for internal structure plot")
+    addarg_timestep(parser, helptext="Timestep to plot, or a range e.g. 20-30")
 
-    addarg_timedays(parser, helptext="Time in days to plot for internal structure plot")
+    addarg_timedays(parser, helptext="Time in days to plot, or a range e.g. 290-320")
 
     addarg_timeminmax(parser)
 
@@ -3217,7 +3217,12 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     )
 
     arggroup(parser, "Horizontal axis").add_argument(
-        "-x", default=None, help="Horizontal axis variable, e.g. velocity, timestep, or time"
+        "-x",
+        default=None,
+        help=(
+            "Horizontal axis variable, e.g. velocity, timestep, or time. The default is velocity if the command has a"
+            " time or a timestep, and time if it has none"
+        ),
     )
 
     addarg_axislimits(
@@ -3260,7 +3265,9 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     )
 
     arggroup(parser, "Appearance").add_argument(
-        "--markers", action="store_true", help="Plot markers instead of shaded area"
+        "--markers",
+        action="store_true",
+        help=("Plot a marker at each point, in place of the shaded area from the minimum to the maximum"),
     )
 
     arggroup(parser, "Appearance").add_argument(
@@ -3275,7 +3282,10 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     addarg_filter(parser)
 
     arggroup(parser, "Output").add_argument(
-        "-format", default="pdf", choices=["pdf", "png"], help="Set format of output plot files"
+        "-format",
+        default="pdf",
+        choices=["pdf", "png"],
+        help="The format of the figure. A suffix of the -o path replaces it",
     )
     # the older short form. The help gives -f one meaning, --force, as rm -f does
     parser.add_argument("-f", dest="format", choices=["pdf", "png"], help=argparse.SUPPRESS)
@@ -3366,7 +3376,7 @@ def addargs(parser: argparse.ArgumentParser) -> None:
 
     addarg_dpi(parser, default=600)
 
-    addarg_output(parser, kind="file", default=Path(), helptext="Filename for PDF file")
+    addarg_output(parser, kind="file", default=Path(), helptext="Path/filename for the plot file")
     addarg_data_output(parser)
 
     arggroup(parser, "Appearance").add_argument(
@@ -3391,7 +3401,10 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         "-readonlymgi",
         default=False,
         choices=["alongaxis", "cone"],
-        help="Option to read only selected mgi and choice of which mgi to select. Choose which axis with --axis",
+        help=(
+            "Read only the cells along an axis, or the cells in a cone around it. --axis gives the axis. The option"
+            " needs a 3D Cartesian model"
+        ),
     )
 
     addarg_sliceaxis(parser, default="+z", helptext="Choose an axis for use with --readonlymgi")

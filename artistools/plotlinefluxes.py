@@ -752,7 +752,7 @@ def make_luminosity_ratio_plot(args: argparse.Namespace) -> None:
         if args.floersmodelratiofile:
             dfcomparisons.append(plot_floers_model_ratios(axis, Path(args.floersmodelratiofile), args))
     elif args.floersmodelratiofile:
-        print_warning("--floersmodelratiofile has no effect, because only the Fe II 7155/12570 ratio plot reads it")
+        print_warning("--floersmodelratiofile has no effect, because only the plot of 12570 Å / 7155 Å reads it")
     m18_tdays = np.array([206, 229, 303, 339])
     m18_pew = {(26, 2, 7155): np.array([618, 417, 406, 474]), (28, 2, 7378): np.array([157, 256, 236, 309])}
     if args.emfeaturesearch[1][:3] in m18_pew and args.emfeaturesearch[0][:3] in m18_pew:
@@ -1123,7 +1123,10 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         positional=True,
         multiplepaths=True,
         default=[],
-        helptext="Paths of the ARTIS models with spec.out or packets files",
+        helptext=(
+            "Paths of the ARTIS models. The command reads the packets files of each model, or its NLTE populations with"
+            " --frompops"
+        ),
     )
 
     addarg_seriesstyle(parser, colordefault=[f"C{i}" for i in range(10)])
@@ -1133,7 +1136,12 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     addarg_darkmode(parser)
     addarg_verbose(parser)
 
-    parser.add_argument("-modeltag", default=[], nargs="*", help="A list of model tags for file names")
+    parser.add_argument(
+        "-modeltag",
+        default=[],
+        nargs="*",
+        help="With --plotemittingregions, a tag of each model for the names of the files",
+    )
 
     addarg_maxpacketfiles(parser)
 
@@ -1147,12 +1155,17 @@ def addargs(parser: argparse.ArgumentParser) -> None:
             " lowerlevelindex, upperlevelindex) tuples, e.g. '(26, 2, 7155, 7150, 7160)' for the Fe II 7155 Å"
             " feature. The last four values are optional. A feature takes the lines of the ion from lower_wavelength"
             " to upper_wavelength. This range includes the two bounds. A wavelength of zero or less, or a level index"
-            " below zero, applies no limit. The flux ratio plot needs at least two features"
+            " below zero, applies no limit. The plot shows the ratio of the second feature to the first feature"
         ),
     )
 
     parser.add_argument(
-        "--frompops", action="store_true", help="Sum up internal emissivity instead of outgoing packets"
+        "--frompops",
+        action="store_true",
+        help=(
+            "Calculate the luminosity of each feature from the NLTE level populations, and not from the escaped"
+            " packets. The result includes no absorption"
+        ),
     )
 
     parser.add_argument(
@@ -1160,15 +1173,15 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         type=Path,
         default=None,
         help=(
-            "The path to a CSV of Flörs model NIR/VIS ratios (columns: file, epoch, NIR_VIS_ratio) to overplot on the"
-            " Fe II 7155/12570 ratio plot"
+            "The path of a CSV file with the columns file, epoch, and NIR_VIS_ratio. The command draws the rows of the"
+            " W7 model on the plot of the Fe II ratio 12570 Å / 7155 Å"
         ),
     )
 
     parser.add_argument(
         "--use_lastemissiontype",
         action="store_true",
-        help="Tag packets by their last scattering rather than thermal emission type",
+        help="Select the packets by their last emission, and not by their last emission from the thermal pool",
     )
 
     # the x axis of this command is a time in days, thus it takes no wavelength aliases
@@ -1204,7 +1217,7 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         "--plotemittingregions",
         action="store_true",
         help=(
-            "Plot conditions where flux line is emitted. The plot shows the reference data of floers_te_nne.json,"
+            "Plot Te against nne for the cells that emit each feature. The plot shows the data of floers_te_nne.json,"
             " which the package does not hold. Put that file in the working folder, or give --norefdata"
         ),
     )

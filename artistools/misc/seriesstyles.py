@@ -153,7 +153,7 @@ def addarg_seriesstyle(
             default=[],
             nargs="*",
             help=(
-                "A list of line widths. For a reference series the value gives the size of the marker."
+                "A list of line widths. For a reference light curve, the value gives the size of the marker."
                 f" {SERIES_DEFAULT_HELP}"
             ),
         )

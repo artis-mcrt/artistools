@@ -593,8 +593,9 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         dest="plotvars",
         metavar="plotvar",
         helptext=(
-            "Element symbols (Fe, Ni, Sr) for mass fraction or other model columns (rho, tracercount) to plot"
-            " (default: rho), then the model folder, e.g. rho Fe mymodel"
+            "The element symbols or the model columns to plot (default: rho), then the model path, e.g."
+            " rho Fe mymodel. An element symbol gives the density of that element, which is its mass fraction times"
+            " rho. With --plot3d, it gives the mass fraction"
         ),
     )
 
@@ -609,18 +610,30 @@ def addargs(parser: argparse.ArgumentParser) -> None:
 
     parser.add_argument("--hideemptycells", action="store_true", help="Don't plot empty cells")
 
-    parser.add_argument("--plot3d", action="store_true", help="Make 3D plot")
-
-    parser.add_argument("-surfaces3d", type=float, nargs="+", help="Define positions of surfaces for 3D plots")
-
-    parser.add_argument("-floorval", default=None, type=float, help="Set a floor value for colorscale. Expects float")
+    parser.add_argument(
+        "--plot3d",
+        action="store_true",
+        help=(
+            "Show the surfaces of equal value of one plotvar in a window. The option needs a 3D Cartesian model and"
+            " the package pyvista"
+        ),
+    )
 
     parser.add_argument(
-        "-velocityunitplot",
-        choices=["c", "kmps"],
-        default="c",
-        help=("Set the velocity-axis unit to c or kmps. Default is c"),
+        "-surfaces3d",
+        type=float,
+        nargs="+",
+        help=(
+            "The values of the plotvar for the surfaces of --plot3d, e.g. densities in g/cm^3 for rho. The default is"
+            " ten values from the minimum to the maximum"
+        ),
     )
+
+    parser.add_argument(
+        "-floorval", default=None, type=float, help="The smallest value of the colour scale, as a linear value"
+    )
+
+    parser.add_argument("-velocityunitplot", choices=["c", "kmps"], default="c", help="The unit of the velocity axes")
 
     parser.add_argument(
         "-vmax",

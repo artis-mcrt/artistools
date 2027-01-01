@@ -1,7 +1,14 @@
 # Reference data
 
-A plot can show an observed spectrum or an observed light curve beside the models. artistools holds some of these
-files in `artistools/data/refspectra` and `artistools/data/lightcurves`.
+A plot can show an observed spectrum or an observed light curve beside the models. artistools holds some observed
+spectra and two bolometric light curves of AT2017gfo. This command gives the names of the spectra:
+
+```sh
+ls "$(artistools getpath)/data/refspectra"
+```
+
+The bolometric light curves are in the folder `"$(artistools getpath)/data/lightcurves/bollightcurves"`. For some other
+spectra and for the band light curves, artistools holds only the metadata files, because the data is not public.
 
 ## Reference spectra
 
@@ -37,9 +44,8 @@ file has no compression extension, e.g. `spectrum.txt.meta.yml` for `spectrum.tx
 | `scale_factor` | A factor for the flux. |
 | `f_lambda_columnindex` | The index of the flux column, from 0 for the first column. The default is 1, which is the second column. |
 
-Some metadata files in the package have no data file, because the data is not public. To use such a spectrum, put
-the data file and a copy of its metadata file in the working folder. artistools reads the metadata file beside the
-data file that it finds.
+For some spectra, artistools holds only the metadata file. To use such a spectrum, put the data file and a copy of the
+metadata file in the working folder. artistools reads the metadata file beside the data file that it finds.
 
 ## Reference light curves
 
@@ -74,7 +80,8 @@ time,magnitude,band
 58010,14,B
 ```
 
-Put the metadata in the file `obs.csv.meta.yml` beside `obs.csv`:
+Put the metadata in the file `obs.csv.meta.yml` beside `obs.csv`. Without this file, the command takes the metadata
+file of the same name in `data/lightcurves` of the package.
 
 ```yaml
 label: Example

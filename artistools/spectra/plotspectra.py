@@ -2412,7 +2412,10 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         dest="xunit",
         default=None,
         type=parse_xunit_argument,
-        help="X (horizontal) axis unit, e.g. angstrom, nm, micron, Hz, keV, MeV",
+        help=(
+            "The unit of the horizontal axis, e.g. angstrom, nm, micron, Hz, keV, or MeV. The default is angstrom, or"
+            " keV with --gamma"
+        ),
     )
     # deprecated spellings kept as hidden aliases. -x names the axis variable on plotestimators, but
     # each parser reads its own arguments, and a script holds the -x of this command.
@@ -2451,7 +2454,9 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     )
 
     arggroup(parser, "Appearance").add_argument(
-        "--hidemodeltimerange", action="store_true", help='Hide the "at (+/- x.xd)" from the line labels'
+        "--hidemodeltimerange",
+        action="store_true",
+        help='Hide the half-width of the time range, e.g. "(± 0.5d)", from the line labels',
     )
 
     arggroup(parser, "Appearance").add_argument(
@@ -2506,7 +2511,7 @@ def addargs(parser: argparse.ArgumentParser) -> None:
             " nuclide, or a shell of the last interaction. radialvelocity bins the radial velocity."
             " lineofsightvelocity bins the velocity along the line of sight. ye bins the initial electron fraction of"
             " the cell. The element of a gamma packet is the element of its nuclide. Each choice except ion implies"
-            " --frompackets"
+            " --frompackets. The default is ion, or nuc with --gamma"
         ),
     )
 
@@ -2585,7 +2590,13 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("-dist_mpc", "-dist", "-fluxdistmpc", dest="distmpc", type=float, help=argparse.SUPPRESS)
 
     parser.add_argument(
-        "-scaletoreftime", type=float, default=None, help="Scale reference spectra flux using Co56 decay timescale"
+        "-scaletoreftime",
+        type=float,
+        default=None,
+        help=(
+            "Scale the flux of each reference spectrum to this time in days with the decay law of Co56. The metadata"
+            " of the spectrum must give its time t"
+        ),
     )
 
     addarg_figscale(parser, include_figwidthscale=True)
@@ -2641,16 +2652,26 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     )
 
     parser.add_argument(
-        "--output_spectra", "--write_spectra", action="store_true", help="Write out all timestep spectra to text files"
+        "--output_spectra",
+        "--write_spectra",
+        action="store_true",
+        help=(
+            "Write the spectrum of every timestep to a text file, and make no plot. The files go to the folder spectra"
+            " of the model, or to the folder of -o"
+        ),
     )
 
     arggroup(parser, "Viewing direction").add_argument(
-        "--makevspecpol", action="store_true", help="Make file summing the virtual packet spectra from all ranks"
+        "--makevspecpol",
+        action="store_true",
+        help="Write a file with the sum of the virtual packet spectra of all the ranks, and make no plot",
     )
 
     # several models of the same simulation give better statistics for the polarisation
     arggroup(parser, "Viewing direction").add_argument(
-        "--averagevspecpolfiles", action="store_true", help="Average the vspecpol-total files for multiple simulations"
+        "--averagevspecpolfiles",
+        action="store_true",
+        help="Write the average of the vspecpol-total files of more than one model, and make no plot",
     )
 
     addarg_viewingangle(parser)
@@ -2693,21 +2714,24 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--showfilterfunctions",
         action="store_true",
-        help="Plot Bessell filter functions over spectrum. Also use --normalised",
+        help="Plot the Bessell filter functions U, B, V, and I. Also give --normalised",
     )
 
-    parser.add_argument(
-        "--multispecplot", action="store_true", help="Plot multiple spectra in subplots - expects timedayslist"
-    )
+    # --timedayslist sets this flag, thus a user does not need it
+    parser.add_argument("--multispecplot", action="store_true", help=argparse.SUPPRESS)
 
-    parser.add_argument("-timedayslist", nargs="+", help="A list of times in days for time sequence subplots")
+    parser.add_argument("-timedayslist", nargs="+", help="A list of times in days. Each time gives one subplot")
 
     arggroup(parser, "Appearance").add_argument("--showtime", action="store_true", help="Write time on plot")
 
     arggroup(parser, "Emission and absorption").add_argument(
         "--vpkt_match_emission_exclusion_to_opac",
         action="store_true",
-        help="Exclude packets with emission type no-bb/no-bf/no-(element) matching the vpkt opacity exclusion",
+        help=(
+            "Leave out each emission process whose opacity the virtual packet spectrum excludes. For example, a"
+            " spectrum with no bound-bound opacity then shows no bound-bound emission. The option needs --showemission"
+            " and --plotvspecpol"
+        ),
     )
 
 

@@ -5,52 +5,30 @@ stay on that host, and only the data of the plot or of the query comes back.
 
 ## The commands and the readers
 
-These commands accept a model path of the form `host:path`, where `host` is a name that ssh knows:
-
-- the plot commands with an `--interactive` viewer, also with that viewer:
-  - `plotestimators`;
-  - `plotlightcurves`;
-  - `plotspectra`;
-- the other plot commands:
-  - `plotdensity`;
-  - `plotinitialcomposition`;
-  - `plotviewingangles`;
-  - `inputmodel plotinitialabundances`;
-- the commands that describe a model:
-  - `describe`;
-  - `inputmodel describe`;
-  - `check`;
-  - `report`;
-  - `timesteps`;
-- the commands that read the logs, `corehours` and `logsummary`;
-- the commands that print or write data:
-  - `values`;
-  - `exportmassfractions`;
-  - `writebollightcurvedata`;
-  - `writespectra`.
-
-In a Python script, give such a path as `Path("host:path")`. Many readers then read the model on its host, e.g.:
-
-- the estimators and the times:
-  - `at.scan_estimators`;
-  - `at.get_timestep_times`;
-  - `at.get_timestep_of_timedays`;
-  - `at.misc.get_time_range`;
-- the input model and the parameters:
-  - `at.scan_modeldata`;
-  - `at.get_inputparams`;
-  - `at.get_composition_data`;
-  - `at.scan_deposition`;
-- `at.nltepops.read_nltepops`, which needs a `timestep` or a `modelgridindex` for a remote model;
-- `at.spectra.scan_spectra` and `at.spectra.scan_spectra_from_packets`;
-- `at.lightcurve.find_lightcurve_file`, `at.lightcurve.scan_lightcurve`, and `at.lightcurve.scan_lightcurve_from_packets`;
-- `at.packets.get_packets_column_names`, `at.misc.get_artis_options`, and `at.misc.get_artis_option`.
-
-A command or a reader with no support for a remote model stops with an error. An option that reads its files on the local host also stops with an error.
+Give a model path of the form `host:path`, where `host` is a name that ssh knows:
 
 ```sh
 artistools plotspectra -t 300 vae26:~/scratch/mymodel
 ```
+
+These commands accept such a path:
+
+| Task | Commands |
+| --- | --- |
+| Plot, also with `--interactive` | `plotestimators`, `plotlightcurves`, `plotspectra` |
+| Plot | `plotdensity`, `plotinitialcomposition`, `plotviewingangles`, `inputmodel plotinitialabundances` |
+| Describe a model | `describe`, `inputmodel describe`, `check`, `report`, `timesteps` |
+| Read the logs | `corehours`, `logsummary` |
+| Print or write data | `values`, `exportmassfractions`, `writebollightcurvedata`, `writespectra` |
+
+In a Python script, give such a path as `Path("host:path")`. The readers of these data then read the model on its host:
+
+- the estimators and the times;
+- the input model, `input.txt`, `compositiondata.txt`, and `deposition.out`;
+- the spectra and the light curves, also from the packets;
+- the NLTE populations. `at.nltepops.read_nltepops` needs a `timestep` or a `modelgridindex` for a remote model.
+
+A command, an option, or a reader with no support for a remote model stops with an error.
 
 ## The form of a remote path
 

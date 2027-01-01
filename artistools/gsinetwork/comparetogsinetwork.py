@@ -796,7 +796,13 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     # --explain reads this value, because the command selects the exact days of the user
     parser.set_defaults(clamptimerange=False)
 
-    addarg_modelgridindex(parser, helptext="Model grid cell to plot, or a list such as 4,5,6")
+    addarg_modelgridindex(
+        parser,
+        helptext=(
+            "Cells for the plots of the abundances, e.g. 4 or 4,5,6. Without this option, the command plots only the"
+            " energy release of the model"
+        ),
+    )
 
     parser.add_argument(
         "--nogsinet", action="store_true", help="Do not attempt to read GSI Network data even if available"
@@ -823,7 +829,7 @@ def addargs(parser: argparse.ArgumentParser) -> None:
             "Cf254",
         ],
         nargs="+",
-        help=("Element symbols or isotope names to plot abundances for, e.g., Sr Sr89 Y Zr"),
+        help="The elements or the nuclides for the plots of the abundances, e.g. Sr Sr89 Y Zr",
     )
 
 

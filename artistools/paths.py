@@ -4,7 +4,14 @@ from pathlib import Path
 
 
 def get_path(key: str) -> Path:
-    """Return a well-known path by name, such as the package folder or the code comparison data folder."""
+    """Return the path of a known folder.
+
+    An unknown key gives a KeyError. The main keys are:
+
+    - artistools_dir, the folder of the package;
+    - datadir, the folder of the data files of the package;
+    - artistools_repository, testdata, and testoutput, which exist only in a clone of the repository.
+    """
     match key:
         case "codecomparisondata1path":
             return Path(Path.home() / "Library/Mobile Documents/com~apple~CloudDocs/GitHub/sn-rad-trans/data1")

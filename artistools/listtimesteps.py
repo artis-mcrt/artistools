@@ -98,7 +98,7 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     addarg_modelpath(parser, positional=True, default=Path())
     addarg_timedays(parser, kind="float", helptext="Name the timestep that covers this time in days")
     addarg_timestep(parser, helptext="Give the days that this timestep covers, e.g. 40 or last")
-    addarg_output_format(parser)
+    addarg_output_format(parser, helptext="The format of the table. The default is text")
 
 
 def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None = None, **kwargs: t.Any) -> None:

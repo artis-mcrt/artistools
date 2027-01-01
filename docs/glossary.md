@@ -19,7 +19,8 @@ Model path
   `light_curve.out`, or a model on a different host as `host:path` (see [A model on a different host](remote.md)).
   A command with no model path reads the model in the working folder. Give the model path with `--modelpath`, e.g.
   `artistools timesteps --modelpath mymodel`. Most commands also take it as the last positional argument, e.g.
-  `artistools plotspectra -t 300 mymodel`.
+  `artistools plotspectra -t 300 mymodel`. Write it in front of an option that takes more than one value, e.g.
+  `artistools plotlightcurves mymodel --band B V`.
 
 Job folder
 : A folder where one run writes its rank files. A run on a cluster writes into a subfolder of the model folder, e.g.
@@ -28,7 +29,8 @@ Job folder
 
 Rank file
 : One output file for each MPI rank of a run, e.g. `estimators_0012.out` for rank 12. ARTIS gives each rank a set of
-  cells to update.
+  cells to update. With the option `WRITE_COMBINED_ALLRANK_OUT_FILES`, ARTIS writes one file for all the ranks of a job
+  folder, e.g. `estimators_allranks.out`.
 
 Cache
 : A parquet file that artistools writes beside a large text file at the first read. A later read of the cache is much
@@ -50,9 +52,10 @@ Time
 : The time since the explosion, in days unless a value gives a unit, e.g. `-t 12h`.
 
 Valid range of the arrival times
-: The times at which light from all of the ejecta reaches the observer. Outside this range, the light of a part of the
-  ejecta arrives before the first timestep or after the last timestep of the model. The cause is the light travel
-  time. A light curve plot leaves out these times, and `plotspectra` stops with an error for such a time.
+: The times at which the model gives the light from all of the ejecta. Light from the far side of the ejecta needs more
+  time to reach the observer than light from the near side. Thus the light that arrives at one time left the two sides
+  at different times. Outside the valid range, a part of this light left the ejecta before the first timestep or after
+  the last timestep. A light curve plot leaves out these times, and `plotspectra` stops with an error for such a time.
   `--plotinvalidpart` also plots these times.
 
 ## Packets and estimators
@@ -78,7 +81,7 @@ UVOIR
   do not include the gamma rays.
 
 Virtual packet
-: A packet that gives the spectrum for one viewing direction with less noise. ARTIS writes the virtual packets only
+: A packet that gives the spectrum for one viewing direction with less noise. ARTIS makes the virtual packets only
   with the option `VPKT_ON`, and `vpkt.txt` gives the observers. `--plotvspecpol` selects these spectra.
 
 ## Direction bins
@@ -91,7 +94,8 @@ The angles use spherical polar coordinates around the z axis of the model:
 
 - θ is the angle from the +z axis. Thus cos θ = 1 is an observer on the +z axis, and cos θ = -1 is an observer on
   the -z axis.
-- ϕ is the azimuth in the x-y plane. At z = 0, ϕ = 0 is the +x axis and ϕ = π/2 is the +y axis.
+- ϕ is the azimuth in the x-y plane. ϕ = 0 is the direction of the +x axis, and ϕ = π/2 is the direction of the +y
+  axis.
 
 The number of a direction bin is 10 × (cos θ index) + (ϕ index). For example, direction bin 93 has the cos θ index 9
 and the ϕ index 3. The number -1 is the average over all directions.
@@ -102,8 +106,8 @@ and the ϕ index 3. The number -1 is the average over all directions.
 The ϕ index does not increase with ϕ. The indices 0 to 4 hold ϕ above π in decreasing order. The indices 5 to 9
 hold ϕ from 0 to π in increasing order.
 
-One direction bin holds approximately 1 % of the escaped packets, thus its spectrum has much more Monte Carlo noise than the average
-over all directions. Two options decrease the noise:
+One direction bin holds approximately 1 % of the escaped packets. Thus its spectrum has approximately 10 times the
+Monte Carlo noise of the average over all directions. Two options decrease the noise:
 
 - `--average-over-phi-angle` gives the average over ϕ of each cos θ bin. Its direction bins are 0, 10, 20, and so on to
   90, the first bin of each cos θ bin. Use it for a model that is symmetric around the z axis.

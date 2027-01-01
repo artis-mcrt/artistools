@@ -40,7 +40,9 @@ Some features need the optional packages of `artistools[extras]`:
 - the windows of `--interactive` need PySide6;
 - `plotviewingangles` needs plotly, and an image file also needs kaleido, which `artistools[extras]` does not hold;
 - `spencerfano` needs pynonthermal;
-- the 3D view of `plotinitialcomposition` needs pyvista.
+- the 3D view of `plotinitialcomposition` needs pyvista;
+- the GIF animations need imageio;
+- one PDF file with more than one plot needs pypdf, e.g. from `plotestimators --multiplot`.
 
 To install them, run `uv tool install 'artistools[extras]'` or `pip install 'artistools[extras]'`. Keep the quotes. Without them, zsh reads the square brackets as a pattern.
 
@@ -63,7 +65,7 @@ These steps use a model folder `mymodel`, which holds `input.txt` and the output
 2. `artistools check mymodel` tests the output files, e.g. for a run that stopped early.
 3. `artistools plotspectra -t 300 mymodel` writes the spectrum at 300 days to the file `plotspectra_<timemin>d-<timemax>d.pdf` in the working folder. The command replaces an existing file of that name with no prompt. `-o` gives a different file name.
 4. Give `--show` to show the figure in a window.
-5. Give `--interactive` to change the options of the plot in a window. In that window, **Save Figure with Command…** in the File menu also writes a text file beside the figure, e.g. `spectrum.command.txt` for `spectrum.pdf`. The file gives the artistools version, the working folder, and the command that saved the figure. The folder and the command each have a line of their own, thus you can copy each one.
+5. Give `--interactive` to change the options of the plot in a window. In that window, **Save Figure with Command…** in the File menu also writes the command of the figure to a text file.
 6. Give `--print-data` to print the plotted data as a table, or `--write-data` to write it to a file.
 7. Give `--explain` to see what the arguments select, e.g. the timesteps of a time range. The command then stops and reads no data.
 

@@ -416,7 +416,9 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     """Add arguments to an argparse parser object."""
     addarg_modelpath(parser, positional=True, multiplepaths=True, default=[], helptext="Paths of the ARTIS models")
 
-    parser.add_argument("-selected_timesteps", default=[], nargs="*", type=int, help="Selected ARTIS timesteps")
+    parser.add_argument(
+        "-selected_timesteps", default=[], nargs="*", type=int, help="The timesteps to write, e.g. 20 40 60"
+    )
 
     addarg_output(parser, kind="folder", default=Path())
     addarg_force(parser)

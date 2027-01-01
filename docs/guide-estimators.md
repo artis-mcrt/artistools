@@ -27,8 +27,12 @@ artistools plotestimators Te TR -t 6 test-classicmode_3d
 
 The horizontal axis is the radial velocity of the cells. A 3D model has many cells at each velocity. The command puts
 the cells into velocity bins. The line is the mean of each bin, and the shaded area goes from the minimum to the
-maximum of the bin. The weight of a cell in the mean is its volume times the duration of the timestep. The command
-prints the weight of each series.
+maximum of the bin.
+
+The weight of a cell in the mean is its volume times the duration of the timestep. For a quantity for each unit of
+mass, e.g. a mass fraction, the weight also has a factor of the density. For an ion fraction, the weight also has a
+factor of the number density of the element. For a rate for each ion, this factor is the number density of the ion.
+The command prints the weight of each series.
 
 - `-t 6` gives the time in days, and `--timestep 21` gives the timestep. A range, e.g. `-t 5-6`, gives the mean over
   the timesteps.

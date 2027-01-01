@@ -224,8 +224,11 @@ subcommandtree: CommandTree = {
     "comparetogsinetwork": CommandSpec(
         "gsinetwork.comparetogsinetwork",
         helptext="Compare ARTIS to a GSI Network calculation.",
-        note="The comparison covers the energy release and the abundances.",
-        examples=(("--modelpath .", "the energy release and the abundances of ARTIS and the GSI Network"),),
+        note=(
+            "The comparison covers the energy release of the model. With --modelgridindex, it also covers the"
+            " abundances of each cell."
+        ),
+        examples=(("--modelpath .", "the energy release of ARTIS and the GSI Network"),),
         exampletestfolder="test-classicmode_3d",
     ),
     "completions": CommandSpec(
@@ -378,7 +381,7 @@ subcommandtree: CommandTree = {
         ),
         "makeartismodel": CommandSpec(
             "inputmodel.makeartismodel",
-            helptext="Tools to create an ARTIS input model.",
+            helptext="Reduce the dimensions of an ARTIS input model, downscale it, or convert it.",
             examples=(
                 ("--modelpath . --dimensionreduce 1", "a spherically symmetric 1D model from a 3D model"),
                 (
@@ -407,14 +410,22 @@ subcommandtree: CommandTree = {
         ),
         "makeartismodelfromshen2018": CommandSpec(
             "inputmodel.shen2018",
-            helptext="Convert Shen et al. 2018 models to ARTIS format.",
+            helptext="Convert a model of Shen et al. (2018) to ARTIS format.",
+            note=(
+                "The models are sub-Chandrasekhar detonations (Shen K. J., Kasen D., Miles B. J., Townsley D. M., 2018,"
+                " ApJ, 854, 52, doi:10.3847/1538-4357/aaa8de)."
+            ),
             examples=(("--inputpath 1.00_5050.dat", "an ARTIS model from the file 1.00_5050.dat"),),
             # the test data has no model of this format
             exampletestfolder=None,
         ),
         "makeartismodelfromsingletrajectory": CommandSpec(
             "inputmodel.rprocess_from_trajectory",
-            helptext="Create an ARTIS model from single trajectory abundances.",
+            helptext="Create an ARTIS model of one cell from the abundances of one trajectory.",
+            note=(
+                "The cell has a density of 1e-11 g/cm^3 and an outer velocity of 60000 km/s. If the working folder"
+                " holds wollaeger_ejectaprofile_10bins.txt, that file gives the cells and their densities."
+            ),
             examples=(
                 (
                     "--trajectoryroot trajectories --particleid 133371",
@@ -439,12 +450,14 @@ subcommandtree: CommandTree = {
         "opacityfile": CommandSpec(
             "inputmodel.opacityinputfile",
             helptext="Write or inspect an ARTIS grey opacity.txt.",
+            note="No release of ARTIS reads this file.",
             examples=(("uniform --modelpath . --kappa 0.1", "an opacity.txt with 0.1 cm^2/g in each cell"),),
         ),
         "plotinitialabundances": CommandSpec(
             "inputmodel.plotinitialabundances",
             helptext="Plot initial abundances or mass fractions from one or more ARTIS models.",
             examples=((".", "the initial mass fractions against the mass number"),),
+            exampletestfolder="test-classicmode_3d",
         ),
         "to_tardis": CommandSpec(
             "inputmodel.to_tardis",
@@ -487,33 +500,38 @@ subcommandtree: CommandTree = {
     "makevpktinput": CommandSpec(
         "make_vpkt_input",
         helptext="Write a vpkt.txt for a model.",
-        note="The file holds the configuration of the virtual packets.",
+        note=(
+            "The file holds the configuration of the virtual packets. If the file exists, the command changes only the"
+            " settings that you give."
+        ),
         examples=(("--non-interactive", "a vpkt.txt with the default settings, with no prompt"),),
     ),
     "plotdensity": CommandSpec(
         "inputmodel.plotdensity",
         helptext="Plot the enclosed mass and the mass per unit velocity against velocity.",
         examples=((".", "the mass profile of the input model"),),
+        exampletestfolder="test-classicmode_3d",
     ),
     "plotestimators": CommandSpec(
         "estimators.plotestimators",
         script="plotartisestimators",
         helptext="Plot ARTIS estimators.",
         examples=(
-            ("Te TR . -t 300", "two estimator variables against velocity"),
-            ("Te TR . -t 300 --dim 2", "each variable as a colour image at each cylindrical radius and z"),
+            ("Te TR . -t 6", "two estimator variables against velocity"),
+            ("Te TR . -t 6 --dim 2", "each variable as a colour image at each cylindrical radius and z"),
             (". --listvariables", "every variable that a model holds"),
             (
                 "'electron temperature' . --listvariables",
                 "the variables with these words in the name or the description",
             ),
         ),
+        exampletestfolder="test-classicmode_3d",
         aliases=("estimators",),
     ),
     "plotinitialcomposition": CommandSpec(
         "inputmodel.plotinitialcomposition",
         helptext="Plot ARTIS input model composition.",
-        examples=(("rho Fe .", "the density and the mass fraction of Fe in a slice of a 3D model"),),
+        examples=(("Fe Si .", "the density of Fe and the density of Si in a slice of a 3D model"),),
         exampletestfolder="test-classicmode_3d",
     ),
     "plotlastinteractionvelocity": CommandSpec(
@@ -591,7 +609,10 @@ subcommandtree: CommandTree = {
     "plotlinefluxes": CommandSpec(
         "plotlinefluxes",
         helptext="Plot the ratios of the line fluxes.",
-        note="The ratios serve a comparison to Floers.",
+        note=(
+            "The default features are Fe II 7155 Å and 12570 Å. For this ratio, the plot also shows the fit of"
+            " Flörs A., et al., 2020, MNRAS, 491, 2902-2918, doi:10.1093/mnras/stz3013."
+        ),
         examples=(("--modelpath .", "the ratio of the luminosities of the default emission features against time"),),
         exampletestfolder="test-classicmode_3d",
     ),
@@ -652,7 +673,10 @@ subcommandtree: CommandTree = {
     "plottransitions": CommandSpec(
         "plottransitions",
         helptext="Plot the spectrum of the transitions.",
-        note="The spectrum comes from the bound-bound transitions.",
+        note=(
+            "The plot shows the forbidden lines of Fe I to Fe III, Co II and Co III, and Ni II and Ni III."
+            " --include-permitted adds the permitted lines."
+        ),
         examples=(("--modelpath . -t 300", "the spectrum of the transitions of cell 0 at 300 days"),),
     ),
     "plotviewingangles": CommandSpec(
@@ -698,7 +722,6 @@ subcommandtree: CommandTree = {
     "timesteps": CommandSpec(
         "listtimesteps",
         helptext="List the timesteps and their days.",
-        note="The table gives the days that each timestep covers.",
         examples=(
             ("--modelpath .", "the timesteps of the model and their days"),
             ("--modelpath . -t 300", "the timestep that covers 300 days"),
@@ -722,19 +745,20 @@ subcommandtree: CommandTree = {
     "writebollightcurvedata": CommandSpec(
         "lightcurve.writebollightcurvedata",
         helptext="Write the bolometric light curve of a model.",
-        note="The command writes a plain text file.",
         examples=((".", "the bolometric light curve of the model as a text file"),),
     ),
     "writecodecomparisondata": CommandSpec(
         "writecomparisondata",
         helptext="Write the model in the comparison format.",
-        note="The code comparison workshop takes this format.",
+        note=(
+            "The format is that of the StaNdaRT models (Blondin S., et al., 2022, A&A, 668, A163,"
+            " doi:10.1051/0004-6361/202244134)."
+        ),
         examples=(("--modelpath . --selected-timesteps 50", "the files of the code comparison at timestep 50"),),
     ),
     "writespectra": CommandSpec(
         "spectra.writespectra",
         helptext="Write the spectrum of each timestep.",
-        note="The command writes one text file for each timestep.",
         examples=(("--modelpath .", "one spectrum file for each timestep of the model"),),
     ),
 }

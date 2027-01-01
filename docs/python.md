@@ -31,9 +31,10 @@ gives the columns and the units of the main readers. A model path of the form `h
 
 A function with the prefix `scan_` returns a polars LazyFrame, or a result that holds LazyFrames and sometimes other values. For example, `scan_modeldata` returns a LazyFrame and a dictionary of the model parameters, and `at.packets.scan_packets` returns the number of ranks and a LazyFrame. `at.spectra.scan_spectra` returns a dictionary with one LazyFrame for each direction bin. Call `.collect()` on a LazyFrame to get the data.
 
-A function with the prefix `read_` returns the data at once, e.g. a DataFrame or a dictionary. Each function with the prefix `get_` in the tables below returns its value at once, e.g. a number, a dictionary, or a DataFrame. The direction bin -1 is the average over all directions.
+A function with the prefix `read_` or `get_` returns its value at once, e.g. a DataFrame, a dictionary, or a number.
 
-Some of these functions had an older name, e.g. `get_modeldata` in place of `scan_modeldata`, and `read_spec` in place of `scan_spec`. A script can still call the old name, but each call gives a `DeprecationWarning` that names the new function. A later release will delete the old names. The page [Changes](changes.md) gives each old name and the name that replaces it.
+Some of these functions had an older name, e.g. `get_modeldata` in place of `scan_modeldata`. The page
+[Changes](changes.md) gives each old name and the name that replaces it.
 
 ## Names at the top level
 
@@ -76,17 +77,19 @@ Some of these functions had an older name, e.g. `get_modeldata` in place of `sca
 
 ## The command of a package
 
-Some packages give their plot command as the function `plot`. This function is the command itself. These packages have a `plot` function:
+Some packages give a plot command as the function `plot`:
 
-- `at.spectra`;
-- `at.lightcurve`;
-- `at.estimators`;
-- `at.nltepops`;
-- `at.packets`;
-- `at.nonthermal`;
-- `at.gsinetwork`;
-- `at.radfield`;
-- `at.logs`.
+| Function | Command |
+| --- | --- |
+| `at.spectra.plot` | `plotspectra` |
+| `at.lightcurve.plot` | `plotlightcurves` |
+| `at.estimators.plot` | `plotestimators` |
+| `at.nltepops.plot` | `plotnltepops` |
+| `at.packets.plot` | `plotlastpacketinteraction` |
+| `at.nonthermal.plot` | `spencerfano` |
+| `at.gsinetwork.plot` | `comparetogsinetwork` |
+| `at.radfield.plot` | `plotradfield` |
+| `at.logs.plot` | `plotlogfiles` |
 
 Each keyword is one command-line argument, and `argsraw` gives more arguments as text, e.g. `argsraw=["-t", "300"]`:
 

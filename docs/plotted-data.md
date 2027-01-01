@@ -10,7 +10,14 @@ Each plot command has the options `--print-data` and `--write-data`. They give t
 | `csv` | the main table alone | `.csv` | an empty field |
 | `json` | one object with a key for each table | `.json`, with the keys `comments` and `rows` | `null`, also for NaN and infinity |
 
-In the text format, a space separates the values, and a value or a column name that contains a space has quotes. The comments of a file give the artistools version, the time, the working folder, the command, and the meaning of each usual column. In a text or CSV file, each comment line starts with `#`.
+In the text format, a space separates the values, and a value or a column name that contains a space has quotes. In a
+text or CSV file, each comment line starts with `#`. The comments of a file give these items:
+
+- the artistools version;
+- the time;
+- the working folder;
+- the command;
+- the meaning of the columns.
 
 For example, this command writes the electron temperature against the velocity at 300 days to `te.txt`, and a summary of each series to `te_summary.txt`:
 

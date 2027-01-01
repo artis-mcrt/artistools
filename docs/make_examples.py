@@ -48,8 +48,9 @@ VIEWER_MODULES = {
     "plotestimators": "artistools.estimators.interactive",
 }
 
-# plotlogfiles writes a PDF file with one page for each timestep, and a page of the site cannot show that file
-COMMANDS_WITH_NO_IMAGE = frozenset({"plotlogfiles"})
+# plotlogfiles writes a PDF file with one page for each timestep, and a page of the site cannot show that file.
+# The test models have no emission in the default features of plotlinefluxes, thus its plot shows no model data.
+COMMANDS_WITH_NO_IMAGE = frozenset({"plotlinefluxes", "plotlogfiles"})
 
 VIEWER_SIZE = (1400, 900)
 
