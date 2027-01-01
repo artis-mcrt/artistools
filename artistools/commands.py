@@ -40,7 +40,7 @@ def get_examples(tree: "CommandTree | None" = None, path: str = "") -> tuple[tup
 MAXEXAMPLEWIDTH = 40
 
 # docs/generatepages.py cuts the help text of a command at this heading, because its page shows the examples itself
-EXAMPLES_HEADING: t.Final = "Examples (a path of . reads the model in the working folder):"
+EXAMPLES_HEADING: t.Final = "Examples (a path of . names the working folder):"
 
 
 def format_examples(examples: "Sequence[tuple[str, str]]") -> str:
@@ -122,7 +122,7 @@ class CommandSpec:
     examples: tuple[tuple[str, str], ...] = ()
     """Example invocations as (arguments, description) pairs. A test runs each one against the test
     model, thus an example cannot name an argument that a later commit takes away. A path of "."
-    reads the model in the working folder."""
+    names the working folder."""
 
     exampletestfolder: str | None = "testmodel"
     """The folder below tests/data that the test of the examples gives in place of ".". None makes the test parse
@@ -410,10 +410,10 @@ subcommandtree: CommandTree = {
         ),
         "makeartismodelfromshen2018": CommandSpec(
             "inputmodel.shen2018",
-            helptext="Convert a model of Shen et al. (2018) to ARTIS format.",
+            helptext="Convert a model of a sub-Chandrasekhar detonation to ARTIS format.",
             note=(
-                "The models are sub-Chandrasekhar detonations (Shen K. J., Kasen D., Miles B. J., Townsley D. M., 2018,"
-                " ApJ, 854, 52, doi:10.3847/1538-4357/aaa8de)."
+                "The command reads the models of Shen K. J., Kasen D., Miles B. J., Townsley D. M., 2018, ApJ, 854, 52,"
+                " doi:10.3847/1538-4357/aaa8de."
             ),
             examples=(("--inputpath 1.00_5050.dat", "an ARTIS model from the file 1.00_5050.dat"),),
             # the test data has no model of this format
@@ -674,8 +674,8 @@ subcommandtree: CommandTree = {
         "plottransitions",
         helptext="Plot the spectrum of the transitions.",
         note=(
-            "The plot shows the forbidden lines of Fe I to Fe III, Co II and Co III, and Ni II and Ni III."
-            " --include-permitted adds the permitted lines."
+            "The plot shows lines of Fe I to Fe III, Co II, Co III, Ni II, and Ni III. With the ARTIS atomic data, it"
+            " shows only the forbidden lines, and --include-permitted adds the permitted lines."
         ),
         examples=(("--modelpath . -t 300", "the spectrum of the transitions of cell 0 at 300 days"),),
     ),
@@ -758,8 +758,8 @@ subcommandtree: CommandTree = {
     ),
     "writespectra": CommandSpec(
         "spectra.writespectra",
-        helptext="Write the spectrum of each timestep.",
-        examples=(("--modelpath .", "one spectrum file for each timestep of the model"),),
+        helptext="Write the spectrum of each timestep in the valid range of the arrival times.",
+        examples=(("--modelpath .", "the spectrum files of the model in the working folder"),),
     ),
 }
 

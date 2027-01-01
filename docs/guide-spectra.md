@@ -186,7 +186,8 @@ artistools plotspectra -t 6 --gamma mymodel
 - `--print-data` prints the plotted spectrum as a table, and `--write-data` writes it to a file beside the figure
   (see [The plotted data as text](plotted-data.md)). The command also prints the luminosity of each spectrum and the
   integration rule.
-- `artistools writespectra mymodel` writes the spectrum of each timestep to a text file.
+- `artistools writespectra mymodel` writes the spectrum of each timestep in the
+  [valid range of the arrival times](glossary.md) to a text file.
 - `-o spectrum.png` sets the name of the figure file, and the extension sets its format. Without `-o`, the command
   writes `plotspectra_<timemin>d-<timemax>d.pdf` in the working folder, and it replaces a file of that name.
 - `--show` shows the figure in a window, and `--open` opens the saved file.

@@ -4,7 +4,7 @@
 [`at.inputmodel.save_modeldata`](api.md) writes the file, and `at.scan_modeldata` reads it. The file can have zstd
 compression, e.g. `model.txt.zst`, which an ARTIS build with libzstd reads directly.
 
-The format has two versions. Each version of `sn3d` reads version 1. An `sn3d` from before 24 November 2026, e.g. the
+The format has two versions. `sn3d` v2023.10 or later reads version 1. An `sn3d` from before 24 November 2026, e.g. the
 release v2026.11.9, cannot read version 2. A 2D spherical model, a 3D spherical model, or a model with a mirror plane
 has version 2 only.
 

@@ -784,7 +784,7 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "-mergerroot",
         type=Path,
-        default=Path(Path.home() / "Google Drive/Shared Drives/GSI NSM/Mergers"),
+        default=Path("~/Google Drive/Shared Drives/GSI NSM/Mergers"),
         help="Base path for merger snapshot and trajectory data specified in model.txt",
     )
 
@@ -841,7 +841,7 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
     print(f"Selected species: {' '.join(args.species)}")
     plot_qdot_abund_modelcells(
         modelpath=Path(args.modelpath),
-        merger_root=Path(args.mergerroot),
+        merger_root=Path(args.mergerroot).expanduser(),
         mgiplotlist=args.modelgridindex or [],
         arr_species=args.species,
         args=args,

@@ -87,8 +87,9 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         type=float,
         default=0.52,
         help=(
-            "The upper limit of the electron fraction. Without --npz, the command divides the range from 0 to this"
-            " value into three bins of equal width"
+            "The maximum electron fraction (Ye) of the highest bin. Without --npz, three bins divide the range from 0"
+            " to this value equally. Only the plot of all the trajectories includes a larger Ye. The default is for the"
+            " model sym-n1a6 of Just O., et al., 2023, ApJL, 951, L12, doi:10.3847/2041-8213/acdad2"
         ),
     )
 

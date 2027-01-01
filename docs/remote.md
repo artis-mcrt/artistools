@@ -24,7 +24,8 @@ These commands accept such a path:
 In a Python script, give such a path as `Path("host:path")`. The readers of these data then read the model on its host:
 
 - the estimators and the times;
-- the input model, `input.txt`, `compositiondata.txt`, and `deposition.out`;
+- the input model and `input.txt`;
+- `compositiondata.txt` and `deposition.out`;
 - the spectra and the light curves, also from the packets;
 - the NLTE populations. `at.nltepops.read_nltepops` needs a `timestep` or a `modelgridindex` for a remote model.
 

@@ -3197,13 +3197,13 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         parser, helptext="The path of the model folder (or a virtual path, e.g. codecomparison/ddc10/cmfgen)"
     )
 
-    addarg_modelgridindex(parser, helptext="Model grid cell for the time evolution plot")
+    addarg_modelgridindex(parser, helptext="The cell for the time evolution plot")
 
     addarg_celldirectionrange(parser)
 
-    addarg_timestep(parser, helptext="Timestep to plot, or a range e.g. 20-30")
+    addarg_timestep(parser, helptext="The timestep to plot, or a range, e.g. 20-30")
 
-    addarg_timedays(parser, helptext="Time in days to plot, or a range e.g. 290-320")
+    addarg_timedays(parser, helptext="The time in days to plot, or a range, e.g. 290-320")
 
     addarg_timeminmax(parser)
 
@@ -3220,8 +3220,8 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         "-x",
         default=None,
         help=(
-            "Horizontal axis variable, e.g. velocity, timestep, or time. The default is velocity if the command has a"
-            " time or a timestep, and time if it has none"
+            "The variable of the horizontal axis, e.g. velocity, timestep, or time. With a time, a timestep, --makegif,"
+            " or --multiplot, the default is velocity. Without them, the default is time"
         ),
     )
 
@@ -3376,7 +3376,7 @@ def addargs(parser: argparse.ArgumentParser) -> None:
 
     addarg_dpi(parser, default=600)
 
-    addarg_output(parser, kind="file", default=Path(), helptext="Path/filename for the plot file")
+    addarg_output(parser, kind="file", default=Path(), helptext="The path of the plot file")
     addarg_data_output(parser)
 
     arggroup(parser, "Appearance").add_argument(

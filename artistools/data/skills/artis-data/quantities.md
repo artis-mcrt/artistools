@@ -1,8 +1,8 @@
 # The internal quantities of an ARTIS model and their readers
 
-This file lists each file of an ARTIS model, what it holds, and the artistools function that reads it. Read it to
-explain the behaviour of a model, e.g. which process heats, ionises, or cools the ejecta. SKILL.md gives the rules for
-all the data, and the examples.
+This file lists the main files of an ARTIS model, what they hold, and the artistools functions that read them. Read it
+to explain the behaviour of a model, e.g. which process heats, ionises, or cools the ejecta. SKILL.md gives the rules
+for all the data, and the examples.
 
 A rank file is one file for each MPI rank, e.g. `radfield_0012.out`, or one `<name>_allranks.out` for each job folder.
 `at.misc.read_rank_outputfiles(modelpath, "<name>_{mpirank:04d}.out", timestep=..., modelgridindex=...)` reads a rank
@@ -28,10 +28,14 @@ for each timestep and cell. SKILL.md gives the main columns. The other column fa
   each type of particle. See SKILL.md for the timestep of a Monte Carlo deposition;
 - `gamma_R_<ion>`, `gamma_NT_<ion>`, and `gamma_R_integral_<ion>` (s^-1): the ionisation rates of each ion. ARTIS
   writes `gamma_R_integral_` only if `DETAILED_BF_ESTIMATORS_FIRST_TIMESTEP` has a value;
-- `corrphotoionrenorm_<ion>`: the factor that corrects the tabulated photoionisation rates of the ion to agree with the
-  Monte Carlo estimate. ARTIS writes it only with `USE_LUT_PHOTOION`;
-- `gammaestimator_<ion>` (s^-1): the ionisation rate per ground-level population, also only with `USE_LUT_PHOTOION`. Its
-  method depends on the cell and on the element. Thus use `gamma_R_<ion>` if the model has it.
+- `corrphotoionrenorm_<ion>`: the Monte Carlo photoionisation rate of the ground level, divided by the tabulated rate.
+  ARTIS multiplies the tabulated rate of each level by the factor of the closest ground-level edge, which can belong to
+  a different ion. ARTIS writes this column only with `USE_LUT_PHOTOION`;
+- `gammaestimator_<ion>` (s^-1): the ionisation rate per ground-level population, also only with `USE_LUT_PHOTOION`:
+  - If the model has `gamma_R_<ion>`, use that photoionisation rate of the ion.
+  - In a cell out of LTE, `gammaestimator_` is the analytic rate of the photoionisation and the collisional ionisation.
+  - In a cell in LTE (see `physics.md`), it is the Monte Carlo photoionisation rate of the ground level. An ARTIS before
+    2026-09-24 wrote a raw sum there, which is not in s^-1.
 
 To find the process that heats or cools the ejecta most, multiply each rate by `volume`, then add the values of all the
 cells. Do this for each process at the same timestep.
@@ -47,8 +51,8 @@ cells. Do this for each process at the same timestep.
 
 A row with `bin_num` = -1 holds the fit of the full spectrum. A row with `bin_num` below -1 holds a line estimator.
 `nu_lower` and `nu_upper` both hold the frequency of the line, `J_nu_avg` holds the estimator, and the other values are
--1. ARTIS writes this file only if `MULTIBIN_RADFIELD_FIRST_TIMESTEP` has a value. It writes no row for a cell in LTE or
-for the first timestep of a run. The command `artistools plotradfield` plots the field of a cell.
+-1. ARTIS writes this file only if `MULTIBIN_RADFIELD_FIRST_TIMESTEP` has a value (for an older ARTIS, see "Logs and
+options"). It writes no row for a cell in LTE or for the first timestep of a run. The command `artistools plotradfield` plots the field of a cell.
 
 ## Non-thermal electrons
 
@@ -84,10 +88,12 @@ for the first timestep of a run. The command `artistools plotradfield` plots the
 main columns of an escaped packet are:
 
 - `e_rf` (erg), `nu_rf` (Hz), and `t_arrive_d` (days), the energy, the frequency, and the arrival time at the observer;
-- `emissiontype`, the process of the last emission: a value of 0 or more is the row of the line in `linelist.out`,
-  -9999999 is free-free, -9999000 (`EMTYPE_NOTSET`) shows that ARTIS recorded no process, and another negative value v
-  is the bound-free continuum -1 - v of `bflist.out`. For example, ARTIS writes -9999000 when a line in a binned opacity
-  thermalises the packet (`RPKT_BOUNDBOUND_THERMALISATION_PROBABILITY`);
+- `emissiontype`, the process of the last emission:
+  - a value of 0 or more is the row of the line in `linelist.out`;
+  - -9999999 is free-free;
+  - -9999000 (`EMTYPE_NOTSET`) shows that ARTIS recorded no process. An example is a packet that a line thermalised
+    (`RPKT_BOUNDBOUND_THERMALISATION_PROBABILITY`);
+  - a different negative value v is the bound-free continuum -1 - v of `bflist.out`;
 - `trueemissiontype`, the last emission from the thermal pool, with the same codes;
 - `absorption_type`, the process of the last absorption: a value of 0 or more is a line, -1 is free-free, and -2 is
   bound-free. -11 is a line in a binned opacity. A different negative value shows that the packet had no r-packet
@@ -131,22 +137,24 @@ SKILL.md gives the light curves and `deposition.out`. Other readers:
 
 ## Model input
 
-- `at.scan_modeldata(modelpath)` reads `model.txt`. Give `get_elemabundances=True` to also read `abundances.txt`, which
-  gives the mass fraction of each element, e.g. `X_Fe`. `at.add_derived_cols_to_modeldata(...)` adds derived columns,
-  e.g. the mass of each cell.
+- `at.scan_modeldata(modelpath)` reads `model.txt`. Give `get_elemabundances=True` to get the mass fraction of each
+  element, e.g. `X_Fe`, from `abundances.txt` or from a `model.txt` of format version 2.
+  `at.add_derived_cols_to_modeldata(...)` adds derived columns, e.g. the mass of each cell.
 - `at.get_inputparams(modelpath)` reads `input.txt`: e.g. `tmin`, `tmax` (days), and `ntstep`.
 - `at.misc.get_vpkt_config(modelpath)` reads `vpkt.txt`, the observers of the virtual packets.
 - `at.misc.get_grid_mapping(modelpath)` reads `grid.out`, the cells of the propagation grid and of the model.
 
 ## Logs and options
 
-These options and commands describe a run:
+These functions and commands describe a model and its runs:
 
 - `artistools describe <modelpath>` gives the ARTIS version of each job folder and the physics options by topic.
   `--alloptions` gives each option of `artisoptions.h`. `at.misc.get_artis_options(modelpath)` gives them as a dict.
   With two model paths, `describe` gives each option that differs, under its newest name.
 - `at.misc.get_artis_option(modelpath, name)` gives one option. ARTIS renamed some options on 2026-10-18, e.g.
   `FIRST_NLTE_RADFIELD_TIMESTEP` became `MULTIBIN_RADFIELD_FIRST_TIMESTEP`. For an older model, also try the older name.
+  That name gives a timestep even if the method is off. In such a model, `MULTIBIN_RADFIELD_MODEL_ON` and
+  `DETAILED_BF_ESTIMATORS_ON` show if the methods are on.
 - `at.logs.read_time_taken(at.logs.get_logfiles(Path(modelpath), None))` gives the time of each part of
   each timestep, from the logs `output_*.txt`.
 - `artistools logsummary <modelpath>` counts the warnings and the errors in the logs of all the ranks, by kind of

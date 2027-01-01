@@ -189,7 +189,7 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     # the command solves one cell at one timestep, thus the help names no range
     addarg_timedays(parser, kind="str", helptext="Time of the cell to solve")
     addarg_timestep(parser, helptext="Timestep of the cell to solve, e.g. 40 or last")
-    addarg_modelgridindex(parser, default=[0], helptext="Model grid cell to solve, e.g. 12")
+    addarg_modelgridindex(parser, default=[0], helptext="The cell to solve, e.g. 12")
 
     addarg_cellvelocity(parser)
 
@@ -255,7 +255,7 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--ar1985",
         action="store_true",
-        help="Use Arnaud & Rothenflug (1985, A&AS, 60, 425) for Fe ionization cross sections",
+        help="Use Arnaud & Rothenflug (1985, A&AS, 60, 425) for the cross sections of the ionisation of Fe",
     )
 
     addarg_output(

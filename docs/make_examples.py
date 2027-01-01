@@ -7,7 +7,7 @@ The script makes three sets of outputs:
 
 - the output of each command that a page shows directly above a figure or a text output of docs/examples;
 - an image of the window of a viewer, for such a command with --interactive;
-- one figure for each example of a plot command in subcommandtree.
+- one figure for each example of a plot command in subcommandtree, except COMMANDS_WITH_NO_IMAGE.
 """
 
 import json
@@ -142,7 +142,7 @@ def write_page_examples(scratchfolder: Path, pool: ThreadPoolExecutor) -> None:
 
 
 def iter_plot_commands(tree: "CommandTree", path: tuple[str, ...] = ()) -> list[tuple[str, CommandSpec]]:
-    """Return (full name, spec) for each plot command of the tree whose examples can run on the test data.
+    """Return (full name, spec) for each plot command of the tree whose examples give a figure for the site.
 
     A command with an optional package, e.g. plotviewingangles with plotly, stays out. The build then needs no
     package outside the docs group.

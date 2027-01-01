@@ -390,7 +390,7 @@ def resolve_output_argument(args: argparse.Namespace) -> None:
 def addarg_modelgridindex(
     parser: argparse.ArgumentParser, *, default: list[int] | None = None, helptext: str | None = None
 ) -> None:
-    """Add the --modelgridindex/--cell/--mgi argument that selects the model grid cell or cells.
+    """Add the --modelgridindex/--cell/--mgi argument that selects the cell or cells.
 
     Every command reads the same text: a number, or a range such as 3-7, or a list such as 1,4,9.
     CellListAction stores the sorted list of the cells, and get_single_modelgridindex gives the one
@@ -402,7 +402,7 @@ def addarg_modelgridindex(
         "-mgi",
         action=CellListAction,
         default=default,
-        help=helptext or "Model grid cell to plot, e.g. 12 or a range 3-7",
+        help=helptext or "The cell to plot, e.g. 12, or a range, e.g. 3-7",
     )
 
 
@@ -480,8 +480,8 @@ def addarg_plotinvalidpart(parser: argparse.ArgumentParser, plotted: str) -> Non
         "--plotinvalidpart",
         action="store_true",
         help=(
-            f"Plot {plotted} also outside the valid range of the arrival times. At these times, the light from a part"
-            " of the ejecta does not reach the observer, because of the light travel time"
+            f"Plot {plotted} also outside the valid range of the arrival times. At these times, the model does not hold"
+            " all the light. A part of it left the ejecta before the first timestep or after the last timestep"
         ),
     )
 
@@ -869,7 +869,10 @@ def addarg_data_output(parser: argparse.ArgumentParser) -> None:
             " file"
         ),
     )
-    addarg_output_format(parser, helptext="The format of --print-data and --write-data. The default is text")
+    addarg_output_format(
+        parser,
+        helptext="The format of --print-data, --write-data, and most other tables of the command. The default is text",
+    )
 
 
 def addarg_dpi(parser: argparse.ArgumentParser, *, default: int = 250) -> None:

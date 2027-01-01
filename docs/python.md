@@ -25,13 +25,13 @@ dfspectrum = at.spectra.scan_spectra(modelpath, timestepmin, timestepmax, direct
 dflightcurve = at.lightcurve.scan_lightcurve(at.lightcurve.find_lightcurve_file(modelpath))[-1].collect()
 ```
 
-The [Python reference](api.md) gives the arguments of each function that the tables below name. The [data reference](data.md)
+The [Python reference](api.md) gives the arguments of each function in the first two tables below. The [data reference](data.md)
 gives the columns and the units of the main readers. A model path of the form `host:path` reads
 [a model on a different host](remote.md).
 
 A function with the prefix `scan_` returns a polars LazyFrame, or a result that holds LazyFrames and sometimes other values. For example, `scan_modeldata` returns a LazyFrame and a dictionary of the model parameters, and `at.packets.scan_packets` returns the number of ranks and a LazyFrame. `at.spectra.scan_spectra` returns a dictionary with one LazyFrame for each direction bin. Call `.collect()` on a LazyFrame to get the data.
 
-A function with the prefix `read_` or `get_` returns its value at once, e.g. a DataFrame, a dictionary, or a number.
+A function with the prefix `read_` returns its data at once, e.g. a DataFrame or a dictionary. Each function with the prefix `get_` in the tables below also returns its value at once.
 
 Some of these functions had an older name, e.g. `get_modeldata` in place of `scan_modeldata`. The page
 [Changes](changes.md) gives each old name and the name that replaces it.
@@ -79,17 +79,17 @@ Some of these functions had an older name, e.g. `get_modeldata` in place of `sca
 
 Some packages give a plot command as the function `plot`:
 
-| Function | Command |
+| Command | Function |
 | --- | --- |
-| `at.spectra.plot` | `plotspectra` |
-| `at.lightcurve.plot` | `plotlightcurves` |
-| `at.estimators.plot` | `plotestimators` |
-| `at.nltepops.plot` | `plotnltepops` |
-| `at.packets.plot` | `plotlastpacketinteraction` |
-| `at.nonthermal.plot` | `spencerfano` |
-| `at.gsinetwork.plot` | `comparetogsinetwork` |
-| `at.radfield.plot` | `plotradfield` |
-| `at.logs.plot` | `plotlogfiles` |
+| `plotspectra` | `at.spectra.plot` |
+| `plotlightcurves` | `at.lightcurve.plot` |
+| `plotestimators` | `at.estimators.plot` |
+| `plotnltepops` | `at.nltepops.plot` |
+| `plotlastpacketinteraction` | `at.packets.plot` |
+| `spencerfano` | `at.nonthermal.plot` |
+| `comparetogsinetwork` | `at.gsinetwork.plot` |
+| `plotradfield` | `at.radfield.plot` |
+| `plotlogfiles` | `at.logs.plot` |
 
 Each keyword is one command-line argument, and `argsraw` gives more arguments as text, e.g. `argsraw=["-t", "300"]`:
 

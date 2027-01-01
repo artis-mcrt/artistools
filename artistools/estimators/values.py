@@ -304,7 +304,7 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     # the default is None and not Path(), thus resolve_positional_modelpath sees an explicit value
     addarg_modelpath(parser)
 
-    addarg_modelgridindex(parser, helptext="Model grid cell or cells, e.g. 12, 3-7, or 1,4,9. The default is all cells")
+    addarg_modelgridindex(parser, helptext="The cell or cells, e.g. 12, 3-7, or 1,4,9. The default is all the cells")
 
     addarg_celldirectionrange(parser)
 

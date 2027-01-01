@@ -59,9 +59,9 @@ def get_band_time_range_days(
     """Return the time range of the band light curves of a model with the valid range validrange_days.
 
     get_valid_range_days gives the valid range of the arrival times. The time range is the part of --timemin to
-    --timemax inside the valid range, as on the plot of the luminosity. Outside the valid range, the light from a part
-    of the ejecta does not reach the observer. --plotinvalidpart gives the range of --timemin and --timemax. None shows
-    that the range holds no time.
+    --timemax inside the valid range, as on the plot of the luminosity. Outside the valid range, the model does not hold
+    all the light. --plotinvalidpart gives the range of --timemin and --timemax. None shows that the range holds no
+    time.
     """
     validstart_days, validend_days = validrange_days
     if args.plotinvalidpart:

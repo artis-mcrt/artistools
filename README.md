@@ -116,7 +116,7 @@ Start a new session of the agent after the installation. Then ask a question abo
 
 ## Example output
 
-These figures show three types of plot. The [examples page](https://artistools.readthedocs.io/en/latest/examples.html) gives the output of each plot command that can run on the test models, with the command of each figure.
+These figures show three types of plot. The [examples page](https://artistools.readthedocs.io/en/latest/examples.html) gives more figures from the test models, with the command of each figure.
 
 The emission of each ion in a spectrum, from `artistools plotspectra --showemission`:
 

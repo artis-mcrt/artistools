@@ -11,3 +11,4 @@ artistools reads these environment variables.
 | `NO_COLOR` | A value that is not empty removes the colours from the warnings and the errors. On Python 3.14 or later, it also removes the colours from the help text. |
 | `POLARS_MAX_THREADS` | The number of threads of polars and of the Rust extension, which read the data. Without this variable, artistools uses one thread for each CPU, with a maximum of 16. Set a smaller number on a computer that other users share, e.g. the login node of a cluster. |
 | `DISPLAY`, `WAYLAND_DISPLAY` | On Linux, a window of `--interactive` needs a display, and one of these variables names it. With no display, the command stops with an error. |
+| `QT_QPA_PLATFORM` | The Qt platform of a window of `--interactive`. A platform such as `vnc` or `offscreen` needs no display. |

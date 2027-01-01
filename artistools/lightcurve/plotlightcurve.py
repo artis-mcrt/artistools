@@ -1882,7 +1882,14 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         ),
     )
 
-    addarg_seriesstyle(parser, include_linealpha=True)
+    addarg_seriesstyle(
+        parser,
+        include_linealpha=True,
+        linewidthnote=(
+            "For a reference light curve, the value sets the width of the error bars. With --band or"
+            " --colour-evolution, it sets the size of the marker."
+        ),
+    )
 
     addarg_legend(parser)
 
@@ -2195,7 +2202,10 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     arggroup(parser, "Viewing-angle analysis").add_argument(
         "--colouratpeak",
         action="store_true",
-        help="Plot the colour at the peak for each viewing angle. Give two bands with --filter",
+        help=(
+            "Plot the colour at the peak for each viewing angle. Give two bands with --filter. First run the command"
+            " with --save-viewing-angle-peakmag-risetime-delta-m15-to-file, which writes the data of the bands"
+        ),
     )
 
     arggroup(parser, "Viewing-angle analysis").add_argument(
@@ -2209,7 +2219,7 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     addarg_timestep(parser, helptext="Timestep, or a range e.g. 20-30, to plot")
 
     addarg_timedays(
-        parser, helptext="Range of times in days to plot, e.g. 2.2-2.8. Give one time for --brightnessattime"
+        parser, helptext="The range of times in days to plot, e.g. 2.2-2.8. Give one time for --brightnessattime"
     )
     # --explain reads this value, because resolve_plot_args keeps the bounds of the user
     parser.set_defaults(clamptimerange=False)

@@ -9,8 +9,8 @@ Read the data only through artistools. Do not open the parquet files of a model 
 and artistools checks their version and their age against the text files. A direct read can give old data with no
 error.
 
-This file gives the rules and the main readers. The file `quantities.md` in the folder of this skill lists each file of
-an ARTIS model, what it holds, and its reader. Read it to explain the behaviour of a model. Examples are:
+This file gives the rules and the main readers. The file `quantities.md` in the folder of this skill lists the main
+files of an ARTIS model, what they hold, and their readers. Read it to explain the behaviour of a model. Examples are:
 
 - the radiation field;
 - the heating and the cooling processes;
@@ -92,8 +92,8 @@ is in days or in Angstroms. The x range of plotspectra takes a number in the uni
 
 Without `--quiet`, plotestimators, plotlightcurves, and plotspectra also log one summary line for each drawn series.
 Read these lines before you calculate a value yourself. `--print-data` and `--write-data` also give these values as a
-summary table, with one row for each series. `--print-data` prints it after the main table, and `--write-data` writes it
-to a second file, whose name ends with "_summary.txt". Read that table in place of the line when you need a number.
+summary table, with one row for each series. By default, `--print-data` prints it after the main table, and
+`--write-data` writes it to a second file, e.g. "te_summary.txt". Read that table in place of the line when you need a number.
 Examples of the lines are:
 
 - `Te: subplot 0, 540 points, x 5009 to 2.878e+04 km/s, min 3500 K at x = 1.711e+04, ..., mean 8.394e+04 K, weight of
@@ -530,7 +530,9 @@ model, `t_model_init_days`. The columns are:
   - no position column (2D spherical and 3D spherical). The parameters hold the edges of the cells, see below;
 - `X_<nuclide>` (the mass fractions of the radioactive nuclides, e.g. `X_Ni56`) and `X_Fegroup`;
 - `X_<El>` (the mass fractions of the elements). Give `get_elemabundances=True` to read these columns. They come from
-  `abundances.txt`, or from the columns of a `model.txt` of format version 2 (see below).
+  `abundances.txt`, or from the columns of a `model.txt` of format version 2;
+- `X_<El>_otherstable` (format version 2 only, for some elements), the part of the element that its nuclide columns do
+  not hold. `X_<El>` already includes this part, thus do not add the two.
 
 `at.add_derived_cols_to_modeldata(dfmodel, modelmeta=modelmeta)` calculates more columns from these values. Examples are
 `rho` and `logrho` for each number of dimensions, `mass_g`, `volume`, and the velocities, e.g. `vel_r_mid` (cm/s) and
@@ -543,8 +545,8 @@ possible values of `coordinates`.
 
 The parameter `formatversion` is the version of the format of `model.txt`, 1 or 2. The page
 https://artistools.readthedocs.io/en/latest/model-format.html describes the two versions. For version 2, the parameters
-also hold the lists of the cell edges, e.g. `vel_r_edges_kmps` or `vel_x_edges_kmps`. `scan_modeldata` gives the same
-columns for the two versions of a 1D, a 2D cylindrical, or a 3D Cartesian model.
+also hold the lists of the cell edges, e.g. `vel_r_edges_kmps` or `vel_x_edges_kmps`. A 1D model of version 2 has `rho`
+and `logrho`. Find a cell with `modelgridindex`. `inputcellid` starts at 1 in version 1 and at 0 in version 2.
 
 For a model with the coordinates `spherical2d` or `spherical3d`, the parameters hold `vel_r_edges_kmps`,
 `costheta_edges`, and, for `spherical3d`, `phi_edges_radians`. `add_derived_cols_to_modeldata` gives these columns:
@@ -633,14 +635,14 @@ print(
   divides a sum of the packet energies by that number, e.g. for a luminosity. Do the same. Before it returns, the first
   call writes a parquet cache for each batch of 100 packets files. On a large model this takes many minutes. To prevent
   a slow step:
-  - get the columns with `at.packets.get_packets_column_names(modelpath)`, which writes no cache;
   - give `maxpacketfiles=100` to read only the packets files of the first 100 ranks;
+  - get the columns with `.collect_schema().names()` of the LazyFrame, which reads no packets;
   - select the columns and filter the rows before `.collect()`.
 
   `artistools cache make <modelpath>` writes the caches of the packets and of most other data at one time, and
   `artistools cache list` gives them. It does not convert the NLTE populations.
 
-  The LazyFrame also has calculated columns, e.g. `t_arrive_d` and `dirbin`.
+  The LazyFrame has calculated columns, e.g. `t_arrive_d` and `dirbin`.
 - `at.get_inputparams(modelpath)` gives a dict of the parameters of `input.txt`.
 - For a different reader, read the page "Use from Python" of the documentation, and the Python reference:
   https://artistools.readthedocs.io/en/latest/python.html and https://artistools.readthedocs.io/en/latest/api.html

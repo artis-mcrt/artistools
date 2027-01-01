@@ -2507,11 +2507,10 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         type=get_groupby_choice,
         choices=["element", "ion", "line", "nuc", "nucmass", "radialvelocity", "lineofsightvelocity", "ye"],
         help=(
-            "Use a different colour for each group with --showemission. A group is an element, an ion, a line, a"
-            " nuclide, or a shell of the last interaction. radialvelocity bins the radial velocity."
-            " lineofsightvelocity bins the velocity along the line of sight. ye bins the initial electron fraction of"
-            " the cell. The element of a gamma packet is the element of its nuclide. Each choice except ion implies"
-            " --frompackets. The default is ion, or nuc with --gamma"
+            "Use a different colour for each group with --showemission. Each of radialvelocity, lineofsightvelocity,"
+            " and ye groups the packets into shells of that quantity at the last interaction. ye is the initial"
+            " electron fraction of the cell. The element of a gamma packet is the element of its nuclide. Each choice"
+            " except ion implies --frompackets. The default is ion, or nuc with --gamma"
         ),
     )
 
@@ -2656,8 +2655,8 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         "--write_spectra",
         action="store_true",
         help=(
-            "Write the spectrum of every timestep to a text file, and make no plot. The files go to the folder spectra"
-            " of the model, or to the folder of -o"
+            "Write the spectrum of each timestep in the valid range of the arrival times to a text file, and make no"
+            " plot. The files go to the folder spectra of the model, or to the folder of -o"
         ),
     )
 
@@ -2728,9 +2727,10 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         "--vpkt_match_emission_exclusion_to_opac",
         action="store_true",
         help=(
-            "Leave out each emission process whose opacity the virtual packet spectrum excludes. For example, a"
-            " spectrum with no bound-bound opacity then shows no bound-bound emission. The option needs --showemission"
-            " and --plotvspecpol"
+            "Leave out the emission that matches the opacity exclusion of the virtual packet spectrum. This is the"
+            " bound-bound emission, the bound-free emission, or all the emission of one element. If the spectrum"
+            " excludes the free-free opacity or the electron scattering, the option has no effect. The option needs"
+            " --showemission and --plotvspecpol"
         ),
     )
 

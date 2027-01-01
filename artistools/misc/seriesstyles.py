@@ -119,8 +119,12 @@ def addarg_seriesstyle(
     include_linestyles: bool = True,
     include_linealpha: bool = False,
     include_dashes: bool = True,
+    linewidthnote: str = "",
 ) -> None:
-    """Add the per-series style list arguments shared by the multi-series plotting commands."""
+    """Add the arguments of the series styles, which several plot commands share.
+
+    linewidthnote tells the help of --linewidth what the value does for a series that has no line.
+    """
     group = arggroup(parser, "Appearance")
     group.add_argument(
         "-label",
@@ -152,10 +156,7 @@ def addarg_seriesstyle(
             type=series_value_arg(float),
             default=[],
             nargs="*",
-            help=(
-                "A list of line widths. For a reference light curve, the value gives the size of the marker."
-                f" {SERIES_DEFAULT_HELP}"
-            ),
+            help=" ".join(text for text in ("A list of line widths.", linewidthnote, SERIES_DEFAULT_HELP) if text),
         )
     if include_linealpha:
         group.add_argument(

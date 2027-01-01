@@ -197,7 +197,7 @@ def get_timesteps_in_valid_range(modelpath: Path, timesteps: Sequence[int]) -> l
         )
         print_warning(
             f"{rangetext}, thus the command leaves out {len(timesteps) - len(validtimesteps)} of {len(timesteps)}"
-            f" timesteps of {modelpath}. The light of a part of the ejecta does not reach the observer in them."
+            f" timesteps of {modelpath}. The model does not hold all the light of these timesteps."
             " --plotinvalidpart keeps them"
         )
     return validtimesteps

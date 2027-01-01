@@ -1007,7 +1007,7 @@ def make_singletimestep_plot(
             nne = math.nan
 
         if modelgridindex not in mgis_withdata:
-            print(f"No NLTE population data for modelgrid cell {modelgridindex} timestep {timestep}")
+            print(f"No NLTE population data for cell {modelgridindex} timestep {timestep}")
             # skip this cell alone. A return would discard the panels that the earlier cells filled
             continue
 
@@ -1132,7 +1132,7 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         "-cell",
         "-mgi",
         action=CellListAction,
-        help="Plotted model grid cell, a range e.g. 3-7, or a list e.g. 3,5",
+        help="The cell to plot, a range, e.g. 3-7, or a list, e.g. 3,5",
     )
 
     addarg_cellvelocity(cellgroup, multiple=True)
@@ -1157,7 +1157,9 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         help="The level numbers to plot. -x time and -x velocity need this option. The other values of -x ignore it",
     )
 
-    parser.add_argument("-maxlevel", default=-1, type=int, help="Maximum level to plot. A value of -1 sets no limit")
+    parser.add_argument(
+        "-maxlevel", default=-1, type=int, help="The maximum level to plot. A value of -1 sets no limit"
+    )
 
     addarg_figscale(parser)
 
@@ -1166,15 +1168,21 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     )
 
     parser.add_argument(
-        "--gettransitions", action="store_true", help="Print the most significant transitions of each level"
+        "--gettransitions",
+        action="store_true",
+        help=(
+            "Print the transitions of each ion that emit the most energy. -x time and -x velocity ignore this option"
+        ),
     )
 
     parser.add_argument(
         "--plotrefdata",
         action="store_true",
         help=(
-            "Show the level populations of CHIANTI. The command reads the files <element>_<ion stage>-levelmap.txt and"
-            " chianti_*.txt in the subfolder data of the working folder. artistools does not hold these files"
+            "Show the level populations of CHIANTI. The command reads two files in the subfolder data of the working"
+            " folder, e.g. fe_2-levelmap.txt and chianti_Fe_2_<name>.txt for Fe II. It draws a file only if its"
+            " electron density agrees with the cell to 1 %% and its electron temperature agrees to 10 K. artistools"
+            " does not hold these files"
         ),
     )
 
@@ -1281,13 +1289,13 @@ def resolve_plot_args(args: argparse.Namespace) -> list[int]:
     if not mgilist and args.x != "velocity":
         if npts_model > 1:
             exit_with_error(
-                f"No model grid cell given, and this model has {npts_model} cells. "
+                f"No cell given, and this model has {npts_model} cells. "
                 "Use --modelgridindex (or --velocity) to select one"
             )
         mgilist.append(0)
 
     if outofrange := [mgi for mgi in mgilist if not 0 <= mgi < npts_model]:
-        exit_with_error(f"Model grid cell {outofrange[0]} is outside the range 0 to {npts_model - 1}")
+        exit_with_error(f"Cell {outofrange[0]} is outside the range 0 to {npts_model - 1}")
 
     # a later figure replaces an earlier figure of the same path, thus the check comes before the first figure
     raise_if_frame_paths_repeat(get_frame_paths(args, timesteps))

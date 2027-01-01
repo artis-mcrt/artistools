@@ -301,7 +301,7 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     addarg_timestep(parser)
 
     addarg_modelgridindex(
-        parser, helptext="Model grid cell to plot, or a range e.g. 3-7. --velocity adds its cell to these cells"
+        parser, helptext="The cell to plot, or a range, e.g. 3-7. --velocity adds its cell to these cells"
     )
 
     addarg_cellvelocity(parser)

@@ -1140,7 +1140,10 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         "-modeltag",
         default=[],
         nargs="*",
-        help="With --plotemittingregions, a tag of each model for the names of the files",
+        help=(
+            "With --plotemittingregions, a tag for each model. The tags replace the field {modeltag} in the value of"
+            " -o, e.g. 'regions_{modeltag}.pdf', and in --label"
+        ),
     )
 
     addarg_maxpacketfiles(parser)

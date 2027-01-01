@@ -1282,13 +1282,16 @@ def scan_modeldata(
     The LazyFrame has one row for each cell. Each value is at the start time t_model_init_days. The columns are:
 
     - inputcellid, and modelgridindex, which is the index of the cell in the estimators;
-    - for spherical1d, vel_r_max_kmps (the outer velocity, km/s) and logrho (log10 of the density in g/cm^3);
+    - for spherical1d, vel_r_max_kmps (the outer velocity, km/s) and logrho (log10 of the density in g/cm^3). Format
+      version 2 also gives rho;
     - for cylindrical2d, pos_rcyl_mid and pos_z_mid (the centre of the cell, cm) and rho (g/cm^3);
     - for cartesian3d, pos_x_min, pos_y_min, and pos_z_min (the corner of the cell, cm) and rho (g/cm^3);
     - for spherical2d and spherical3d, rho (g/cm^3). The dict gives the edges of the cells;
     - X_Fegroup and X_<nuclide>, e.g. X_Ni56 (mass fractions);
     - Ye, q, and tracercount, if model.txt holds them;
-    - with get_elemabundances, X_<El> (the mass fraction of each element).
+    - with get_elemabundances, X_<El> (the mass fraction of each element);
+    - X_<El>_otherstable (format version 2 only), the part of an element that its nuclide columns do not hold. X_<El>
+      already includes this part.
 
     add_derived_cols_to_modeldata adds more columns, e.g. volume and mass_g. The dict has these keys:
 
@@ -2679,7 +2682,7 @@ def with_cell_ids_from_zero(
 def get_written_format_version(coordinates: str, modelmeta: dict[str, t.Any]) -> int:
     """Return the format version that save_modeldata writes: the key formatversion of the metadata, or its default.
 
-    The default is 1, which each version of sn3d reads. A model with spherical2d or spherical3d coordinates or with
+    The default is 1, which sn3d v2023.10 or later reads. A model with spherical2d or spherical3d coordinates or with
     mirror symmetry (the key mirror_plane) has version 2 only.
     """
     formatversion = modelmeta.get("formatversion")

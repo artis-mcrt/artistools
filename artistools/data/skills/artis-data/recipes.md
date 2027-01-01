@@ -11,9 +11,9 @@ Question: where does the deposited energy go, and does the luminosity agree with
   or `MAXTEMP` have no such balance. ARTIS writes no rates in the first timestep of a restarted run. The first table
   counts these cells, and the second table does not include them.
 - In each other cell, the heating and the cooling can differ by more than 1 % for these reasons:
-  - One step of the solver changes Te by a factor of 2 or less. A step that reaches this factor gives no balance. For
-    example, a cell with an earlier Te of `MINTEMP` then has a Te of 2 × `MINTEMP`. The logs `output_*.txt` name such a
-    cell with `T_e damping`.
+  - One pass of the solver changes Te by a factor of 2 or less. If the last pass reaches this factor, the cell has no
+    balance. The logs `output_*.txt` name each such pass with `T_e damping`. A model with NLTE levels has many passes in
+    a timestep, thus a later pass can reach the balance.
   - From the timestep `NLTE_TIME_DEPENDENT_FIRST_TIMESTEP`, the balance includes the change of the thermal energy. The
     estimators do not give this term. The logs give it as `heat-capacity term of the thermal balance`.
   - The solver finds Te with an accuracy of 0.1 %, which can change the cooling by a few per cent.
@@ -22,8 +22,9 @@ Question: where does the deposited energy go, and does the luminosity agree with
 - `heating_dep` is the part of the deposition that heats the electrons. The other part ionises and excites the ions.
 - A cell in LTE gives no heating and cooling rates. In an early timestep, these cells can hold most of the deposition.
   Thus the sum of `heating_dep` can be much less than the deposition in `deposition.out`.
-- ARTIS calculates `heating_dep` of a row from the Monte Carlo deposition of the timestep before it. Thus it can differ
-  from the value of `deposition.out` at the same timestep.
+- ARTIS calculates `heating_dep` from the deposition rates of its row. A Monte Carlo rate, e.g. of the gamma rays, is
+  from the previous timestep. An analytic rate is from the timestep of the row (see "Estimators" in SKILL.md). Thus
+  `heating_dep` can differ from the value of `deposition.out` at the same timestep.
 - `deposition.out` gives the deposition of all the ejecta. The comoving-frame luminosity of the light curve gives the
   energy that escapes. Before the peak of the light curve, the ejecta keep a part of the deposited energy as
   radiation, thus the luminosity is less than the deposition. After the peak, the luminosity can be more than the
@@ -105,8 +106,10 @@ Question: which process cools each region of the ejecta, and why is Te high or l
   radiation.
 - Use the velocity of each cell to make the regions. The ejecta expand homologously, thus the velocity of a cell
   gives its position.
-- The recipe removes each cell whose rates do not explain its Te (see "The energy budget at a time"). In a
-  time-dependent timestep, it keeps the cells whose heating and cooling differ, because their Te can be correct.
+- The recipe removes the cells in LTE, at a temperature limit, or with no rates. In steady state, it also removes each
+  cell whose heating and cooling differ by more than 1 %. In a time-dependent timestep, it keeps these cells, because
+  their Te can be correct. The Te of a cell at the limit of a factor of 2 is not correct (see "The energy budget at a
+  time").
 - A region can have a high Te because its cooling is weak, e.g. because of a low density or few ions with strong
   lines. Compare the cooling of a region with its heating.
 
@@ -347,11 +350,11 @@ time since the explosion, t = t_a / (1 - v / c), where v is the median of step 2
    deep trough and the spectrum does not, the emission of the lines can fill the trough. As an alternative, lines of
    different ions can change the feature.
 5. Compare the line blanketing of each direction: `artistools plotopacity --modelpath <modelpath> -t <days> --vmin <v>
-   --costhetamin 0.8 --cellaverage median --write-data`, with the median of step 2 as `--vmin`. Then run the same
-   command with `--costhetamin 0 --costhetamax 0.2`. The median is better than the mean here, because a few dense cells
-   can make the means of the two directions almost equal. The expansion opacity sums all the lines of all the ions. A
-   larger opacity at the wavelengths of the trough and of the continuum on its blue side can hide the feature. Compare
-   the opacity at these wavelengths with the opacity at the wavelength of the line.
+   --costhetamin 0.8 --cellaverage median --write-data -o pole.pdf`, with the median of step 2 as `--vmin`. Then run the
+   same command with `--costhetamin 0 --costhetamax 0.2 -o equator.pdf`. The median is better than the mean here, because
+   a few dense cells can make the means of the two directions almost equal. The expansion opacity sums all the lines of
+   all the ions. A larger opacity at the wavelengths of the trough and of the continuum on its blue side can hide the
+   feature. Compare the opacity at these wavelengths with the opacity at the wavelength of the line.
 6. Compare the composition of the cells of each direction, e.g. `artistools plotestimators Ye init_X_Sr -t <days>
    --dirbin 90 --average-over-phi-angle <modelpath> --print-data --quiet`. Examples of the values are:
    - Ye;

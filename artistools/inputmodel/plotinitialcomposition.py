@@ -594,8 +594,8 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         metavar="plotvar",
         helptext=(
             "The element symbols or the model columns to plot (default: rho), then the model path, e.g."
-            " rho Fe mymodel. An element symbol gives the density of that element, which is its mass fraction times"
-            " rho. With --plot3d, it gives the mass fraction"
+            " rho Fe mymodel. An element symbol or a mass fraction column, e.g. X_Ni56, gives the density of that"
+            " species, which is its mass fraction times rho. With --plot3d, it gives the mass fraction"
         ),
     )
 
@@ -630,7 +630,13 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     )
 
     parser.add_argument(
-        "-floorval", default=None, type=float, help="The smallest value of the colour scale, as a linear value"
+        "-floorval",
+        default=None,
+        type=float,
+        help=(
+            "The floor of the colour scale of a 2D plot, as a linear value. Without --logcolorscale, it applies to rho"
+            " and Ye only. For a different plotvar, use --colorbarmin"
+        ),
     )
 
     parser.add_argument("-velocityunitplot", choices=["c", "kmps"], default="c", help="The unit of the velocity axes")

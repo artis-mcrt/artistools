@@ -20,11 +20,14 @@ it interacts:
 - A **gamma-ray packet** interacts by Compton scattering, photoelectric absorption, or pair production. The energy
   that it gives to the matter becomes the `deposition_gamma` estimator.
 - A **fast lepton** is a non-thermal electron or positron. With the Spencer-Fano solution, it gives its energy to
-  heating, ionisation, and excitation (see "Non-thermal electrons"). Without this solution, all its energy goes into
+  heating, ionisation, and excitation (see "Non-thermal electrons"). Before the first solution of a cell, 97 % goes into
+  heating and 3 % into ionisation. With a different `NT_SCHEME`, or in an optically thick cell, all its energy goes into
   heating. An alpha particle and a fission product always give all their energy to heating.
 - A **k-packet** is the thermal kinetic energy of the gas. ARTIS selects its next channel with a probability that is
   proportional to the cooling rate of that channel. The channels are free-free, free-bound, and collisional. Thus the
-  `cooling_` columns also show where the thermal energy goes.
+  `cooling_` columns also show where the thermal energy goes. If `RPKT_BOUNDBOUND_THERMALISATION_PROBABILITY` is 0 or
+  more, the cooling rates do not select the channel. The k-packet then emits an r-packet from the thermal emission of
+  the cell.
 - A **macro atom** is an ion that holds the energy of a packet in an excited level (Lucy 2002, 2003). A bound-bound or
   a bound-free absorption of an r-packet activates it. A collisional or a non-thermal excitation or ionisation also
   activates it. The macro atom makes internal transitions until it emits an r-packet or it becomes a k-packet.
@@ -32,8 +35,9 @@ it interacts:
   and the light curves. In the ejecta, it has these interactions:
   - An electron scattering changes its direction.
   - A free-free absorption makes it a k-packet.
-  - A bound-bound absorption activates a macro atom. If `RPKT_BOUNDBOUND_THERMALISATION_PROBABILITY` has a value, the
-    r-packet becomes a k-packet with that probability, and it scatters otherwise.
+  - A bound-bound absorption activates a macro atom. If `RPKT_BOUNDBOUND_THERMALISATION_PROBABILITY` is 0 or more, there
+    is no macro atom. With that probability, the r-packet then gets a new frequency from the thermal emission of the
+    cell. It scatters otherwise.
   - A bound-free absorption activates a macro atom with the probability nu_edge / nu. Here, nu is the frequency of the
     r-packet, and nu_edge is the frequency of the ionisation edge. Otherwise, the r-packet becomes a k-packet.
 - A **virtual packet** gives the spectrum for one viewing direction with less noise (Bulla, Sim & Kromer 2015). The
@@ -44,8 +48,8 @@ it interacts:
 
 ARTIS adds the path lengths of the r-packets in a cell to get the mean intensity J and its mean frequency (Kromer &
 Sim 2009). Each temperature stays in the range from `MINTEMP` to `MAXTEMP`. In the first timestep of a model, the three
-temperatures come from the energy of the earlier decays. At the start of each timestep, ARTIS calculates these values
-for each cell:
+temperatures come from the energy of the earlier decays. With `INITIAL_PACKETS_ON`, the energy of the column `q` of
+`model.txt` adds to this energy. At the start of each timestep, ARTIS calculates these values for each cell:
 
 - `TJ`, the temperature of a black body with the same J: TJ = (pi J / sigma)^(1/4), with sigma the Stefan-Boltzmann
   constant;
@@ -54,14 +58,14 @@ for each cell:
 - `W`, the dilution factor: W = pi J / (sigma TR^4). A value below 1 shows a radiation field that is weaker than a
   black body at TR, e.g. far from the source of the radiation;
 - `Te`, the electron temperature. ARTIS finds the Te at which the heating rate equals the cooling rate. If no Te from
-  `MINTEMP` to `MAXTEMP` gives this balance, ARTIS sets Te to one of the two limits. Each step of the solver changes
+  `MINTEMP` to `MAXTEMP` gives this balance, ARTIS sets Te to one of the two limits. Each pass of the solver changes
   Te by a factor of 2 or less. From the timestep `NLTE_TIME_DEPENDENT_FIRST_TIMESTEP`, the balance also includes the
   rate at which the gas stores thermal energy, if the cell has an NLTE solution in the previous timestep. The
   estimators do not give this rate.
 
 ARTIS uses LTE in the first timesteps. `input.txt` gives the number of these timesteps. It also gives the timesteps
-of the grey approximation. In a timestep of the grey approximation, ARTIS uses LTE in a cell that is optically
-thick. The estimator column `thick` is 1 for such a cell.
+of the grey approximation. In a timestep of the grey approximation, the estimator column `thick` is 1 for an optically
+thick cell. ARTIS then uses LTE for that cell in the next timestep. Thus a cell in LTE can have `thick` = 0.
 
 In a cell in LTE, Te, TR, and TJ have the same value, and W is 1. ARTIS gets the populations from the Saha equation and
 the Boltzmann equation, and it does not solve the thermal balance. Thus a row with W = 1 and Te = TR = TJ shows a cell

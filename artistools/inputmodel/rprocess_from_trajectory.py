@@ -887,8 +887,7 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         "-trajectoryroot",
         "-trajroot",
         type=Path,
-        default=Path.home()
-        / "Google Drive/Shared Drives/GSI NSM/Mergers/SFHo_long/Trajectory_SFHo_long-radius-entropy",
+        default=Path("~/Google Drive/Shared Drives/GSI NSM/Mergers/SFHo_long/Trajectory_SFHo_long-radius-entropy"),
         help="The folder of the nuclear network trajectories",
     )
     parser.add_argument("-particleid", type=int, default=133371, help="Particle id of the trajectory")
@@ -900,7 +899,7 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
     """Create ARTIS model from single trajectory abundances."""
     args = parse_cli_args(addargs, __doc__, args, argsraw, kwargs)
     make_model_from_single_trajectory(
-        Path(args.trajectoryroot), args.particleid, Path(args.outputfile), force=args.force
+        Path(args.trajectoryroot).expanduser(), args.particleid, Path(args.outputfile), force=args.force
     )
 
 

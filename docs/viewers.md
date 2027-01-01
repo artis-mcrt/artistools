@@ -38,7 +38,8 @@ Each viewer uses the same heading for the same section. These sections are in tw
   series, e.g. the label and the colour.
 - "Time" (spectra and estimators) selects the time or the range of timesteps. **Play** moves the time through the
   timesteps of the model.
-- "Horizontal axis" sets the range and the scale of the horizontal axis, and its unit or its variable.
+- "Horizontal axis" sets the range and the scale of the horizontal axis. It also sets the unit (spectra) or the
+  variable (estimators).
 - "Vertical axis" (spectra and light curves) sets the quantity or the unit, the range, and the scale.
 - "Viewing direction" (spectra and light curves) selects the direction bins and the averages over ϕ or θ (see
   [Direction bins](glossary.md#direction-bins)).
