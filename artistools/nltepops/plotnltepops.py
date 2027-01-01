@@ -356,7 +356,8 @@ def print_top_radiative_decays(ion_data: dict[str, t.Any], dfpopthision: pl.Data
         return
 
     print("\nTop radiative decays")
-    print(dftrans.sort(by="emissionstrength", descending=True).head(20))
+    with pl.Config(tbl_cols=-1, tbl_rows=-1, tbl_width_chars=-1):
+        print(dftrans.sort(by="emissionstrength", descending=True).head(20))
 
 
 def plot_reference_populations(

@@ -183,7 +183,8 @@ def plot_slice_modelcolumn(
                 colorscale = np.ma.where(
                     np.isfinite(colorscale) & (colorscale >= args.floorval), colorscale, args.floorval
                 )
-        with np.errstate(divide="ignore"):
+        # a cell with no electron fraction can have Ye = -1, which gives nan. The image shows no colour there
+        with np.errstate(divide="ignore", invalid="ignore"):
             colorscale = np.log10(colorscale)
 
     # turn 1D flattened array back into 2D array
@@ -210,9 +211,12 @@ def plot_slice_modelcolumn(
             vmin = 1e-15 if args.floorval is None else args.floorval
             vmax = 1e-7
     elif colname == "Ye":
-        assert not args.logcolorscale, "log colorscale not supported for Ye"
-        vmin = 0 if args.floorval is None else args.floorval
-        vmax = 0.6
+        if args.logcolorscale:
+            vmin = math.log10(0.01 if args.floorval is None else args.floorval)
+            vmax = math.log10(0.6)
+        else:
+            vmin = 0 if args.floorval is None else args.floorval
+            vmax = 0.6
     else:
         vmin = None
         vmax = None
