@@ -1,4 +1,7 @@
-"""Convert the Shen et al. (2018) sub-Chandrasekhar detonation models to ARTIS format."""
+"""Convert a sub-Chandrasekhar detonation model of Shen et al. (2018) to ARTIS format.
+
+Reference: Shen K. J., Kasen D., Miles B. J., Townsley D. M., 2018, ApJ, 854, 52, doi:10.3847/1538-4357/aaa8de.
+"""
 
 import argparse
 import math

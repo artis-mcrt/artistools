@@ -1282,20 +1282,27 @@ def scan_modeldata(
     The LazyFrame has one row for each cell. Each value is at the start time t_model_init_days. The columns are:
 
     - inputcellid, and modelgridindex, which is the index of the cell in the estimators;
-    - for 1D, vel_r_max_kmps (the outer velocity, km/s) and logrho (log10 of the density in g/cm^3);
-    - for 2D, pos_rcyl_mid and pos_z_mid (the centre of the cell, cm) and rho (g/cm^3);
-    - for 3D, pos_x_min, pos_y_min, and pos_z_min (the corner of the cell, cm) and rho (g/cm^3);
+    - for spherical1d, vel_r_max_kmps (the outer velocity, km/s) and logrho (log10 of the density in g/cm^3). Format
+      version 2 also gives rho;
+    - for cylindrical2d, pos_rcyl_mid and pos_z_mid (the centre of the cell, cm) and rho (g/cm^3);
+    - for cartesian3d, pos_x_min, pos_y_min, and pos_z_min (the corner of the cell, cm) and rho (g/cm^3);
+    - for spherical2d and spherical3d, rho (g/cm^3). The dict gives the edges of the cells;
     - X_Fegroup and X_<nuclide>, e.g. X_Ni56 (mass fractions);
-    - with get_elemabundances, X_<El> (the mass fraction of each element from abundances.txt).
+    - Ye, q, and tracercount, if model.txt holds them;
+    - with get_elemabundances, X_<El> (the mass fraction of each element);
+    - X_<El>_otherstable (format version 2 only), the part of an element that its nuclide columns do not hold. X_<El>
+      already includes this part.
 
     add_derived_cols_to_modeldata adds more columns, e.g. volume and mass_g. The dict has these keys:
 
-    - dimensions;
+    - dimensions, and coordinates, e.g. spherical1d or cartesian3d;
+    - formatversion, which is 1 or 2;
     - npts_model, the number of cells;
     - t_model_init_days;
     - vmax_cmps (cm/s).
 
-    A 3D model also gives ncoordgridx and wid_init (cm).
+    A cartesian3d model also gives ncoordgridx and wid_init (cm). A spherical2d or a spherical3d model gives
+    vel_r_edges_kmps, costheta_edges, and for spherical3d also phi_edges_radians.
 
     modelpath is a model folder, a model file such as model_1d.txt, or a remote model as host:path. The reader writes a
     parquet cache beside a model file of more than 2 MiB. A later call reads that cache while the text file stays the
@@ -2675,7 +2682,7 @@ def with_cell_ids_from_zero(
 def get_written_format_version(coordinates: str, modelmeta: dict[str, t.Any]) -> int:
     """Return the format version that save_modeldata writes: the key formatversion of the metadata, or its default.
 
-    The default is 1, which each version of sn3d reads. A model with spherical2d or spherical3d coordinates or with
+    The default is 1, which sn3d v2023.10 or later reads. A model with spherical2d or spherical3d coordinates or with
     mirror symmetry (the key mirror_plane) has version 2 only.
     """
     formatversion = modelmeta.get("formatversion")
@@ -2718,8 +2725,13 @@ def save_modeldata(
     - 2D spherical and 3D spherical: rho. modelmeta must define coordinates (spherical2d or spherical3d),
       vel_r_edges_kmps, costheta_edges, and for spherical3d also phi_edges_radians.
 
-    The file also gets each X_ column, and the columns Ye, q, and tracercount, if dfmodel holds them. extracols names
-    each other column to write.
+    The file also gets these columns, if dfmodel holds them:
+
+    - X_Fegroup, and each nuclide column, e.g. X_Ni56;
+    - Ye, q, and tracercount.
+
+    extracols names each other column to write. Before the call, remove the element columns of scan_modeldata, e.g.
+    X_Fe. Give them in dfelabundances.
 
     For version 2, the cell ids must be 0 to N - 1, where N is the count of the cells. gridcontributions.txt of the
     model must hold the same ids (see with_cell_ids_from_zero). modelmeta can also define mirror_plane.

@@ -833,7 +833,13 @@ def addargs(parser: argparse.ArgumentParser) -> None:
             " compares each option"
         ),
     )
-    addarg_output_format(parser)
+    addarg_output_format(
+        parser,
+        helptext=(
+            "The format of the table of the differences between two models. Without this option, the command prints a"
+            " table for a terminal"
+        ),
+    )
 
 
 def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None = None, **kwargs: t.Any) -> None:

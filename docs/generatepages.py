@@ -155,7 +155,9 @@ def get_command_page(name: str, spec: CommandSpec, gallery: dict[tuple[str, str]
         lines += [f"The [guide of {name}](../{GUIDES[name]}.md) gives the options for each task.", ""]
 
     if spec.examples:
-        lines += ["## Examples", "", "A path of `.` reads the model in the working folder.", ""]
+        lines += ["## Examples", ""]
+        if any("." in shlex.split(arguments) for arguments, _ in spec.examples):
+            lines += ["A path of `.` names the working folder.", ""]
         if any((name, arguments) in gallery for arguments, _ in spec.examples):
             folder = spec.exampletestfolder
             lines += [f"Each figure shows the output of the example for the test model `{folder}`.", ""]
@@ -241,7 +243,7 @@ def write_gallery_page() -> None:
 
 
 def get_documented_names() -> list[str]:
-    """Return the names in the tables of python.md, e.g. at.spectra.scan_spectra."""
+    """Return the names in the first column of the tables of python.md, e.g. at.spectra.scan_spectra."""
     return re.findall(r"^\| `(at\.[\w.]+)` \|", (DOCS_FOLDER / "python.md").read_text(encoding="utf-8"), re.MULTILINE)
 
 
@@ -308,7 +310,7 @@ def write_api_page() -> None:
     lines = [
         "# Python reference",
         "",
-        "This page gives the signature and the description of each function in the tables of",
+        "This page gives the signature and the description of each function in the first two tables of",
         "[Use from Python](python.md).",
         "`at` is the name of the package after `import artistools as at`, `pl` is polars, and `np` is numpy.",
         "",

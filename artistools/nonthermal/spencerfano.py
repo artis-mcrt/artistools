@@ -189,7 +189,7 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     # the command solves one cell at one timestep, thus the help names no range
     addarg_timedays(parser, kind="str", helptext="Time of the cell to solve")
     addarg_timestep(parser, helptext="Timestep of the cell to solve, e.g. 40 or last")
-    addarg_modelgridindex(parser, default=[0], helptext="Model grid cell to solve, e.g. 12")
+    addarg_modelgridindex(parser, default=[0], helptext="The cell to solve, e.g. 12")
 
     addarg_cellvelocity(parser)
 
@@ -216,7 +216,10 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         "-vary",
         choices=["emin", "emax", "npts", "emax,npts", "x_e"],
         metavar="PARAMETER",
-        help="Which parameter to vary: emin, emax, npts, x_e, or emax,npts for emax and npts together",
+        help=(
+            "Solve the equation nine times, with a different value of one parameter each time. Each step multiplies"
+            " emin, emax, npts, or the two parameters emax,npts by two. The steps of x_e have equal logarithmic widths"
+        ),
     )
 
     parser.add_argument(
@@ -225,7 +228,11 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         choices=["artis", *get_elsymbolslist()[1:]],
         # the help listed each choice, which made one line of 367 characters
         metavar="COMPOSITION",
-        help="The composition: artis for the ARTIS cell, or the symbol of one element, e.g. Fe",
+        help=(
+            "The composition: artis for the ARTIS cell, or the symbol of one element, e.g. Fe. With an element, the"
+            " command does not read the cell. It then assumes a density of 1 ion per cm^3, a Te of 3000 K, and a"
+            " deposition rate of 5000 eV/s/cm^3"
+        ),
     )
 
     parser.add_argument(
@@ -248,7 +255,7 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--ar1985",
         action="store_true",
-        help="Use Arnaud & Rothenflug (1985, A&AS, 60, 425) for Fe ionization cross sections",
+        help="Use Arnaud & Rothenflug (1985, A&AS, 60, 425) for the cross sections of the ionisation of Fe",
     )
 
     addarg_output(
@@ -258,9 +265,13 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         helptext="Path/filename for PDF file if --makeplot is enabled",
     )
 
-    parser.add_argument("-ostat", action="store", help="Path/filename for stats output")
+    parser.add_argument(
+        "-ostat",
+        action="store",
+        help="Write the energy fractions of each step to this file, and plot them in a PDF file",
+    )
 
-    parser.add_argument("-plotstats", help="Path/filename for NT stats input (no solution, only plotting stat file)")
+    parser.add_argument("-plotstats", help="Plot a file that --ostat wrote, with no new solution")
 
 
 class ArtisCellData(t.NamedTuple):

@@ -5316,6 +5316,22 @@ def test_plotinitialcomposition_of_density_and_ye_needs_no_abundances(tmp_path: 
     assert (tmp_path / "plotcomposition_rho,ye.pdf").is_file()
 
 
+@pytest.mark.parametrize(("extraargs", "expectedmin"), [([], 0.01), (["-floorval", "0.1"], 0.1)])
+def test_plotinitialcomposition_ye_with_a_log_colour_scale(
+    tmp_path: Path, extraargs: list[str], expectedmin: float
+) -> None:
+    """A log colour scale of Ye gave an AssertionError."""
+    modelfolder = tmp_path / "model"
+    write_3d_model_with_ye_file(modelfolder, columnye=None)
+    with mock.patch.object(mplax.Axes, "imshow", side_effect=mplax.Axes.imshow, autospec=True) as mockimshow:
+        at.inputmodel.plotinitialcomposition.main(
+            argsraw=["Ye", str(modelfolder), "-o", str(tmp_path), "--logcolorscale", *extraargs]
+        )
+
+    assert mockimshow.call_args.kwargs["vmin"] == pytest.approx(math.log10(expectedmin))
+    assert mockimshow.call_args.kwargs["vmax"] == pytest.approx(math.log10(0.6))
+
+
 def test_plotinitialcomposition_3d_plot_of_a_model_file_and_of_an_absent_species(tmp_path: Path) -> None:
     """The default image was below model.txt, and a species with no mass gave an error of polars or numpy."""
     pytest.importorskip("pyvista")

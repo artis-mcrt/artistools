@@ -38,7 +38,8 @@ artistools plotlightcurves --band B V R --magnitude testmodel
 ![The absolute magnitudes of the test model in the bands B, V, and R](examples/guide_lightcurves_bands.png)
 
 - The names of the bands are case sensitive, e.g. `rs` is the Sloan r band, and `bol` is the bolometric light curve.
-  The folder `artistools/data/filters` holds the response of each band.
+  `ls "$(artistools getpath)/data/filters"` gives the files of the bands. The name of a file without `.txt` is the
+  name of the band, e.g. `rs` for `rs.txt`.
 - `--colour-evolution B-V` plots the colour B-V against time.
 - The command calculates a band from the spectrum of each timestep, thus it needs the spectrum files of the model.
 
@@ -74,7 +75,7 @@ artistools plotlightcurves --plotviewingangle 0 90 --average-over-phi-angle \
 The command can plot the rates of the energy that the radioactive decays release and that the ejecta absorb:
 
 ```sh
-artistools plotlightcurves --deposition total gamma test-classicmode_3d
+artistools plotlightcurves test-classicmode_3d --deposition total gamma
 ```
 
 ![The light curve of the 3D test model with the deposition rates](examples/guide_lightcurves_deposition.png)

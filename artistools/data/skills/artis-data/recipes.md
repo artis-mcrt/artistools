@@ -11,8 +11,9 @@ Question: where does the deposited energy go, and does the luminosity agree with
   or `MAXTEMP` have no such balance. ARTIS writes no rates in the first timestep of a restarted run. The first table
   counts these cells, and the second table does not include them.
 - In each other cell, the heating and the cooling can differ by more than 1 % for these reasons:
-  - One step of the solver changes Te by a factor of 2 or less. A cell at this limit has no balance, and its Te
-    often has few significant digits, e.g. 7000 K. The logs `output_*.txt` name such a cell with `T_e damping`.
+  - One pass of the solver changes Te by a factor of 2 or less. If the last pass reaches this factor, the cell has no
+    balance. The logs `output_*.txt` name each such pass with `T_e damping`. A model with NLTE levels has many passes in
+    a timestep, thus a later pass can reach the balance.
   - From the timestep `NLTE_TIME_DEPENDENT_FIRST_TIMESTEP`, the balance includes the change of the thermal energy. The
     estimators do not give this term. The logs give it as `heat-capacity term of the thermal balance`.
   - The solver finds Te with an accuracy of 0.1 %, which can change the cooling by a few per cent.
@@ -21,6 +22,9 @@ Question: where does the deposited energy go, and does the luminosity agree with
 - `heating_dep` is the part of the deposition that heats the electrons. The other part ionises and excites the ions.
 - A cell in LTE gives no heating and cooling rates. In an early timestep, these cells can hold most of the deposition.
   Thus the sum of `heating_dep` can be much less than the deposition in `deposition.out`.
+- ARTIS calculates `heating_dep` from the deposition rates of its row. A Monte Carlo rate, e.g. of the gamma rays, is
+  from the previous timestep. An analytic rate is from the timestep of the row (see "Estimators" in SKILL.md). Thus
+  `heating_dep` can differ from the value of `deposition.out` at the same timestep.
 - `deposition.out` gives the deposition of all the ejecta. The comoving-frame luminosity of the light curve gives the
   energy that escapes. Before the peak of the light curve, the ejecta keep a part of the deposited energy as
   radiation, thus the luminosity is less than the deposition. After the peak, the luminosity can be more than the
@@ -96,16 +100,16 @@ print(f"comoving-frame luminosity {luminosity_cmf:.4g} erg/s at {lctime_days:.2f
 
 Question: which process cools each region of the ejecta, and why is Te high or low there?
 
-- The `cooling_` columns give the rates of the processes that remove energy from the electrons. ARTIS also uses
-  them to select the channel of each k-packet. Thus the main cooling process shows how the thermal energy becomes
-  radiation, e.g. `cooling_coll` for the collisional excitation of lines.
+- The `cooling_` columns give the rates of the processes that remove energy from the electrons. `cooling_coll` holds
+  the collisional excitation and the collisional ionisation. ARTIS also uses these columns, except `cooling_adiabatic`,
+  to select the channel of each k-packet. Thus the main process of these columns shows how the thermal energy becomes
+  radiation.
 - Use the velocity of each cell to make the regions. The ejecta expand homologously, thus the velocity of a cell
   gives its position.
-- The rates of a cell with no thermal balance do not explain its Te. Thus the recipe does not include a cell in LTE, a
-  cell at a temperature limit, or a cell with no rates. In steady state, it also removes each cell with heating and
-  cooling that differ by more than 1 %. In a time-dependent timestep, it keeps these cells, because their Te can be
-  correct. Some of them can be at the limit of a factor of 2, and their Te is not correct. See "The energy budget at a
-  time".
+- The recipe removes the cells in LTE, at a temperature limit, or with no rates. In steady state, it also removes each
+  cell whose heating and cooling differ by more than 1 %. In a time-dependent timestep, it keeps these cells, because
+  their Te can be correct. The Te of a cell at the limit of a factor of 2 is not correct (see "The energy budget at a
+  time").
 - A region can have a high Te because its cooling is weak, e.g. because of a low density or few ions with strong
   lines. Compare the cooling of a region with its heating.
 
@@ -171,9 +175,8 @@ Question: which process sets the ionisation of an ion, and is the ionisation in 
 
 - The ionisations per second from ion i are (`gamma_R_<i>` + `gamma_NT_<i>`) × `nnion_<i>` × `volume`. The
   recombinations per second to ion i are `Alpha_R*nne_<i+1>` × `nnion_<i+1>` × `volume`.
-- ARTIS wrote this rate as `Alpha_R*nne_` before August 2019, and as `AlphaR*nne_` until June 2022. The output of a
-  later version of ARTIS has no recombination rate. For such a model, compare only the ionisation processes (see
-  "Ionisation processes" in SKILL.md).
+- The output of an ARTIS after June 2022 has no recombination rate. For such a model, compare only the ionisation
+  processes (see "Ionisation processes" in SKILL.md).
 - A ratio of the ionisations to the recombinations that is not near 1 can have these causes:
   - the collisional ionisation and recombination, which these columns do not include;
   - the charge transfer;
@@ -228,20 +231,24 @@ else:
 
 Question: at which velocities do the packets of a spectral feature last interact, and which lines emit them?
 
-- `artistools plotlastpacketinteraction <modelpath> -t <days> --groupby line --lambdamin <Å> --lambdamax <Å>`
-  plots the luminosity of each line of the last emission against the radial velocity of the last interaction.
-  `--groupby ion` and `--groupby element` give larger groups. `--absorption` selects the packets by the wavelength of
-  their last absorption. It also groups them by the element, the ion, or the line of that absorption.
-  `--velocitykind lineofsight` takes the line-of-sight velocity, positive towards the observer. Use it for a P Cygni
-  profile, because only that velocity separates the gas that moves towards the observer from the gas that moves
-  away. The blue absorption comes from the gas that moves towards the observer.
-  `--print-data` gives the values and the number of packets in each bin. Its `_summary` table gives one row for each
-  group, with the luminosity, the number of packets, the relative error `luminosity_relative_error`, and the
-  quartiles of the velocity. The energy `e_rf` of each packet is the weight of the quartiles. The command warns for a
-  group with a relative error above 10 %.
+- `artistools plotlastpacketinteraction <modelpath> -t <days> --groupby line --lambdamin <Å> --lambdamax <Å>` plots the
+  luminosity of each line of the last emission against the radial velocity of the last interaction. The command warns
+  for a group with a relative error above 10 %. It has these options:
+  - `--groupby ion` and `--groupby element` give larger groups.
+  - `--absorption` selects the packets by the wavelength of their last absorption. It also groups them by the element,
+    the ion, or the line of that absorption.
+  - `--velocitykind lineofsight` takes the line-of-sight velocity, positive towards the observer. Use it for a P Cygni
+    profile. Only that velocity separates the gas that moves towards the observer from the gas that moves away. The
+    blue absorption comes from the gas that moves towards the observer.
+  - `--print-data` gives the values and the number of packets in each bin. Its summary table gives one row for each
+    group, with these columns:
+    - the luminosity;
+    - the number of packets;
+    - the relative error `luminosity_relative_error`;
+    - the quartiles of the velocity, with the energy `e_rf` of each packet as the weight.
 - `artistools plotlinecontributions -t <days> --lambdamin <Å> --lambdamax <Å> <modelpath>` plots the Sobolev emission
   and the median tau_sobolev of the strongest lines against velocity, from the level populations. `--rankby tau`
-  selects the lines with the largest tau_sobolev, e.g. for an absorption trough. The `_summary` table of
+  selects the lines with the largest tau_sobolev, e.g. for an absorption trough. The summary table of
   `--print-data` gives the velocity range where the median tau_sobolev is above 1, and the quartiles of the velocity
   of the emission.
 - `em_posx`, `em_posy`, `em_posz`, and `em_time` give the place and the time of the last emission or scattering of a
@@ -259,11 +266,11 @@ Question: at which velocities do the packets of a spectral feature last interact
 - `plotlinecontributions` gives the time t since the explosion, and the packet commands give the arrival time. A
   distant observer sees the light of the cells at the radial velocity v from t (1 - v / c) to t (1 + v / c). The log of
   `plotlinecontributions` gives the timesteps of the packet commands that hold this light.
-- The packets give the last interaction alone. `artistools linecontributions` gives the lines from the level
-  populations of each cell. It does not count packets, thus a range with few packets gives no additional noise. Its
-  tau_sobolev shows where a line can absorb, e.g. for a P Cygni absorption trough. Its emission is the energy that
-  leaves each cell in the line. It is not the flux that escapes the ejecta. Compare it with the packets before you
-  give an answer.
+- The packets give the last interaction alone. `artistools linecontributions` gives the lines from the level populations
+  of each cell. It does not count packets, thus a range with few packets gives no additional noise.
+- The tau_sobolev of `linecontributions` shows where a line can absorb, e.g. for a P Cygni absorption trough. The
+  emission of `linecontributions` is the energy that leaves the resonance region of the line each second. It is not the
+  flux that escapes the ejecta. Compare it with the packets before you give an answer.
 
 ```python
 import artistools as at
@@ -319,39 +326,46 @@ if dfpackets.height > 0:
 Question: why does the spectrum of one viewing direction have a feature, e.g. a P Cygni profile of Sr II, that the
 spectrum of a different direction does not have?
 
-Do these steps in this sequence, for each direction bin:
+Do these steps in this sequence, for each direction bin. Steps 1 and 2 use the arrival time t_a. Steps 3 to 6 use the
+time since the explosion, t = t_a / (1 - v / c), where v is the median of step 2.
+
+This relation is for the point of the photosphere that is nearest to the observer. The gas there moves directly towards
+the observer at the velocity v. For other gas, use the velocity along the line of sight in place of v. This velocity is
+approximately zero at the edge of the photosphere, thus t is approximately t_a there. The light that leaves the
+photosphere and arrives at t_a thus has a range of t, from t_a to t_a / (1 - v / c). If the cells change much in this
+range, do steps 3 to 6 at both limits.
 
 1. Compare the spectra: `artistools plotspectra <modelpath> --frompackets -t <days> --dirbin 50 90
    --average-over-phi-angle`. Give the wavelength of the trough and the velocity that it gives for each line.
 2. Find the velocity where the continuum forms: `artistools plotlastinteractionvelocity <modelpath> --lambdamin <Å>
-   --lambdamax <Å> --dirbin 50 90 --average-over-phi-angle`. Give the model path first. `--dirbin` takes a list, thus a
-   model path between the bins and a different option gives an error. Use a wavelength range with no strong line, e.g. a
-   range at a shorter wavelength than the trough. The median is an estimate of the velocity of the photosphere in that
-   direction. The quartiles show the width of the region.
+   --lambdamax <Å> --dirbin 50 90 --average-over-phi-angle`. Use a wavelength range with no strong line, e.g. a range at
+   a shorter wavelength than the trough. The command gives a median for each timestep. The median at the time t_a is an
+   estimate of the velocity of the photosphere in that direction. The quartiles show the width of the region.
 3. Compare the optical depth of the lines in the cells of each direction: `artistools plotlinecontributions <modelpath>
    -t <days> --lambdamin <Å> --lambdamax <Å> --dirbin 90 --average-over-phi-angle`. These are the cells in the costheta
    bin of direction bin 90, at each ϕ. For the cells near the equator, give `--dirbin 50 --average-over-phi-angle`.
    Use only the cells in front of the photosphere, i.e. at a radial velocity above the median of step 2. There, a line
    absorbs the fraction `1 - exp(-tau_sobolev)` of the light of each ray that crosses it, e.g. 39 % at 0.5. Thus an
    optically thin line can also make a trough. Step 4 includes the fraction of the photosphere that the line covers.
-4. Estimate the trough: `artistools plotlinecontributions ... --troughdirbin 90 --average-over-phi-angle
-   --photospherevelocity <v>`, with the median of step 2 and its unit, e.g. `0.157c` or `47000km/s`. The estimate has no
-   emission of the lines, no limb darkening, and only the ranked lines. If the estimate gives a deep trough and the
-   spectrum does not, the emission of the lines can fill the trough. As an alternative, lines of different ions can
-   change the feature.
-5. Compare the line blanketing of each direction. Run `artistools plotopacity --modelpath <modelpath> -t <days> --vmin
-   <v> --costhetamin 0.8 --cellaverage median --write-data`, with the median of step 2 as `--vmin`. Then run the same
-   command with `--costhetamin 0 --costhetamax 0.2`. `--vmin` needs a unit, e.g. `0.157c` or `47000km/s`. Use
-   `--cellaverage median`. A few dense cells can make the means of the two directions almost equal. The expansion
-   opacity sums all the lines of all the ions. A larger opacity at the wavelengths of the trough and of the continuum
-   on its blue side can hide the feature. Compare the opacity at these wavelengths with the opacity at the wavelength
-   of the line.
-6. Compare the composition of the cells of each direction with `at.scan_estimators(..., join_modeldata=True)` and
-   `at.scan_modeldata(..., get_elemabundances=True)`. Select the cells by cos θ = v_z / |v| of the cell centre.
-   Examples of the values are:
+4. Estimate the trough: `artistools plotlinecontributions <modelpath> -t <days> --lambdamin <Å> --lambdamax <Å> --rankby
+   tau --troughdirbin 90 --average-over-phi-angle --photospherevelocity <v>`. Give the median of step 2 and its unit as
+   `<v>`, e.g. `0.157c` or `47000km/s`. Do not give `--dirbin`. The estimate needs all the cells in front of the
+   photosphere.
+
+   The estimate has no emission of the lines, no limb darkening, and only the ranked lines. If the estimate gives a
+   deep trough and the spectrum does not, the emission of the lines can fill the trough. As an alternative, lines of
+   different ions can change the feature.
+5. Compare the line blanketing of each direction: `artistools plotopacity --modelpath <modelpath> -t <days> --vmin <v>
+   --costhetamin 0.8 --cellaverage median --write-data -o pole.pdf`, with the median of step 2 as `--vmin`. Then run the
+   same command with `--costhetamin 0 --costhetamax 0.2 -o equator.pdf`. The median is better than the mean here,
+   because a few dense cells can make the means of the two directions almost equal. The expansion opacity sums all the
+   lines of all the ions. A larger opacity at the wavelengths of the trough and of the continuum on its blue side can
+   hide the feature. Compare the opacity at these wavelengths with the opacity at the wavelength of the line.
+6. Compare the composition of the cells of each direction, e.g. `artistools plotestimators Ye init_X_Sr -t <days>
+   --dirbin 90 --average-over-phi-angle <modelpath> --print-data --quiet`. Examples of the values are:
    - Ye;
-   - the mass fraction of the element;
-   - the lanthanide mass fraction;
+   - the mass fraction of the element, e.g. `init_X_Sr`;
+   - the lanthanide mass fraction, `init_X_lanthanides`;
    - the ion fraction.
 
 Possible errors:
@@ -360,11 +374,11 @@ Possible errors:
   that the line removes from the line of sight. The two are different, thus similar fractions from `--absorption` in
   two directions do not show that the troughs are similar.
 - A few dense cells can make the mean tau_sobolev of a bin much larger than its median. Use the median and the volume
-  fraction with tau_sobolev above 1, which the bin table of `plotlinecontributions` gives. The `_summary` table gives
+  fraction with tau_sobolev above 1, which the bin table of `plotlinecontributions` gives. The summary table gives
   the velocity range where the median is above 1.
 - By default, the velocity of the last interaction is a radial velocity. Give `--velocitykind lineofsight` for the
-  velocity along the line of sight. An electron scattering also sets it. In a kilonova, a range with no strong line
-  still holds many weak lines.
+  velocity along the line of sight. An electron scattering is also a last interaction. In a kilonova, a range with no
+  strong line still holds many weak lines.
 - The trough estimate takes a sharp photosphere and pure absorption. If many lines are optically thick in front of the
   photosphere (step 5), the light scatters many times, and the estimate gives a trough that is too deep.
 - `plotlinecontributions` and `linecontributions` calculate each pair of a cell and a line. For a wide range with all

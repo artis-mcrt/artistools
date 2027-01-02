@@ -4115,7 +4115,7 @@ def test_the_examples_name_the_full_command_in_each_help() -> None:
 
     parser = at.commands.build_script_parser("plotartisestimators")
     assert parser is not None
-    assert "artistools plotestimators Te TR . -t 300" in parser.format_help()
+    assert "artistools plotestimators Te TR . -t 6" in parser.format_help()
 
 
 def test_the_server_gives_false_for_a_folder_that_the_user_cannot_search(tmp_path: Path) -> None:

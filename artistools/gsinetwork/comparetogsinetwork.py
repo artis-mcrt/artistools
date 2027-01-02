@@ -784,7 +784,7 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "-mergerroot",
         type=Path,
-        default=Path(Path.home() / "Google Drive/Shared Drives/GSI NSM/Mergers"),
+        default=Path("~/Google Drive/Shared Drives/GSI NSM/Mergers"),
         help="Base path for merger snapshot and trajectory data specified in model.txt",
     )
 
@@ -796,7 +796,13 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     # --explain reads this value, because the command selects the exact days of the user
     parser.set_defaults(clamptimerange=False)
 
-    addarg_modelgridindex(parser, helptext="Model grid cell to plot, or a list such as 4,5,6")
+    addarg_modelgridindex(
+        parser,
+        helptext=(
+            "Cells for the plots of the abundances, e.g. 4 or 4,5,6. Without this option, the command plots only the"
+            " energy release of the model"
+        ),
+    )
 
     parser.add_argument(
         "--nogsinet", action="store_true", help="Do not attempt to read GSI Network data even if available"
@@ -823,7 +829,7 @@ def addargs(parser: argparse.ArgumentParser) -> None:
             "Cf254",
         ],
         nargs="+",
-        help=("Element symbols or isotope names to plot abundances for, e.g., Sr Sr89 Y Zr"),
+        help="The elements or the nuclides for the plots of the abundances, e.g. Sr Sr89 Y Zr",
     )
 
 
@@ -835,7 +841,7 @@ def main(args: argparse.Namespace | None = None, argsraw: Sequence[str] | None =
     print(f"Selected species: {' '.join(args.species)}")
     plot_qdot_abund_modelcells(
         modelpath=Path(args.modelpath),
-        merger_root=Path(args.mergerroot),
+        merger_root=Path(args.mergerroot).expanduser(),
         mgiplotlist=args.modelgridindex or [],
         arr_species=args.species,
         args=args,

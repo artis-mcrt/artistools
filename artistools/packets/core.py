@@ -1866,7 +1866,8 @@ def scan_packets(
     escape_type keeps the escaped packets of one type, "TYPE_RPKT" or "TYPE_GAMMA".
 
     Before it returns, the reader writes a parquet cache for each batch of 100 packets files that has no current cache.
-    On a large model, this takes many minutes. get_packets_column_names gives the columns and writes no cache. The
+    On a large model, this takes many minutes. get_packets_column_names gives the columns of the packets files and
+    writes no cache. For an older ARTIS, the LazyFrame does not have some of these columns, e.g. interactions. The
     reader stops with an error for a remote model.
     """
     if escape_type not in {None, "TYPE_RPKT", "TYPE_GAMMA"}:

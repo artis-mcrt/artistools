@@ -422,7 +422,7 @@ def addargs(parser: argparse.ArgumentParser) -> None:
 
     addarg_timestep(parser, helptext="Timestep to plot, e.g. 40, or last. Default: last")
 
-    addarg_modelgridindex(parser, default=[0], helptext="Model grid cell to plot, e.g. 12")
+    addarg_modelgridindex(parser, default=[0], helptext="The cell to plot, e.g. 12")
 
     parser.add_argument("--normalised", action="store_true", help="Normalise all spectra to their peak values")
 
@@ -432,7 +432,11 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         "-atomicdatabase",
         default="artis",
         choices=["artis", "kurucz", "nist"],
-        help="Source of atomic data for excitation transitions",
+        help=(
+            "The source of the transitions. The value artis reads the atomic data of the model. In the working folder,"
+            " kurucz needs the file gfall.dat, and nist needs files such as nist/nist-26-02.txt for Fe II. kurucz and"
+            " nist work only without a model path"
+        ),
     )
 
     addarg_output(

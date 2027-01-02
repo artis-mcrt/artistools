@@ -277,7 +277,7 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         ],
         helptext=(
             "vspecfiles: write virtual packet spectra in HESMA format."
-            " bollightcurve: write the angle-averaged bolometric light curve."
+            " bollightcurve: write the angle-averaged bolometric light curve from --timemin to --timemax."
             " widthluminosity: build a peak magnitude/dm15 file from viewing angle data."
             " plotwidthluminosity: plot peak magnitude against dm15 for a folder of those files."
             " plotspectrum/plotresspec: plot a HESMA reference spectrum file"

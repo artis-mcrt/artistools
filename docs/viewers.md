@@ -31,15 +31,18 @@ The viewers also read [a model on a different host](remote.md), e.g.
 
 ## The sections of the controls
 
-Each viewer uses the same heading for the same section:
+Each viewer uses the same heading for the same section. These sections are in two or more of the viewers:
 
-- "Data sources" holds the list of the models and the reference files. **Add Model…** adds a model, and the field
-  below the list adds a reference file.
-- "Time" selects the time or the range of timesteps. **Play** moves the time through the timesteps of the model.
-- "Horizontal axis" and "Vertical axis" set the unit, the range, and the scale of each axis.
-- "Viewing direction" selects the direction bins and the averages over ϕ or θ (see
+- "Data sources" (spectra and light curves) holds the list of the models and the reference files. **Add Model…** adds a
+  model, and the field below the list adds a reference file. A double-click on a row opens the line properties of that
+  series, e.g. the label and the colour.
+- "Time" (spectra and estimators) selects the time or the range of timesteps. **Play** moves the time through the
+  timesteps of the model.
+- "Horizontal axis" sets the range and the scale of the horizontal axis. It also sets the unit (spectra) or the
+  variable (estimators).
+- "Vertical axis" (spectra and light curves) sets the quantity or the unit, the range, and the scale.
+- "Viewing direction" (spectra and light curves) selects the direction bins and the averages over ϕ or θ (see
   [Direction bins](glossary.md#direction-bins)).
-- "Appearance" sets the properties of the lines and the legend.
 - "Figure" sets the format and the resolution of the figure file.
 
 A click on the heading of a section opens or closes it.
@@ -96,8 +99,12 @@ artistools plotlightcurves --interactive testmodel
 
 ## The estimator viewer
 
-The section "Subplots" of `plotestimators --interactive` holds one card for each subplot. The field of a card adds a
-variable or an expression to the subplot. It searches the names and the descriptions of the variables of the model.
+The window of `plotestimators --interactive` also has these sections:
+
+- "Subplots" holds one card for each subplot. The field of a card adds a variable or an expression to the subplot. It
+  searches the names and the descriptions of the variables of the model.
+- "Cells" selects the cells of the plot, e.g. one cell, a cone around an axis, or a plane of a 3D model.
+- "Appearance" sets the legend, the font size, and the width of the lines.
 
 ```sh
 artistools plotestimators nne --plot averageionisation Fe Co -t 6 --interactive \

@@ -73,20 +73,24 @@ def addargs(parser: argparse.ArgumentParser) -> None:
 
     parser.add_argument("-timemax", "-tmax", type=time_days_arg, default=80.0, help=f"Maximum time. {TIME_UNIT_HELP}")
 
-    parser.add_argument("-nsteps", type=int, default=64, help="The number of timesteps")
+    parser.add_argument("-nsteps", type=int, default=64, help="The number of plot times from --timemin to --timemax")
 
     parser.add_argument(
         "-nucdata",
         default="hotokezaka",
         choices=["hotokezaka", "ensdf"],
-        help='Nuclear dataset to use, either "hotokezaka" or "ensdf"',
+        help="The nuclear data. The first use of ensdf downloads the data from nds.iaea.org",
     )
 
     parser.add_argument(
         "-yemax",
         type=float,
         default=0.52,
-        help="Y_e,max of hydro model considered. Default 0.52 for e2e sym-n1a6 from Just+23",
+        help=(
+            "The maximum electron fraction (Ye) of the highest bin. Without --npz, three bins divide the range from 0"
+            " to this value equally. Only the plot of all the trajectories includes a larger Ye. The default is for the"
+            " model sym-n1a6 of Just O., et al., 2023, ApJL, 951, L12, doi:10.3847/2041-8213/acdad2"
+        ),
     )
 
     parser.add_argument(
@@ -95,7 +99,11 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         help="Prints output dictionaries of full Ye bins or ejecta components to parquet files",
     )
 
-    parser.add_argument("--nuclides", action="store_true", help="Calculates contributions of individual nuclides")
+    parser.add_argument(
+        "--nuclides",
+        action="store_true",
+        help="Add the contribution of each nuclide to the files of --parquet and --trajparquet",
+    )
 
     parser.add_argument(
         "--trajparquet", action="store_true", help="Writes individual parquet files for all trajectories"

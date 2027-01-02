@@ -356,7 +356,8 @@ def print_top_radiative_decays(ion_data: dict[str, t.Any], dfpopthision: pl.Data
         return
 
     print("\nTop radiative decays")
-    print(dftrans.sort(by="emissionstrength", descending=True).head(20))
+    with pl.Config(tbl_cols=-1, tbl_rows=-1, tbl_width_chars=-1):
+        print(dftrans.sort(by="emissionstrength", descending=True).head(20))
 
 
 def plot_reference_populations(
@@ -1007,7 +1008,7 @@ def make_singletimestep_plot(
             nne = math.nan
 
         if modelgridindex not in mgis_withdata:
-            print(f"No NLTE population data for modelgrid cell {modelgridindex} timestep {timestep}")
+            print(f"No NLTE population data for cell {modelgridindex} timestep {timestep}")
             # skip this cell alone. A return would discard the panels that the earlier cells filled
             continue
 
@@ -1132,7 +1133,7 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         "-cell",
         "-mgi",
         action=CellListAction,
-        help="Plotted model grid cell, a range e.g. 3-7, or a list e.g. 3,5",
+        help="The cell to plot, a range, e.g. 3-7, or a list, e.g. 3,5",
     )
 
     addarg_cellvelocity(cellgroup, multiple=True)
@@ -1150,9 +1151,16 @@ def addargs(parser: argparse.ArgumentParser) -> None:
 
     parser.add_argument("-ion_stages", help="Ion stage range, 1 is neutral, 2 is 1+")
 
-    parser.add_argument("-levels", type=int, nargs="+", help="Choose levels to plot")
+    parser.add_argument(
+        "-levels",
+        type=int,
+        nargs="+",
+        help="The level numbers to plot. -x time and -x velocity need this option. The other values of -x ignore it",
+    )
 
-    parser.add_argument("-maxlevel", default=-1, type=int, help="Maximum level to plot")
+    parser.add_argument(
+        "-maxlevel", default=-1, type=int, help="The maximum level to plot. A value of -1 sets no limit"
+    )
 
     addarg_figscale(parser)
 
@@ -1160,9 +1168,24 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         "--departuremode", action="store_true", help="Show departure coefficients instead of populations"
     )
 
-    parser.add_argument("--gettransitions", action="store_true", help="Show the most significant transitions")
+    parser.add_argument(
+        "--gettransitions",
+        action="store_true",
+        help=(
+            "Print the transitions of each ion that emit the most energy. -x time and -x velocity ignore this option"
+        ),
+    )
 
-    parser.add_argument("--plotrefdata", action="store_true", help="Show reference data")
+    parser.add_argument(
+        "--plotrefdata",
+        action="store_true",
+        help=(
+            "Show the level populations of CHIANTI. The command reads two files in the subfolder data of the working"
+            " folder, e.g. fe_2-levelmap.txt and chianti_Fe_2_<name>.txt for Fe II. It draws a file only if its"
+            " electron density agrees with the cell to 1 %% and its electron temperature agrees to 10 K. artistools"
+            " does not hold these files"
+        ),
+    )
 
     parser.add_argument("--hide-lte-tr", action="store_true", help="Hide LTE populations at T=T_R")
 
@@ -1267,13 +1290,13 @@ def resolve_plot_args(args: argparse.Namespace) -> list[int]:
     if not mgilist and args.x != "velocity":
         if npts_model > 1:
             exit_with_error(
-                f"No model grid cell given, and this model has {npts_model} cells. "
+                f"No cell given, and this model has {npts_model} cells. "
                 "Use --modelgridindex (or --velocity) to select one"
             )
         mgilist.append(0)
 
     if outofrange := [mgi for mgi in mgilist if not 0 <= mgi < npts_model]:
-        exit_with_error(f"Model grid cell {outofrange[0]} is outside the range 0 to {npts_model - 1}")
+        exit_with_error(f"Cell {outofrange[0]} is outside the range 0 to {npts_model - 1}")
 
     # a later figure replaces an earlier figure of the same path, thus the check comes before the first figure
     raise_if_frame_paths_repeat(get_frame_paths(args, timesteps))

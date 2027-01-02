@@ -183,7 +183,8 @@ def plot_slice_modelcolumn(
                 colorscale = np.ma.where(
                     np.isfinite(colorscale) & (colorscale >= args.floorval), colorscale, args.floorval
                 )
-        with np.errstate(divide="ignore"):
+        # a cell with no electron fraction can have Ye = -1, which gives nan. The image shows no colour there
+        with np.errstate(divide="ignore", invalid="ignore"):
             colorscale = np.log10(colorscale)
 
     # turn 1D flattened array back into 2D array
@@ -210,9 +211,12 @@ def plot_slice_modelcolumn(
             vmin = 1e-15 if args.floorval is None else args.floorval
             vmax = 1e-7
     elif colname == "Ye":
-        assert not args.logcolorscale, "log colorscale not supported for Ye"
-        vmin = 0 if args.floorval is None else args.floorval
-        vmax = 0.6
+        if args.logcolorscale:
+            vmin = math.log10(0.01 if args.floorval is None else args.floorval)
+            vmax = math.log10(0.6)
+        else:
+            vmin = 0 if args.floorval is None else args.floorval
+            vmax = 0.6
     else:
         vmin = None
         vmax = None
@@ -593,8 +597,9 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         dest="plotvars",
         metavar="plotvar",
         helptext=(
-            "Element symbols (Fe, Ni, Sr) for mass fraction or other model columns (rho, tracercount) to plot"
-            " (default: rho), then the model folder, e.g. rho Fe mymodel"
+            "The element symbols or the model columns to plot (default: rho), then the model path, e.g."
+            " rho Fe mymodel. An element symbol or a mass fraction column, e.g. X_Ni56, gives the density of that"
+            " species, which is its mass fraction times rho. With --plot3d, it gives the mass fraction"
         ),
     )
 
@@ -609,18 +614,36 @@ def addargs(parser: argparse.ArgumentParser) -> None:
 
     parser.add_argument("--hideemptycells", action="store_true", help="Don't plot empty cells")
 
-    parser.add_argument("--plot3d", action="store_true", help="Make 3D plot")
-
-    parser.add_argument("-surfaces3d", type=float, nargs="+", help="Define positions of surfaces for 3D plots")
-
-    parser.add_argument("-floorval", default=None, type=float, help="Set a floor value for colorscale. Expects float")
+    parser.add_argument(
+        "--plot3d",
+        action="store_true",
+        help=(
+            "Show the surfaces of equal value of one plotvar in a window. The option needs a 3D Cartesian model and"
+            " the package pyvista"
+        ),
+    )
 
     parser.add_argument(
-        "-velocityunitplot",
-        choices=["c", "kmps"],
-        default="c",
-        help=("Set the velocity-axis unit to c or kmps. Default is c"),
+        "-surfaces3d",
+        type=float,
+        nargs="+",
+        help=(
+            "The values of the plotvar for the surfaces of --plot3d, e.g. densities in g/cm^3 for rho. The default is"
+            " ten values from the minimum to the maximum"
+        ),
     )
+
+    parser.add_argument(
+        "-floorval",
+        default=None,
+        type=float,
+        help=(
+            "The floor of the colour scale of a 2D plot, as a linear value. Without --logcolorscale, it applies to rho"
+            " and Ye only. For a different plotvar, use --colorbarmin"
+        ),
+    )
+
+    parser.add_argument("-velocityunitplot", choices=["c", "kmps"], default="c", help="The unit of the velocity axes")
 
     parser.add_argument(
         "-vmax",

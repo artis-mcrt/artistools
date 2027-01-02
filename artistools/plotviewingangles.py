@@ -160,11 +160,11 @@ def addargs(parser: argparse.ArgumentParser) -> None:
         parser,
         kind="file",
         defaultname="plotviewingangles.html",
-        helptext="The name of the output file. A name that ends in 'html' gives an html file with the animation."
+        helptext="The name of the output file. A name that ends in 'html' gives an interactive view."
         " An image, e.g. png or pdf, needs the package kaleido",
     )
-    parser.add_argument("-isomin", type=float, help="The smallest density of the colour scale")
-    parser.add_argument("-isomax", type=float, help="The largest density of the colour scale")
+    parser.add_argument("-isomin", type=float, help="The smallest density of the colour scale [g/cm^3]")
+    parser.add_argument("-isomax", type=float, help="The largest density of the colour scale [g/cm^3]")
     parser.add_argument("-opacity", type=float, default=0.25, help="The opacity of the isosurfaces")
     parser.add_argument("-surface_count", "-s", type=int, default=20, help="The number of isosurfaces")
     parser.add_argument("-linewidth", type=float, default=2.5, help="The width of the direction bin lines")

@@ -707,7 +707,7 @@ def get_colour_delta_mag(
 
 
 def read_hesma_lightcurve(hesmamodel: Path | str) -> pl.DataFrame:
-    """Return the HESMA model light curve of a path or of a file name in the data/hesma folder.
+    """Return the light curve of a HESMA model from a file.
 
     The column names come from the first comment line if the file has one.
     """

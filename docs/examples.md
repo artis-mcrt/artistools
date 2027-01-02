@@ -53,23 +53,17 @@ artistools plotestimators 'electron temperature' --listvariables testmodel
 :language: text
 ```
 
-The search finds `Te`. `artistools values` prints the value of each cell at 300 days, with no average:
+### Values of a cell
+
+`artistools values` prints the value of each variable in one cell at 6 days, with no average:
 
 ```sh
-artistools values Te testmodel -t 300
+artistools values Te nne test-classicmode_3d -t 6 --modelgridindex 224
 ```
 
 ```{literalinclude} examples/values.txt
 :language: text
 ```
-
-`artistools plotestimators` plots a profile of the variable against the velocity:
-
-```sh
-artistools plotestimators Te testmodel -t 300
-```
-
-![The electron temperature of the test model against the velocity at 300 days](examples/plotestimators_te.png)
 
 ### Plotted data as text
 
@@ -77,7 +71,7 @@ The option `--print-data` of a plot command prints the plotted data as tables. I
 the statistics of each series.
 
 ```sh
-artistools plotestimators Te testmodel -t 300 --print-data
+artistools plotestimators Te test-classicmode_3d -t 6 --print-data
 ```
 
 ```{literalinclude} examples/plotestimators_print_data.txt

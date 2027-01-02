@@ -55,7 +55,10 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--fromspectra",
         action="store_true",
-        help="Integrate the direction-resolved spectra instead of reading light_curve.out",
+        help=(
+            "Integrate the direction-resolved spectra, and do not read light_curve.out. The file then gives the log10"
+            " of the luminosity in erg/s for each direction bin"
+        ),
     )
     addarg_output(parser, kind="folder", default=Path())
     addarg_force(parser)

@@ -144,17 +144,22 @@ def addargs(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "-pathtogriddata",
         default=".",
-        help="The folder that holds the grid.dat or the grid_spherical.dat of an SPH map",
+        help="With --makemodelfromgriddata, the folder that holds the grid.dat or the grid_spherical.dat",
     )
 
     parser.add_argument(
-        "--fillcentralhole", action="store_true", help="Fill hole in middle of ejecta from SPH kilonova model"
+        "--fillcentralhole",
+        action="store_true",
+        help="With --makemodelfromgriddata, fill the hole at the centre of the ejecta of a kilonova model",
     )
 
     parser.add_argument(
         "--getcellopacityfromYe",
         action="store_true",
-        help="Make opacity.txt where opacity is set in each cell by Ye from SPH model",
+        help=(
+            "With --makemodelfromgriddata, write an opacity.txt with an opacity from the Ye of each cell. No release of"
+            " ARTIS reads this file"
+        ),
     )
 
     parser.add_argument(

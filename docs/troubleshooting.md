@@ -28,8 +28,12 @@ The feature needs a package of `artistools[extras]`. Install artistools with the
 
 ### `--interactive` does not open a window
 
-The window needs PySide6, which does not install on a free-threaded Python (see
-[Installation](index.md#installation)).
+The window needs these two things:
+
+- the package PySide6, which `artistools[extras]` installs. PySide6 does not install on a free-threaded Python (see
+  [Installation](index.md#installation));
+- a display. A cluster usually has no display. Run artistools on your own computer. Give the model path in the form
+  `host:path` (see [A model on a different host](remote.md)).
 
 ### The error message is not enough
 
