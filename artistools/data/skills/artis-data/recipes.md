@@ -329,6 +329,12 @@ spectrum of a different direction does not have?
 Do these steps in this sequence, for each direction bin. Steps 1 and 2 use the arrival time t_a. Steps 3 to 6 use the
 time since the explosion, t = t_a / (1 - v / c), where v is the median of step 2.
 
+This relation is for the point of the photosphere that is nearest to the observer. The gas there moves directly towards
+the observer at the velocity v. For other gas, use the velocity along the line of sight in place of v. This velocity is
+approximately zero at the edge of the photosphere, thus t is approximately t_a there. The light that leaves the
+photosphere and arrives at t_a thus has a range of t, from t_a to t_a / (1 - v / c). If the cells change much in this
+range, do steps 3 to 6 at both limits.
+
 1. Compare the spectra: `artistools plotspectra <modelpath> --frompackets -t <days> --dirbin 50 90
    --average-over-phi-angle`. Give the wavelength of the trough and the velocity that it gives for each line.
 2. Find the velocity where the continuum forms: `artistools plotlastinteractionvelocity <modelpath> --lambdamin <Å>
@@ -351,10 +357,10 @@ time since the explosion, t = t_a / (1 - v / c), where v is the median of step 2
    different ions can change the feature.
 5. Compare the line blanketing of each direction: `artistools plotopacity --modelpath <modelpath> -t <days> --vmin <v>
    --costhetamin 0.8 --cellaverage median --write-data -o pole.pdf`, with the median of step 2 as `--vmin`. Then run the
-   same command with `--costhetamin 0 --costhetamax 0.2 -o equator.pdf`. The median is better than the mean here, because
-   a few dense cells can make the means of the two directions almost equal. The expansion opacity sums all the lines of
-   all the ions. A larger opacity at the wavelengths of the trough and of the continuum on its blue side can hide the
-   feature. Compare the opacity at these wavelengths with the opacity at the wavelength of the line.
+   same command with `--costhetamin 0 --costhetamax 0.2 -o equator.pdf`. The median is better than the mean here,
+   because a few dense cells can make the means of the two directions almost equal. The expansion opacity sums all the
+   lines of all the ions. A larger opacity at the wavelengths of the trough and of the continuum on its blue side can
+   hide the feature. Compare the opacity at these wavelengths with the opacity at the wavelength of the line.
 6. Compare the composition of the cells of each direction, e.g. `artistools plotestimators Ye init_X_Sr -t <days>
    --dirbin 90 --average-over-phi-angle <modelpath> --print-data --quiet`. Examples of the values are:
    - Ye;
